@@ -431,7 +431,7 @@ export function enableAuthentication(app: Fastify) {
                     ? verified.deploymentDomainPurpose.input.environmentId : undefined);
             request.externalActionReviewedChildAdmission = verified.reviewedChildAdmission
                 ? { ...verified.reviewedChildAdmission, ...(reviewedEnvironmentId ? { environmentId: reviewedEnvironmentId } : {}) } : undefined;
-            request.externalActionRolloutRecoveryAdmission = verified.rolloutRecoveryAdmission;
+            request.externalActionRolloutRecoveryScope = verified.rolloutRecoveryScope;
             // Ordinary authenticated callers have no PAT input ceiling.
             // Carry that explicit fact through the same signed-effect
             // projection rather than inventing a token grant.

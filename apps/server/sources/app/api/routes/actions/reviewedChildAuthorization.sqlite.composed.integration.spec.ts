@@ -123,7 +123,11 @@ describe('public roots through real reviewed-child packet producers', () => {
     registerWorkflowChildAuthorizationCharacterization();
     registerAccountChildAuthorizationComposedTests();
 
-    async function deploymentFixture(options?: Readonly<{ sockets?: true; machineCustodianAccountId?: string }>) {
+    async function deploymentFixture(options?: Readonly<{
+        sockets?: true;
+        machineCustodianAccountId?: string;
+        afterAuth?: (request: Readonly<{ method: string; url: string }>) => Promise<void> | void;
+    }>) {
         const f = await createReviewedChildAuthorizationFixture(undefined, options?.machineCustodianAccountId);
         const serverId = await getOrCreateServerIdentityId();
         const source = await inTx(tx => createProjectSourceInTx(tx, f.account.id, { serverId,
@@ -149,6 +153,17 @@ describe('public roots through real reviewed-child packet producers', () => {
             ...await artifact('deployment-target-link.v1') } });
         await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
         const app = createAuthenticatedTestApp({ authentication: 'real' });
+        if (options?.afterAuth) {
+            const afterAuth = options.afterAuth;
+            app.addHook('onRoute', routeOptions => {
+                const existing = routeOptions.preHandler
+                    ? (Array.isArray(routeOptions.preHandler) ? routeOptions.preHandler : [routeOptions.preHandler])
+                    : [];
+                routeOptions.preHandler = [...existing, async request => {
+                    await afterAuth({ method: request.method, url: request.url });
+                }];
+            });
+        }
         const transitions: Array<{ path: string; body: unknown; status: number }> = [];
         const requests: Array<{ method: string; path: string; status: number }> = [];
         const dispatches: Array<Parameters<ExternalActionDaemonDispatcher>[0]> = [];
@@ -560,12 +575,13 @@ describe('public roots through real reviewed-child packet producers', () => {
                 policies: [{ action, role, surface: 'cli' }],
                 execute: async (_input, context) => {
                     const authCtx = context.externalActionExecutionAuthorization!;
-                    // 1. Before any failed rollout exists, recovery fails closed at authentication (401).
+                    // 1. Before any failed rollout exists, recovery fails closed at the canonical write owner (403).
                     const missingHeaders = await f.headers(authCtx, {
                         effectActionId: action, method: 'POST', path: rollbackPath, body: rollbackBody });
                     const missingAttempt = await f.resourceApp.inject({
                         method: 'POST', url: rollbackPath, payload: rollbackBody, headers: missingHeaders });
-                    expect(missingAttempt.statusCode, missingAttempt.body).toBe(401);
+                    expect(missingAttempt.statusCode, missingAttempt.body).toBe(403);
+                    expect(missingAttempt.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
 
                     // Create the failed rollout bound to this root.
                     const failed = await db.deployment.create({ data: { id: failedId, ...receiptData, state: 'failed',
@@ -627,10 +643,7 @@ describe('public roots through real reviewed-child packet producers', () => {
                         machineSignature: reviewHeader(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER),
                     }));
                     expect(reviewReq.result).toMatchObject({
-                        rolloutRecoveryAdmission: {
-                            scope: { environmentId: f.environment.id, contentArtifactId: publication.contentArtifactId },
-                            rollout: { id: failed.id, predecessorDeploymentId: retained.id, targetLinkId: f.link.id },
-                        },
+                        rolloutRecoveryScope: { environmentId: f.environment.id, contentArtifactId: publication.contentArtifactId },
                     });
                     expect(countDeploymentSelects(reviewReq.summary!)).toBe(2);
                     expect(maxDeploymentSelectRepeat(reviewReq.summary!)).toBe(1);
@@ -675,6 +688,93 @@ describe('public roots through real reviewed-child packet producers', () => {
                     expect(maxDeploymentSelectRepeat(childRead.summary!)).toBe(1);
 
                     return { ok: true, result: rollbackCreate.result.json() };
+                } });
+            expect(await child.invoke({ action, role, input })).toMatchObject({ ok: true });
+        } finally { await f.close(); }
+    });
+
+    it('refuses rollout-recovery writes when the failed rollout settles between ingress authentication and the write transaction', async () => {
+        const holder = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        let onAfterAuth: ((request: Readonly<{ method: string; url: string }>) => Promise<void>) | null = null;
+        const f = await deploymentFixture({
+            machineCustodianAccountId: holder.id,
+            afterAuth: async request => { await onAfterAuth?.(request); },
+        });
+        try {
+            const root = await f.root('deployments.deploy', f.deployInput);
+            const receiptData = { environmentId: f.environment.id, targetLinkId: f.link.id,
+                operation: 'deploy', requestedByAccountId: f.account.id };
+            const retained = await db.deployment.create({ data: { ...receiptData, state: 'succeeded',
+                requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+                ...await f.artifact('deployment-receipt.v1') } });
+            await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: retained.id } });
+            const publication = createDeploymentRolloutRecoveryPublicationV1(root.binding, f.environment.id);
+            if (!publication) throw new Error('Public mint must bind the deployment candidate');
+            const action = 'deployments.rollback';
+            const role = DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1;
+            const failedId = crypto.randomUUID();
+            const failed = await db.deployment.create({ data: { id: failedId, ...receiptData, state: 'failed',
+                predecessorDeploymentId: retained.id, requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+                acceptedRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
+                acceptedControllerMachineId: f.machine.id, acceptedControllerInstallationId: f.machine.installationId!,
+                ...await f.artifact('deployment-receipt.v1') } });
+            const input = { serverId: f.serverId, environmentId: f.environment.id, deploymentId: retained.id,
+                restoreBackupId: crypto.randomUUID(), requestKey: `${role}:${failed.id}` };
+            const receiptContent = createDeploymentReceiptDetailV1().content;
+            const artifactBody = {
+                id: publication.contentArtifactId,
+                kind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+                header: encodePlainArtifactStoredContent(createDeploymentReceiptArtifactHeaderV1('Recovery receipt', receiptContent)),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(receiptContent) }),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            };
+            const prepared = { ...f.deployInput, ...input,
+                contentArtifactId: publication.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 };
+            const rollbackBody = { ...prepared, actionOperationId: crypto.randomUUID() };
+            const rollbackPath = `/v1/deployments/environments/${f.environment.id}/rollback`;
+
+            const child = createHostReviewedChildPortV1({ actionId: 'deployments.deploy', input: f.deployInput,
+                context: f.context(root), reviewAdmitted: true, plan: { children: [{ action, role }] },
+                policies: [{ action, role, surface: 'cli' }],
+                execute: async (_input, context) => {
+                    const authCtx = context.externalActionExecutionAuthorization!;
+                    // 1. Candidate artifact write: failed rollout settles after ingress auth, before admitInTx.
+                    onAfterAuth = async req => {
+                        if (req.method === 'POST' && req.url === '/v1/artifacts') {
+                            await db.deployment.update({ where: { id: failed.id }, data: { state: 'succeeded' } });
+                        }
+                    };
+                    const artifactHeaders = await f.headers(authCtx, {
+                        effectActionId: action, method: 'POST', path: '/v1/artifacts', body: artifactBody });
+                    const artifactAttempt = await f.resourceApp.inject({
+                        method: 'POST', url: '/v1/artifacts', payload: artifactBody, headers: artifactHeaders });
+                    expect(artifactAttempt.statusCode, artifactAttempt.body).toBe(403);
+                    expect(await db.artifact.findUnique({ where: { id: publication.contentArtifactId } })).toBeNull();
+
+                    // Restore failed state, create candidate artifact cleanly, then test rollback receipt write TOCTOU.
+                    onAfterAuth = null;
+                    await db.deployment.update({ where: { id: failed.id }, data: { state: 'failed' } });
+                    const createdArtifact = await f.resourceApp.inject({
+                        method: 'POST', url: '/v1/artifacts', payload: artifactBody, headers: artifactHeaders });
+                    expect(createdArtifact.statusCode, createdArtifact.body).toBe(200);
+
+                    // 2. Rollback receipt write: failed rollout settles after ingress auth, before createDeploymentInTx.
+                    onAfterAuth = async req => {
+                        if (req.method === 'POST' && req.url === rollbackPath) {
+                            await db.deployment.update({ where: { id: failed.id }, data: { state: 'succeeded' } });
+                        }
+                    };
+                    const rollbackHeaders = await f.headers(authCtx, {
+                        effectActionId: action, method: 'POST', path: rollbackPath, body: rollbackBody });
+                    const rollbackAttempt = await f.resourceApp.inject({
+                        method: 'POST', url: rollbackPath, payload: rollbackBody, headers: rollbackHeaders });
+                    expect(rollbackAttempt.statusCode, rollbackAttempt.body).toBe(403);
+                    expect(rollbackAttempt.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+                    expect(await db.deployment.findUnique({ where: {
+                        environmentId_requestKey: { environmentId: f.environment.id, requestKey: input.requestKey },
+                    } })).toBeNull();
+
+                    return { ok: true, result: { refused: true } };
                 } });
             expect(await child.invoke({ action, role, input })).toMatchObject({ ok: true });
         } finally { await f.close(); }

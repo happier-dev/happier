@@ -46,7 +46,7 @@ import { projectDeploymentReceiptCompletionV1 } from '@happier-dev/protocol/plug
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { admitHostedDeploymentInTx, readHostedDeploymentReceipt, type HostedDeploymentOutcome, type HostedDeploymentReceipt } from './deploymentHostedOperation';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
-import type { DeploymentRolloutRecoveryAdmission } from './deploymentPreparationAuthorization';
+import { readFailedDeploymentRolloutForRecoveryInTx, type DeploymentRolloutRecoveryAdmission } from './deploymentPreparationAuthorization';
 import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentRolloutRecoveryInputDigestV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 
@@ -254,7 +254,6 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     executionBinding?: ExternalActionExecutionAuthorizationBindingV1,
     admitted?: { environment: AdmittedDeploymentEnvironment; repeatedReceipt: Receipt | null },
     reviewedChild?: DeploymentReviewedChildAdmission,
-    rolloutRecovery?: DeploymentRolloutRecoveryAdmission,
 ) {
     if (!admitted) await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const loaded = admitted?.environment ?? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
@@ -291,15 +290,17 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     const promotedFromDeploymentId = 'sourceDeploymentId' in input ? input.sourceDeploymentId : null;
     const approvalProfileId = operation === 'deploy' && 'approvalProfileId' in input ? input.approvalProfileId ?? null : null;
     const recoveryChild = reviewedChild?.role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1;
+    let rolloutRecovery: DeploymentRolloutRecoveryAdmission | undefined;
     if (recoveryChild) {
         const capture = executionBinding && operation === 'rollback' && !hosted && prepared
-            ? rolloutRecovery ?? null : null;
+            ? await readFailedDeploymentRolloutForRecoveryInTx(tx, executionBinding, reviewedChild) : null;
         if (!capture || capture.scope.environmentId !== input.environmentId || capture.scope.contentArtifactId !== prepared?.contentArtifactId
             || capture.rollout.predecessorDeploymentId !== rollbackOfDeploymentId || capture.rollout.targetLinkId !== input.targetLinkId
             || requestKey !== `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${capture.rollout.id}`
             || reviewedChild.inputDigest !== readDeploymentRolloutRecoveryInputDigestV1(input)) {
             return deploymentFailure('deployment_access_denied');
         }
+        rolloutRecovery = capture;
     }
     const reviewed = recoveryChild ? undefined : executionBinding?.deploymentCandidatePublication?.reviewed;
     if (reviewed && (!prepared || !isDeepStrictEqual(projectDeploymentReviewedCandidateV1(prepared), reviewed))) {

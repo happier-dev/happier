@@ -225,8 +225,8 @@ declare module 'fastify' {
         /** Exact generic reviewed child after signature and admitted-job scope validation. */
         externalActionReviewedChildAdmission?: NonNullable<VerifiedExternalActionExecutionRequest['reviewedChildAdmission']>
             & Readonly<{ environmentId?: string }>;
-        /** Exact failed-rollout recovery scope admitted once during request authentication. */
-        externalActionRolloutRecoveryAdmission?: VerifiedExternalActionExecutionRequest['rolloutRecoveryAdmission'];
+        /** Pure deterministic failed-rollout recovery scope derived from the signed root + reviewed child (DB state verified by the canonical owner). */
+        externalActionRolloutRecoveryScope?: VerifiedExternalActionExecutionRequest['rolloutRecoveryScope'];
         startTime?: number;
         accountStoredContentCompatibility?: AccountStoredContentCompatibilityEvaluation;
     }

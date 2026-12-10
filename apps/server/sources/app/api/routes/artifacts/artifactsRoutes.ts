@@ -77,13 +77,12 @@ const artifactMutationUnavailableResponse = z.union([
 function candidateMutationGuard(request: FastifyRequest, artifactId: string) {
     const binding = request.externalActionExecutionAuthorizationBinding;
     const reviewedChild = request.externalActionReviewedChildAdmission;
-    const rolloutRecovery = request.externalActionRolloutRecoveryAdmission;
+    const rolloutRecoveryScope = request.externalActionRolloutRecoveryScope;
     if (request.externalActionExecutionAuthorized !== true || !binding
-        || !isDeploymentCandidatePublicationEffect(binding, request.externalActionEffectActionId ?? '', rolloutRecovery)) return undefined;
+        || !isDeploymentCandidatePublicationEffect(binding, request.externalActionEffectActionId ?? '', rolloutRecoveryScope)) return undefined;
     return createDeploymentCandidateArtifactMutationGuard({ binding, artifactId,
         effectActionId: request.externalActionEffectActionId ?? '',
         proof: { method: request.method, path: request.url, body: request.body, reviewedChild },
-        rolloutRecovery,
     });
 }
 

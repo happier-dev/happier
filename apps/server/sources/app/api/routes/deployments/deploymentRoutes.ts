@@ -414,7 +414,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
         if (request.validationError || request.body.environmentId !== request.params.environmentId) return reply.code(400).send(invalid);
         const execution = readDeploymentExecutionEffectFromRequest(request);
         const result = await inTx(tx => createDeploymentInTx(tx, request.userId, request.body, 'rollback',
-            readTeamOperationAuthenticationFromRequest(request), execution?.binding, undefined, execution?.reviewedChild, execution?.rolloutRecovery), {
+            readTeamOperationAuthenticationFromRequest(request), execution?.binding, undefined, execution?.reviewedChild), {
                 // The Environment row lock and revision CAS own receipt exclusion, as for deploy.
                 // A Serializable snapshot conflicts with unrelated Account cursor publication.
                 isolationLevel: deploymentWriteIsolationLevel(request.body.hostedCredential !== undefined),

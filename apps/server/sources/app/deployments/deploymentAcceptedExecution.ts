@@ -40,14 +40,13 @@ export function isOwnServerDeploymentTarget(target: AcceptedTarget): boolean {
 export function readDeploymentExecutionEffectFromRequest(request: FastifyRequest): Readonly<{
     binding: ExternalActionExecutionAuthorizationBindingV1; actionId: string;
     reviewedChild?: DeploymentReviewedChildAdmission;
-    rolloutRecovery?: DeploymentRolloutRecoveryAdmission;
 }> | null {
     const binding = request.externalActionExecutionAuthorizationBinding;
     const actionId = request.externalActionEffectActionId;
     if (!request.externalActionExecutionAuthorized || request.externalActionDeploymentChildSigner || !binding || !actionId
         || request.externalActionRootActionId !== binding.actionId || request.externalActionExecutionMachineId !== binding.machineId) return null;
     const reviewed = request.externalActionReviewedChildAdmission;
-    const rolloutRecovery = request.externalActionRolloutRecoveryAdmission;
+    const rolloutRecoveryScope = request.externalActionRolloutRecoveryScope;
     return actionId === binding.actionId
         || actionId === `deployments.${deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission)}`
         || isDeploymentMembershipActionIdV1(binding.actionId, binding.deploymentPreparationAdmission) && isDeploymentDomainAddActionIdV1(actionId)
@@ -57,13 +56,12 @@ export function readDeploymentExecutionEffectFromRequest(request: FastifyRequest
             && actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 && readDeploymentReviewedChildV1(binding, reviewed, actionId) !== undefined
         || actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1
             && readDeploymentDatabaseReadAccessBindingChildV1(binding, reviewed) !== undefined
-        || actionId === 'deployments.rollback' && rolloutRecovery !== undefined
+        || actionId === 'deployments.rollback' && rolloutRecoveryScope !== undefined
         || reviewed !== undefined && isDeploymentDomainAddActionIdV1(reviewed.actionId) && actionId === reviewed.actionId
             && deploymentChildEffectActionIdForRootV1(binding.actionId, binding.deploymentPreparationAdmission, actionId) === actionId
         ? {
             binding, actionId,
             ...(reviewed?.actionId === actionId ? { reviewedChild: reviewed } : {}),
-            ...(rolloutRecovery ? { rolloutRecovery } : {}),
         } : null;
 }
 
