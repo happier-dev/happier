@@ -1094,6 +1094,7 @@ describe('consented native accounting collector', () => {
         const emptyPage = 2;
         const perPage = 25;
         let peakPending = 0;
+        let stateWrites = 0;
         let totalPendingSaved = 0;
         let firstPublishAtPage = -1;
         const notices: Promise<UsageSourceV1['latestImport']>[] = [];
@@ -1106,6 +1107,7 @@ describe('consented native accounting collector', () => {
             store: {
                 load: baseStore.load,
                 async save(state) {
+                    stateWrites++;
                     const pendingCount = state.sources.reduce((sum, src) => sum + src.pending.length, 0);
                     totalPendingSaved += pendingCount;
                     if (pendingCount > peakPending) peakPending = pendingCount;
@@ -1163,11 +1165,14 @@ describe('consented native accounting collector', () => {
         });
         try {
             const [source] = await collector.discover();
+            stateWrites = 0;
             totalPendingSaved = 0;
             peakPending = 0;
             await collector.setConsent(source.sourceId, true);
             await collector.flushPending();
             expect(publishedCount).toBe((pages - 1) * perPage);
+            // Consent, one capture per page, and one acknowledgement per nonempty page.
+            expect(stateWrites).toBe(1 + pages + (pages - 1));
             expect(firstPublishAtPage).toBe(1);
             expect(peakPending).toBeLessThanOrEqual(perPage);
             expect(totalPendingSaved).toBeLessThanOrEqual(pages * perPage);

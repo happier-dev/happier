@@ -137,15 +137,18 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         return { startedAtMs: run.startedAtMs, sessionCount: run.sessions.size,
             ...(run.dateRange ? { dateRange: { ...run.dateRange } } : {}) };
     }
+    function recordImportOutcome(source: NativeUsageCaptureSource, run: ImportRun) {
+        source.latestImport = source.error
+            ? { ...importProgress(run), status: 'failed', errorCode: source.error }
+            : { ...importProgress(run), status: 'complete' };
+    }
     async function settleImport(life: Lifetime) {
         const run = life.importRun;
         if (!run || !isActive(life)) return;
         await commit(next => {
             if (!isActive(life)) return;
             const source = next.find(candidate => candidate.sourceId === life.sourceId)!;
-            source.latestImport = source.error
-                ? { ...importProgress(run), status: 'failed', errorCode: source.error }
-                : { ...importProgress(run), status: 'complete' };
+            recordImportOutcome(source, run);
         });
         delete life.importRun;
     }
@@ -172,20 +175,28 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             || (isNativeUsageIngestRefusalCode(linkedFailure) && !isNativeUsageIngestRefusalCode(readyFailure))
             ? linkedFailure : readyFailure ?? linkedFailure;
         let nextError: string | undefined;
+        let finishedImport: ImportRun | undefined;
         await commit(next => {
             const current = next.find(candidate => candidate.sourceId === life.sourceId)!;
             if (last) discardAcknowledged(current, last.acknowledged);
             if (nextError === undefined) delete current.error;
             else current.error = nextError;
+            if (finishedImport) recordImportOutcome(current, finishedImport);
         }, undefined, () => {
             if (!isActive(life)) return false;
             const current = requireSource(life.sourceId);
+            finishedImport = !life.dirty && !life.publish ? life.importRun : undefined;
+            if (!last && !ready && !backfillUnavailable) {
+                nextError = current.error;
+                return finishedImport !== undefined;
+            }
             // Publication cannot hide a failed source read.
             nextError = current.error && !isNativeIngestError(current.error) && current.error !== 'native_project_identity_unavailable'
                 ? current.error : (ready || last ? pendingFailure : current.error)
                     ?? (backfillUnavailable ? 'native_ingest_unavailable' : undefined);
-            return Boolean(last?.acknowledged.size) || nextError !== current.error;
+            return Boolean(last?.acknowledged.size) || nextError !== current.error || finishedImport !== undefined;
         });
+        if (finishedImport && life.importRun === finishedImport) delete life.importRun;
     }
     async function publish(life: Lifetime) {
         const source = requireSource(life.sourceId);
@@ -444,11 +455,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 }
                 const beforeProgress = input.onSourceChanged && life.importRun ? importProgress(life.importRun) : undefined;
                 if (isActive(life)) await publish(life);
-                if (life.importRun) {
-                    if (!life.dirty && !life.publish) await settleImport(life);
-                    else if (isActive(life) && beforeProgress && !isDeepStrictEqual(beforeProgress, importProgress(life.importRun))) {
-                        input.onSourceChanged?.();
-                    }
+                if (life.importRun && isActive(life) && beforeProgress && !isDeepStrictEqual(beforeProgress, importProgress(life.importRun))) {
+                    input.onSourceChanged?.();
                 }
             }
         }).catch(async () => {
