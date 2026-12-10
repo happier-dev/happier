@@ -157,7 +157,8 @@ it('offers the Reviewer choice from the selected Machine, only for engines that 
     { value: 'deepsec', label: 'DeepSec' },
     { value: 'roborev', label: 'RoboRev', disabled: true },
   ]);
-  expect(inventory.mock.calls[0]?.[0]).toEqual({ sessionId: null, machineId: selectedMachine.machineId, requireNativeStartReadiness: false });
+  expect(inventory.mock.calls[0]?.[0]).toEqual({ sessionId: null, machineId: selectedMachine.machineId,
+    requireNativeStartReadiness: false, includeNarrationCapabilities: false });
   // Without a Machine the choice waits on it instead of reporting a failed read.
   inventory.mockClear();
   expect(await executor.execute('action.options.resolve', { actionId: REVIEW_IMPORT_ACTION_ID_V1, fieldPath: 'engineId' },

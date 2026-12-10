@@ -19,6 +19,11 @@ export const ReviewEngineScopeSchema = lazyZodSchema(() => z.enum(['worktree', '
 export type ReviewEngineScope = z.infer<typeof ReviewEngineScopeSchema>;
 export const REVIEW_ENGINE_SCOPE_UNSUPPORTED = 'review_scope_unsupported' as const;
 
+export const SAVED_REVIEW_DECODER_INVENTORY_OPTIONS = {
+  requireNativeStartReadiness: false,
+  includeNarrationCapabilities: false,
+} as const;
+
 export function reviewScopeForInput(input: unknown): ReviewEngineScope {
   const record = readRecord(input);
   if (record.scope === 'repository') return 'repository';

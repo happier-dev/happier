@@ -18,7 +18,8 @@ import { BackendTargetKeyV2InputSchema } from '../backends/targets/backendTarget
 import { SessionDirectoryIntentV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
 import { readCapabilitySelectionCarrierV1, SessionCapabilitySelectionAuthoringV1Schema, setSessionCapabilitySelectionItemV1 } from '../reach/sessionCapabilitySelectionV1.js';
 import { SpawnCapabilitiesPreviewOutputV1Schema } from '../actions/specs/sessionCapabilities.js';
-import { resolveReviewNarratorPolicy, ReviewEngineCapabilitiesSchema, ReviewEngineListItemSchema } from '../reviews/reviewEngines.js';
+import { resolveReviewNarratorPolicy, ReviewEngineCapabilitiesSchema, ReviewEngineListItemSchema,
+  SAVED_REVIEW_DECODER_INVENTORY_OPTIONS } from '../reviews/reviewEngines.js';
 import { ExecutionRunRetentionPolicySchema } from '../execution/runs/runPrimitives.js';
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
 import { resolveActionBackendTargetSelection, resolveExecutionBackendTargetSelectionForValue } from '../actions/resolveActionBackendTargetSelection.js';
@@ -800,7 +801,7 @@ export async function resolveInputOptions(params: Readonly<{
     const result = await deps.reviewEnginesList({
       ...target.target,
       ...(typeof input.includeDisabled === 'boolean' ? { includeDisabled: input.includeDisabled } : {}),
-      ...(importing ? { requireNativeStartReadiness: false } : { scope: params.reviewScope(input) }),
+      ...(importing ? SAVED_REVIEW_DECODER_INVENTORY_OPTIONS : { scope: params.reviewScope(input) }),
     });
     const failure = params.readFailure(result);
     if (failure) return failure;

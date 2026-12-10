@@ -6,7 +6,7 @@ import { normalizeExecutionBackendOptionValue } from '../executionRuns.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { readReviewNarratorOptions } from '../../../inputs/inputOptions.js';
 import { requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, type ReviewStartInput } from '../../../reviews/reviewStart.js';
-import { reviewScopeForInput } from '../../../reviews/reviewEngines.js';
+import { reviewScopeForInput, SAVED_REVIEW_DECODER_INVENTORY_OPTIONS } from '../../../reviews/reviewEngines.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { isActionOutcomeUnknownErrorCodeV1 } from '../../actionExecutionResult.js';
 import { reviewStartExecutionRunCompletion } from '../../specs/executionRunCompletion.js';
@@ -76,7 +76,7 @@ export async function prepareReviewEngineAdmissionV1(actionId: ActionId, input: 
     const importTarget = targetMachineId ? { machineId: targetMachineId, ...(targetServerId ? { serverId: targetServerId } : {}) } : undefined;
     const inventory = await deps.reviewEnginesList?.({
       sessionId: null, includeDisabled: true, machineId: importTarget?.machineId,
-      engineIds: [engineId], includeNarrationCapabilities: false, requireNativeStartReadiness: false,
+      engineIds: [engineId], ...SAVED_REVIEW_DECODER_INVENTORY_OPTIONS,
     }, targetServerId && targetServerId !== context.serverId ? { ...context, serverId: targetServerId } : context);
     const item = selectReviewEngineItemV1(engineId, undefined, readReviewNarratorOptions(inventory), []);
     if (item?.capabilities.savedReviewImport !== true || item.disabled === true) {

@@ -480,7 +480,7 @@ import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKe
 import type { SessionRollbackTarget } from '../sessions/rollback.js';
 import { requiresReviewWorkflowCompositionV1, ReviewEngineReviewerSelectionV1Schema, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../reviews/reviewStart.js';
 import { ReviewWalkthroughInputSchema, ReviewWalkthroughRequestSchema, ReviewExplainFindingsInputSchema, ReviewExplainFindingsRequestSchema, ReviewExplainFindingsRefinementSchema } from '../reviews/reviewNarration.js';
-import { resolveReviewNarratorPolicy } from '../reviews/reviewEngines.js';
+import { resolveReviewNarratorPolicy, SAVED_REVIEW_DECODER_INVENTORY_OPTIONS } from '../reviews/reviewEngines.js';
 import type { ReviewEnginesListInputSchema } from './specs/reviews.js';
 import {
   ReviewCommentActionIdV1Schema,
@@ -7999,7 +7999,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ...(args.scope ? { scope: args.scope } : {}),
             ...(args.profileSelections ? { profileSelections: args.profileSelections } : {}),
             ...(args.includeExecutionRunProfiles === true ? { includeExecutionRunProfiles: true } : {}),
-            ...(args.requireNativeStartReadiness === false ? { requireNativeStartReadiness: false } : {}),
+            ...(args.requireNativeStartReadiness === false ? SAVED_REVIEW_DECODER_INVENTORY_OPTIONS : {}),
           }, ctx);
           return completeActionResult(res);
         }

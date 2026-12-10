@@ -57,10 +57,12 @@ describe('buildReviewEngineInventoryItems', () => {
       definition: { id: 'review', intent: 'review', title: 'Saved review', promptAsset: 'prompt', compatibleAgents: ['reviewer'],
         defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' }, metadata: { savedReviewImport: true } },
     }], { resolveAgentIdentity: id => id === agent.id || id === 'reviewer' ? agent.identity ?? null : null });
+    const readNativeOfferedModel = vi.fn(async () => undefined);
     const inventory: Parameters<typeof buildReviewEngineInventory>[0] = {
       acpCatalogSnapshot: emptyCatalog, profileCatalog,
       registrySnapshot: { agentDefinitionsById: new Map([[agent.id, agent]]), executionRunProfiles: [] },
       readReadiness: async () => ['notInstalled'],
+      readNativeOfferedModel,
     };
     const records = createInMemoryReviewRecordPortV1();
     const executor = createActionExecutor({
@@ -76,6 +78,13 @@ describe('buildReviewEngineInventoryItems', () => {
     const launchInventory = await buildReviewEngineInventory(inventory);
     expect(launchInventory.items[0]).toMatchObject({ available: false, unavailableCode: 'notInstalled',
       capabilities: { savedReviewImport: true } });
+    const machine = { machineId: 'review-machine', serverId: 'review-home' };
+    const options = await executor.execute('action.options.resolve', {
+      actionId: REVIEW_IMPORT_ACTION_ID_V1, fieldPath: 'engineId', machine, includeDisabled: true,
+    }, { surface: 'cli', authority: 'present_user', serverId: machine.serverId });
+    expect(options).toMatchObject({ ok: true, result: { options: [disabled
+      ? { label: 'Reviewer', disabled: true } : { label: 'Reviewer' }] } });
+    expect(readNativeOfferedModel).not.toHaveBeenCalled();
     const outcome = await executor.execute(REVIEW_IMPORT_ACTION_ID_V1, { engineId: agent.id, document: '{"findings":[]}' }, {
       surface: 'cli', authority: 'present_user', runtimeAccountId: 'requester', executionRunTargetMachineId: 'review-machine',
     });
@@ -347,13 +356,28 @@ describe('buildReviewEngineInventoryItems', () => {
         [targetKey]: { v: 1, updatedAt: 1, ref: { agentTargetKey: targetKey, modelId, providerConnectionId } },
       } }),
       registrySnapshot: { agentDefinitionsById: new Map([[agent.id, agent]]), executionRunProfiles: [] },
-      readNativeOfferedModel: async ({ modelId: offeredId }: { modelId: string }) => offeredModel(offeredId),
-      readProviderOfferedModel: async (ref: { providerConnectionId: string | null; modelId: string }) =>
-        ref.providerConnectionId === 'pc_fixture' ? offeredModel(ref.modelId) : undefined,
+      readNativeOfferedModel: vi.fn(async ({ modelId: offeredId }: { modelId: string }) => offeredModel(offeredId)),
+      readProviderOfferedModel: vi.fn(async (ref: { providerConnectionId: string | null; modelId: string }) =>
+        ref.providerConnectionId === 'pc_fixture' ? offeredModel(ref.modelId) : undefined),
     };
-    expect(await buildReviewEngineInventoryItems(input)).toEqual([
-      expect.objectContaining({ engineId: agent.id, launchModelId: modelId, capabilities: { structuredNarration, sessionTranscript: true } }),
-    ]);
+    const executor = createActionExecutor({
+      reviewEnginesList: async args => buildReviewEngineInventory({ acpCatalogSnapshot: emptyCatalog, ...input, ...args }),
+    });
+    const machineId = 'review-machine';
+    const context = { surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId } } as const;
+    const target = { sessionId: null, machineId };
+    const native = await executor.execute('review.engines.list', target, context);
+    expect(native).toMatchObject({ ok: true, result: { items: [
+      { engineId: agent.id, launchModelId: modelId, capabilities: { structuredNarration, sessionTranscript: true } },
+    ] } });
+    expect(input.readNativeOfferedModel).toHaveBeenCalledTimes(providerConnectionId === null ? 1 : 0);
+    expect(input.readProviderOfferedModel).toHaveBeenCalledTimes(providerConnectionId === null ? 0 : 1);
+    input.readNativeOfferedModel.mockClear();
+    input.readProviderOfferedModel.mockClear();
+    const saved = await executor.execute('review.engines.list', { ...target, requireNativeStartReadiness: false }, context);
+    expect(saved).toMatchObject({ ok: true, result: { items: [{ engineId: agent.id, capabilities: { structuredNarration: false } }] } });
+    expect(input.readNativeOfferedModel).not.toHaveBeenCalled();
+    expect(input.readProviderOfferedModel).not.toHaveBeenCalled();
   });
 
   it('projects review engines from cold manifest Agents and profiles without executable runtimes', async () => {

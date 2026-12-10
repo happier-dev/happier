@@ -164,7 +164,8 @@ encryption and the wire epoch are unchanged.
 
 The saved Review picker sends `requireNativeStartReadiness: false` on
 `review.engines.list` to the selected Machine. The inventory applies Account
-policy and skips native launch readiness, as it does for saved-import admission.
+policy and skips native launch readiness and narration model probes, as it does
+for saved-import admission.
 Calls that omit the option use native readiness. A current UI needs a matching
 0.3 daemon for decoder discovery. H63m ignores the option and can still mark a
 decoder unavailable. The 0.2 frontier `925f6a1937210baf971b51d886704dd26099d0f9`
