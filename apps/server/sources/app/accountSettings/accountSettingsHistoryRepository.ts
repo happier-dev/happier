@@ -13,7 +13,7 @@ import { LEGACY_ROLE_GUIDANCE_HISTORY_ROOTS_V1, normalizeTransferredAccountSetti
 import { listTransferredProfileIdsV1, PROFILE_TRANSFERRED_SOURCE_ROOTS_V1 } from "@happier-dev/protocol/profiles/read";
 import { sameStrictJsonValue } from "@happier-dev/protocol/json/strictJsonValue";
 import type { AccountSettingsStoredContentEnvelope } from "@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope";
-import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
 import { readAccountScopedWritePolicyRejectionInTx } from "@/app/encryption/accountScopedWritePolicy";
 import { profileTransferDomain } from "@/app/account/profiles/profileTransferControl";
 import { validateSavedSecretHistoryTransferProofsInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
@@ -77,50 +77,146 @@ export type AccountSettingsSnapshotInput = Readonly<{
     encryptionMode: AccountSettingsSnapshotEncryptionMode;
 }>;
 
-/** One exact retained version, serialized with Settings writers and Account mode transitions. */
-export async function mutateAccountSettingsHistorySnapshotInTx(input: Readonly<{
+type HistorySnapshotRow = NonNullable<Awaited<ReturnType<TransactionClient["accountSettingsSnapshot"]["findUnique"]>>>;
+type RoleArtifactRow = Readonly<{
+    id: string;
+    accountId: string;
+    headerVersion: number;
+    bodyVersion: number;
+    deletedAt: Date | null;
+}>;
+type HistorySnapshotCasWhere = Readonly<{
+    accountId: string;
+    version: number;
+    encryptionMode: string;
+    settingsDbValue: string | null;
+    settingsDbValueBytes: Uint8Array<ArrayBuffer> | null;
+}>;
+type PendingBatchPurge = Readonly<{
+    resultIndex: number;
+    version: number;
+    where: HistorySnapshotCasWhere;
+}>;
+type ReadySettingsHistoryFence = ReadyAccountEncryptionTransitionFence & Readonly<{
+    account: ReadyAccountEncryptionTransitionFence["account"] & Readonly<{ settingsVersion: number }>;
+}>;
+
+const CONNECTED_CONFIGURATIONS_PHYSICAL_KEY = buildConnectedAccountCatalogPhysicalKeyV1("configurations");
+const CONNECTED_PURPOSES_PHYSICAL_KEY = buildConnectedAccountCatalogPhysicalKeyV1("purposes");
+
+function matchesFenceCurrentness(
+    fence: ReadySettingsHistoryFence,
+    mutation: AccountSettingsV2HistoryMutationRequest,
+): boolean {
+    const expected = mutation.expectedEncryptionCurrentness;
+    return fence.account.settingsVersion === mutation.expectedSettingsVersion
+        && fence.account.currentness.encryptionMode === expected.mode
+        && fence.account.signingKeyFingerprint === expected.signingKeyFingerprint
+        && fence.account.contentKeyFingerprint === expected.contentKeyFingerprint;
+}
+
+function collectHistoryMutationKvReadItems(
+    mutation: AccountSettingsV2HistoryMutationRequest,
+    out: Map<string, ReservedAccountScopedKvRowDomain<unknown>>,
+): void {
+    out.set(PROFILE_TRANSFER_ACCOUNT_KV_KEY, profileTransferDomain as ReservedAccountScopedKvRowDomain<unknown>);
+    if (mutation.operation.kind === "purge") return;
+    const privateRevisions = mutation.operation.transferredPrivateCatalogRevisions ?? {};
+    if (privateRevisions.providerConnections !== undefined) {
+        out.set(PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, providerConnectionsRowDomain as ReservedAccountScopedKvRowDomain<unknown>);
+    }
+    if (privateRevisions.mcp !== undefined) {
+        out.set(MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, mcpServerCatalogRowDomain as ReservedAccountScopedKvRowDomain<unknown>);
+    }
+    if (privateRevisions.acp !== undefined) {
+        out.set(ACP_CATALOG_ACCOUNT_ROW_KEY_V1, configuredAgentCatalogRowDomain as ReservedAccountScopedKvRowDomain<unknown>);
+    }
+    if (privateRevisions.connectedConfigurations !== undefined) {
+        out.set(CONNECTED_CONFIGURATIONS_PHYSICAL_KEY, connectedAccountCatalogRowDomain("configurations") as ReservedAccountScopedKvRowDomain<unknown>);
+    }
+    if (privateRevisions.connectedPurposes !== undefined) {
+        out.set(CONNECTED_PURPOSES_PHYSICAL_KEY, connectedAccountCatalogRowDomain("purposes") as ReservedAccountScopedKvRowDomain<unknown>);
+    }
+    if (privateRevisions.remoteHosts !== undefined) {
+        out.set(REMOTE_HOST_ACCOUNT_KV_KEY_V1, remoteHostRowDomain as ReservedAccountScopedKvRowDomain<unknown>);
+    }
+    if (privateRevisions.notificationChannels !== undefined) {
+        out.set(NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1, notificationChannelCatalogRowDomain as ReservedAccountScopedKvRowDomain<unknown>);
+    }
+    if (privateRevisions.connectedPresentation !== undefined) {
+        out.set(CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, connectedPresentationRowDomain as ReservedAccountScopedKvRowDomain<unknown>);
+    }
+    if (privateRevisions.connectedAcknowledgements !== undefined) {
+        out.set(CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1, connectedAcknowledgementsRowDomain as ReservedAccountScopedKvRowDomain<unknown>);
+    }
+    for (const key of mutation.operation.transferredPromptLibraryKeys ?? []) {
+        out.set(buildPromptLibraryPhysicalKeyV1(key), promptLibraryRowDomain as ReservedAccountScopedKvRowDomain<unknown>);
+    }
+}
+
+function collectHistoryMutationRoleArtifactIds(
+    mutation: AccountSettingsV2HistoryMutationRequest,
+    out: Set<string>,
+): void {
+    if (mutation.operation.kind === "purge") return;
+    for (const receipt of mutation.operation.legacyRoleArtifactTransfers ?? []) {
+        out.add(receipt.artifactId);
+    }
+}
+
+async function readRoleArtifactsByIdInTx(
+    tx: TransactionClient,
+    artifactIds: readonly string[],
+): Promise<Map<string, RoleArtifactRow>> {
+    const artifactsById = new Map<string, RoleArtifactRow>();
+    if (artifactIds.length === 0) return artifactsById;
+    for (const idChunk of portableQueryChunks({ values: artifactIds, bindingsPerValue: 1 })) {
+        const rows = await tx.artifact.findMany({
+            where: { id: { in: [...idChunk] } },
+            select: { id: true, accountId: true, headerVersion: true, bodyVersion: true, deletedAt: true },
+        });
+        for (const row of rows) artifactsById.set(row.id, row);
+    }
+    return artifactsById;
+}
+
+async function evaluateAndApplyHistoryMutationInTx(input: Readonly<{
     tx: TransactionClient;
     accountId: string;
     version: number;
     mutation: AccountSettingsV2HistoryMutationRequest;
-}>): Promise<AccountSettingsV2HistoryMutationResponse> {
-    const parsed = AccountSettingsV2HistoryMutationRequestSchema.safeParse(input.mutation);
-    if (!parsed.success) return { status: "invalid_content" };
-    const mutation = parsed.data;
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(input.tx, input.accountId, "content", { includeSettings: true });
-    if (fence.status !== "ready") return { status: "storage_unavailable" };
-    const expected = mutation.expectedEncryptionCurrentness;
-    if (fence.account.settingsVersion !== mutation.expectedSettingsVersion
-        || fence.account.currentness.encryptionMode !== expected.mode
-        || fence.account.signingKeyFingerprint !== expected.signingKeyFingerprint
-        || fence.account.contentKeyFingerprint !== expected.contentKeyFingerprint) return { status: "conflict" };
-    const mode = fence.account.currentness.encryptionMode;
+    fence: ReadySettingsHistoryFence;
+    kvRows: ReadonlyMap<string, ReservedAccountScopedKvRowReadResult<unknown>>;
+    snapshotsByVersion: Map<number, HistorySnapshotRow | null>;
+    artifactsById: ReadonlyMap<string, RoleArtifactRow>;
+    deferPurge?: Readonly<{ resultIndex: number; pendingPurges: PendingBatchPurge[] }>;
+}>): Promise<AccountSettingsV2HistoryMutationResponse | null> {
+    const { tx, accountId, version, mutation, fence, kvRows, snapshotsByVersion, artifactsById } = input;
+    if (!matchesFenceCurrentness(fence, mutation)) return { status: "conflict" };
     if (mutation.operation.kind === "purge") {
-        const transfer = await readReservedAccountScopedKvRowWithModeInTx(input.tx, {
-            accountId: input.accountId,
-            mode,
-            physicalKey: PROFILE_TRANSFER_ACCOUNT_KV_KEY,
-            domain: profileTransferDomain,
-        });
+        const transfer = kvRows.get(PROFILE_TRANSFER_ACCOUNT_KV_KEY)! as ReservedAccountScopedKvRowReadResult<ProfileTransferContentV1>;
         if (transfer.status !== "present" && transfer.status !== "deleted" && transfer.status !== "absent") {
             return { status: "storage_unavailable" };
         }
         if ((transfer.status === "absent" ? "absent" : transfer.revision) !== mutation.expectedProfileTransferRevision) {
             return { status: "conflict" };
         }
-        const snapshot = await input.tx.accountSettingsSnapshot.findUnique({
-            where: { accountId_version: { accountId: input.accountId, version: input.version } },
-        });
+        const snapshot = snapshotsByVersion.get(version) ?? null;
         if (!snapshot) return { status: "not_found" };
-        const deleted = await input.tx.accountSettingsSnapshot.deleteMany({
-            where: {
-                accountId: input.accountId,
-                version: input.version,
-                encryptionMode: snapshot.encryptionMode,
-                settingsDbValue: snapshot.settingsDbValue,
-                settingsDbValueBytes: snapshot.settingsDbValueBytes,
-            },
-        });
+        const where: HistorySnapshotCasWhere = {
+            accountId,
+            version,
+            encryptionMode: snapshot.encryptionMode,
+            settingsDbValue: snapshot.settingsDbValue,
+            settingsDbValueBytes: snapshot.settingsDbValueBytes,
+        };
+        if (input.deferPurge) {
+            input.deferPurge.pendingPurges.push({ resultIndex: input.deferPurge.resultIndex, version, where });
+            snapshotsByVersion.set(version, null);
+            return null;
+        }
+        const deleted = await tx.accountSettingsSnapshot.deleteMany({ where });
+        if (deleted.count === 1) snapshotsByVersion.set(version, null);
         return { status: deleted.count === 1 ? "applied" : "conflict" };
     }
     const operation = mutation.operation;
@@ -139,54 +235,11 @@ export async function mutateAccountSettingsHistorySnapshotInTx(input: Readonly<{
     const privateRevisions = operation.transferredPrivateCatalogRevisions ?? {};
     const privateRoots = new Set<string>();
     if (Object.keys(privateRevisions).some(key => key !== "connectedConfigurations" && key !== "connectedPurposes" && key !== "notificationChannels" && key !== "remoteHosts"
-        && key !== 'connectedPresentation' && key !== 'connectedAcknowledgements'
+        && key !== "connectedPresentation" && key !== "connectedAcknowledgements"
         && key !== "providerConnections" && key !== "mcp" && key !== "acp")) {
         return { status: "invalid_content" };
     }
 
-    // Batch profile transfer control + all requested private catalog rows + all prompt rows
-    // into one UserKVStore set read reusing the already-admitted Account mode from `fence`.
-    const kvReadItems: Array<Readonly<{ physicalKey: string; domain: ReservedAccountScopedKvRowDomain<unknown> }>> = [
-        { physicalKey: PROFILE_TRANSFER_ACCOUNT_KV_KEY, domain: profileTransferDomain as ReservedAccountScopedKvRowDomain<unknown> },
-    ];
-    if (privateRevisions.providerConnections !== undefined) {
-        kvReadItems.push({ physicalKey: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, domain: providerConnectionsRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
-    }
-    if (privateRevisions.mcp !== undefined) {
-        kvReadItems.push({ physicalKey: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, domain: mcpServerCatalogRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
-    }
-    if (privateRevisions.acp !== undefined) {
-        kvReadItems.push({ physicalKey: ACP_CATALOG_ACCOUNT_ROW_KEY_V1, domain: configuredAgentCatalogRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
-    }
-    const configurationsPhysicalKey = buildConnectedAccountCatalogPhysicalKeyV1("configurations");
-    const purposesPhysicalKey = buildConnectedAccountCatalogPhysicalKeyV1("purposes");
-    if (privateRevisions.connectedConfigurations !== undefined) {
-        kvReadItems.push({ physicalKey: configurationsPhysicalKey, domain: connectedAccountCatalogRowDomain("configurations") as ReservedAccountScopedKvRowDomain<unknown> });
-    }
-    if (privateRevisions.connectedPurposes !== undefined) {
-        kvReadItems.push({ physicalKey: purposesPhysicalKey, domain: connectedAccountCatalogRowDomain("purposes") as ReservedAccountScopedKvRowDomain<unknown> });
-    }
-    if (privateRevisions.remoteHosts !== undefined) {
-        kvReadItems.push({ physicalKey: REMOTE_HOST_ACCOUNT_KV_KEY_V1, domain: remoteHostRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
-    }
-    if (privateRevisions.notificationChannels !== undefined) {
-        kvReadItems.push({ physicalKey: NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1, domain: notificationChannelCatalogRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
-    }
-    if (privateRevisions.connectedPresentation !== undefined) {
-        kvReadItems.push({ physicalKey: CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, domain: connectedPresentationRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
-    }
-    if (privateRevisions.connectedAcknowledgements !== undefined) {
-        kvReadItems.push({ physicalKey: CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1, domain: connectedAcknowledgementsRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
-    }
-    for (const key of promptKeys) {
-        kvReadItems.push({ physicalKey: buildPromptLibraryPhysicalKeyV1(key), domain: promptLibraryRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
-    }
-
-    const kvRows = await readReservedAccountScopedKvRowsWithModeInTx(input.tx, {
-        accountId: input.accountId,
-        mode,
-        items: kvReadItems,
-    });
     const transfer = kvRows.get(PROFILE_TRANSFER_ACCOUNT_KV_KEY)! as ReservedAccountScopedKvRowReadResult<ProfileTransferContentV1>;
     if (transfer.status !== "present" && transfer.status !== "deleted" && transfer.status !== "absent") {
         return { status: "storage_unavailable" };
@@ -194,12 +247,15 @@ export async function mutateAccountSettingsHistorySnapshotInTx(input: Readonly<{
     if ((transfer.status === "absent" ? "absent" : transfer.revision) !== mutation.expectedProfileTransferRevision) {
         return { status: "conflict" };
     }
-    const snapshot = await input.tx.accountSettingsSnapshot.findUnique({
-        where: { accountId_version: { accountId: input.accountId, version: input.version } },
-    });
+    const snapshot = snapshotsByVersion.get(version) ?? null;
     if (!snapshot) return { status: "not_found" };
-    const where = { accountId: input.accountId, version: input.version,
-        encryptionMode: snapshot.encryptionMode, settingsDbValue: snapshot.settingsDbValue, settingsDbValueBytes: snapshot.settingsDbValueBytes };
+    const where = {
+        accountId,
+        version,
+        encryptionMode: snapshot.encryptionMode,
+        settingsDbValue: snapshot.settingsDbValue,
+        settingsDbValueBytes: snapshot.settingsDbValueBytes,
+    };
 
     const toPrivateHistoryRow = (row: ReservedAccountScopedKvRowReadResult<unknown>) =>
         row.status === "present"
@@ -242,54 +298,54 @@ export async function mutateAccountSettingsHistorySnapshotInTx(input: Readonly<{
         const expectedRevision = key === "configurations" ? privateRevisions.connectedConfigurations : privateRevisions.connectedPurposes;
         if (expectedRevision === undefined) continue;
         const root = CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1[key];
-        const row = toPrivateHistoryRow(kvRows.get(key === "configurations" ? configurationsPhysicalKey : purposesPhysicalKey)!);
+        const row = toPrivateHistoryRow(kvRows.get(key === "configurations" ? CONNECTED_CONFIGURATIONS_PHYSICAL_KEY : CONNECTED_PURPOSES_PHYSICAL_KEY)!);
         const refusal = admitPrivateRow(root, expectedRevision, row, content =>
             parseConnectedAccountCatalogMigrationContentV1(content, key) !== null);
         if (refusal) return refusal;
         CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1[key].forEach(sourceRoot => privateRoots.add(sourceRoot));
     }
     if (privateRevisions.remoteHosts !== undefined) {
-        if (!operation.removedRoots.includes('remoteHostsV1')) return { status: 'invalid_content' };
+        if (!operation.removedRoots.includes("remoteHostsV1")) return { status: "invalid_content" };
         const row = kvRows.get(REMOTE_HOST_ACCOUNT_KV_KEY_V1)! as ReservedAccountScopedKvRowReadResult<StoredRemoteHostCatalogContentV1>;
-        if (row.status === 'absent' || row.status === 'invalid-stored-content') return { status: 'invalid_content' };
-        if (row.status !== 'present' && row.status !== 'deleted') return { status: 'storage_unavailable' };
-        if (row.revision !== privateRevisions.remoteHosts) return { status: 'conflict' };
-        if (row.status === 'present' && row.envelope.t === 'plain' && openRemoteHostCatalogContentV1({
-            content: row.envelope, mode: 'plain', material: null,
-        }).status !== 'ready') return { status: 'invalid_content' };
-        privateRoots.add('remoteHostsV1');
+        if (row.status === "absent" || row.status === "invalid-stored-content") return { status: "invalid_content" };
+        if (row.status !== "present" && row.status !== "deleted") return { status: "storage_unavailable" };
+        if (row.revision !== privateRevisions.remoteHosts) return { status: "conflict" };
+        if (row.status === "present" && row.envelope.t === "plain" && openRemoteHostCatalogContentV1({
+            content: row.envelope, mode: "plain", material: null,
+        }).status !== "ready") return { status: "invalid_content" };
+        privateRoots.add("remoteHostsV1");
     }
     if (privateRevisions.notificationChannels !== undefined) {
-        if (!operation.removedRoots.includes('notificationChannelsV1')) return { status: 'invalid_content' };
+        if (!operation.removedRoots.includes("notificationChannelsV1")) return { status: "invalid_content" };
         const row = kvRows.get(NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1)!;
-        if (row.status === 'absent' || row.status === 'invalid-stored-content') return { status: 'invalid_content' };
-        if (row.status !== 'present' && row.status !== 'deleted') return { status: 'storage_unavailable' };
-        if (row.revision !== privateRevisions.notificationChannels) return { status: 'conflict' };
-        if (row.status === 'present' && notificationChannelCatalogRowDomain.parseMigrationStoredEnvelope(row.envelope) === null) {
-            return { status: 'invalid_content' };
+        if (row.status === "absent" || row.status === "invalid-stored-content") return { status: "invalid_content" };
+        if (row.status !== "present" && row.status !== "deleted") return { status: "storage_unavailable" };
+        if (row.revision !== privateRevisions.notificationChannels) return { status: "conflict" };
+        if (row.status === "present" && notificationChannelCatalogRowDomain.parseMigrationStoredEnvelope(row.envelope) === null) {
+            return { status: "invalid_content" };
         }
-        privateRoots.add('notificationChannelsV1');
+        privateRoots.add("notificationChannelsV1");
     }
     if (privateRevisions.connectedPresentation !== undefined) {
-        if (CONNECTED_PRESENTATION_SOURCE_ROOTS_V1.some(root => !operation.removedRoots.includes(root))) return { status: 'invalid_content' };
+        if (CONNECTED_PRESENTATION_SOURCE_ROOTS_V1.some(root => !operation.removedRoots.includes(root))) return { status: "invalid_content" };
         const row = kvRows.get(CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1)! as ReservedAccountScopedKvRowReadResult<StoredConnectedPresentationContentV1>;
-        if (row.status === 'absent' || row.status === 'invalid-stored-content') return { status: 'invalid_content' };
-        if (row.status !== 'present' && row.status !== 'deleted') return { status: 'storage_unavailable' };
-        if (row.revision !== privateRevisions.connectedPresentation) return { status: 'conflict' };
-        if (row.status === 'present' && row.envelope.t === 'plain' && openConnectedPresentationContentV1({
-            content: row.envelope, mode: 'plain', material: null,
-        }).status !== 'opened') return { status: 'invalid_content' };
+        if (row.status === "absent" || row.status === "invalid-stored-content") return { status: "invalid_content" };
+        if (row.status !== "present" && row.status !== "deleted") return { status: "storage_unavailable" };
+        if (row.revision !== privateRevisions.connectedPresentation) return { status: "conflict" };
+        if (row.status === "present" && row.envelope.t === "plain" && openConnectedPresentationContentV1({
+            content: row.envelope, mode: "plain", material: null,
+        }).status !== "opened") return { status: "invalid_content" };
         CONNECTED_PRESENTATION_SOURCE_ROOTS_V1.forEach(root => privateRoots.add(root));
     }
     if (privateRevisions.connectedAcknowledgements !== undefined) {
-        if (CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1.some(root => !operation.removedRoots.includes(root))) return { status: 'invalid_content' };
+        if (CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1.some(root => !operation.removedRoots.includes(root))) return { status: "invalid_content" };
         const row = kvRows.get(CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1)! as ReservedAccountScopedKvRowReadResult<StoredConnectedAcknowledgementsContentV1>;
-        if (row.status === 'absent' || row.status === 'invalid-stored-content') return { status: 'invalid_content' };
-        if (row.status !== 'present' && row.status !== 'deleted') return { status: 'storage_unavailable' };
-        if (row.revision !== privateRevisions.connectedAcknowledgements) return { status: 'conflict' };
-        if (row.status === 'present' && row.envelope.t === 'plain' && openConnectedAcknowledgementsContentV1({
-            content: row.envelope, mode: 'plain', material: null,
-        }).status !== 'opened') return { status: 'invalid_content' };
+        if (row.status === "absent" || row.status === "invalid-stored-content") return { status: "invalid_content" };
+        if (row.status !== "present" && row.status !== "deleted") return { status: "storage_unavailable" };
+        if (row.revision !== privateRevisions.connectedAcknowledgements) return { status: "conflict" };
+        if (row.status === "present" && row.envelope.t === "plain" && openConnectedAcknowledgementsContentV1({
+            content: row.envelope, mode: "plain", material: null,
+        }).status !== "opened") return { status: "invalid_content" };
         CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1.forEach(root => privateRoots.add(root));
     }
     if (operation.removedRoots.some(root => !profileRoots.has(root) && !promptRoots.has(root) && !guidanceRoots.has(root) && !privateRoots.has(root))
@@ -303,23 +359,11 @@ export async function mutateAccountSettingsHistorySnapshotInTx(input: Readonly<{
         if (retainedRoleIds.has(receipt.artifactId)) return { status: "invalid_content" };
         retainedRoleIds.add(receipt.artifactId);
     }
-    if (retainedRoleIds.size > 0) {
-        const artifactsById = new Map<string, Readonly<{
-            id: string; accountId: string; headerVersion: number; bodyVersion: number; deletedAt: Date | null;
-        }>>();
-        for (const idChunk of portableQueryChunks({ values: [...retainedRoleIds], bindingsPerValue: 1 })) {
-            const rows = await input.tx.artifact.findMany({
-                where: { id: { in: [...idChunk] } },
-                select: { id: true, accountId: true, headerVersion: true, bodyVersion: true, deletedAt: true },
-            });
-            for (const row of rows) artifactsById.set(row.id, row);
-        }
-        for (const receipt of roleTransfers ?? []) {
-            const artifact = artifactsById.get(receipt.artifactId) ?? null;
-            if (artifact && artifact.accountId !== input.accountId) return { status: "invalid_content" };
-            if (!artifact || artifact.deletedAt !== null || artifact.headerVersion !== receipt.expectedRevision.headerVersion
-                || artifact.bodyVersion !== receipt.expectedRevision.bodyVersion) return { status: "conflict" };
-        }
+    for (const receipt of roleTransfers ?? []) {
+        const artifact = artifactsById.get(receipt.artifactId) ?? null;
+        if (artifact && artifact.accountId !== accountId) return { status: "invalid_content" };
+        if (!artifact || artifact.deletedAt !== null || artifact.headerVersion !== receipt.expectedRevision.headerVersion
+            || artifact.bodyVersion !== receipt.expectedRevision.bodyVersion) return { status: "conflict" };
     }
     for (const key of promptKeys) {
         const row = kvRows.get(buildPromptLibraryPhysicalKeyV1(key))! as ReservedAccountScopedKvRowReadResult<PromptLibraryContentV1>;
@@ -350,8 +394,8 @@ export async function mutateAccountSettingsHistorySnapshotInTx(input: Readonly<{
         throw error;
     }
     if (!sameStrictJsonValue(current, mutation.expectedContent)) return { status: "conflict" };
-    const secretProof = await validateSavedSecretHistoryTransferProofsInTx(input.tx, {
-        accountId: input.accountId, transfers: operation.savedSecretTransfers ?? [], recordedContent: current,
+    const secretProof = await validateSavedSecretHistoryTransferProofsInTx(tx, {
+        accountId, transfers: operation.savedSecretTransfers ?? [], recordedContent: current,
     });
     if (secretProof.status !== "ready") return { status: secretProof.status === "conflict" ? "conflict" : "invalid_content" };
     const next = mutation.operation.content;
@@ -371,18 +415,253 @@ export async function mutateAccountSettingsHistorySnapshotInTx(input: Readonly<{
     // needs an admitted destination domain; exact history CAS alone is not cleanup authority.
     if (current?.t === "encrypted" && !claimsProfiles && promptKeys.length === 0
         && (operation.savedSecretTransfers?.length ?? 0) === 0 && roleTransfers === undefined && privateRoots.size === 0) return { status: "invalid_content" };
-    if (next?.t === "encrypted" && await readAccountScopedWritePolicyRejectionInTx(input.tx, input.accountId, fence, {
+    if (next?.t === "encrypted" && await readAccountScopedWritePolicyRejectionInTx(tx, accountId, fence, {
         kind: "account_settings", ciphertext: next.c,
     })) return { status: "conflict" };
     // Retained snapshots keep their recorded storage mode.
-    const settingsDbValue = next?.t === "plain" ? storePlainAccountSettingsDbValue({ accountId: input.accountId, content: next })
+    const settingsDbValue = next?.t === "plain" ? storePlainAccountSettingsDbValue({ accountId, content: next })
         : next?.t === "encrypted" ? next.c : null;
-    const updated = await input.tx.accountSettingsSnapshot.updateMany({ where, data: {
-        ...encodeAccountSettingsSnapshotDbValue({ encryptionMode: snapshot.encryptionMode, settingsDbValue }), contentKind: resolveAccountSettingsSnapshotContentKind({ encryptionMode: snapshot.encryptionMode, settingsDbValue }),
+    const encodedValue = encodeAccountSettingsSnapshotDbValue({ encryptionMode: snapshot.encryptionMode, settingsDbValue });
+    const contentKind = resolveAccountSettingsSnapshotContentKind({ encryptionMode: snapshot.encryptionMode, settingsDbValue });
+    const updated = await tx.accountSettingsSnapshot.updateMany({ where, data: {
+        ...encodedValue,
+        contentKind,
     } });
+    if (updated.count === 1) {
+        snapshotsByVersion.set(version, {
+            ...snapshot,
+            settingsDbValue: encodedValue.settingsDbValue,
+            settingsDbValueBytes: encodedValue.settingsDbValueBytes,
+            contentKind,
+        });
+    }
     return { status: updated.count === 1 ? "applied" : "conflict" };
 }
 
+/** One exact retained version, serialized with Settings writers and Account mode transitions. */
+export async function mutateAccountSettingsHistorySnapshotInTx(input: Readonly<{
+    tx: TransactionClient;
+    accountId: string;
+    version: number;
+    mutation: AccountSettingsV2HistoryMutationRequest;
+}>): Promise<AccountSettingsV2HistoryMutationResponse> {
+    const parsed = AccountSettingsV2HistoryMutationRequestSchema.safeParse(input.mutation);
+    if (!parsed.success) return { status: "invalid_content" };
+    const mutation = parsed.data;
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(input.tx, input.accountId, "content", { includeSettings: true });
+    if (fence.status !== "ready") return { status: "storage_unavailable" };
+    if (!matchesFenceCurrentness(fence, mutation)) return { status: "conflict" };
+    const mode = fence.account.currentness.encryptionMode;
+    if (mutation.operation.kind === "purge") {
+        const transfer = await readReservedAccountScopedKvRowWithModeInTx(input.tx, {
+            accountId: input.accountId,
+            mode,
+            physicalKey: PROFILE_TRANSFER_ACCOUNT_KV_KEY,
+            domain: profileTransferDomain,
+        });
+        const snapshot = await input.tx.accountSettingsSnapshot.findUnique({
+            where: { accountId_version: { accountId: input.accountId, version: input.version } },
+        });
+        const kvRows = new Map<string, ReservedAccountScopedKvRowReadResult<unknown>>([
+            [PROFILE_TRANSFER_ACCOUNT_KV_KEY, transfer],
+        ]);
+        const snapshotsByVersion = new Map<number, HistorySnapshotRow | null>([[input.version, snapshot]]);
+        return (await evaluateAndApplyHistoryMutationInTx({
+            tx: input.tx,
+            accountId: input.accountId,
+            version: input.version,
+            mutation,
+            fence,
+            kvRows,
+            snapshotsByVersion,
+            artifactsById: new Map(),
+        }))!;
+    }
+    // Check basic structural errors before reading KV/snapshot/artifacts (matches pre-refactor fail-fast).
+    const promptKeys = mutation.operation.transferredPromptLibraryKeys ?? [];
+    if (new Set(promptKeys).size !== promptKeys.length) return { status: "invalid_content" };
+    const privateRevisions = mutation.operation.transferredPrivateCatalogRevisions ?? {};
+    if (Object.keys(privateRevisions).some(key => key !== "connectedConfigurations" && key !== "connectedPurposes" && key !== "notificationChannels" && key !== "remoteHosts"
+        && key !== "connectedPresentation" && key !== "connectedAcknowledgements"
+        && key !== "providerConnections" && key !== "mcp" && key !== "acp")) {
+        return { status: "invalid_content" };
+    }
+    const kvDomainMap = new Map<string, ReservedAccountScopedKvRowDomain<unknown>>();
+    collectHistoryMutationKvReadItems(mutation, kvDomainMap);
+    const kvRows = await readReservedAccountScopedKvRowsWithModeInTx(input.tx, {
+        accountId: input.accountId,
+        mode,
+        items: [...kvDomainMap].map(([physicalKey, domain]) => ({ physicalKey, domain })),
+    });
+    const snapshot = await input.tx.accountSettingsSnapshot.findUnique({
+        where: { accountId_version: { accountId: input.accountId, version: input.version } },
+    });
+    const roleIds = new Set<string>();
+    collectHistoryMutationRoleArtifactIds(mutation, roleIds);
+    const artifactsById = snapshot ? await readRoleArtifactsByIdInTx(input.tx, [...roleIds]) : new Map<string, RoleArtifactRow>();
+    const snapshotsByVersion = new Map<number, HistorySnapshotRow | null>([[input.version, snapshot]]);
+    return (await evaluateAndApplyHistoryMutationInTx({
+        tx: input.tx,
+        accountId: input.accountId,
+        version: input.version,
+        mutation,
+        fence,
+        kvRows,
+        snapshotsByVersion,
+        artifactsById,
+    }))!;
+}
+
+/**
+ * Batch exact retained versions under one Account fence, one union KV read,
+ * one snapshot set read, one union Role Artifact read, and batched purge CAS deletes.
+ */
+export async function mutateAccountSettingsHistorySnapshotsBatchInTx(input: Readonly<{
+    tx: TransactionClient;
+    accountId: string;
+    mutations: readonly Readonly<{
+        version: number;
+        mutation: AccountSettingsV2HistoryMutationRequest;
+    }>[];
+}>): Promise<Array<{ version: number } & AccountSettingsV2HistoryMutationResponse>> {
+    if (input.mutations.length === 0) return [];
+    if (input.mutations.length === 1) {
+        const entry = input.mutations[0]!;
+        const result = await mutateAccountSettingsHistorySnapshotInTx({
+            tx: input.tx,
+            accountId: input.accountId,
+            version: entry.version,
+            mutation: entry.mutation,
+        });
+        return [{ version: entry.version, ...result }];
+    }
+
+    const parsedEntries = input.mutations.map((entry, index) => {
+        const parsed = AccountSettingsV2HistoryMutationRequestSchema.safeParse(entry.mutation);
+        return {
+            index,
+            version: entry.version,
+            mutation: parsed.success ? parsed.data : null,
+        };
+    });
+    const results: Array<({ version: number } & AccountSettingsV2HistoryMutationResponse) | undefined> =
+        new Array(input.mutations.length);
+    let anyParsed = false;
+    for (const entry of parsedEntries) {
+        if (entry.mutation === null) {
+            results[entry.index] = { version: entry.version, status: "invalid_content" };
+        } else {
+            anyParsed = true;
+        }
+    }
+    if (!anyParsed) {
+        return results as Array<{ version: number } & AccountSettingsV2HistoryMutationResponse>;
+    }
+
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(input.tx, input.accountId, "content", { includeSettings: true });
+    if (fence.status !== "ready") {
+        for (const entry of parsedEntries) {
+            if (results[entry.index] === undefined) {
+                results[entry.index] = { version: entry.version, status: "storage_unavailable" };
+            }
+        }
+        return results as Array<{ version: number } & AccountSettingsV2HistoryMutationResponse>;
+    }
+
+    const activeEntries: Array<Readonly<{ index: number; version: number; mutation: AccountSettingsV2HistoryMutationRequest }>> = [];
+    for (const entry of parsedEntries) {
+        if (entry.mutation === null) continue;
+        if (!matchesFenceCurrentness(fence, entry.mutation)) {
+            results[entry.index] = { version: entry.version, status: "conflict" };
+            continue;
+        }
+        activeEntries.push({ index: entry.index, version: entry.version, mutation: entry.mutation });
+    }
+    if (activeEntries.length === 0) {
+        return results as Array<{ version: number } & AccountSettingsV2HistoryMutationResponse>;
+    }
+
+    const kvDomainMap = new Map<string, ReservedAccountScopedKvRowDomain<unknown>>();
+    const distinctVersions = new Set<number>();
+    const versionCounts = new Map<number, number>();
+    const roleIds = new Set<string>();
+    for (const entry of activeEntries) {
+        distinctVersions.add(entry.version);
+        versionCounts.set(entry.version, (versionCounts.get(entry.version) ?? 0) + 1);
+        collectHistoryMutationKvReadItems(entry.mutation, kvDomainMap);
+        collectHistoryMutationRoleArtifactIds(entry.mutation, roleIds);
+    }
+
+    const kvRows = await readReservedAccountScopedKvRowsWithModeInTx(input.tx, {
+        accountId: input.accountId,
+        mode: fence.account.currentness.encryptionMode,
+        items: [...kvDomainMap].map(([physicalKey, domain]) => ({ physicalKey, domain })),
+    });
+
+    const snapshotsByVersion = new Map<number, HistorySnapshotRow | null>();
+    for (const versionChunk of portableQueryChunks({ values: [...distinctVersions], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await input.tx.accountSettingsSnapshot.findMany({
+            where: { accountId: input.accountId, version: { in: [...versionChunk] } },
+        });
+        for (const row of rows) snapshotsByVersion.set(row.version, row);
+    }
+
+    const artifactsById = await readRoleArtifactsByIdInTx(input.tx, [...roleIds]);
+
+    const pendingPurges: PendingBatchPurge[] = [];
+    for (const entry of activeEntries) {
+        const canDeferPurge = entry.mutation.operation.kind === "purge" && (versionCounts.get(entry.version) ?? 0) === 1;
+        const outcome = await evaluateAndApplyHistoryMutationInTx({
+            tx: input.tx,
+            accountId: input.accountId,
+            version: entry.version,
+            mutation: entry.mutation,
+            fence,
+            kvRows,
+            snapshotsByVersion,
+            artifactsById,
+            ...(canDeferPurge ? { deferPurge: { resultIndex: entry.index, pendingPurges } } : {}),
+        });
+        if (outcome !== null) {
+            results[entry.index] = { version: entry.version, ...outcome };
+        }
+    }
+
+    if (pendingPurges.length > 0) {
+        for (const purgeChunk of portableQueryChunks({ values: pendingPurges, bindingsPerValue: 4, fixedBindings: 1 })) {
+            const deleted = await input.tx.accountSettingsSnapshot.deleteMany({
+                where: {
+                    accountId: input.accountId,
+                    OR: purgeChunk.map((item) => ({
+                        version: item.where.version,
+                        encryptionMode: item.where.encryptionMode,
+                        settingsDbValue: item.where.settingsDbValue,
+                        settingsDbValueBytes: item.where.settingsDbValueBytes,
+                    })),
+                },
+            });
+            if (deleted.count === purgeChunk.length) {
+                for (const item of purgeChunk) {
+                    results[item.resultIndex] = { version: item.version, status: "applied" };
+                }
+            } else {
+                const remaining = await input.tx.accountSettingsSnapshot.findMany({
+                    where: { accountId: input.accountId, version: { in: purgeChunk.map((item) => item.version) } },
+                    select: { version: true },
+                });
+                const remainingVersions = new Set(remaining.map((row) => row.version));
+                for (const item of purgeChunk) {
+                    results[item.resultIndex] = {
+                        version: item.version,
+                        status: remainingVersions.has(item.version) ? "conflict" : "applied",
+                    };
+                }
+            }
+        }
+    }
+
+    return results as Array<{ version: number } & AccountSettingsV2HistoryMutationResponse>;
+}
 export async function recordAccountSettingsSnapshotsForWrite(params: Readonly<{
     tx: TransactionClient;
     previous: AccountSettingsSnapshotInput;

@@ -24,6 +24,7 @@ import { eventRouter } from '@/app/events/eventRouter';
 import { resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
 import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
 import { afterTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 type GrantRow = NonNullable<Awaited<ReturnType<Tx['machineSecretGrant']['findUnique']>>>;
 
@@ -117,16 +118,62 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         })));
         if (sources.some(source => source?.status !== 'connected')) return failure('grant_invalid');
 
-        for (const grant of request.grants) {
-            const { credential } = grant;
-            const subjectKey = machineSecretGrantStorageKey(grant);
-            const locator = credential.kind === 'savedSecret'
-                ? { resourceId: credential.resourceId, resourceRevision: credential.resourceRevision }
-                : { providerPluginId: credential.service.pluginId, providerLocalId: credential.service.localId,
-                    connectedAccountId: credential.accountId };
-            await tx.machineSecretGrant.upsert({ where: { subjectKey }, create: {
-                subjectKey, kind: 'session', ...target, ...locator, contentEnvelope: grant.sealedContent,
-            }, update: { contentEnvelope: grant.sealedContent, accountRefreshEnvelope: null } });
+        if (request.grants.length > 0) {
+            // Last-write-wins per subjectKey matches sequential upsert while collapsing
+            // fresh Session birth inserts into 1 key lookup + 1 batched createMany.
+            const latestBySubjectKey = new Map<string, MachineSessionSecretGrantV1>();
+            for (const grant of request.grants) {
+                latestBySubjectKey.set(machineSecretGrantStorageKey(grant), grant);
+            }
+            const subjectKeys = [...latestBySubjectKey.keys()];
+            const existingKeys = new Set<string>();
+            for (const chunk of portableQueryChunks({ values: subjectKeys, bindingsPerValue: 1, fixedBindings: 0 })) {
+                const existing = await tx.machineSecretGrant.findMany({
+                    where: { subjectKey: { in: [...chunk] } },
+                    select: { subjectKey: true },
+                });
+                for (const row of existing) existingKeys.add(row.subjectKey);
+            }
+            const toCreate: Array<{
+                subjectKey: string;
+                kind: string;
+                sessionId: string;
+                machineId: string;
+                installationId: string;
+                resourceId?: string;
+                resourceRevision?: number;
+                providerPluginId?: string;
+                providerLocalId?: string;
+                connectedAccountId?: string;
+                contentEnvelope: string;
+            }> = [];
+            const toUpdate: Array<Readonly<{ subjectKey: string; contentEnvelope: string }>> = [];
+            for (const [subjectKey, grant] of latestBySubjectKey) {
+                if (existingKeys.has(subjectKey)) {
+                    toUpdate.push({ subjectKey, contentEnvelope: grant.sealedContent });
+                } else {
+                    const { credential } = grant;
+                    const locator = credential.kind === 'savedSecret'
+                        ? { resourceId: credential.resourceId, resourceRevision: credential.resourceRevision }
+                        : { providerPluginId: credential.service.pluginId, providerLocalId: credential.service.localId,
+                            connectedAccountId: credential.accountId };
+                    toCreate.push({
+                        subjectKey, kind: 'session', ...target, ...locator, contentEnvelope: grant.sealedContent,
+                    });
+                }
+            }
+            if (toCreate.length > 0) {
+                for (const chunk of portableQueryChunks({ values: toCreate, bindingsPerValue: 10, fixedBindings: 0 })) {
+                    await tx.machineSecretGrant.createMany({ data: [...chunk] });
+                }
+            }
+            for (const item of toUpdate) {
+                await tx.machineSecretGrant.update({
+                    where: { subjectKey: item.subjectKey },
+                    data: { contentEnvelope: item.contentEnvelope, accountRefreshEnvelope: null },
+                    select: { subjectKey: true },
+                });
+            }
         }
         if (signedPublication) {
             afterTx(tx, () => eventRouter.emitRestrictedSessionBirthPublished({ ...target, custodianAccountId: admission.custodianAccountId }));

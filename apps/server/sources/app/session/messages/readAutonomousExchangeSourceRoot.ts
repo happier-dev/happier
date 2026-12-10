@@ -2,6 +2,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { AutonomousExchangeRootV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
@@ -149,41 +150,104 @@ export async function readAutonomousExchangeSourceRoot(input: Readonly<{
             witnessedTurns.add(sourceInput.acceptedTurnId);
         }
     }
+    type DiscussionQuestionRow = Readonly<{
+        discussionId: string;
+        seq: number;
+        producerV1: unknown;
+        addressingV1: unknown;
+    }>;
+    type PreparedInput =
+        | Readonly<{ status: 'invalid' | 'unavailable' }>
+        | Readonly<{ status: 'candidate'; candidate: AutonomousExchangeRoot }>
+        | Readonly<{
+            status: 'lookup';
+            localId: string;
+            addressing: NonNullable<Extract<SessionInputAdmissionReceiptV1, { issuer: 'authenticatedMachine' }>['discussionAddressing']>;
+        }>;
+    const prepared: PreparedInput[] = [];
+    const lookupMessageIds = new Set<string>();
     for (const sourceInput of input.sourceInputs) {
-        if (sourceInput.targetExecutionRunId !== null) return { status: 'unavailable' };
+        if (sourceInput.targetExecutionRunId !== null) {
+            if (lookupMessageIds.size === 0) return { status: 'unavailable' };
+            prepared.push({ status: 'unavailable' });
+            break;
+        }
         if (!sourceInput.acceptedTurnId || input.expectedTurnId
-            && sourceInput.acceptedTurnId !== input.expectedTurnId) return { status: 'invalid' };
+            && sourceInput.acceptedTurnId !== input.expectedTurnId) {
+            if (lookupMessageIds.size === 0) return { status: 'invalid' };
+            prepared.push({ status: 'invalid' });
+            break;
+        }
         if (witnessedTurns.has(sourceInput.acceptedTurnId)
             && sourceInput.turnStartWitnessId !== sourceInput.acceptedTurnId) continue;
         const inheritedSessionId = sourceInput.autonomousExchangeRootSessionId;
         const inheritedLocalId = sourceInput.autonomousExchangeRootLocalId;
-        if ((inheritedSessionId === null) !== (inheritedLocalId === null)) return { status: 'invalid' };
+        if ((inheritedSessionId === null) !== (inheritedLocalId === null)) {
+            if (lookupMessageIds.size === 0) return { status: 'invalid' };
+            prepared.push({ status: 'invalid' });
+            break;
+        }
         const receipt = readAutonomousExchangeRootReceiptForAccount(sourceInput.inputAdmissionReceipt,
             input.actorAccountId, input.sourceSessionId);
         // Protected CLI originals use Machine admission too. Their accepted,
         // exact Account/Session receipt is already an owned root; this does not
         // turn a Follow or Discussion carrier into a new person input.
         const directOriginal = isDirectAutonomousExchangeRootReceipt(receipt);
-        let candidate = inheritedSessionId && inheritedLocalId
+        const candidate = inheritedSessionId && inheritedLocalId
             ? { sessionId: inheritedSessionId, localId: inheritedLocalId }
             : directOriginal && sourceInput.localId
                 ? { sessionId: input.sourceSessionId, localId: sourceInput.localId }
                 : null;
+        if (candidate) {
+            prepared.push({ status: 'candidate', candidate });
+            continue;
+        }
         // A person's Discussion request enters through Machine admission. Its
         // committed question, not that carrier or user-role text, proves a new
         // human cause. Agent/workflow questions must retain their existing root.
         const addressing = receipt?.issuer === 'authenticatedMachine'
             ? receipt.discussionAddressing : undefined;
-        if (!candidate && addressing && addressing.participantSessionId === input.sourceSessionId
+        if (addressing && addressing.participantSessionId === input.sourceSessionId
             && sourceInput.localId === deriveDiscussionFollowInputLocalIdV1(addressing)) {
-            const question = await input.tx.discussionMessage.findUnique({ where: { id: addressing.messageId },
-                select: { discussionId: true, seq: true, producerV1: true, addressingV1: true } });
+            lookupMessageIds.add(addressing.messageId);
+            prepared.push({ status: 'lookup', localId: sourceInput.localId, addressing });
+            continue;
+        }
+        if (lookupMessageIds.size === 0) return { status: 'unavailable' };
+        prepared.push({ status: 'unavailable' });
+        break;
+    }
+
+    const questionsById = new Map<string, DiscussionQuestionRow | null>();
+    if (lookupMessageIds.size === 1 || typeof input.tx.discussionMessage?.findMany !== 'function') {
+        for (const messageId of lookupMessageIds) {
+            questionsById.set(messageId, await input.tx.discussionMessage.findUnique({
+                where: { id: messageId },
+                select: { discussionId: true, seq: true, producerV1: true, addressingV1: true },
+            }));
+        }
+    } else if (lookupMessageIds.size > 1) {
+        for (const chunk of portableQueryChunks({ values: [...lookupMessageIds], bindingsPerValue: 1, fixedBindings: 0 })) {
+            const rows = await input.tx.discussionMessage.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true, discussionId: true, seq: true, producerV1: true, addressingV1: true },
+            });
+            for (const row of rows) questionsById.set(row.id, row);
+        }
+    }
+
+    for (const step of prepared) {
+        if (step.status === 'invalid' || step.status === 'unavailable') return { status: step.status };
+        let candidate: AutonomousExchangeRoot | null = step.status === 'candidate' ? step.candidate : null;
+        if (step.status === 'lookup') {
+            const { addressing, localId } = step;
+            const question = questionsById.get(addressing.messageId) ?? null;
             const addressed = getStoredAddressingSchema().safeParse(question?.addressingV1);
             if (question && question.discussionId === addressing.discussionId && question.seq === addressing.throughSeq
                 && question.producerV1 === null && addressed.success && addressed.data.throughSeq === addressing.throughSeq
                 && addressed.data.participantSessionIds.includes(input.sourceSessionId)
                 && !addressed.data.watcherSessionIds?.includes(input.sourceSessionId)) {
-                candidate = { sessionId: input.sourceSessionId, localId: sourceInput.localId };
+                candidate = { sessionId: input.sourceSessionId, localId };
             }
         }
         if (!candidate) return { status: 'unavailable' };

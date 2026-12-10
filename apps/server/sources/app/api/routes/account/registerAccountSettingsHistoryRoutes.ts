@@ -11,7 +11,7 @@ import {
     AccountSettingsV2HistoryMutationResponseSchema,
     type AccountSettingsV2HistoryMutationRequest,
 } from "@happier-dev/protocol/account/settings/accountSettingsApiV2";
-import { listAccountSettingsSnapshotMetadataInTx, mutateAccountSettingsHistorySnapshotInTx } from "@/app/accountSettings/accountSettingsHistoryRepository";
+import { listAccountSettingsSnapshotMetadataInTx, mutateAccountSettingsHistorySnapshotInTx, mutateAccountSettingsHistorySnapshotsBatchInTx } from "@/app/accountSettings/accountSettingsHistoryRepository";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { PresentUserRequiredResponseSchema, requirePresentUser } from "@/app/api/utils/requirePresentUser";
 
@@ -88,14 +88,9 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
     }, async (request, reply) => {
         try {
             const { mutations } = request.body as AccountSettingsV2HistoryMutationBatchRequest;
-            const results = [];
-            for (const { version, mutation } of mutations) {
-                // Use the exact-version transaction and status, including conflict and retention.
-                const result = await inTx(tx => mutateAccountSettingsHistorySnapshotInTx({
-                    tx, accountId: request.userId, version, mutation,
-                }));
-                results.push({ version, ...result });
-            }
+            const results = await inTx(tx => mutateAccountSettingsHistorySnapshotsBatchInTx({
+                tx, accountId: request.userId, mutations,
+            }));
             return reply.send({ results });
         } catch (error) {
             const unavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
