@@ -10,6 +10,7 @@ import { workflowTriggerQueryKey, workflowTriggerRequestForQueryKey, matchesWork
 import { readHomeAccountReadRevision, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveHomeSettling } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { sync } from '@/sync/sync';
 
 const EMPTY_SETS: readonly WorkflowTriggerSetV1[] = [];
 const EMPTY_HEALTH_SOURCES: readonly WorkflowTriggerHealthSourceV1[] = [];
@@ -222,7 +223,16 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         }
     }, [addressed, focused, identity, lifetime, sets, state]);
     const [attempt, setAttempt] = React.useState<Readonly<{ revision: number; cursor?: string; identity?: object }>>({ revision: 0 });
-    const retryRead = React.useCallback(() => setAttempt(current => ({ revision: current.revision + 1 })), []);
+    const retryRead = React.useCallback(() => {
+        const retryList = () => setAttempt(current => ({ revision: current.revision + 1 }));
+        if (retainFocusedSettlement && lifetime) {
+            void sync.ensureCompleteFocusedAutomationDetails(lifetime, { forceRefresh: true }).then(retryList, (failure: unknown) => {
+                setState(current => current.identity === identity ? { identity, status: 'failed', failure } : current);
+            });
+        } else {
+            retryList();
+        }
+    }, [retainFocusedSettlement, lifetime, identity]);
     const retry = unavailableAccount ? unavailableAccount.retry ?? noRetry : retryRead;
     // The last settled answer covers the read inputs while the addressed query has demand.
     const settledRead = React.useRef<readonly unknown[] | null>(null);

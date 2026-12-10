@@ -709,6 +709,37 @@ describe('the Session Info page Automations section', () => {
       || init?.method === 'DELETE')).toEqual([]);
   });
 
+  it('reuses a successful forced census after a failed refresh for a later ordinary reader', async () => {
+    answer([triggerSet([lifecycleTrigger('cycle', true)])]);
+    const { sync } = await import('@/sync/sync');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the connected Account lifetime');
+    await sync.ensureCompleteFocusedAutomationDetails(lifetime);
+    failAutomationReads = true;
+    await expect(sync.ensureCompleteFocusedAutomationDetails(lifetime, { forceRefresh: true })).rejects.toBeDefined();
+    answer([WorkflowTriggerSetV1Schema.parse({ ...triggerSet([lifecycleTrigger('cycle', true)]), revision: 6 })]);
+    const censusRequests = () => automationHttp.mock.calls.filter(([url, init]) => {
+      if (url.pathname !== '/v3/automations/query') return false;
+      const body = JSON.parse(String(init?.body));
+      return body.details === true && Object.keys(body).every(key => key === 'limit' || key === 'details');
+    }).length;
+    const started = createDeferred<void>();
+    const gate = createDeferred<void>();
+    holdAutomationRead = async () => { started.resolve(); await gate.promise; };
+    const before = censusRequests();
+    const refreshed = sync.ensureCompleteFocusedAutomationDetails(lifetime, { forceRefresh: true });
+    await started.promise;
+    const joined = sync.ensureCompleteFocusedAutomationDetails(lifetime);
+    gate.resolve();
+    const [fresh, ordinary] = await Promise.all([refreshed, joined]);
+    expect(fresh?.map(row => `${row.id}@${row.templateVersion}`)).toEqual(['set-1@6']);
+    expect(ordinary?.map(row => `${row.id}@${row.templateVersion}`)).toEqual(['set-1@6']);
+    expect(censusRequests() - before).toBe(1);
+    await sync.ensureCompleteFocusedAutomationDetails(lifetime);
+    expect(censusRequests() - before).toBe(1);
+  });
+
   it('keeps destination-only Habit content mounted through a Machine flap and recovers when the Machine returns', async () => {
     const example = WORKFLOW_STARTER_EXAMPLES_V1.find(value => value.key === 'daily-summary-in-session')!;
     const selection = materializeWorkflowStarterExample(example, {
@@ -794,11 +825,30 @@ describe('the Session Info page Automations section', () => {
       // A failed refresh must not remove or duplicate last-known content.
       const { useScheduledWorkflowRows } = await import('./ScheduledWorkflowSection');
       const read = await renderHook(() => useScheduledWorkflowRows('session-1'));
+      await vi.waitFor(() => expect(read.getCurrent().status).toBe('ready'));
+      const censusRequests = () => automationHttp.mock.calls.filter(([url, init]) => {
+        if (url.pathname !== '/v3/automations/query') return false;
+        const body = JSON.parse(String(init?.body));
+        return body.details === true && body.scopeSessionId === undefined && body.scope === undefined && body.subject === undefined;
+      }).length;
+      const warmRequests = censusRequests();
+      await read.rerender();
+      expect(censusRequests() - warmRequests).toBe(0);
       failAutomationReads = true;
       await act(async () => {
         read.getCurrent().retry();
       });
+      await vi.waitFor(() => expect(censusRequests() - warmRequests).toBe(1));
       await vi.waitFor(() => expect(read.getCurrent().status).toBe('failed'));
+      expect(censusRequests() - warmRequests).toBe(1);
+      assertPlacement();
+      failAutomationReads = false;
+      const failedRequests = censusRequests();
+      await act(async () => { read.getCurrent().retry(); });
+      await vi.waitFor(() => expect(read.getCurrent().status).toBe('ready'));
+      expect(censusRequests() - failedRequests).toBe(1);
+      await read.rerender();
+      expect(censusRequests() - failedRequests).toBe(1);
       assertPlacement();
     },
   );
