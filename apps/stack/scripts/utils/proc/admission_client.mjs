@@ -141,15 +141,17 @@ function resolveWorkerCompilerScopeBudget(className, env) {
   const bytes = scope ? Math.min(scope.bytes, ceiling) : ceiling;
   const hostFloorKiB = Math.max(Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB || 0),
     Number(env.HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB || 0));
-  return { scope, bytes, requiredHostMemoryFloorKiB: hostFloorKiB + Math.ceil(bytes / 1024) };
+  return { bytes, requiredHostMemoryFloorKiB: hostFloorKiB + Math.ceil(bytes / 1024) };
 }
 
-async function limitWorkerCompilerScope(className, { env, machine, signal }) {
-  const { scope, bytes, requiredHostMemoryFloorKiB } = resolveWorkerCompilerScopeBudget(className, env);
+async function limitWorkerCompilerScope(budget, { env, machine, signal, hostMemoryFloorChecked }) {
+  const scope = readOwnJobScopeMemoryMax();
   if (!scope) {
     throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', 'worker compiler requires a dedicated user-systemd jobs scope with memory.max');
   }
-  assertPinnedHostMemoryFloor(requiredHostMemoryFloorKiB, { machine });
+  const bytes = Math.min(scope.bytes, budget.bytes);
+  // A retained broker can grant without rechecking the host at the ready handshake.
+  if (!hostMemoryFloorChecked) assertPinnedHostMemoryFloor(budget.requiredHostMemoryFloorKiB, { machine });
   if (scope.bytes > bytes) {
     try {
       const { buildSystemdUserRuntimePropertiesArgs } = await import('../../../../../packages/cli-common/src/service/systemd.ts');
@@ -317,10 +319,10 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       ? Math.min(now, gateArrival) : now;
     const ownsScope = !env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT && !env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
     const ownsWorkerScope = ownsScope && process.platform === 'linux' && env.HAPPIER_DEV_TARGET_EXECUTION === '1';
-    const isWorkerCompiler = ownsWorkerScope && isTypeScriptCompilationClass(resourceClass);
-    const autoHostMemoryFloorKiB = isWorkerCompiler
-      ? resolveWorkerCompilerScopeBudget(resourceClass, env).requiredHostMemoryFloorKiB
-      : Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB ?? 0);
+    const compilerScopeBudget = ownsWorkerScope && isTypeScriptCompilationClass(resourceClass)
+      ? resolveWorkerCompilerScopeBudget(resourceClass, env) : null;
+    const autoHostMemoryFloorKiB = compilerScopeBudget?.requiredHostMemoryFloorKiB
+      ?? Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB ?? 0);
     const minimumFreeBytes = Number(env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
     const request = { kind: 'acquire', className: resolveAdmissionDiskClass(className), resourceClass, floorKiB,
       ...(durationClass && Number.isFinite(p99DurationMs) && p99DurationMs > 0 ? { durationClass, p99DurationMs } : {}),
@@ -364,11 +366,19 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               : `, position=${lastQueuePosition}, ahead=${response.countAhead}`;
             console.error(`[preferred-execution] waiting for admission (class=${className}, floorKiB=${response.floorKiB ?? floorKiB}${position}, waiting=${response.waitingCount})`);
           }
-          if (response.kind === 'capacity-wait') priorityScope?.suspend();
+          if (response.kind === 'capacity-wait') {
+            if (response.releasedReservation === true) {
+              await closeSlot();
+              await resources?.release?.();
+              resources = null;
+              console.error('[preferred-execution] waiting for host memory before payload launch');
+            }
+            priorityScope?.suspend();
+          }
           // The releases this waiter holds as the overdue head; resent if the broker is succeeded.
           if (response.kind === 'held') Object.assign(request, { heldKiB: response.memoryKiB, heldCpuCores: response.cpuCores });
           if (response.kind === 'reserved') {
-            checkPinnedHost();
+            if (!compilerScopeBudget) checkPinnedHost();
             if (response.backfill) {
               console.error(`[preferred-execution] admitted as a backfill (class=${className}, floorKiB=${response.floorKiB}, borrowedKiB=${response.backfill.borrowedKiB}, headStartInMs=${response.backfill.headStartInMs})`);
             }
@@ -422,7 +432,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               slotServer.once('error', reject);
               slotServer.listen(response.slotAddress, ready);
             });
-            control.write(JSON.stringify({ kind: 'ready' }) + '\n');
+            control.write(JSON.stringify({ kind: 'ready',
+              ...(compilerScopeBudget ? { recheckHostMemoryFloor: true } : {}) }) + '\n');
           }
           if (response.kind === 'admitted' && response.inheritedSlot !== undefined) {
             priorityScope?.dispose();
@@ -457,8 +468,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             // closes. The broker combines it with its in-flight observations.
             const report = line => Promise.all([...slotConnections].map(socket =>
               new Promise(done => socket.write(JSON.stringify(line) + '\n', () => done()))));
-            const compilerScope = isWorkerCompiler
-              ? await limitWorkerCompilerScope(resourceClass, { env: acquiredEnv, machine, signal: cancellation.signal })
+            const compilerScope = compilerScopeBudget
+              ? await limitWorkerCompilerScope(compilerScopeBudget, { env: acquiredEnv, machine, signal: cancellation.signal,
+                hostMemoryFloorChecked: response.hostMemoryFloorChecked === true })
               : null;
             if (ownsWorkerScope) {
               const jobScope = compilerScope ?? readOwnJobScopeMemoryMax();

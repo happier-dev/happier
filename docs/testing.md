@@ -853,7 +853,10 @@ the broker stops admitting smaller jobs until the head fits. Classes with no
 recorded duration use the existing head-reservation rules.
 The broker evaluates a compiler's minimum host headroom against physical memory
 and its job reservation against the jobs slice. A host headroom request above
-physical RAM receives a capacity refusal.
+physical RAM receives a capacity refusal. Before recording the compiler grant,
+the broker rechecks host headroom. If headroom fell after the offer, a waiting
+request releases the offer and keeps its queue age. A non-waiting request gets
+a busy result. The compiler's dedicated scope still enforces its memory cap.
 The `gate-entry-loads` class has a two-core share for one entry load.
 Additional entry loads can use ordinary CPU and memory when their recorded
 run time fits the existing backfill window for a non-gate head. Waiting entry

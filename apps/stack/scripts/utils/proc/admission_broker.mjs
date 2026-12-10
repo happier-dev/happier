@@ -13,7 +13,7 @@ import { readLinuxWorkerProcesses } from './service_memory.mjs';
 import { createWorkspaceBuildResourceObservation } from './workspace_build_admission.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { brokerAddress, readSlotAddress, slotAddress } from './admission_socket.mjs';
-import { isInAdmissionJobsSlice, readAdmittedRunnableThreads, readLinuxAdmissionMemory, readProcessJobScopeCpuUsageUsec, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
+import { isInAdmissionJobsSlice, readAdmittedRunnableThreads, readLinuxAdmissionMemory, readLinuxHostAvailableMemoryKiB, readProcessJobScopeCpuUsageUsec, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { STALL_CPU_SAMPLE_MS, STALL_CPU_USEC_PER_MS, STALL_CPU_WINDOW_MS } from './admission_stall_policy.mjs';
 export { brokerAddress } from './admission_socket.mjs';
 
@@ -641,8 +641,8 @@ export function createAdmissionBroker({ root,
       cpuCores: pledged ? Math.min(minimumCpuCores(head), headPledge.cpuCores) : 0,
     };
   }
-  function hostMemoryFloorFits(item) {
-    return (sample.hostAvailableMemoryKiB ?? 0) >= (item.autoHostMemoryFloorKiB ?? 0);
+  function hostMemoryFloorFits(item, availableKiB = sample.hostAvailableMemoryKiB ?? 0) {
+    return availableKiB >= (item.autoHostMemoryFloorKiB ?? 0);
   }
   function hostMemoryFloorAchievable(item) {
     const required = item.autoHostMemoryFloorKiB ?? 0;
@@ -1546,8 +1546,15 @@ export function createAdmissionBroker({ root,
       if (request.kind === 'ready' && item?.slot && !item.settled) {
         // Disk may have filled while this request waited on memory, CPU or
         // workspace locks. Only observe here. Reclamation belongs to enqueue.
+        const checkHostMemoryFloor = request.recheckHostMemoryFloor === true && item.autoHostMemoryFloorKiB > 0;
         let disk;
-        try { disk = await checkDisk(item); }
+        let hostMemoryFits = true;
+        try {
+          disk = await checkDisk(item);
+          if (disk.admitted && checkHostMemoryFloor) {
+            hostMemoryFits = hostMemoryFloorFits(item, readLinuxHostAvailableMemoryKiB());
+          }
+        }
         catch (error) {
           recordFailure(error);
           refuse(item, 'HSTACK_ADMISSION_UNAVAILABLE', error.code ?? error.name);
@@ -1559,6 +1566,18 @@ export function createAdmissionBroker({ root,
           await releaseDecision();
           return;
         }
+        if (!hostMemoryFits) {
+          // The client has a listener and may hold resources for this offer.
+          // Return both while preserving the original waiter and its age.
+          if (item.noWait) refuse(item, 'HSTACK_MEMORY_BUSY');
+          else {
+            releaseReservation(item.slot);
+            item.slot = null;
+            send(socket, { kind: 'capacity-wait', releasedReservation: true });
+          }
+          await releaseDecision();
+          return;
+        }
         try {
           await connectSlot(item.slot);
           item.slot.admitted = true;
@@ -1567,7 +1586,8 @@ export function createAdmissionBroker({ root,
           item.settled = true;
           removeWaiting(item);
           send(socket, { kind: 'admitted', slotId: item.slot.slotId, admittedAt: item.slot.admittedAt,
-            floorKiB: item.slot.floorKiB, cpuCores: item.slot.cpuCores, workers: item.slot.workers });
+            floorKiB: item.slot.floorKiB, cpuCores: item.slot.cpuCores, workers: item.slot.workers,
+            ...(checkHostMemoryFloor ? { hostMemoryFloorChecked: true } : {}) });
           const { admittedAt, slotId } = item.slot;
           void appendExecutionProvenance(root, {
             phase: 'admitted', executionId: slotId, timestamp: admittedAt, target: hostname(),

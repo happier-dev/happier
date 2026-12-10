@@ -1155,6 +1155,8 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
 
     const acquires = [];
     const admittedMessages = [];
+    let beforeNextReady;
+    let observeRequeuedCompiler;
     const nativeWrite = Socket.prototype.write;
     t.mock.method(Socket.prototype, 'write', function (chunk, ...args) {
       if (typeof chunk === 'string' && chunk.startsWith('{')) {
@@ -1163,6 +1165,12 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
             const parsed = JSON.parse(line);
             if (parsed.kind === 'acquire') acquires.push(parsed);
             if (parsed.kind === 'admitted') admittedMessages.push(parsed);
+            if (parsed.kind === 'ready' && beforeNextReady) {
+              const beforeReady = beforeNextReady;
+              beforeNextReady = undefined;
+              beforeReady();
+            }
+            if (parsed.kind === 'queued' && parsed.floorKiB === 36 * gib) observeRequeuedCompiler?.();
           } catch {}
         }
       }
@@ -1215,6 +1223,37 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     assert.equal(await pending, 0, `compiler must succeed once host memory reaches 62 GiB: ${stderrLines.join(' | ')}`);
     assert.equal(Number(await readFile(limitFile, 'utf8')), 36 * gib * 1024);
 
+    // Outside pressure consumed headroom after the offer, before the launch handshake.
+    const requeued = new Promise(resolve => {
+      beforeNextReady = () => {
+        hostAvailable = 60 * gib;
+        observeRequeuedCompiler = () => resolve('waiting');
+      };
+    });
+    const launchesBeforeDip = admittedMessages.length;
+    const launchAfterDip = runAdmissionCommand({
+      root: fixture.native.admissionRoot,
+      className: 'gate-type-coherence',
+      floorKiB: 36 * gib,
+      machine: 'fixture',
+      repoDir: fixture.root,
+      cacheBaseDir: fixture.root,
+      failureId: 'compiler-pressure-dip',
+      readJobPeakKiB: () => null,
+      env: workerEnv({ HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: String(25 * gib) }),
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+    });
+    assert.equal(await Promise.race([launchAfterDip, requeued]), 'waiting',
+      'the same request should keep waiting when memory falls before launch');
+    assert.equal(admittedMessages.length, launchesBeforeDip, 'a deferred offer must not be recorded as a grant');
+    assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).waitingCount, 1);
+    hostAvailable = 62 * gib;
+    await Promise.all([...activeRecovery.values()].map(fn => fn()));
+    assert.equal(await launchAfterDip, 0);
+    assert.equal(acquires.length, 2, 'the second compiler kept its original acquire on the same connection');
+    assert.equal(admittedMessages.length, launchesBeforeDip + 1);
+
     // Tighter existing scope memory.max (10 GiB < 36 GiB) + pinned floor (25 GiB) => 35 GiB required.
     await writeFile(limitFile, String(10 * gib * 1024));
     hostAvailable = 34 * gib;
@@ -1236,7 +1275,7 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     await pinnedObserved;
     assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).waitingCount, 1);
     assert.equal(pinnedSettled, undefined);
-    assert.equal(acquires[1]?.autoHostMemoryFloorKiB, 35 * gib);
+    assert.equal(acquires[2]?.autoHostMemoryFloorKiB, 35 * gib);
     hostAvailable = 36 * gib;
     await Promise.all([...activeRecovery.values()].map(fn => fn()));
     assert.equal(await pinnedPending, 0);
@@ -1256,5 +1295,5 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
       args: ['-e', 'process.exit(0)'],
     });
     assert.equal(validationStatus, 0);
-    assert.equal(acquires[2]?.autoHostMemoryFloorKiB, 25 * gib);
+    assert.equal(acquires[3]?.autoHostMemoryFloorKiB, 25 * gib);
   });

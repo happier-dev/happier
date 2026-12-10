@@ -735,7 +735,7 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
   await assert.rejects(runAdmittedTask(options, mustNotLaunch), { code: 'HSTACK_COMPILER_MEMORY_LIMIT' });
   ownScope = scope;
   hostAvailable = 44 * gib;
-  await assert.rejects(runAdmittedTask(options, mustNotLaunch), { code: 'HSTACK_HOST_MEMORY_FLOOR' });
+  await assert.rejects(runAdmittedTask({ ...options, noWait: true }, mustNotLaunch), { code: 'HSTACK_MEMORY_BUSY' });
   hostAvailable = 46 * gib;
   assert.equal(await runAdmittedTask(options, async env => {
     assert.equal(Number(await readFile(limitFile, 'utf8')), 15 * gib * 1024);
