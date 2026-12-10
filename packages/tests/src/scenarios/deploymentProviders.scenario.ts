@@ -197,6 +197,7 @@ async function attachProviderDomain(provider: 'vercel' | 'cloudflare', boundary:
       ...(provider === 'cloudflare' ? { zone: { zoneId: boundary.cloudflare.zoneId, name: 'example.test' } } : {}) } } }));
   expect(added).toMatchObject({ ok: true, domain: { id: domainAddress.domainId, provider: true } });
   if (!added.ok) throw new Error(`${provider} Domain Add failed: ${added.error}`);
+  if (provider === 'vercel') boundary.completeVercelDomainVerification();
   const verified = DeploymentDomainMutationResultV1Schema.parse(await invoke('deployments.domains.verify', {
     ...domainAddress, expectedRevision: added.revision, expectedDomainRevision: added.domain.revision, requestKey: randomUUID(),
   }));

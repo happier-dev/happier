@@ -91,10 +91,7 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
         const domain = () => ({ name: 'journey.example.test', projectId: vercel.projectId, verified: vercelDomainVerified });
         if (method === 'POST' && path === `/v10/projects/${vercel.projectId}/domains`) {
           vercelDomainAttached = true;
-          return ok(domain());
-        }
-        if (method === 'POST' && path === `${domainPath}/verify`) {
-          vercelDomainVerified = true;
+          vercelDomainVerified = false;
           return ok(domain());
         }
         if (method === 'DELETE' && path === domainPath) { vercelDomainAttached = false; return ok(null, 204); }
@@ -248,6 +245,7 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
       NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost', NODE_EXTRA_CA_CERTS: proxy.caCertPath },
     isAbsent(provider: 'vercel' | 'cloudflare') { return provider === 'vercel' ? vercelDeleted : cloudflareDeleted; },
     isDomainAbsent(provider: 'vercel' | 'cloudflare') { return !(provider === 'vercel' ? vercelDomainAttached : cloudflareDomainAttached); },
+    completeVercelDomainVerification() { vercelDomainVerified = true; },
     vercelDeploymentStates() { return [...vercelDeployments.values()]; },
     holdNextVercelDeployment() { holdNextVercelDeployment = true; },
     releaseVercelDeployments() {
