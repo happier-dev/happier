@@ -9,16 +9,15 @@ import { BrandWordmark } from './BrandWordmark';
 vi.mock('expo-image', () => ({
     Image: (props: Record<string, unknown>) => React.createElement('Image', props),
 }));
-vi.mock('@/assets/images/logotype-dark.png', () => ({ default: 'logotype-dark.png' }));
-vi.mock('@/assets/images/logotype-light.png', () => ({ default: 'logotype-light.png' }));
 
 describe('BrandWordmark', () => {
     it('loads both logotypes while exposing only the current one', async () => {
         const screen = await renderScreen(<BrandWordmark />);
         const images = screen.findAllByType('Image' as never);
-        expect(images.map(({ props }) => props.source)).toEqual(expect.arrayContaining([
-            'logotype-dark.png', 'logotype-light.png',
-        ]));
+        expect(images.map(({ props }) => props.source)).toEqual([
+            expect.stringMatching(/(?:^|[/\\])logotype-dark\.png$/),
+            expect.stringMatching(/(?:^|[/\\])logotype-light\.png$/),
+        ]);
         expect(images.filter(({ props }) => !props['aria-hidden'])).toHaveLength(1);
     });
 

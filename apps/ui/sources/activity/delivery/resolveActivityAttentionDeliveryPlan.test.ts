@@ -53,7 +53,10 @@ describe('resolveActivityAttentionDeliveryPlan', () => {
 
     it.each(['permission_request', 'user_action_request'] as const)('keeps %s privacy independent from ready previews', (event) => {
         const params = {
-            accountSettings: accountSettingsParse({}),
+            accountSettings: accountSettingsParse({ attentionDeliveryPolicyV1: {
+                v: 1,
+                events: { ready: { previewBehavior: 'include_preview' } },
+            } }),
             localSettings: localSettingsParse({ attentionDeviceOverridesV1: { localNotifications: {
                 previewBehavior: 'account', requestPreviewBehavior: 'status_only',
             } } }),
@@ -559,7 +562,7 @@ describe('resolveActivityAttentionDeliveryPlan', () => {
                     surfaceId: ACTIVITY_SURFACE_SELECTION_IDS.liveActivities,
                     selectionReason: 'dynamic_primary',
                 },
-                privacyMode: 'include_preview',
+                privacyMode: 'status_only',
                 staleAfterMs: 1_800_000,
                 dwellMs: 2_500,
                 updateBudget: {
