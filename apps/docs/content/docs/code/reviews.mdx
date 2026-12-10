@@ -124,14 +124,28 @@ for a finding. A reviewer's verdict and its native evidence remain separate
 from your decision. [Manual review comments](/code/review-comments) still let
 you annotate exact lines and send selected notes to an Agent.
 
+## Import a saved review
+
+In 0.3 development builds with Review import, select the reviewer that produced
+the result and provide one native JSON review. When importing from Reviews,
+choose the Machine that will read the saved result and enter the project
+directory if needed. The import creates a Review in
+your history with the saved findings and their recorded paths and lines. No
+reviewer or model runs during import. Happier keeps the original locations as
+evidence because your workspace may have changed since the review.
+
+- [DeepSec](/agents/deepsec) accepts the JSON findings from `deepsec export`.
+- [RoboRev](/agents/roborev) accepts a structured result from `roborev job show
+  --json` or one review row from a content export.
+
 ## Publish a review summary
 
 In the development GitHub and GitLab Publish controls, preview the verdict and
 expand the Walkthrough before you approve the write with your connected forge
 account. The formatter includes the selected verdict, captured head, finding
-counts, and any summary you wrote. **Open in Happier** opens an admitted Review.
-**Fix in Happier** opens a selected finding in that Review so you can decide
-how to address it.
+counts, and any summary you wrote. When the publisher supplies a shareable
+Happier address, **Open in Happier** links to the Review and **Fix in Happier**
+links to a selected finding.
 
 In the development Publish sheet for GitHub, GitLab, Azure DevOps, and
 Bitbucket, an agent can load the next page of proposed comments while the sheet
@@ -143,7 +157,8 @@ Plugin authors can import `buildReviewPublicationSummaryV1` from
 and the approved findings, including their canonical comment IDs as
 `happierCommentId`. When your surface has an admitted Review ID, captured
 Walkthrough stops, or completed round quality, pass them as `reviewId`,
-`walkthrough`, and `quality`. Use `ReviewPublicationSummaryPreview` from
+`walkthrough`, and `quality`. Pass `shareableBaseUrl` only when the application
+base URL can be shared with the forge audience. Use `ReviewPublicationSummaryPreview` from
 `@happier-dev/plugin-ui` to show the parts and
 `serializeReviewPublicationSummaryForForgeV1` for the approved forge write.
 The formatter adds the “Reviewed with Happier” footer and uses the same

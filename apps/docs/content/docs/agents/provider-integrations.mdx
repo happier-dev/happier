@@ -33,6 +33,12 @@ A model appears only for Agents whose protocol and required capabilities are com
 
 For unreleased [Team credential pairings](/accounts/team-credentials#experimental-model-pairings), **Experimental** is informational and requires no confirmation from either the source owner or the recipient; incompatible pairings still refuse.
 
+In Happier 0.3 development builds, the **Z.AI** connection lists GLM-5.4, GLM-5.3, and GLM-5.3-Flash from the [Coding Plan](https://docs.z.ai/devpack/overview). The catalog shows the published one-million-token context window for each model. Coding Plan Chat exposes Low, High and Max thinking on compatible Agents. Z.AI defaults these models to Max and keeps thinking enabled. [Chat Completion API](https://docs.z.ai/api-reference/llm/chat-completion)
+
+The **Kilo Gateway** connection offers automatic routing tiers and published model context windows. In 0.3 development builds, compatible Agents can use Chat Completions, stateless OpenAI Responses, or Anthropic Messages. Save a Kilo key for paid models and for Agents that require authentication. Confirm an existing connection again if Happier prompts you after the endpoint update. To use an organization, save a key with access to it and set `x-kilocode-organizationid` in the headers for Chat Completions and each other API format you use. Catalog refresh uses the Chat Completions organization header when present and the public catalog otherwise. [Hosted catalog](https://kilo.ai/docs/gateway/models-and-providers), [authentication](https://kilo.ai/docs/gateway/authentication), [supported API formats](https://kilo.ai/docs/contributing/architecture/cloud-security#model-request-gateway)
+
+In 0.3 development builds, open the Kilo Gateway connection's **Usage** section and bind a Kilo billing key to retrieve its credit balance. The balance uses the organization selected on the Chat Completions endpoint, or the key's personal account when no organization is selected. [Kilo billing](https://kilo.ai/docs/gateway/usage-and-billing)
+
 ## Local routers and model servers
 
 Local endpoints are scoped to the target machine. Happier may detect a running process, but confirms availability by probing the Provider's model API before showing it as connected.
@@ -48,6 +54,13 @@ For a local router such as Claude Code Router:
 The per-machine confirmation is deliberate: `localhost` and private-network addresses can refer to different services on each machine, so Happier does not send credentials to them from another machine without an endpoint-bound machine grant.
 
 If a supported local Provider such as Ollama or LM Studio is discovered, it appears under **On this machine** and uses the same connection and machine-grant flow.
+
+In Happier 0.3 development builds, the native LM Studio catalog includes the
+context limits and reasoning-effort tiers that the server reports for each
+language model. Effort choices appear for Agents that can apply those tiers.
+[LM Studio model list](https://lmstudio.ai/docs/developer/rest/list)
+
+In Happier 0.3 development builds, choose **Ollama Cloud** in **Settings → Providers** to connect directly to models hosted by Ollama. Add an [Ollama API key](https://ollama.com/settings/keys) through Saved Secrets, then select a model from the hosted catalog. The catalog is public. A successful turn confirms that your key can run the selected model.
 
 ## Environment switchers
 
@@ -77,7 +90,14 @@ In unreleased 0.3 development source, you can manage Provider connections, Accou
 - An Agent's Models settings can show compatible static and manual Provider models with no machine selected, though they remain unverified (health unchecked, load state unknown, no live model list fetched). Refreshing rereads the local catalog without contacting a model API.
 - When you add or edit a manual model, you can enter its context window in tokens. Kimi needs this value to use a Provider model when the catalog does not report it. Enter the value published for that model or choose another model.
 - Select the machine that will run the Agent before testing, fetching live models, loading local models, or confirming a runtime pairing. See [Account-only model browsing](/agents/model-and-engine-selection#account-only-browsing-in-03-development).
-- An OpenRouter connection serves Claude Code using Anthropic Messages and Codex using OpenAI Responses. Both use the connection's saved OpenRouter key. Confirm the connection again if Happier asks after the endpoint update. [OpenRouter's Claude Code setup](https://openrouter.ai/docs/guides/coding-agents/claude-code-integration)
+- An OpenRouter connection serves Claude Code using Anthropic Messages and Codex using OpenAI Responses. Both use the connection's saved OpenRouter key. Catalog refresh uses the same key to list models allowed by your OpenRouter routing preferences and keeps their reported context windows. Confirm the connection again if Happier asks after the endpoint update. [OpenRouter's Claude Code setup](https://openrouter.ai/docs/guides/coding-agents/claude-code-integration)
+- To use OpenRouter models through a managed CLIProxyAPI connection, add an **OpenRouter API key** Connected Account and select it as the gateway's OpenRouter upstream for that Machine. Refresh the model list to see which models your key can use. When sharing with a Team, the resource's delivery policy controls brokered and direct use.
+- OpenRouter catalog refresh keeps each model's reported reasoning effort choices. Compatible Agents show those choices for the selected model, including **None** when the catalog permits disabling reasoning. [OpenRouter reasoning options](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens#discovering-per-model-reasoning-options)
+- On a direct OpenRouter connection in 0.3 development, refresh the model list to see active presets accessible to your saved API key. For Responses, you can also enter `@preset/<slug>` as a manual model, including when OpenRouter denies preset listing. You can also use automatic model IDs such as `openrouter/auto` and `openrouter/auto-code` or model IDs that end in `:nitro` for throughput, `:floor` for price, or `:exacto` for tool-calling accuracy. [Presets](https://openrouter.ai/docs/guides/features/presets#using-presets), [model variants](https://openrouter.ai/docs/guides/routing/model-variants/overview)
+- The OpenRouter connection's endpoint settings offer optional response-cache headers for Chat Completions, Responses, and Messages. Set `x-openrouter-cache` to `true` to let OpenRouter cache matching responses, and optionally set `x-openrouter-cache-ttl` in seconds. OpenRouter applies any rules on your saved preset. [Response caching](https://openrouter.ai/docs/guides/features/response-caching)
+- The Session model picker offers synchronous OpenRouter routes. OpenRouter reserves model IDs ending in `:batch` for its Batch API. [Batch model catalog](https://openrouter.ai/docs/guides/features/batch-api)
+- In 0.3 development, open a direct OpenRouter connection and select a computer to submit an asynchronous batch, check its status, page through results, or cancel a running batch when the provider supports cancellation. Use one regular model ID and one endpoint for the whole batch. Enter requests as a JSON array with a unique `customId` and a request `body` for each entry. Save the batch ID to check it again later. [OpenRouter Batch quickstart](https://openrouter.ai/docs/batch-quickstart)
+- If a cancellation is forbidden or conflicts with the current batch state, Happier shows the vendor's refusal and the latest status when it can read it.
 
 ## Credits and account usage in 0.3 development
 
@@ -85,7 +105,7 @@ In unreleased 0.3 development source, a connection's detail view includes a **Us
 
 - **Vercel AI Gateway** reports remaining USD credits and lifetime spend.
 - **OpenRouter** reports spending for **This key**. Account credits require a separate management key stored in Saved Secrets. Your inference key works without that management key.
-- **DeepSeek** reports each balance in the currency returned by its [balance API](https://api-docs.deepseek.com/api/get-user-balance/) (CNY or USD) without currency conversion, preserving negative balances and unknown caps.
+- **DeepSeek** discovers models and their advertised context windows and effort levels through its [model catalog](https://api-docs.deepseek.com/api/list-models/). The catalog also recognizes the legacy `deepseek-v4-flash-vision-exp` identifier as an alias of `deepseek-flash`. In 0.3 development builds, Codex can use DeepSeek's [Responses API](https://api-docs.deepseek.com/api/create-response/) through the same saved Provider key. DeepSeek reports each balance in the currency returned by its [balance API](https://api-docs.deepseek.com/api/get-user-balance/) (CNY or USD) without currency conversion, preserving negative balances and unknown caps.
 
 Opening a connection's Usage section requests a reading from the selected machine (with no background polling). Check the displayed observation date and use **Refresh** for a new reading; ordinary refresh failures retain dated figures while changing credentials clears them. These account-level balances are separate from Session usage estimates.
 

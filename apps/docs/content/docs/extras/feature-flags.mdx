@@ -18,12 +18,12 @@ clear answer about whether a feature is available, it treats it as unavailable.
 That is why a feature can seem to vanish when a server is unreachable, and why
 a misconfigured self-hosted server hides features rather than half-enabling them.
 
-There are 153 features in the catalog. 29 of them have a switch you can
-reach; the other 124 are decided before you get there.
+There are 160 features in the catalog. 30 of them have a switch you can
+reach; the other 130 are decided before you get there.
 
 ## Features you can turn on yourself
 
-These appear in **Settings → Features**. 4 of the 29 are marked experimental.
+These appear in **Settings → Features**. 4 of the 30 are marked experimental.
 
 | Feature | Id | Kind | Default |
 | --- | --- | --- | --- |
@@ -39,6 +39,7 @@ These appear in **Settings → Features**. 4 of the 29 are marked experimental.
 | **Rich markdown editor** | `files.markdownRichEditor` | Standard | On |
 | **File review comments** | `files.reviewComments` | Standard | On |
 | **Advanced syntax highlighting** | `files.syntaxHighlighting.advanced` | Standard | On |
+| `happierCloud.suggest` | `happierCloud.suggest` | Standard | On |
 | **Memory search** | `memory.search` | Standard | On |
 | **Pets** | `pets.companion` | Experimental | Off |
 | **Local provider discovery** | `providers.localDiscovery` | Standard | On |
@@ -115,6 +116,7 @@ behaviour but still needs the server to advertise the capability.
 | `browser.sidecar` | Managed sidecar browser host capability for automation-heavy browser sessions. | server | `browser.internal` | `HAPPIER_FEATURE_BROWSER_SIDECAR__ENABLED` |
 | `browser.viewTargets` | Host-owned browser view target dispatch for previews, hosted UI, and external URLs. | server | `browser` | `HAPPIER_FEATURE_BROWSER_VIEW_TARGETS__ENABLED` |
 | `bugReports` | Bug report submission and diagnostics capability. | server | — | `HAPPIER_FEATURE_BUG_REPORTS__ENABLED` |
+| `communityIndex` | Public Community Index discovery, publication, and moderation. | server | — | `HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED` |
 | `connectedServices.accountFallback` | Connected service account group fallback and automatic active account switching APIs. | server | `connectedServices.accountGroups`, `sessions.usageLimitRecovery` | `HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_FALLBACK__ENABLED` |
 | `connectedServices.accountGroups` | Connected service account groups and member management APIs. | server | — | `HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_GROUPS__ENABLED` |
 | `connectedServices.autoDisablePlanInvalid` | Opt-in disabling of pool accounts that cannot use the selected model. | server | `connectedServices.accountFallback` | — |
@@ -126,6 +128,10 @@ behaviour but still needs the server to advertise the capability.
 | `e2ee.keylessAccounts` | Keyless account support (accounts may omit E2EE signing keys). | server | — | — |
 | `encryption.accountOptOut` | Per-account encryption opt-out toggle support. | server | `encryption.plaintextStorage` | — |
 | `encryption.plaintextStorage` | Plaintext session storage support (no E2EE at rest). | server | — | — |
+| `happierCloud.builtInContentServices` | Offer built-in online sources for GIFs, photos, and icons. | server | — | `HAPPIER_FEATURE_HAPPIER_CLOUD_BUILT_IN_CONTENT_SERVICES__ENABLED` |
+| `happierCloud.hostLinks` | Offer encrypted link hosting on Happier Cloud from this Home. | server | — | `HAPPIER_FEATURE_HAPPIER_CLOUD_HOST_LINKS__ENABLED` |
+| `happierCloud.publishToCommunity` | Offer publishing to the Happier Community from this Home. | server | — | `HAPPIER_FEATURE_HAPPIER_CLOUD_PUBLISH_TO_COMMUNITY__ENABLED` |
+| `happierCloud.recommendSignIn` | Show an available Happier Cloud method first among sign-in choices. | server | — | `HAPPIER_FEATURE_HAPPIER_CLOUD_RECOMMEND_SIGN_IN__ENABLED` |
 | `inbox.global` | Global inbox aggregation surfaces (approvals, permissions, social, updates). | client | — | — |
 | `localServices` | Local service inventory, preview, and exposure product surfaces. | server | — | `HAPPIER_FEATURE_LOCAL_SERVICES__ENABLED` |
 | `localServices.actions` | Governed local service actions for copy, preview, forget, and managed controls. | server | `localServices.inventory` | `HAPPIER_FEATURE_LOCAL_SERVICES_ACTIONS__ENABLED` |
@@ -138,6 +144,7 @@ behaviour but still needs the server to advertise the capability.
 | `localServices.temporaryPreview` | Explicit sharing of local service previews through a temporary native provider. | server | `localServices.preview` | — |
 | `localServices.temporaryPreview.quickTunnel` | Explicit public Quick Tunnel sharing when the Home has no isolated public origin. | server | `localServices.temporaryPreview` | — |
 | `machines` | Machine control-plane transport capabilities. | client | — | — |
+| `machines.accessClassRead` | Machine Access class projection through the CORS-allowed read header. | server | `machines` | — |
 | `machines.liveStream` | Machine live stream control plane. | client | `machines` | — |
 | `machines.liveStream.directPeer` | Direct peer machine live stream capability. | server | `machines.liveStream` | `HAPPIER_FEATURE_MACHINES_LIVE_STREAM_DIRECT_PEER__ENABLED` |
 | `machines.liveStream.serverRouted` | Server-routed machine live stream fallback capability. | server | `machines.liveStream` | `HAPPIER_FEATURE_MACHINES_LIVE_STREAM_SERVER_ROUTED__ENABLED` |

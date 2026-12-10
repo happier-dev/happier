@@ -35,6 +35,12 @@ coderabbit --version
 
 ## Authentication
 
+If you're already signed in to the CodeRabbit CLI, choose **Import CodeRabbit
+login** in Connected Services in Happier 0.3 development. Select the Machine
+where you signed in. Happier verifies and saves a copy of that login for reviews
+with the connected account. If the CLI login is unavailable, sign in on that
+Machine and retry the import.
+
 In 0.3 development, connect a CodeRabbit account with **Browser sign-in on this
 Machine**. CodeRabbit opens its own browser login on the selected machine.
 Complete that login there; Happier keeps its authentication file in a private
@@ -45,9 +51,14 @@ a usable browser login there. If login expires, reconnect the account before
 starting another review. Happier does not substitute the machine's login when
 a selected account fails.
 
-CodeRabbit also documents Agentic API keys, but Happier's connected-account
-integration currently supports browser login only. Setting
-`CODERABBIT_API_KEY` has not been established as a supported review transport.
+For headless sign-in, create an Agentic API key in CodeRabbit's API Keys
+settings ([US](https://app.coderabbit.ai/settings/api-keys) or
+[EU](https://app.eu.coderabbit.ai/settings/api-keys)). CodeRabbit requires an
+active seat in the organization you select. Choose **Agentic API key** in
+Happier and select the same region. CodeRabbit requires the key as an argument to its login
+command. Other processes on the selected machine may be able to see it while
+that command runs. The login writes the same managed authentication file that
+Happier uses for subsequent reviews. [CodeRabbit headless CLI integration](https://docs.coderabbit.ai/cli/headless-cli-integration)
 
 For an explicitly selected machine login, follow the vendor's
 [authentication instructions](https://docs.coderabbit.ai/cli/reference#auth)

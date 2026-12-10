@@ -8,7 +8,7 @@ Use Database Workbench to inspect the database behind a checkout or deployment.
 ## Availability
 
 This guide describes unreleased 0.3 development with the Database plugin
-available on the Machine. Workbench includes PostgreSQL, MySQL and SQLite.
+available on the Machine. Workbench includes PostgreSQL, MySQL, MariaDB and SQLite.
 Enabled plugins can contribute other database engines, with their own supported
 operations. Check the operations shown for your selected database and login.
 
@@ -41,6 +41,23 @@ is private to your Account, and its credential stays in Saved Secrets until you
 remove it. **Remove connection** keeps the Saved Secret by default. You can also
 choose to delete a private Saved Secret through its own confirmation.
 
+For MariaDB, paste a `mysql://` or `mariadb://` connection string for an existing
+database login. The same addresses work with **A database server, once**.
+Workbench uses the MySQL connection type and detects MariaDB when it connects.
+
+### Connect once
+
+Choose **A database server, once** and paste a connection string to use a
+database without saving anything. Happier tests the address, then opens the
+database. The address stays only in this app's memory while that database page
+is open. It's never written to Saved Secrets, your Account, the Machine, history
+or logs. Close or reload the page and the address is gone; connect again to
+reopen it.
+
+One-time connect is a person flow. Agents use saved connections, and a
+one-time connection refuses agent requests. Saved queries, staged row edits and
+sharing need a saved connection.
+
 **Save for Team** shares the connection and the database login with
 its current database privileges after approval. The Workbench access level
 applies to actions inside Workbench. **Remove connection** leaves the shared
@@ -53,6 +70,10 @@ To verify a revision, they also need editor access to its database. Saving edits
 SQL or parameters creates a new Draft revision. Each saved revision keeps its own
 Draft, Verified, or Deprecated status. Database access still controls who can
 run it.
+
+To change the defaults for a query you own, open it in the Console and choose
+**More → Edit parameter defaults**. The saved defaults apply when a run leaves
+those parameters unset.
 
 ## Read data and stage edits
 
@@ -94,15 +115,29 @@ approval policy. A deployed database also needs a working write login for edits.
 
 In **Insights**, use **Statements** and **Activity** where the selected target
 and login expose them. **Findings** surfaces observations from that database.
+Use **Ask for investigation** to open an editable Session draft with the
+selected finding and its available baseline. The draft uses your saved
+Investigate action. If the finding has expired, select a current finding in
+Insights.
+
 On PostgreSQL, **Activity** shows sessions waiting on locks and the sessions
 blocking them, even when another Workbench read is stuck behind the lock.
 MySQL **Activity** shows InnoDB row-lock and table metadata-lock waits, including
 queries queued behind DDL. If the login cannot read the metadata lock instrument
 or it is off, Activity reports that coverage and still shows available row-lock waits.
-For a worktree with capture enabled, **Queries** shows captured statements. Open
-the associated request to inspect suspected N+1 queries. Queries shows a worktree-wide
-gap count when Capture misses observations. PostgreSQL keeps serving queries
-while Capture saves a batch. New observations fill a bounded follow-up buffer.
+On MariaDB, **Activity** shows the sessions visible to the login and InnoDB row-lock
+blockers when the login has `PROCESS`. Activity reports partial coverage for
+table metadata locks. **Tables** and **Indexes** still show catalog data when
+Performance Schema is off. Statement statistics and I/O counters require it.
+For a worktree with capture enabled, **Queries** shows captured statements and
+PostgreSQL transactions for the selected database. Open a statement to inspect
+masked parameters and errors when available, or open a transaction to see its
+outcome. Open the associated request to inspect suspected N+1 queries. Select
+a finding and choose **Send brief** to review its evidence in the composer for
+an existing Session. Queries shows a worktree-wide gap count when Capture
+misses observations. PostgreSQL
+keeps serving queries while Capture saves a batch. New observations fill a
+bounded follow-up buffer.
 Capture reports gaps when the buffer fills or a save fails, then attempts to save
 the next batch. Retained gaps stay visible after Capture restarts. **Clear**
 removes the selected worktree's history up to that point.

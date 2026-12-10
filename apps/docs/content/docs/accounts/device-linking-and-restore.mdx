@@ -144,6 +144,10 @@ In unreleased 0.3, use **Machines → Details → Remove machine** or `happier m
 
 To re-pair an existing installation while keeping its Machine ID, run `happier auth login --force --keep-machine-id` and approve the browser or mobile pairing request for the same Account. The Home retires the previously paired credential before moving the machine to the new one; if the Home cannot retire an older credential individually, the existing binding is kept and re-pairing reports the refusal.
 
+In unreleased 0.3, a terminal upgrading with its retained installation key can recover access to its own Machine when it reconnects. If the Home cannot verify the retained installation, use the same-Account re-pair flow.
+
+In unreleased 0.3, a headless installation can also re-pair with the same Account's recovery key. Run `happier auth login --force --keep-machine-id --secrets-json-stdin --json` from the existing installation and supply the [recovery-key JSON on stdin](/apps/cli). The Home checks the installation's proof before binding the new sign-in to the Machine.
+
 ## QR safety and optional Home approval
 
 Direct Home QR linking uses possession of the deliberately displayed, short-lived QR as its

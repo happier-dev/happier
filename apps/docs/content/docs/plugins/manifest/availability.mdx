@@ -20,9 +20,9 @@ not supported for ordinary author use; consult its unblock condition.
 This reference describes 0.3 development source. It does not establish released
 availability or verify a loaded runtime.
 
-At the time this page was generated: **73 of 73 contribution families**,
-**32 of 32 services**, **10 of 13 host-access capabilities**
-and **61 of 61 SDK entrypoints** are implemented.
+At the time this page was generated: **74 of 74 contribution families**,
+**33 of 33 services**, **10 of 13 host-access capabilities**
+and **62 of 62 SDK entrypoints** are implemented.
 
 ## Contribution families available in Developer Preview
 
@@ -64,6 +64,8 @@ and **61 of 61 SDK entrypoints** are implemented.
 | `managedDependencies` | `available` | `managedDependencies` | `.` | any |
 | `mcp.discoverySources` | `available` | `mcp` | `.` | any |
 | `mcp.servers` | `preview` | `mcp` | `.` | any |
+| `mediaSource` | `available` | `mediaSource` | `.` | any |
+| `modelPacks` | `preview` | `modelPacks` | `.` | any |
 | `notificationChannels` | `preview` | `notificationChannels` | `.` | any |
 | `notifications` | `available` | `notifications` | `.` | any |
 | `openableContentViewers` | `preview` | `openableContentViewers` | `.` | any |
@@ -98,7 +100,6 @@ and **61 of 61 SDK entrypoints** are implemented.
 | `ui.settingsPages` | `available` | `ui` | `.` | any |
 | `ui.translations` | `available` | `ui` | `.` | any |
 | `ui.views` | `available` | `ui` | `.` | any |
-| `voiceModelPacks` | `preview` | `voiceModelPacks` | `.` | any |
 | `voiceProviders` | `available` | `voiceProviders` | `.` | any |
 | `webhooks` | `available` | `webhooks` | `.` | any |
 | `workflows` | `preview` | `workflows` | `.` | any |
@@ -131,6 +132,7 @@ Reached through `context.services` inside a plugin invocation.
 | `context.services.healthChecks` | `available` | `HealthChecksService` | `.` | invocation-scoped |
 | `context.services.http` | `available` | `HttpService` | `./http` | invocation-scoped |
 | `context.services.interactions` | `available` | `InteractionsService` | `./interactions` | invocation-scoped |
+| `context.services.localInference` | `available` | `LocalInferenceService` | `.` | invocation-scoped |
 | `context.services.logger` | `available` | `LoggerService` | `.` | invocation-scoped |
 | `context.services.machineConnectorSecrets` | `available` | `MachineConnectorSecretsService` | `./secrets` | invocation-scoped |
 | `context.services.machineProvisioners` | `available` | `MachineProvisionersService` | `.` | invocation-scoped |
@@ -202,10 +204,11 @@ names suggest.
 | `./errors` | `available` | any |
 | `./events` | `available` | any |
 | `./exec` | `available` | daemon |
-| `./exec/protocol-clients` | `available` | any |
+| `./exec/protocol-clients` | `available` | daemon |
 | `./fs` | `available` | daemon |
 | `./hooks` | `available` | daemon |
 | `./http` | `available` | any |
+| `./http/outbound-address` | `available` | daemon |
 | `./interactions` | `available` | any |
 | `./machine-provisioners` | `available` | any |
 | `./machine-provisioners/lima` | `available` | daemon |
@@ -230,7 +233,7 @@ names suggest.
 | `./sessions/file-stores` | `available` | daemon |
 | `./sessions/subagents` | `available` | any |
 | `./sessions/work-state` | `available` | any |
-| `./settings` | `available` | any |
+| `./settings` | `available` | daemon |
 | `./storage` | `available` | daemon |
 | `./testing` | `available` | daemon |
 | `./ui` | `available` | any |

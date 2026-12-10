@@ -80,6 +80,13 @@ In the development integration, Kimi Code 2.9.0 or newer can expose **Plan** in 
 
 Your permission selection takes effect on the next prompt in **Build**. Older Kimi versions omit the mode picker. When Kimi sends a structured question, Happier shows its choices in the session. You can select one or several answers as requested.
 
+## Inspecting a child agent
+
+In 0.3 development builds, open a completed foreground Kimi child from
+**Work** to see its reply and tool activity. Happier reads the child history
+from the Agent machine when the native journal is available. If it cannot
+read that history, Work shows the summary Kimi returned with the parent tool.
+
 ## Background continuations
 
 In the development integration, a continuation started by a background task

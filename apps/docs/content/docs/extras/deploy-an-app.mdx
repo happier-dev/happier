@@ -305,11 +305,31 @@ active while the new member is installed.
 
 ### Return to an earlier version
 
+If the reviewed rollout uses **Restore Backup & Roll Back Code**, a failure
+after migration starts recovery with the backup and retained deployment recorded
+for that rollout. Happier verifies the restored database before starting the
+retained application and checking its health.
+
 In unreleased 0.3, choose **Roll back** on a retained deployment. Check the
 version you’re returning to, the version it replaces, and where it will run
 before confirming. A code rollback keeps current data. If you select a
 pre-migration backup on your own server, the review tells you that confirming
 will replace the current data with that backup.
+
+### Check for pending database migrations
+
+In unreleased 0.3, the optional pending check runs in the candidate's migration
+service. Configure a command from your project that exits `0` when the database
+is up to date and `7` when it has confirmed pending migrations. Other exit codes
+fail the check and stop the deployment before backup or migration. A confirmed
+pending result runs the configured migration after any required backup.
+
+Use the migration tool's documented result to produce these exit codes. For
+example, a Flyway check can read `Pending` from a successful JSON `info` result.
+Prisma `migrate status` exit `1` also signals connection, history, and migration
+errors, so pass it through a project command that can distinguish the outcomes.
+[Flyway info](https://documentation.red-gate.com/flyway/reference/commands/info) ·
+[Prisma migrate status](https://docs.prisma.io/docs/orm/v7/reference/prisma-cli-reference#migrate-status)
 
 ## Move a stored definition to Git
 
@@ -591,7 +611,7 @@ this is not a claim of live AWS S3 certification. Test your chosen destination
 and perform a restore rehearsal before relying on it for important data.
 </Callout>
 
-In unreleased 0.3 development, **Happier Backup Vault** is a separate B2 destination with a verified 100 GB or 500 GB Account entitlement. It issues a short-lived Account-prefix key when the Machine opens the destination; the Machine seals the restic password locally, including for plaintext Accounts. Before the first backup can run, use `happier auth vault-recovery export` in a trusted local terminal outside an agent Session, save the phrase separately, and re-enter it to confirm. Losing the Machine's local password custody and this phrase means losing access to the backups. On a replacement Machine, sign in to the same Account and run `happier auth vault-recovery import` in a trusted local terminal before backing up or restoring; a Machine without the original password cannot create a new password for an existing repository. Cancelling Vault starts a 30-day read-only period before deletion. The Home checks usage before issuing a key, while B2 does not enforce a byte cap on writes made with that key.
+In unreleased 0.3 development, **Happier Backup Vault** is a separate B2 destination with a verified 100 GB or 500 GB Account entitlement. It issues a short-lived Account-prefix key when the Machine opens the destination; the Machine seals the restic password locally, including for plaintext Accounts. Before the first backup can run, use `happier auth vault-recovery export` in a trusted local terminal outside an agent Session, save the phrase separately, and re-enter it to confirm. Losing the Machine's local password custody and this phrase means losing access to the backups. On a replacement Machine, sign in to the same Account and run `happier auth vault-recovery import` in a trusted local terminal before backing up or restoring; the command uses Docker to verify the phrase against the existing repository before storing it. Cancelling Vault starts a 30-day read-only period before deletion. The Home checks usage when admitting a new backup. Restore and prune remain available above the tier limit with the appropriate entitlement. B2 does not enforce a byte cap on writes made with an issued key.
 
 ## 5. Restore the database
 

@@ -13,7 +13,7 @@ or a detailed session workflow.
 
 <Callout>
   **Developer Preview:** the top-level `spawn`, `list`/`ls`, `send`, `history`,
-  `wait`, `stop`, and `delegate` commands described here are implemented in the
+  `stop`, and `delegate` commands described here are implemented in the
   current development source but are not released yet. They are first-class CLI
   commands registered alongside the established `happier session ...` family,
   which remains supported for detailed and existing scripted workflows.
@@ -32,7 +32,6 @@ envelope; choose the form that keeps your command or existing script clearest.
 | `hdev list` or `hdev ls` | `happier session list` |
 | `hdev send` | `happier session send` |
 | `hdev history` | `happier session history` |
-| `hdev wait` | `happier session wait` |
 | `hdev stop` | `happier session stop` |
 | `hdev delegate` | `happier session delegate start` |
 
@@ -243,6 +242,12 @@ script reads one session and a list of sessions through the same states. With
 `--live`, runtime evidence observed over the socket is folded in before the
 states are decided rather than patched onto them afterwards.
 
+In 0.3 development, status also includes `observedControls` when the opened
+Session owner metadata contains a reported selection. Its `model.id`,
+`model.reasoningEffort`, and `modeId` show the last reported native choices.
+The same fields appear in the `session.status.get` Action result. Unavailable
+choices are omitted.
+
 ## Messaging
 
 Send a user message:
@@ -260,7 +265,7 @@ hdev send <session-id-or-prefix-or-tag> "ping" --reply wait --timeout-seconds 60
 Or wait for Session idle without sending:
 
 ```bash
-hdev wait <session-id-or-prefix-or-tag> --timeout 60
+hdev session wait <session-id-or-prefix-or-tag> --timeout 60
 ```
 
 Notes:

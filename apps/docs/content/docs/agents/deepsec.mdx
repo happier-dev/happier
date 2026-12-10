@@ -92,6 +92,13 @@ invalid export fails visibly; only an explicit valid empty result establishes
 zero findings. Standard investigation does not produce the direct-review Markdown
 report.
 
+In unreleased 0.3 development source, an interrupted standalone repository
+audit or Review workflow can retry investigation from the reviewer's saved scan.
+The retry runs on the same Machine after you approve the new paid Run. Saved
+audit work stays in private Run storage and is removed when you delete that
+Run's history. A standalone review can start fresh if its saved scan is
+unavailable.
+
 DeepSec 2.3.12 receives selected files as a line-separated list and trims each
 entry. Happier refuses filenames containing line breaks or leading or trailing
 whitespace before launching it, so the review cannot silently select a different
@@ -117,6 +124,14 @@ files, so that flag alone cannot review arbitrary captured endpoint bytes.
 - **Provider model selection** is available for development review Runs under the restrictions above, not as a general DeepSec Session model picker.
 - **Resume**, **handoff**, **listing** and **forking** are not supported.
 - **Session modes** are not exposed to Happier.
+
+## Import saved findings
+
+In 0.3 development builds with Review import, pass the JSON produced by
+`deepsec export --project-id <project-id> --format json --out <file>` to
+[Review import](/code/reviews#import-a-saved-review). The saved findings go into
+your Review history. To finish an incomplete Happier review, use its Retry action
+with saved work instead.
 
 ## Troubleshooting
 

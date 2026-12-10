@@ -106,7 +106,7 @@ const CATEGORIES = [
   {
     prefix: 'happier.seo',
     title: 'SEO and growth',
-    blurb: 'Site crawling, technical SEO and Search Console reporting, plus optional keyword research.',
+    blurb: 'Site crawling, technical SEO and Search Console reporting, plus optional keyword research.\n\nFor a Cloud-placed site, daily Search Console sync can run from Home while your Machines are offline. Select a Home-managed Saved Secret with hosted sync permission; Home can use that credential for the scheduled run.',
   },
   {
     prefix: 'happier.social',
@@ -129,7 +129,7 @@ const CATEGORIES = [
 const STANDALONE = {
   title: 'Everything else',
   blurb: 'Single-purpose plugins that do not belong to a family.',
-  ids: ['happier.app-context', 'happier.bot.templates', 'happier.channels', 'happier.triage', 'happier.inspector', 'happier.posthog', 'happier.sentry', 'happier.linear', 'happier.jira', 'happier.outbound-notify', 'happier.telemetry'],
+  ids: ['happier.analytics-views', 'happier.app-context', 'happier.bot.templates', 'happier.channels', 'happier.triage', 'happier.inspector', 'happier.posthog', 'happier.sentry', 'happier.linear', 'happier.jira', 'happier.outbound-notify', 'happier.telemetry'],
 };
 
 export async function readBundledPluginRegistry() {

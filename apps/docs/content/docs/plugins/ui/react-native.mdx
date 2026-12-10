@@ -1910,6 +1910,11 @@ presentation activity is not keyboard authority. A standalone mount without
 host activity retains the existing live behavior. Raw imperative
 `watchResource` calls remain caller-owned until their unsubscribe function runs.
 
+In 0.3 development source, the `connectedServices.quota.get` Resource accepts
+personal sources. `readResource` and `watchResource` return
+`plugin_quota_personal_scope_required` for a Team credential input on native
+and hosted surfaces.
+
 For Account-backed rows, use `usePluginCollectionQuery` from
 `@happier-dev/plugin-ui/data` with a same-plugin, statically declared Data UI
 query. The Data owner validates the query, keeps cursor and Account currentness,
@@ -2287,6 +2292,36 @@ import { Button, List } from '@happier-dev/plugin-ui';
 `detail="none"` suppresses the open/back/peek keyboard hint line; it does not
 remove the window's coverage or continuation information. Do not add a manual
 hint line for a collection that has no built-in detail.
+
+### Open a flow sheet (0.3 development)
+
+Use `FlowSheet` for a flow that connects, creates or runs something. It takes
+`open`, `onOpenChange`, a question `title`, optional `subtitle` and `headerTop`,
+`children` for the body, and `footer` for `ModalCardFooterActions`. Set `screenKey`
+to the current step so each step fits its content while keeping the same width.
+
+```tsx
+<FlowSheet open={open} onOpenChange={setOpen} title="Connect this source?"
+  screenKey="connect" footer={
+    <ModalCardFooterActions cancel={{ onPress: () => setOpen(false) }}>
+      <Button title="Connect source" variant="primary" onPress={connect} />
+    </ModalCardFooterActions>
+  }>
+  <Text>The source will be available in this project.</Text>
+</FlowSheet>
+```
+
+Import these components from `@happier-dev/plugin-ui`. The mounted Happier host
+draws its own `ModalCardFrame`: a medium-width desktop sheet and a bottom sheet
+on phones, with the question head, bounded body scroll and pinned footer.
+Escape, browser Back, the close control and backdrop call `onOpenChange(false)`.
+Keep the component mounted while closed so the host can finish its exit motion.
+
+This is an additive Developer Preview presentation contract in unreleased 0.3.
+It adds no Host API method or wire epoch. Use matching development Plugin UI and
+host builds for the sheet presentation. A runtime without the optional
+`renderFlowSheet` presentation binding renders the open head, body and footer
+in place; it does not provide modal focus containment or modal dismissal.
 
 ### Pin a Popover footer (0.3 development)
 

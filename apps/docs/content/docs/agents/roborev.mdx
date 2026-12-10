@@ -18,12 +18,16 @@ and checksum handling. Enabling the plugin starts no daemon or review.
 ## Run a review
 
 Select **roborev** for a supported change review. In unreleased 0.3 development
-source, choose its Codex or Claude runner, model and account. For independently
-selected accounts, add separate reviewers to the Review roster. Each receives
-its own prepared runner credentials and native data directory.
+source, choose its Codex or Claude runner, model, effort and account. The effort
+from the Review Run takes precedence over the native profile's preset. For
+independently selected accounts, add separate reviewers to the Review roster.
+Each receives its own prepared runner credentials and native data directory.
 
 Repository panel mode consumes the repository's native panel configuration and
-shares one login environment. It cannot use independently selected accounts.
+shares one login environment. To select a synthesis model, set `synthesis_model`
+under `[review.panels.<name>]` in `.roborev.toml`, then choose that panel in the
+Review. RoboRev resolves synthesis separately from panel member models. See
+[RoboRev panel configuration](https://www.roborev.io/docs/advanced/subagent-review-panels/#panels).
 Claude Provider routes require the native bearer's proxy-token transport;
 unsupported key or header transports fail visibly.
 
@@ -52,6 +56,13 @@ empty successful review.
 Stop cancels the selected native job before stopping its daemon. There is no
 always-on service, install-time daemon, hook installation or ambient review
 import. Start a new Happier round to review again.
+
+## Import a saved result
+
+In 0.3 development builds with Review import, use the JSON from `roborev job
+show <job-id> --json` or one row from `roborev export reviews --profile content`.
+[Review import](/code/reviews#import-a-saved-review) preserves the findings and
+any panel evidence present in the selected result.
 
 ## Related
 

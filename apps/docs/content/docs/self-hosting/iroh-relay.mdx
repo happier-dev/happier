@@ -49,6 +49,32 @@ do not switch to another carrier. Fresh enrollment helpers configure their endpo
 the Home's advertised relay URLs before dialing. A relay must be reachable from both
 the Home and the guest; advertising one does not by itself prove connectivity.
 
+## Transport encryption
+
+Two native peers running current Happier builds negotiate `X25519MLKEM768`
+(X25519 plus ML-KEM-768) for their TLS 1.3 key exchange, over a direct path or
+through this relay. The
+relay forwards that handshake without terminating it, so native peer traffic is
+hybrid end to end.
+
+Two connections stay classical:
+
+- **Browser Iroh.** The browser carrier uses classical key exchange for its
+  Home and Machine traffic, including with Iroh-only Homes. A browser reaching
+  the Home over HTTPS gets hybrid key exchange only when the browser and the
+  Home's HTTPS ingress both negotiate it.
+- **The relay's own TLS.** Stock `iroh-relay` 1.1.0 terminates its listener
+  with classical key exchange. That outer connection protects the routing and
+  discovery traffic between each peer and the relay; native peers still run
+  their hybrid handshake inside it.
+
+Account content keeps its own end-to-end encryption over either transport.
+
+Build or pull a relay image that carries rustls 0.23.46 or later
+([GHSA-w44r-93j7-qv28](https://github.com/rustls/rustls/security/advisories/GHSA-w44r-93j7-qv28)).
+The repository's Dockerfile pins that version; an image published before the
+pin carries rustls 0.23.41 and should be replaced by digest.
+
 ## What you need first
 
 - An immutable `happierdev/iroh-relay` or

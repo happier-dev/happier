@@ -84,8 +84,11 @@ out executable migration callbacks. It shares the projection used by
 
 The host accepts one ordered source-to-target chain only: each callback must
 match its declared migration id and adjacent source/target versions in order.
-List every version that remains readable in `readableSchemaVersions`, including
-the current version, so the host can verify that exact chain.
+List the other versions that remain readable in `readableSchemaVersions`. The
+host includes the current version automatically. In 0.3 development source,
+migration histories can grow beyond 32 entries within the manifest transport
+limits. Keep the migration for each adjacent pair of readable versions at or
+below the current version.
 The callback receives the already-admitted source row and returns the target
 row. It does not select an Account, Collection, storage writer, or retry loop.
 The host may invoke it more than once while preparing or retrying a candidate,

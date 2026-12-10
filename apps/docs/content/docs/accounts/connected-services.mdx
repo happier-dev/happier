@@ -73,11 +73,25 @@ In 0.3 development, service cards still expand sign-in in place. **Add account**
 opens the same flow in the account detail, retaining its machine choice and
 recovery steps rather than starting a different authentication flow.
 
+In 0.3 development, select one of your online machines when the web app asks
+for a machine to verify a connection such as Sentry or PostHog. The selected
+machine needs a Happier CLI with connected-account authentication support.
+You can also connect in the phone or desktop app.
+
+For a Devin Cloud Session in 0.3 development, connect the organization service-user
+key under **Devin Cloud** and select that account under **How accounts are used**.
+See [Run a Devin Cloud Session](/agents/devin#run-a-devin-cloud-session).
+
 In 0.3 development, the Connect sheet shows a **Team** selector when a saved
 Vercel account offers several teams. Choose a team to change where that account
 works. The current team stays selected until the change succeeds. If the saved
 credential cannot access the chosen team, select **Reconnect** to sign in again;
 the existing team stays selected until then.
+
+For a Cursor Cloud Session in 0.3 development, connect a Cursor **API key** with
+access to your saved environment. This use is separate from the key selection
+for reading Cloud conversations in **Browse external sessions**. See
+[Run a Cursor Cloud Session](/agents/cursor#run-a-cursor-cloud-session-03-development).
 
 In 0.3 development, a failed read of the services offered by your machines shows
 a reason and **Retry** on the page and in its **+** menu, including the sidebar
@@ -292,10 +306,20 @@ The unreleased integration adds **Google Antigravity** as its own Connected
 Account. Sign in with Google through the existing paste-code flow, label each
 account, and choose an account or pool for Antigravity. Gemini credentials are
 separate; connecting the same Google identity to both requires separate sign-ins.
+Antigravity can also use a Gemini API key or Gemini service account selected
+when you start the Session. With a service account, Happier materializes the
+Google Cloud credentials in the selected machine's private account profile and
+uses the native Google Agent Platform sign-in in `agy` 1.5.27.
 
 Selected-account launches run the same `agy acp` as machine sign-in, in a private
-profile that holds only that account's token, while inheriting the configured
-skills, hooks, MCP settings and trusted workspaces. They need `agy` 1.5.18 or newer.
+profile that holds only that account's token, while inheriting the machine profile's
+global Antigravity setup: rules (`AGENTS.md` and `GEMINI.md`, at the top of `~/.gemini` or
+in `~/.gemini/config`, plus `config/rules`), skills, subagents, plugins, the `skills.json`,
+`rules.json`, `agents.json` and `plugins.json` manifests, plugin enablement
+(`config/config.json`), hooks, MCP servers and trusted workspaces. Linked files fall back to
+copies where the system cannot create a link, such as file links on Windows without
+Developer Mode; the account's own project settings (`config/projects`) stay private. They
+need `agy` 1.5.16 or newer.
 The default shared-state policy links only the `agy` conversation, artifact and
 title directories, so switching between accounts or back to the machine's sign-in
 can use the same history. Choosing isolated state, or being unable to establish
@@ -309,12 +333,44 @@ copies of the same conversation are preserved as separate files. Antigravity
 continues to load the native shared copy under the original conversation ID; the
 imported `.happier-import-*` copy is not automatically merged or selected.
 
-Each `agy acp` process needs its own restart to consume changed credentials. Account
-usage comes from Google's selected-account quota response; the context indicator
-uses ACP turn usage. These are different measurements. Sign-in, refresh, quota
-attribution and A→B→A resume still require authenticated validation, including
-native Windows and macOS isolation checks. The integration uses Antigravity's own
-OAuth client and Google's internal quota API, which Google can change or block.
+Each `agy acp` process needs its own restart to use another account. A refreshed
+token for the account a session already uses does not restart it: `agy` keeps that
+token current itself. When a turn fails because the account's quota is used up, a
+pool moves the session to its next eligible account; a pending Google verification
+or a blocked account is reported on that account instead.
+
+By default Happier makes no requests to Google's account service for an
+Antigravity account: no usage reads, no account setup and no verification lookup.
+Two separate choices allow them, and either one is enough:
+
+- **Read account usage** for the Antigravity service in the Antigravity agent's
+  settings (off by default) covers its connected accounts, in a pool or not.
+- Adding an account to a pool covers that account, and also lets the pool pick
+  accounts by remaining quota and switch between them.
+
+Turning the setting on, or creating a pool, first asks you to confirm: "Reads usage
+from Google's account service. Google doesn't officially support third-party
+access to these services; enabling this is at your discretion." Choose Continue to
+go ahead, Cancel to leave the setting off or the pool uncreated, or Learn more to
+open Google's FAQ before deciding. Usage is read by
+running `agy usage --json` (`agy` 1.5.22 or newer) as the account in a temporary profile; `agy` sets up a
+never-used account itself on its first run. Antigravity meters Gemini models and
+Claude/GPT models separately; the session's usage gauge shows only the limits of
+the group the session's model belongs to, while account pages and automatic pool
+switching still count both groups. When `agy` reports a pending
+verification, the failed turn offers Google's verification link if `agy` printed it
+or recorded it with the turn in its local conversation store; otherwise the
+session asks you to sign in with the account in the Antigravity app or `agy` to
+complete verification. Happier never asks Google for the link. The link appears
+as a **Verify account** button, and links in other session notices open when
+tapped. Usage limits and reset times come from the same failure evidence, and any
+other failure `agy` reports fails the turn as a provider error instead of
+showing up as a reply. The context indicator uses ACP
+turn usage, a different measurement. The integration uses Antigravity's own OAuth client, which
+Google can change or block.
+
+The gateway's **Antigravity account or pool** slot is off until you choose an
+account or pool for it, and choosing one asks for the same confirmation.
 
 [Google's FAQ](https://www.antigravity.google/docs/faq/) says third-party access
 can lead to account suspension or termination, and consumer-plan account rotation
@@ -322,6 +378,10 @@ is unsupported. This development integration does not establish Google approval
 or an exception for Happier's use of `agy`.
 
 See [Antigravity](/agents/antigravity) for setup and what Happier can drive.
+
+### OpenCode Go allowance
+
+In 0.3 development, choose **OpenCode Go** under **Connect** and enter an [API key from your Go subscription](https://opencode.ai/docs/console/go/#usage). The account's usage shows the five-hour, weekly, and monthly allowances and their next reset. The key is used for these allowance reads. Configure your OpenCode model credentials in the OpenCode client.
 
 ### Read quota from an HTTP endpoint
 
@@ -1018,10 +1078,14 @@ Partial history does not establish your complete past usage or how a different
 plan would have behaved. When every eligible pool member is blocked by exhausted
 quota and the selector knows when it can retry, Plans shows the next known retry.
 
+The reset planner exports the selected reset or renewal as an `.ics` file. If
+the schedule changes before export, select the updated event and try again.
+
 ### Routing hints in the model picker
 
-The model picker can show **Uses first** for the selected Agent's pools, including
-the account in use, the order that follows and why an active account is kept.
+The model picker can show **Uses first** for the connected pools chosen for the
+selected Agent and model, including the account in use, the order that follows,
+and why an active account is kept.
 This reads the existing account selector's decision. Opening or hiding the hint
 does not switch accounts, and it does not rank unrelated Agents' allowances.
 Choose **Hide** in the hint, or change **Routing hints in the model picker** in

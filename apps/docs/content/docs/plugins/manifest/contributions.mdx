@@ -38,12 +38,13 @@ A service field Resource receives
 `provenance` with producer identities, requested and observed windows, and
 coverage. A `trend` contains ordered `{ at, value }` points in the field's unit.
 Use null for a gap or an unknown scalar. Omitted rows also remain unknown.
-To put a service fact on the row's second line, set `byline: true` on its
-field. It reads its matching local field ID in each row's `facts` map.
-Each named fact has its own `value` and optional `provenance`. A field with both
-`column` and `byline: true` uses this same value in both placements. When it
-has no entry in `facts`, it uses the row's top-level value and provenance. The host
-sends `includeTrend: false` when only byline facts are mounted for that Resource.
+A field reads the row's top-level `value` by default. To read a named fact,
+set `source: { resource: 'request-counts', fact: 'error-rate' }`. Each named
+fact has its own `value` and optional `provenance` in the row's `facts` map.
+A missing key displays as unknown. To show a field on the row's second line,
+set `byline: true`. A field uses the same value in the byline and the column.
+The host sends `includeTrend: false` unless a mounted column on that Resource
+reads the top-level `value`. Keyed facts and bylines request scalars.
 On the folded Services row, the host adds up to two declared facts after the
 deployment details. Wide column preferences don't change which facts appear there.
 For a Requests column on Services, add a field like this to `ui.listExtensions`
@@ -90,7 +91,7 @@ added declaration. See the maintained
 | `backgroundServices` | Daemon-occurrence background work | `backgroundServices[].runner` |
 | `machineRoles` | A Machine role this plugin adds, or (`partOf`) the built-in role its daemon work belongs to, with the background services that run only while that role is on (0.3 development source) | descriptor-only: `machineRoles.<id>` with `title`, `description`, optional `partOf`, `requires`, `backgroundServices`, `defaultActive` |
 | `secretSources` | Live external Saved Secret acquisition, metadata listing and vault storage (0.3 development source) | `secretSources.<id>.declaration` and `.runtime.acquire(input, context)`, with optional `.list` and `.store`; see [Secrets service](/plugins/services/secrets#external-secret-sources-03-development). |
-| `projectNativeAdapters` | Native project detection, commands, environments and existing-service lifecycle | `projectNativeAdapters.<id>.runtime`; declare the matching roles. Development `nativeServiceLifecycle` provides inspect, stop and [bounded log reads and watch callbacks](/plugins/guides/background-services#read-bounded-native-logs-in-development), plus optional [discovery, Start/Restart and accounting callbacks](/plugins/guides/background-services#control-an-existing-native-service-in-development). Their Machine consumers are still under integration. |
+| `projectNativeAdapters` | Native project detection, commands, environments and existing-service lifecycle | `projectNativeAdapters.<id>.runtime`; declare the matching roles. In 0.3 development, `nativeServiceLifecycle` supplies Machine Services with inspect, stop and optional [discovery, Start/Restart and accounting callbacks](/plugins/guides/background-services#control-an-existing-native-service-in-development), plus [bounded log reads and watch callbacks](/plugins/guides/background-services#read-bounded-native-logs-in-development). |
 | `scmHostingProviders` | Remote forge and hosting-service integration | `scmHostingProviders.<id>.runtime` |
 | `scmBackends` | Local repository and working-tree integration | `scmBackends.<id>.runtime` |
 | `settings` | Typed settings descriptors | `context.services.settings` in invoked handlers |
@@ -110,7 +111,7 @@ added declaration. See the maintained
 | MCP discovery | Runtime MCP discovery | `mcp.discoverySources.<id>.discover` |
 | UI | Host-rendered descriptors or React Native surfaces; hosted web availability is reported per host, and an unavailable host reports a typed reason | generated artifact tree where executable UI is declared |
 | `managedDependencies` | Host-managed tool/runtime dependencies | declarative descriptor only; the host owns resolution, installation, validation, update, and removal |
-| `voiceModelPacks` | Immutable STT/TTS model and voice assets for host-owned engines | none; declarative data only |
+| `modelPacks` | Immutable model assets for host-owned inference runtimes | Declarative data |
 | `voiceProviders` | Conversation, STT, and TTS providers with strict settings, catalogs, limits, and credential declarations | `voiceProviders.<id>.runtime` when the declared realm needs one |
 | `sessionHeaderActions` | Declarative Session-header actions | manifest action reference |
 | `searchProviders` | Declarative universal-Search providers | manifest action reference |
@@ -211,6 +212,21 @@ definePlugin({
 - List only the services that belong to the role. Work that must run everywhere stays outside it.
 - Turning the role on or off applies on the running daemon. Off stops the listed services through
   their normal abort signal; on starts them again through your usual activation trigger.
+
+## Access providers (0.3 development source)
+
+Declare an `accessProviders` entry to offer Machine management, HTTPS ingress,
+or private-network access. The descriptor names the supported targets, a closed
+schema for non-secret configuration, credential purposes, and the same-plugin
+Actions that handle its roles. Every descriptor names an `inspect` Action.
+Ingress also names `configure` and `disable`. Private networks name `join` and
+`leave` and can supply native membership recipes for the reviewed Machine setup
+interpreter.
+
+Use the [access-provider authoring guide](/plugins/guides/cross-plugin-contributions#machine-access-descriptors-in-03-development-source)
+for the SDK imports, the reviewed parent Action, and the protected credential
+file used by native Join. Check the [availability report](/plugins/manifest/availability)
+for the contribution family in your SDK and host.
 
 ## Bot templates (0.3 development source)
 
@@ -570,7 +586,6 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 export const { manifest, activate } = definePlugin({
   id: 'com.example.machine-setup',
   version: '0.1.0',
-  entrypoints: { daemon: './dist/index.js' },
   displayName: 'Machine setup author reference',
   machineRecipes: {
     fonts: {
@@ -625,6 +640,11 @@ export const { manifest, activate } = definePlugin({
   },
 });
 ```
+
+Adapt `machineSetupAuthoring` in the maintained
+[Machine setup author example](https://github.com/happier-dev/happier/blob/v0.3/packages/plugin-sdk/examples/public-authoring/index.ts).
+Review the resolved recipe revision and target support in the Plan result
+before applying the preset.
 
 Both families have no activation demand. The generated `activate` export follows
 the ordinary plugin ABI; there is no recipe registration, execution callback or
@@ -1091,12 +1111,11 @@ options never widen the type schema or its declared Resource choices. If a type
 has an options Resource, field choices intersect that Resource and fail closed
 while it is unavailable. Neutral widget fields may instead use an explicit
 `optionsSourceId`; its resolved choices also narrow the schema and declared
-Resource choices. Pickers, mounted values and
-headless contributed Action submissions share this validation, including
-disabled-choice rejection and comparison before host normalization. Choices are
-needed to pick or submit a value, not to show one: a widget that already stores
-a value keeps showing it while its choices load or cannot be read, and only
-choices that are known and no longer contain it retire it. Workflow
+Resource choices. Pickers and headless contributed Action submissions share
+selection validation, including disabled-choice rejection and comparison before
+host normalization. The widget editor reads dynamic choices while editing.
+A mounted widget passes its schema-validated stored value to its renderer.
+The renderer's own read admits that reference and reports unavailability. Workflow
 inputs retain their existing exclusion between a type and an explicit source or
 enum, and public plugin Action hints still reject arbitrary `optionsSourceId`.
 Choice discovery
@@ -1470,11 +1489,11 @@ Agent-native commands, model lists, active account state, transcript lines, runt
 - [Webhooks](/plugins/guides/webhooks) covers verified ingress declarations,
   Actions, and fixtures without taking endpoint or secret ownership.
 
-## Voice model packs
+## Model packs
 
-`contributes.voiceModelPacks` is a versioned declarative asset contract. A V1 row declares a plugin-local id, the daemon and/or native-device execution hosts, the built-in runtime family and ABI it requires, compatible host/platform/architecture facts, immutable file SHA-256 digests and byte counts, provenance, and license metadata. The host combines the local id with the installed plugin id; plugins must not construct filesystem paths or attempt to override built-in/default packs.
+`contributes.modelPacks` is a versioned declarative asset contract. A V1 row declares a plugin-local id, the inference `task`, the daemon and/or native-device execution hosts, the built-in runtime family and ABI it requires, compatible host/platform/architecture facts, immutable file SHA-256 digests and byte counts, provenance, and license metadata. The host combines the local id with the installed plugin id and assigns the on-disk location. Each built-in or default pack has a reserved identity. Existing speech declarations may omit `task`, which the host derives from the STT or TTS kind. This contract is available in 0.3 development builds.
 
-Artifact roles are an explicit family-discriminated ABI. `sherpa_zipformer_streaming` and `sherpa_parakeet_offline` require file roles `encoder`, `decoder`, `joiner`, and `tokens`. `sherpa_kokoro_offline` requires file roles `model`, `voices`, and `tokens`, plus a `data` role whose `type` is `directory_prefix`. Each role declares its safe relative path; every listed file must have exactly one role owner, and a directory prefix must own at least one listed child. The host never guesses meaning from filenames or `files[]` order. Unknown/missing/duplicate/overlapping/unowned roles fail before network access. Unsupported families such as Moonshine, VAD, and semantic endpointing are not valid public V1 declarations.
+Artifact roles are an explicit family-discriminated ABI. `sherpa_zipformer_streaming` and `sherpa_parakeet_offline` require file roles `encoder`, `decoder`, `joiner`, and `tokens`. `sherpa_kokoro_offline` requires file roles `model`, `voices`, and `tokens`, plus a `data` role whose `type` is `directory_prefix`. For `transformers_onnx`, every pack declares `model` and `config`. The `feature-extraction` task also requires `tokenizer`. Each role declares its safe relative path. The `background-removal` task uses the Transformers.js FP16 layout on the daemon. Declare the `model` at `onnx/model_fp16.onnx`, `config` at `config.json`, and `processor` at `preprocessor_config.json`. Every listed file must have exactly one role owner, and a directory prefix must own at least one listed child. The host never guesses meaning from filenames or `files[]` order. Unknown/missing/duplicate/overlapping/unowned roles fail before network access. Unsupported families such as Moonshine, VAD, and semantic endpointing are not valid public V1 declarations.
 
 File paths use canonical NFC POSIX-relative spelling and a portable filesystem
 subset. The host rejects parent/child file conflicts, case or Unicode aliases,

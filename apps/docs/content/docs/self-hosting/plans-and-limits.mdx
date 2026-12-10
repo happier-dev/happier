@@ -20,17 +20,23 @@ The 0.3 development server supports Team member and per-account file storage lim
 
 On a 0.3 development Home with Plans enabled, set the catalog and prices in the deployment environment. Home owners can preview and apply limits and grace in Home Administration → Plans. An explicit `HAPPIER_PLANS__OVERRIDES` deployment value locks Apply. A catalog already saved in Home settings stays in use until a deployment value takes precedence.
 
+When a Home uses the Cloud catalog, the Plans editor requires at least 30 days before a reduction takes effect. An immediate increase preserves scheduled edits. If the increase would turn a scheduled change into a new reduction, that reduction also needs 30 days' notice. Homes with a custom catalog can choose when changes take effect.
+
 ## Backup Vault in 0.3 development
 
-Cloud Backup Vault checkout is available without a verified Happier email. After checkout, the app offers to use the receipt address if your Account has no verified email. Continue to Account Security to verify it through the usual email flow, or dismiss the offer and keep using Backup Vault.
+To buy Cloud Backup Vault in 0.3 development, open Plans & Supporter on the web or in the desktop app and choose a storage tier under Add-ons. Checkout is available without a verified Happier email. After checkout, the app offers to use the receipt address if your Account has no verified email. Continue to Account Security to verify it through the usual email flow, or dismiss the offer and keep using Backup Vault.
+
+If a checkout notification is missed, the Home's daily billing sweep can recover the purchase when Polar reports a live monthly Vault subscription for the Account.
 
 When changing a Cloud Vault tier's Polar product, list its previous IDs in that tier's optional `legacyPolarProductIds` array of `HAPPIER_BACKUP_VAULT__CONFIG`. A previously verified Vault grant stays usable while Polar still reports that same monthly subscription as live, even if its product ID is missing from the current mapping. If an older grant has no subscription ID and Polar reports an unidentified active monthly subscription, the Home keeps the existing grant or defers erasure until billing can resolve it. Keep the product mapping current so the Home can distinguish Vault renewals from other subscriptions.
 
 Backup Vault uses a dedicated Backblaze B2 bucket and a restic repository encrypted on the Machine that runs the backup. It does not use Happier Artifact storage. On a self-hosted Home without configured Cloud plans or Vault Polar tiers, set only `HAPPIER_BACKUP_VAULT__B2`; authenticated Accounts can use the operator's bucket without a Polar subscription, and storage is operator-managed without a Happier byte quota. The B2 value is JSON with `v: 1`, the bucket's HTTPS S3 `endpoint`, `region`, `bucket`, `bucketId`, and an operator `applicationKeyId` and `applicationKey` that can list file versions, create and delete scoped keys, and delete file versions. Without B2 configuration, Vault credential issuance is unavailable.
 
-For a Cloud Home, configure both `HAPPIER_BACKUP_VAULT__CONFIG` (the Polar product and tier mapping) and `HAPPIER_BACKUP_VAULT__B2`. The Home checks the signed-in Account's verified `vault_100gb` or `vault_500gb` entitlement and current B2 usage before issuing a key. With Cloud plans configured but no Vault tiers, issuance remains unavailable. In either mode, the short-lived key is restricted to `accounts/<accountId>/vault/` in that bucket. B2 also requires the `listAllBucketNames` metadata capability for S3-compatible clients; it does not grant file access outside the Account prefix. The Cloud usage check is admission only: B2 does not enforce a byte cap on writes made with an issued key. Usage includes retained object versions. After a Cloud Vault subscription lapses, writes stop and the repository stays available for read-only restore with `--no-lock` for 30 days. The Home sends Inbox, push, and email notices at lapse and seven days before deletion. Email uses a verified Account address, or the Polar checkout receipt address if the Account has no verified email. The Home retries undelivered notices during the grace period. When the grace period ends, Vault cleanup runs on the regular retention sweep even if a notice failed. The Home’s Session retention switches and dry-run setting do not control Vault cleanup. Account erasure starts deleting them in the original request. In 0.3 development builds, if self-erasure retires the Account while B2 is unavailable, the Home retries cleanup on its regular retention sweep. The person is already signed out, and cleanup can finish without their recovery key.
+For a Cloud Home, configure both `HAPPIER_BACKUP_VAULT__CONFIG` (the Polar product and tier mapping) and `HAPPIER_BACKUP_VAULT__B2`. The public Plans catalog and the signed-in Account catalog offer Cloud Backup Vault only when the Home has valid B2 settings and Polar webhook configuration. The Home checks the signed-in Account's verified `vault_100gb` or `vault_500gb` entitlement and checks B2 usage when admitting a new backup. Restore and prune can still run when storage exceeds the tier limit, subject to the Account's entitlement. With Cloud plans configured but no Vault tiers, issuance remains unavailable. In either mode, the short-lived key is restricted to `accounts/<accountId>/vault/` in that bucket. B2 also requires the `listAllBucketNames` metadata capability for S3-compatible clients; it does not grant file access outside the Account prefix. The Cloud usage check is admission only: B2 does not enforce a byte cap on writes made with an issued key. Usage includes retained object versions. After a Cloud Vault subscription lapses, writes stop and the repository stays available for read-only restore with `--no-lock` for 30 days. The Home sends Inbox, push, and email notices at lapse and seven days before deletion. Email uses a verified Account address, or the Polar checkout receipt address if the Account has no verified email. The Home retries undelivered notices during the grace period. If a notice could not be sent on time, the Home sends it at the next sweep and deletes the Vault no sooner than seven days after the warning was sent. The Home never waits for email delivery confirmation. The Home’s Session retention switches and dry-run setting do not control Vault cleanup. Account erasure starts deleting them in the original request. In 0.3 development builds, if self-erasure retires the Account while B2 is unavailable, the Home retries cleanup on its regular retention sweep. The person is already signed out, and cleanup can finish without their recovery key.
 
-The restic repository password stays sealed on the backup Machine. The Home does not receive it, including for plaintext Accounts. Before the first Vault backup can run, use `happier auth vault-recovery export` in a trusted local terminal outside an agent Session. Save the printed phrase separately and re-enter it to confirm. If you lose both the Machine's local password custody and the phrase, you lose access to the encrypted backups. On a replacement Machine, sign in to the same Account and run `happier auth vault-recovery import` in a trusted local terminal; the command prompts for the phrase without putting it in the command line.
+In 0.3 development builds, selecting your current Vault tier leaves your subscription as it is. Selecting a larger tier updates your existing subscription with proration. A smaller tier takes effect when the next billing period starts.
+
+The restic repository password stays sealed on the backup Machine. The Home does not receive it, including for plaintext Accounts. Before the first Vault backup can run, use `happier auth vault-recovery export` in a trusted local terminal outside an agent Session. Save the printed phrase separately and re-enter it to confirm. If you lose both the Machine's local password custody and the phrase, you lose access to the encrypted backups. On a replacement Machine, sign in to the same Account and run `happier auth vault-recovery import` in a trusted local terminal; the command prompts for the phrase without putting it in the command line and uses Docker to verify it against the existing repository.
 
 To hide both Plans and Supporter, add these settings and restart the server:
 
@@ -55,9 +61,13 @@ Set the top-level `portalUrl` in `HAPPIER_PLANS__CONFIG` to your organization's 
 
 In 0.3 development, the billing server can create individual Checkout Sessions through `POST /v1/billing/checkout`. Set `plans[].prices[].polarProductId` for paid plans and `supporter.polarProductIds.monthly` or `supporter.polarProductIds.once` for Supporter offers. The server uses the signed-in Account ID as Polar's external customer ID. `POST /v1/billing/portal` uses that same ID to open a customer session.
 
+For a monthly Polar upgrade, the signed-in Account can request a pre-tax estimate from `GET /v1/billing/plan-switch/estimate?product=plan:<id>:month`. The estimate uses the verified current subscription and the configured price of the selected plan. When the available billing details cannot establish an estimate, the endpoint returns `estimate: null`. Reading the estimate leaves the subscription unchanged. If the Account has an active Polar subscription whose product ID is absent from the Home’s billing catalog, checkout and the estimate return `409 polar_subscription_active`. Use the Polar customer portal to manage that subscription. A known Supporter or add-on subscription can coexist with a paid plan.
+
 On a server with Polar billing configured, checkout uses the account on that server, including in the sandbox. On a server without Polar billing, the app uses a supporter code for the Supporter Pack.
 
-In 0.3 development, an active financial Supporter can get a lookup-only code from the billing server with authenticated `POST /v1/supporter/code`. Send it in the body of `POST /v1/supporter/lookup` to retrieve the Supporter number and grant facts for import. The import carries Supporter perks. Cloud Lite and Plus entitlements stay with the billing account.
+In 0.3 development, the Home's runtime worker checks known Account billing daily when Polar or RevenueCat is configured. It rechecks expired provider periods and plans whose provider state still needs verification. With Polar configured, it also checks previously verified paid Backup Vault subscriptions and reconciles paid Team subscription quantities with their active seated membership. If the server stops mid-sweep or cannot finish scanning the records, the worker can retry the same UTC day. Keep provider webhooks enabled for changes to appear as they happen.
+
+In 0.3 development, an active financial Supporter can use **Copy supporter code** in **Plans & Supporter** on the web. The authenticated `GET /v1/account/supporter` response includes the code in `record.code`. Send it in the body of `POST /v1/supporter/lookup` to retrieve the Supporter number and grant facts for import. The import carries Supporter perks. Cloud Lite and Plus entitlements stay with the billing account.
 
 In 0.3 development builds, the Supporter pass shows how many months the current
 recurring subscription has run. The count starts again if the subscription ends
@@ -78,16 +88,37 @@ one $24/month seat (`freeSeats = 0` on the paid Team SKU). Guests do not occupy 
 seats; a paid Team can have up to five guests per active seated member. Guests can
 view or comment where directly granted access, but cannot use the Team's paid
 resources or inherited plan.
-Match `teams.freeSeats` and `teams.seatPrices` to your product. The owner can start
-checkout from Team settings on the web or desktop. iOS and Android show the seat
-roster and quantities.
+Match `teams.freeSeats` and `teams.seatPrices` to your product. In 0.3 development
+builds, the billing owner can start checkout and open the Team's Polar billing
+portal from Team → Seats on the web or desktop. The portal requires a Team-specific
+Polar customer. iOS and Android show the seat roster and quantities.
+
+When the owner cancels renewal from Team → Seats, paid access continues through
+the current billing period. The server retries temporary provider failures. A
+Team archive requests immediate cancellation of its Polar subscription. Erasure
+also requests immediate cancellation when it leaves a Team without an owner. A
+live Team with other active members requires an ownership transfer before the
+last owner can erase their account.
+
+When you upgrade, the server queues cancellation for Teams already archived with
+a retained paid seat count. The daily billing worker checks the configured Team
+product in Polar for purchases whose webhooks never arrived. It verifies the
+purchase before applying paid seats to an active Team. If payment settled after
+the Team was archived, the worker queues and attempts immediate cancellation.
 
 The server uses verified Polar subscription facts to confirm a new paid seat before
 admitting the member. Seat requests await billing-owner approval by default; a
 provider failure leaves the request pending. The billing owner can reopen the
-request to retry confirmation or reject it. Removing, suspending, or demoting a
-paid member releases the seat through Polar quantity reconciliation. The optional
-`HAPPIER_TEAMS__MAX_MEMBERS` cap applies even to Teams with paid seats.
+request to retry confirmation or reject it. In 0.3 development, removing,
+suspending, or demoting a paid member schedules the billed seat decrease for
+the next billing period. The daily billing worker retries failed decreases.
+The optional `HAPPIER_TEAMS__MAX_MEMBERS` cap applies even to Teams with paid seats.
+
+### Recover a pending Always-On add-on change
+
+In 0.3 development, the Home caps new Managed Server and Server Monitor enrollments at the requested lower capacity while a reduction is pending. The plan view continues to show Polar's last verified quantity. Leave webhooks enabled so the Home can confirm the change as soon as Polar reports it.
+
+For a positive quantity change, a server restart or a lost response can leave the Home unable to tell whether Polar received the request. The Home keeps the lower admission limit and waits for provider confirmation. If the quantity stays pending, use the Home log entry `Always-On add-on change awaits Polar confirmation` to identify the original subscription and requested quantity. Verify that exact subscription in Polar. The Home clears the pending change when Polar reports the target quantity or confirms that the original subscription has ended. If cancellation is authorized, cancel the original subscription in Polar and let the next verified billing reconciliation clear the change. Cancellation ends that subscription's capacity.
 
 ## Wallet passes
 
@@ -115,7 +146,7 @@ Google export requires all three values. Google creates the generic class and ob
 
 ## Retention
 
-Session inactivity retention uses `HAPPIER_SERVER_RETENTION__SESSIONS__MODE` and `HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS`. Subagent transcripts and tool output bodies have separate policies. For the 0.3 Happier Cloud rollout, the planned tool output windows are 30 days on Free, 60 days on Lite ($2.99/month), and 90 days on Plus ($6.99/month) and paid Teams. Configure the Free window with `HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE=delete_older_than` and `HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS=30`. Set `toolOutputRetentionDays` on the named plans in `HAPPIER_PLANS__CONFIG`. Paid Teams inherit the plan selected by `teams.limitsFromPlanId`. See [Server retention policies](/self-hosting/retention) for the full settings and how to preview a sweep.
+Session inactivity retention uses `HAPPIER_SERVER_RETENTION__SESSIONS__MODE` and `HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS`. Subagent transcripts and tool output bodies have separate policies. For the 0.3 Happier Cloud rollout, Free keeps detached tool output for 30 days. See [Happier Cloud plans](https://happier.dev/plans) for the paid-tier periods. On a self-hosted Home, configure the base period with `HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE=delete_older_than` and `HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS`. Set `toolOutputRetentionDays` on named plans in `HAPPIER_PLANS__CONFIG`. Paid Teams inherit the plan selected by `teams.limitsFromPlanId`. See [Server retention policies](/self-hosting/retention) for the full settings and how to preview a sweep.
 
 ## Related
 

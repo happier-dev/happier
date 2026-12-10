@@ -40,6 +40,8 @@ What happens depends on how that session was started:
 
 - **tmux-backed session**: Happier reattaches you to the live tmux session
 - **zellij- or Herdr-hosted session**: Happier opens the existing pane that owns the session
+- **Agent Manager-hosted session** (0.3 development): Happier opens the existing window on Agent Manager's tmux server. If your shell is already on that server, Happier switches the current client to the session window.
+- **Herdr Core-hosted Claude session** (0.3 development): Happier runs `hc attach` on the recorded core. If your shell is already on that core, Happier tells you which terminal to switch to in Herdr.
 - **Windows Terminal session**: Happier focuses the existing Windows Terminal host for that session
 - **Windows Console session**: Happier brings the existing console host to the foreground
 - **provider-native attach session**: Happier uses the provider’s own attach flow for that session
@@ -64,7 +66,9 @@ Attach support depends on the session type.
   Herdr hosting and automatic terminal presentation for supported server-backed sessions shipped in stable Happier CLI 0.2.16. They are also supported in the 0.3 development line.
 </Callout>
 
-Happier can host supported sessions in `tmux`, zellij, or Herdr on macOS and Linux.
+Happier can host supported sessions in `tmux`, zellij, or Herdr on macOS and Linux. In 0.3 development builds, you can also choose **Agent Manager** as an account default or machine override. Agent Manager requires version 0.50.0 or newer and tmux on the selected machine. Run `happier attach <session-id>` on that machine to open the existing tmux window on Agent Manager's server.
+
+Herdr Core hosting in 0.3 development builds is available for [Claude unified terminal sessions](/sessions/claude-unified-terminal#herdr-core) with a compatible core already running on the target machine. Run the same attach command from that machine with `hc` on your `PATH`.
 
 Requirements:
 
@@ -75,7 +79,11 @@ Requirements:
 
 The host keeps the interactive process available so Happier can reconnect later. Herdr requires a stable release, version `0.9.2` or newer.
 
-In the 0.2 development line, supported Codex/OpenCode server-backed sessions can have
+Current 0.3 development builds also keep PTY-hosted Agent sessions in the Session holder on macOS, Linux, and Windows. The same `happier attach <session-id>` command opens that held terminal. This holder path is not a stable 0.2 feature; stable 0.2 terminal hosts keep their existing attach behavior.
+
+Press **Ctrl+]** to close the held terminal viewer and leave the Agent running, even if the viewer is still connecting. Use **Stop** in Happier to end the session.
+
+In stable 0.2, supported Codex/OpenCode server-backed sessions can have
 an optional hosted native TUI. Closing that presenter leaves the session remotely usable
 and does not automatically reopen it; **Detach terminal** releases only that managed local
 client, while **Stop** ends the session. This optional-presenter lifecycle is not yet
@@ -109,6 +117,8 @@ In the app:
 1. Open **Settings**
 2. Open **Session**
 3. Choose **Terminal host for new sessions**: **None**, **tmux**, **zellij**, or **Herdr**
+
+In 0.3 development builds this list also offers **Agent Manager** and **Herdr Core (hc)**. Herdr Core serves Claude unified terminal sessions.
 
 New sessions with a real terminal surface start in the selected host. Server-backed Codex and OpenCode sessions open their local TUI against the same provider session. ACP and other headless runtimes stay headless. Machine details can override the account-wide choice.
 

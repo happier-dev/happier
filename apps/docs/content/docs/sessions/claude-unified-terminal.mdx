@@ -19,6 +19,8 @@ Selection happens when the provider session starts, and it is pinned for the lif
 
 The terminal you attach to is the Claude Code run the app is driving, and you can type in it. Happier reads the composer before every write so an app message never lands on top of what you are typing — see [The draft guard](#the-draft-guard) below. For how `happier attach` works in general, see [Attach to a running session](/sessions/attach-to-session).
 
+In unreleased 0.3 development, attach a screenshot or image in the Happier composer to send it with your message to Claude. The same draft guard applies to image messages.
+
 ## Steering and interrupting, per runtime
 
 [Steering & interrupting](/sessions/steering) describes the two busy-send behaviors Happier offers — **Steer** and **Interrupt** — without saying what happens underneath. Underneath, the Claude runtimes differ.
@@ -66,11 +68,13 @@ The unified runtime needs a terminal host that can hold the Claude Code TUI and 
 - **zellij** — use Happier’s bundled zellij.
 - **Herdr** — use a supported local Herdr installation.
 
+For app-started sessions in 0.3 development builds, the [Session settings or Machine override](/sessions/session-settings#terminal-host-for-new-sessions) also offers **Agent Manager** and **Herdr Core (hc)**. Agent Manager opens a separate terminal row and requires version 0.50.0 or newer and tmux on macOS, Linux, or WSL2.
+
 ### macOS and Linux
 
-All three hosts work. **Auto** takes `tmux` when it is installed and falls back to the bundled zellij, so the runtime still works on a machine with no `tmux`. If you pick **zellij** explicitly and the bundled binary is unavailable, Happier falls back to `tmux` rather than failing the session. Herdr is explicit: selecting it requires a stable Herdr release, version `0.9.2` or newer.
+**Auto** takes `tmux` when it is installed and falls back to the bundled zellij, so the runtime still works on a machine with no `tmux`. If you pick **zellij** explicitly and the bundled binary is unavailable, Happier falls back to `tmux` rather than failing the session. Herdr is explicit: selecting it requires a stable Herdr release, version `0.9.2` or newer.
 
-All three hosts are attachable: `happier attach <session-id>` drops you into the same tmux window, zellij pane, or Herdr pane the app is driving.
+`happier attach <session-id>` opens the same tmux window, zellij pane, Herdr pane, Agent Manager terminal, or Herdr Core terminal that Happier is driving.
 
 <Callout type="info">
   Herdr support and same-pane Claude unified execution shipped in stable Happier CLI 0.2.16. They are also supported in the 0.3 development line.
@@ -80,6 +84,16 @@ With Herdr selected, an app-created unified session puts the Happier runner and 
 
 For these same-pane sessions, a private lifetime channel lets the surviving launcher attempt to clean up Claude and its descendants if the Happier controller exits abruptly. This does not close your shell pane. OS process-discovery or signalling failures can leave descendants running; unverified cleanup is reported in Happier’s default file log, or by a fixed diagnostic from the surviving launcher. Cleanup cannot run if the launcher itself is also killed or cannot run. Independently recoverable terminal hosts retain their existing lifecycle.
 
+### Herdr Core
+
+Herdr Core (`hc`) is a separate host in 0.3 development builds. Choose **Herdr Core (hc)** as the Account default or in a Machine override. **Auto** continues to use tmux or zellij on macOS and Linux.
+
+- Start a compatible core on the target machine with `hc server start` before launching a session. If Happier reports an unsupported Core API, run `hc update`. The daemon uses `HC_SOCKET` or `HC_SESSION` from its environment, or Core's default socket. If you set a custom socket in Core's `config.toml`, also set `HC_SOCKET` in the daemon's environment.
+- Enable the Claude unified terminal to host Claude on Core. Other Agents that open an interactive terminal require a different host. Headless Agents can start as usual with no Core terminal.
+- If a live local terminal has a Herdr space for the session's directory or an ancestor, Happier uses the closest matching space. Otherwise the session starts unplaced. Herdr shows the status reported by Claude Code.
+- Run `happier attach <session-id>` on the owning machine. From inside the same core, switch to the terminal named by Happier. If Claude is waiting for a permission answer, Happier holds your app prompt until the terminal can accept it. If you still have an unfinished terminal draft when the write budget expires, the app prompt fails and won't be delivered late.
+- Stop in Happier to close the owned terminal. Happier removes its terminal record when Claude exits. If Core has restarted a shell in that terminal, Happier leaves the shell open. If a Core restart removed the old terminal, resuming the session starts Claude in a new terminal.
+
 ### Windows
 
 On native Windows, **Auto** hosts the unified runtime in a **Windows console host**; tmux is never used:
@@ -87,6 +101,7 @@ On native Windows, **Auto** hosts the unified runtime in a **Windows console hos
 - **tmux** is refused outright — it is not supported on native Windows.
 - **zellij** works on native Windows x64 using the bundled build; it is refused on Windows ARM64 only, because no zellij binary ships for that architecture.
 - **Herdr** terminal attachment is not supported on native Windows.
+- **Agent Manager** and **Herdr Core (hc)** hosting use WSL2 when the machine runs Windows.
 
 The refusals name WSL2 as the way to get a `tmux`-hosted unified session, or a zellij-hosted one on ARM64. Leaving **Terminal host** on **Auto** keeps the Windows console host; picking **zellij** explicitly is supported on x64.
 
@@ -133,6 +148,8 @@ Claude Code’s own controls are on screen, so Happier drives those rather than 
 - **Model** and **reasoning effort** are changed by typing `/model` and `/effort` into the terminal and answering the confirmation dialog Claude shows. These apply before the next prompt, not to a turn already running.
 - **Permission mode** is changed by cycling Claude’s own mode control and re-reading the mode marker in the status line after every press, stopping when the marker matches. Happier verifies rather than counting keystrokes, because the reachable set of modes is not fixed. This one can apply while a turn is generating.
 
+In 0.3 development builds, open the attached terminal and use Claude Code’s native `/rewind` to open its rewind chooser. See [Claude’s checkpointing reference](https://code.claude.com/docs/en/checkpointing) for what Claude can restore.
+
 If Happier cannot verify the screen for a control, it does not guess. It posts a notice in the transcript instead:
 
 > Claude unified terminal is already running. Model, permission, reasoning, and launch option changes apply when Claude restarts; this prompt was sent to the current Claude terminal session.
@@ -140,7 +157,7 @@ If Happier cannot verify the screen for a control, it does not guess. It posts a
 ## What the unified runtime does not do
 
 - **Max thinking tokens** is an Agent SDK option and has no equivalent here. Happier reports that the prompt was sent without applying it.
-- **File checkpointing and `/rewind`** are remote Agent SDK only. See [Claude](/agents/claude).
+- **Happier’s Agent SDK checkpoint commands** belong to the stable 0.2 SDK runner. See [Claude](/agents/claude#file-checkpointing-and-rewind).
 - **Advanced options (JSON)** applies to the Agent SDK query options and does not affect a terminal-hosted run.
 
 ## Troubleshooting

@@ -128,25 +128,27 @@ When you send a message with attachments, Happier uploads each file first and sh
 
 This is especially useful when you send multiple files together, because you can see which file is still uploading and which one already finished.
 
-## Previewing images before sending
+## Viewing images full screen
 
-Click an image thumbnail in the composer to open a larger preview.
+In unreleased 0.3, clicking or tapping an image opens it full screen. The same viewer opens from composer
+thumbnails before you send, from images in the session timeline (attachments,
+agent images, browser screenshots and Markdown images), and from Files, galleries
+and Review. Staged and transcript video tiles open it too, with playback controls.
 
-The preview modal is designed for quick confirmation before send:
+- **Zoom:** pinch, double-tap or double-click to toggle between fit and zoomed,
+  or use the + and − buttons on desktop. With a mouse or trackpad, the wheel zooms around the
+  pointer while the image fits the screen; once zoomed in, it scrolls the image.
+  Hold Ctrl or ⌘ (or pinch on a trackpad) to zoom at any time.
+- **Pan:** drag the zoomed image.
+- **Move between images:** swipe left or right when not zoomed, or press ← and →.
+  Each image opens at fit.
+- **Close:** swipe down, press Close, or press Esc. Focus returns to the thumbnail.
+  Tap the image to hide or show the controls; Esc brings hidden controls back first.
+- **Keyboard:** `+` and `-` (including the numeric keypad) zoom, `0` fits the image
+  and `1` shows actual size.
 
-- the image takes the full modal body
-- the filename stays in the header
-- if multiple images are attached, you can move between them from the same modal
-- opening the preview keeps you inside the current session or new-session flow instead of sending you to a separate screen
-
-A shared Media stage is under integration for unreleased 0.3 and is not yet
-mounted in the current attachment views. The intended shared preview for Files,
-Review and Artifacts supports pinch, double-tap and
-pointer zoom, pan, and drag-to-dismiss. The gallery stays fixed while it is open,
-even if new transcript content arrives. Tap the image to toggle immersive
-viewing; Close or Esc returns focus to the thumbnail. On web, arrow keys move
-between items, `0` fits the image and `1` shows actual size. Staged and transcript
-video tiles open the same stage with playback controls.
+The set of images stays fixed while the viewer is open, even if new transcript
+content arrives.
 
 ## What happens when you send attachments
 
@@ -165,7 +167,8 @@ plus one reference context block with the file paths. An attachment kept in the
 tray without a chip is still listed there. Older messages retain their existing
 attachment-block reader.
 
-This means attachments behave like real files in the session environment, not like provider-specific “inline binary parts”.
+Attachments are files in the session environment. Agents with native image
+input can also receive the verified image directly with the message.
 
 That has a few practical benefits:
 
@@ -178,6 +181,10 @@ If you start the session from a project worktree, the attachment storage path is
 ## How images behave after sending
 
 Sent user messages keep their attachments in the transcript.
+
+In unreleased 0.3 development, Claude Unified Terminal can receive images sent
+from the Happier composer. Happier delivers the images with the prompt when it
+can safely use the terminal composer. An existing terminal draft stays in place.
 
 ### Inline transcript images
 

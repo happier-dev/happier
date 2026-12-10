@@ -18,24 +18,26 @@ functions, content digest, and compatible Host UI API range. It does not contain
 platform-specific entries, framework patch versions, Module Federation module
 paths, or author-selected bundler configuration.
 
-The same-realm host map supplies an exact set of framework and public Plugin UI
-modules. In unreleased 0.3 development source, it also shares the public portable
-Plugin SDK owners used by executable surfaces, including the root, `actions`,
-`protocol`, `sessions`, and `ui`, plus `zod`, `zod/mini`, `zod/v4/core`, and
-`zod/v4/locales/en.js`. The compiler takes the complete set from the
-[canonical host-module list](https://github.com/happier-dev/happier/blob/v0.3/packages/protocol/src/plugins/ui/hostRuntimeExternals.ts).
-Use the SDK's public domain imports for shared schemas; executable bundles reuse
-the host's schema and Zod identities instead of embedding their own copies.
-The added SDK namespaces load when a bundle requires them.
+In unreleased 0.3 development source, the same-realm host map shares framework
+and public Plugin UI modules, portable Plugin SDK entry points, and Zod.
+It also supplies public Protocol modules that the React Native host can load,
+including the Protocol root. The compiler leaves those exact imports external.
+[Fixed runtime modules](https://github.com/happier-dev/happier/blob/v0.3/packages/protocol/src/plugins/ui/hostRuntimeExternals.ts)
+and [generated Protocol modules](https://github.com/happier-dev/happier/blob/v0.3/packages/protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts)
+define the set.
+
+Use the SDK's public domain imports for shared schemas. Executable bundles
+reuse the host's schema and Zod instances. SDK namespaces load when a bundle
+requires them.
 
 The build rejects imports from the host-internal `presentation` implementation
 and its subpaths. Use the author exports from `components` or the package root.
 
-The loader does not use prefix matching. Unlisted imports, including the
-Happier Protocol root, AJV, and semver, remain bundled dependencies. Hosted-web
-artifacts keep their separate browser build and dependency graph. Import `react-native`, not
-`react-native-web`, from executable plugin source. This fixed map preserves
-identity-sensitive singletons; it is a loading contract, not a sandbox.
+The loader matches each host import exactly. Unlisted imports such as AJV and
+semver are bundled. Hosted-web artifacts use a separate browser build and
+dependency graph. Import `react-native` from executable plugin source so the
+host can resolve it for each platform. The host map preserves shared module
+identity, and executable plugin code runs in the app realm.
 
 ## Build contract
 

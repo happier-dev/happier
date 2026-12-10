@@ -8,10 +8,9 @@ vars, the server keeps sessions and records that have no intrinsic expiry foreve
 RepeatKeys that carry their own `expiresAt` remain subject to that validity boundary and are reclaimed
 by the same bounded sweep worker.
 
-In unreleased 0.3 development, provider usage history has a default policy of 90 days of detailed
-observations, followed by daily summaries. This policy runs even when the global retention switch
-is off; set `HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__MODE=keep_forever` to keep
-all detail.
+In unreleased 0.3 development, Home keeps Usage events and detailed provider usage observations
+indefinitely by default. A Home owner can set an age for either domain in Home Administration
+or through the server environment.
 
 Public share access logs are kept for 90 days by default. This rule runs even when the global
 retention switch is off; set `HAPPIER_SERVER_RETENTION__PUBLIC_SHARE_ACCESS_LOGS__MODE=keep_forever`
@@ -76,6 +75,10 @@ messages and tool metadata in place. Pins protect the main transcript from inact
 Subagent transcripts and detached outputs age out on their own schedules, including in pinned sessions.
 Named plans can set each of the three periods independently.
 
+In the 0.3 Happier Cloud rollout, the plan catalog sets the tool output periods.
+The retention sweep starts expiring tool output and subagent transcripts only
+once the rollout start date and the account's retention notice window have both passed.
+
 ## Review retention (0.3 development)
 
 Reviews default to `keep_forever`. To expire completed Review history, configure the existing
@@ -99,8 +102,9 @@ run; they preserve rows whose intrinsic expiry is in the future.
 
 ## Provider usage history (0.3 development)
 
-Provider usage history records quota and capacity observations shown in Plans and Limits. It is
-separate from the usage events used for token and cost accounting. Its default policy is:
+Provider usage history records quota and capacity observations shown in Plans and Limits. Its default
+mode is `keep_forever`. To delete covered detail older than 90 days, choose that age for
+**Provider usage history** in Home Administration or set these server variables.
 
 ```bash
 HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__MODE=delete_older_than
@@ -108,9 +112,9 @@ HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__DAYS=90
 ```
 
 With automatic deletion enabled, the existing retention worker can remove detailed observations
-older than this window only after their day has a summary covering its accepted observations. Days
-without a summary keep their detail. A normal usage write by a client that can open the history backfills every missing day it can
-read; no server decryption or separate cleanup timer is involved.
+older than this window only after their day has a summary covering its accepted observations.
+Daily summaries stay available, and days without a summary keep their detail. A normal usage write
+by a client that can open the history backfills every missing day it can read.
 
 Summaries group observations by UTC day and retain each provider window's last accepted reading, peak usage, first and last
 observation times, and every witnessed reset with its time and usage before the reset. Older Plans

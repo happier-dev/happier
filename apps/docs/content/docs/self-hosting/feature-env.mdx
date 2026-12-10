@@ -4,9 +4,9 @@ description: Every HAPPIER_FEATURE_* variable the server reads, generated from t
 ---
 
 This is the complete list of environment variables the server reads to decide
-what it advertises and how much of it a client may use. There are **175**, of
-which **71** are on/off switches and the rest are limits, timeouts,
-policies and header names. **175** of them can also be set by a Home owner
+what it advertises and how much of it a client may use. There are **181**, of
+which **77** are on/off switches and the rest are limits, timeouts,
+policies and header names. **181** of them can also be set by a Home owner
 in Home Administration; an explicit env value still wins there and is shown as fixed.
 
 - **Switches** (`…__ENABLED`) turn a capability on or off. When the capability
@@ -111,6 +111,12 @@ Grouped by feature family.
 | `HAPPIER_FEATURE_BUG_REPORTS__PROVIDER_URL` | Setting | string | — | Live | Home settings or env | Bug report provider endpoint. Set but blank publishes no provider. |
 | `HAPPIER_FEATURE_BUG_REPORTS__UPLOAD_TIMEOUT_MS` | Setting | int ≥ 5000 | `120000` | Live | Home settings or env | Time a bug report upload may take, in milliseconds. |
 
+### Community index
+
+| Variable | Kind | Type | Default | Applies | Set from | Description |
+| --- | --- | --- | --- | --- | --- | --- |
+| `HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED` | Switch | boolean | `false` | Live | Home settings or env | Public Community Index discovery, publication, and moderation. |
+
 ### Connected services
 
 | Variable | Kind | Type | Default | Applies | Set from | Description |
@@ -149,6 +155,16 @@ Grouped by feature family.
 | `HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST` | Setting | one of `none`, `server_sealed` | `server_sealed` | Live | Home settings or env | How plain accounts’ settings are stored at rest. |
 | `HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY` | Setting | one of `required_e2ee`, `optional`, `plaintext_only` | `required_e2ee` | Restart | Home settings or env | Which accounts may store data without end-to-end encryption. Exact lower-case values. |
 
+### Happier cloud
+
+| Variable | Kind | Type | Default | Applies | Set from | Description |
+| --- | --- | --- | --- | --- | --- | --- |
+| `HAPPIER_FEATURE_HAPPIER_CLOUD_BUILT_IN_CONTENT_SERVICES__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Offer built-in online sources for GIFs, photos, and icons. |
+| `HAPPIER_FEATURE_HAPPIER_CLOUD_HOST_LINKS__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Offer encrypted link hosting on Happier Cloud from this Home. |
+| `HAPPIER_FEATURE_HAPPIER_CLOUD_PUBLISH_TO_COMMUNITY__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Offer publishing to the Happier Community from this Home. |
+| `HAPPIER_FEATURE_HAPPIER_CLOUD_RECOMMEND_SIGN_IN__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Show an available Happier Cloud method first among sign-in choices. |
+| `HAPPIER_FEATURE_HAPPIER_CLOUD_SUGGEST__ENABLED` | Switch | boolean | `false` | Live | Home settings or env | Show suggestions for Happier Cloud features where they can help. |
+
 ### Local services
 
 | Variable | Kind | Type | Default | Applies | Set from | Description |
@@ -170,7 +186,7 @@ Grouped by feature family.
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__DNS_TLS_REQUIRED` | Setting | boolean | `true` | Restart | Home settings or env | Require an isolated secure preview origin. HTTPS is required except for HTTP on localhost names, including subdomains. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED` | Switch | boolean | `false` | Live | Home settings or env | Explicit public exposure for selected local service previews. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_CONCURRENT_EXPOSURES` | Setting | int ≥ 1 | — | Restart | Home settings or env | Most public previews exposed at once. Unset leaves the protocol limit. |
-| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS` | Setting | int ≥ 1 | — | Restart | Home settings or env | Longest a public preview stays exposed, in milliseconds. Required before public or temporary previews can be shared. |
+| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS` | Setting | int ≥ 1 | — | Restart | Home settings or env | Longest a public preview stays exposed, in milliseconds. Unset leaves the protocol limit. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER` | Setting | string | — | Restart | Home settings or env | Rate-limit checker for public previews: `fixed_window`. Public previews need one. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_MAX_REQUESTS` | Setting | int ≥ 1 | — | Restart | Home settings or env | Requests the `fixed_window` checker allows per window. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_PROFILE_IDS` | Setting | list | — | Restart | Home settings or env | Rate-limit profiles public previews may use (comma or space separated). |
@@ -258,8 +274,8 @@ Grouped by feature family.
 | `HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENDPOINT_RATE_PER_MINUTE` | Setting | int 1–300 | `300` | Restart | Home settings or env | Webhook requests per minute on one endpoint. |
 | `HAPPIER_FEATURE_PLUGINS_WEBHOOKS__PROCESS_MAX_REQUESTS` | Setting | int 1–4 | `4` | Restart | Home settings or env | Most webhook requests this process handles at once. |
 | `HAPPIER_FEATURE_PLUGINS_WEBHOOKS__PROCESS_MAX_WORKING_BYTES` | Setting | int ≥ 1 | — | Restart | Home settings or env | Most working memory in-flight webhook requests may commit, in bytes. Unset: the worst case the request ceiling already permits. |
-| `HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ROUTE_CONCURRENCY` | Setting | int 1–16 | `16` | Restart | Home settings or env | Webhook requests in flight on one route. |
-| `HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ROUTE_RATE_PER_MINUTE` | Setting | int 1–600 | `600` | Restart | Home settings or env | Webhook requests per minute on one route. |
+| `HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ROUTE_CONCURRENCY` | Setting | int 1–16 | `16` | Restart | Home settings or env | Webhook requests in flight from one client IP, across routes. |
+| `HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ROUTE_RATE_PER_MINUTE` | Setting | int 1–600 | `600` | Restart | Home settings or env | Webhook requests per minute from one client IP, across routes. |
 
 ### Providers
 

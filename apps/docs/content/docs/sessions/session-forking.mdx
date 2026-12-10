@@ -1,9 +1,9 @@
 ---
 title: Session forking & replay
-description: Branch Happier sessions safely, keep context via hidden replay seeds, and understand current Codex app-server fork and rollback behavior.
+description: Branch a Happier session using a native conversation checkpoint or a hidden replay seed.
 ---
 
-Session forking lets you branch a session without losing the original conversation. This page explains how Happier session forks work, how replay seeds keep context hidden but intact, and what Codex app-server currently supports for native fork and rollback.
+Session forking lets you branch a session while keeping the original conversation intact. A native fork carries the Agent's saved conversation into the child. A replay fork gives a fresh Agent session the earlier conversation as context.
 
 If you want to change the Agent without branching at all, see [Continue with another Agent](/sessions/continue-with-another-agent) — the same session keeps its id and transcript while its Agent is replaced. In the current development source, the fork flow also offers **Configure a new session**, which opens the normal new-session screen carrying this conversation as removable source context so you can change Agent, model, machine, and folder before the child starts.
 
@@ -15,7 +15,7 @@ If you want to change the Agent without branching at all, see [Continue with ano
 - **Ancestor context without duplication**: the child renders read-only ancestor messages inline; scrolling pages parent segments automatically.
 - **Branch-and-edit**: when you fork on a user message, the child composer is prefilled with that message so you can revise and resend.
 - **Recognizable child titles**: when the parent has a session title, the child keeps it with `(fork 1)` appended. Forking that child increments the number instead of stacking another suffix.
-- **Provider-native when available**: Codex app-server supports native fork-at-latest plus rollback-to-point, and ACP can support fork-at-latest. OpenCode server-native sessions use replay: V1 has a native route, but the generic child admission cannot safely distinguish it from pure V2 before launch.
+- **Native forks when available**: Keep the Agent's conversation state in the child. Which fork points are available depends on the Agent and the saved history.
 
 ## How fork selection works
 
@@ -35,6 +35,11 @@ reports that outcome instead of silently creating a replay child. Existing calle
 use the compatibility `auto` strategy let the daemon try Native first and use Replay when the
 Account allows it. If the app times out waiting for acknowledgement, the fork may still finish.
 Use **Check for fork** to look for the child created by that request before trying again.
+
+In the 0.3 development source, Pi can fork its retained conversation at the current tip. Kilo, Kiro,
+and Factory Droid use the ACP peer's negotiated native fork. Qwen Code uses its native branch
+operation. Auggie 1.x, FX, and GitHub Copilot CLI open the child created by their vendor fork command.
+Choose the session-level **Fork** action and then **Native fork** to use these paths.
 
 ## Fork a folderless session
 
@@ -90,17 +95,18 @@ sent. Raising your Account setting does not override the machine's limit.
 - Forking on a **user message** forks **before** that message (exclusive cutoff) and restores that exact text into the child composer as an editable draft.
 - Forking on assistant/tool messages forks **after** that message (inclusive cutoff) and does not prefill a draft.
 
+In unreleased 0.3 development, Codex App Server 0.143.0 or newer, OpenCode Server, Pi, and a Kiro peer that advertises selected-message fork support can fork through a saved, completed turn. Open the last assistant reply's message menu and choose **Fork**, then **Native fork**. The child retains native history through the end of that turn. Choose **Replay fork** for a point inside a turn or when the native checkpoint is unavailable.
+
 ## Codex app-server behavior
 
 - **Native session-level fork**: Codex app-server supports the session action that forks from the latest committed conversation state.
-- **No native fork-from-message**: hovering an older message still requires Happier replay; if replay is disabled, that control is unavailable.
 - **Rollback to point**: Codex app-server supports rolling back the active conversation suffix before any committed user message. Happier restores that user message into the composer draft so you can edit and resend it, and marks rolled-back messages as historical in the transcript instead of deleting them from view.
 - **Legacy Codex flavors**: older session metadata may still say `openai` or `gpt`; Happier now treats those as Codex for fork/rollback UI support.
 
 ## OpenCode specifics
 
 - Two backends:
-  - **Server-native (default)**: uses replay for forks. Legacy V1 has a native fork route and pure V2 does not, but Happier cannot safely authorize the child from that live-only distinction before launch, so it publishes no native server-fork claim. Server mode uses a managed local OpenCode server unless you set an explicit server URL.
+  - **Server-native (default)**: supports native forks through both server APIs in 0.3 development. To fork through an earlier turn, OpenCode needs the saved message ID for the turn that followed it. Server mode uses a managed local OpenCode server unless you set an explicit server URL.
   - **ACP (legacy fallback)**: best-effort fork-at-latest when the ACP backend exposes `session/fork`; otherwise replay is used.
 - Explicit external server URL (Settings) is opt-in; only loopback `http` or `https` origins without credentials are accepted. Happier persists this URL per session when you explicitly set it; managed servers are not persisted.
 - Managed OpenCode server is shared per machine; if it dies, Happier restarts it automatically instead of blocking new sessions.

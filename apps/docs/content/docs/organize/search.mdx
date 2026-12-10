@@ -167,15 +167,15 @@ This matrix applies to **0.3 development**, not a released stable build. Every s
 | Antigravity | Native JSONL history, with source-wide change observation. |
 | OpenCode | Decoded messages from its native client; requires an available endpoint. |
 | Gemini | CLI v0.64.0 JSONL recordings and legacy JSON; patches, checkpoints and inclusive rewinds select visible history. |
-| Qwen Code | CLI v0.25.3 JSONL, including archived chats; active-parent replay and streaming fragments preserve visible text across compression. |
-| Copilot | Event-v1 history; transient deltas and model-only compaction data are excluded. |
+| Qwen Code | CLI v0.25.3 and v0.29.x JSONL, including archived chats. Search follows the active conversation branch across compression and excludes permission snapshots. |
+| Copilot | CLI 1.0.123 event-v1 history; excludes transient deltas, model instructions, tool declarations, and compaction data. |
 | Droid | Schema-2 history characterized from CLI 0.170.0; follows the visible active parent chain. |
 | CodeBuddy | CLI 2.170.0 JSONL, including native replay and rewind. |
 | Grok | Paired summary and history files; producing CLI version unknown. |
 | Cursor CLI | JSONL transcripts with v1 chat metadata; producing CLI version unknown. |
 | Kiro | V1 paired CLI chat store; separate ACP V3 history remains unsupported. |
-| Kimi Code | CLI 0.18.0 / wire protocol 1.4; retains compacted history and applies undo/clear boundaries. |
-| Kilo | CLI 1.0.25 JSON session/message/part files; other storage dialects remain unsupported. |
+| Kimi Code | Wire protocols 1.4 and 1.5, including CLI 2.9.1. Retains compacted history and applies undo and clear boundaries. |
+| Kilo | CLI 7.8.40 SQLite history and CLI 1.0.25 JSON session, message, and part files. |
 | FX | CLI v0.0.14 schema-4 events and referenced tool results; legacy formats and opt-in sessions-v2 remain unsupported. |
 | Auggie | CLI 0.36.0 JSON snapshots; backups and temporary files are excluded, and summaries cannot recover discarded history. |
 | Devin | CLI 3000.6.7 schema-16 database; active ancestry excludes abandoned branches and private thinking. |

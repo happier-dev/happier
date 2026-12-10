@@ -4,8 +4,8 @@ description: Configure Google's Antigravity in Happier, including the agy CLI, t
 ---
 
 Start an **Antigravity** session in Happier using the `agy` CLI on the selected
-machine. Every session runs `agy acp`: with the machine's own sign-in, or with a
-Connected Account or Gemini API key that Happier keeps in a private profile.
+machine. Every session runs `agy acp` with the machine's own sign-in or a
+Connected Account that Happier keeps in a private profile.
 
 ## Availability
 
@@ -13,10 +13,18 @@ This integration is experimental in 0.3 development builds.
 
 ## Requirements
 
-Install a version of `agy` that supports `agy acp`. Sessions using a Connected
-Account or a Gemini API key need `agy` 1.5.18 or newer; with an older CLI Happier
-stops before the session starts and asks you to run `agy update`. Put `agy` on
+Install `agy` 1.5.1 or newer: the 1.5.0 ACP server offers models other than Gemini
+only to a fixed list of editors, so Happier refuses it. Sessions using a Connected
+Account or a Gemini API key need `agy` 1.5.16 or newer, and quota and account status
+need 1.5.22 or newer; with an older CLI Happier stops before the session starts and
+asks you to run `agy update`. Happier's own checks of the CLI never start `agy`'s
+self-updater. Put `agy` on
 `PATH` or set `HAPPIER_ANTIGRAVITY_PATH` to its absolute path.
+
+Antigravity's own background updater only runs from interactive `agy`, so a CLI used only
+through Happier can stay on an old version. In 0.3 development, the Updates screen lists an
+`agy` placed by Google's installer (`~/.local/bin/agy`, or `%LOCALAPPDATA%\agy\bin\agy.exe` on
+Windows), compares it with the latest Antigravity CLI GitHub release, and runs `agy update`.
 
 ## Install the Antigravity CLI
 
@@ -64,22 +72,129 @@ the session never falls back to the machine's own sign-in. A Gemini API key also
 runs in its own private profile, because `agy` remembers the API-key sign-in method
 in the profile it uses.
 
+For Google Cloud, select a [Gemini service account](/accounts/connected-services#google-antigravity-in-03-development)
+when you start Antigravity. Happier prepares its credential file on the selected
+machine and tells `agy` to authenticate with Google Agent Platform. This method
+was verified in `agy` 1.5.27.
+
+To use the machine's Application Default Credentials, configure ADC on that
+machine and set `AGY_ADC_AUTH=true` in the Happier Profile. Configure the Google
+Cloud project and location in the `agy` settings or set `GOOGLE_CLOUD_PROJECT`
+and `GOOGLE_CLOUD_LOCATION` in the Profile. For a Workforce Identity Federation
+login, start `agy acp --login` on the machine and follow Google's enterprise
+sign-in instructions. [Google enterprise authentication](https://antigravity.google/docs/enterprise/#adc-headless)
+
+### Quota and account status
+
+By default Happier makes no requests to Google about a connected Antigravity
+account and sends no Antigravity client identity. Usage limits and verification
+requests come from `agy`'s own message in the session. Happier does not set up a
+new account either: `agy` does that itself the first time it runs with it.
+
+Turn on **Show quota and account status** in this agent's settings, or add the
+account to a pool, to let Happier read the account's usage. Happier then runs
+`agy usage --json` as that account, in a temporary profile that holds only its
+token, so it needs `agy` 1.5.22 or newer; with an older CLI no usage is shown until you
+run `agy update`. `agy` itself contacts
+Google to answer, so Happier reads usage no more often than its regular quota
+interval and stops reading an idle account after a failed read until you refresh
+or reconnect it, use it in a pool session, or its last known limit resets. See
+[Connected services](/accounts/connected-services#google-antigravity-in-03-development).
+
 ## What Happier can drive
 
+- **Session hooks** in 0.3 development can be listed and enabled or disabled
+  from the managed Session's `.agents/hooks.json` and the selected Antigravity
+  profile's `config/hooks.json`. Restart the Session to pick up saved changes.
+  Manage hooks from installed Antigravity plugins in `agy`.
+  [Antigravity CLI hook configuration](https://antigravity.google/docs/hooks/?tab=cli)
 - **Model selection** shows the model families `agy` advertises with a separate
   reasoning-effort control. A saved choice from the older flat list (for example
-  `gemini-4-neon-medium`) selects the matching family and effort.
+  `gemini-4-neon-medium`) selects the matching family and effort. Before a session
+  starts, Happier reads the effort levels of every family from a short `agy acp`
+  check that never sends a prompt, so the picker shows each family's own levels
+  (for example `xhigh` only where `agy` offers it). Your open sessions are not
+  touched.
 - **Resume** uses the exact session ID. Conversations from earlier Happier
   releases, which ran Google's separate Antigravity ACP server, are copied into
   `agy`'s own store the first time you resume them; the originals stay in place.
+  In development builds, Happier reopens a conversation with Antigravity's resume,
+  which does not replay it, and replays only when it needs the history. Antigravity
+  does not restore a conversation's model, reasoning effort or mode when it reopens
+  one, so Happier applies the session's choices again.
 - **Background commands** can finish after a
   reply. Their results update the original tool card. If Antigravity resumes
   generating, Happier shows a provider turn and asks for one-time approval
   when it cannot attribute a new tool request to a user prompt.
-- **Session modes** come from authenticated ACP discovery. Choose an advertised
-  starting mode in the new-session composer; it is applied before the first prompt.
-  An unavailable discovery result does not create mode choices.
-- **Handoff, listing and forking** are not supported.
+- **Session modes** split Antigravity's own modes the way a Claude session does:
+  the mode control offers **Build** and **Plan**, and the permission mode chooses
+  the approval level. Plan appears when authenticated ACP discovery advertises it;
+  an unavailable discovery result does not create mode choices.
+- **Permission modes** choose the `agy` mode a Build session starts or resumes in:
+  CLI settings leaves Antigravity's own default, Read only uses its Default mode
+  (which asks before edits and commands), and Auto and YOLO use Auto when `agy`
+  offers it for your account and platform and Accept edits otherwise. Auto approves
+  workspace edits and runs commands in Antigravity's terminal sandbox. Antigravity
+  has no read-only mode, so Read only still asks you about each edit or command; in
+  YOLO, Happier approves the requests Antigravity still makes. A session saved with
+  an approval mode picked in an earlier version's mode control resumes in Build.
+  In development builds, when Antigravity's auto-review decides a request, the tool
+  card says whether it was auto-approved or Antigravity asked you, including when no
+  auto-review rule matched.
+- **Subagents** that Antigravity launches, including `/swarm` workers, appear as
+  subagent cards. A card stays running until its subagent reports back, goes idle,
+  fails, or is stopped or cancelled, even after the main reply ends; it then shows
+  the subagent's report and the model it ran on. `invoke_subagent` subagents' tool
+  calls appear inside the card instead of interrupting the main reply, and their
+  permission requests still reach you, also after the main reply ends while the
+  subagent waits. Antigravity stops waiting on an unanswered subagent request after
+  about a minute and fails that tool call; Happier then removes the request.
+  Giving a finished subagent more work, such as a new message or a `/swarm`
+  mention, shows as a new card. A card that added `/swarm` workers finishes when
+  each worker posts its final `[done]` update to the swarm board or is stopped;
+  progress updates and questions keep it running. Antigravity streams
+  only an `invoke_subagent` subagent's tool calls, not its messages and not a
+  `/swarm` worker's activity. When you reopen or resume a session, a subagent
+  Antigravity still records at work shows as running until Antigravity, which
+  stops subagents when it restarts, marks it cancelled. A subagent Happier cannot match to its launch keeps its
+  tool calls out of the main reply but does not appear under a card.
+- **Questions** from Antigravity's question tool appear as Happier questions with
+  the offered choices and a free-text answer; your answer goes back to the agent.
+- **Images** attached to a message are sent with the prompt, because `agy`
+  advertises image input.
+- **Fork** branches the whole conversation natively with Antigravity CLI 1.5.23
+  or newer: the new session opens as an `agy` fork in its own account profile.
+  An older `agy` refuses before anything changes, and Replay still works. Forking
+  from an earlier message uses Replay.
+- **Handoff and listing** are not supported.
+
+When Antigravity tracks its work as a step checklist, Happier shows the steps as the
+session's task list instead of raw tool rows.
+
+When Antigravity is chosen for a helper task, such as writing a commit message, the
+helper runs with the profile's global hooks and MCP servers, like any Antigravity
+conversation. Its conversation is deleted afterwards, so it does not appear in
+Antigravity's conversation list.
+
+## Slash commands
+
+Antigravity's own sign-in commands, `/login` and `/logout`, are not sent to Antigravity
+from a Happier session, because they would change the sign-in underneath the session.
+Happier replies with a notice instead: manage the account under **Settings → Connected
+services**, or run `agy` in a terminal to change its own sign-in. Antigravity runs a known
+command wherever it appears in a message, so Happier also answers these two when they
+appear later in a message, not only at its start.
+
+When a session continues from another session or agent, Happier includes the earlier
+conversation in the first message. Antigravity runs a slash command it recognizes anywhere in
+a message, so Happier keeps slash commands quoted in that earlier conversation from running.
+In development builds, the same applies to every other text Happier adds to a message:
+messages relayed from another agent, session references and context, the session's
+instructions, and execution-run and background-task prompts. Commands you type yourself
+still run.
+
+In development builds, if you send a message while Antigravity is still answering, the rest
+of its answer stays in the same reply and the answer to your new message starts below it.
 
 ## Terminal and existing CLI conversations
 
@@ -93,6 +208,8 @@ reattaching to the ACP one, and external CLI sessions are read-only — Happier
 does not claim writer safety or takeover for them.
 
 Happier shows the models and context usage reported by the active ACP runtime.
+Usage is recorded against the model Antigravity's own transcript says ran each
+turn.
 Startup discovery can leave empty conversations in the provider's history.
 
 ## Troubleshooting
@@ -128,6 +245,15 @@ Google verification URL when Antigravity asks for verification. Happier looks
 up a missing link when you have turned on **Show quota and account status** or
 chosen the account through a pool. If you have no link, sign in with the same
 account in the Antigravity app or `agy` to verify it. Then resend your message.
+
+### "Requested entity was not found" after a reply started
+
+In 0.3 development, when Antigravity stops a reply with a temporary 404 error
+after it had already started answering, often right after you send a message
+mid-reply, Happier asks it once to continue and shows the turn as retrying. The
+error line stays in the reply. If the continuation fails too, or the error comes
+before Antigravity answered anything (usually a model the account cannot use),
+the turn fails as usual.
 
 ## Related
 

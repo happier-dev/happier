@@ -4,6 +4,7 @@
     "index",
     "quickstart",
     "docker",
+    "scaling",
     "env",
     "feature-env",
     "rate-limits",

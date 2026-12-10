@@ -34,11 +34,24 @@ Kiro supports launching its native login flow from:
 From there you can:
 
 - open `kiro-cli login` directly inside Happier
+- use **Use device code** when the selected machine has no browser. This opens `kiro-cli login --use-device-flow` on that machine. [Kiro CLI login options](https://kiro.dev/docs/cli/reference/cli-commands/)
 - use **Check now** to re-run auth detection on the selected machine
 
 Auth-status detection for Kiro is currently conservative, so Happier may still show **Unknown** even though the login flow is available.
 
 For the shared user guide, see [Agent authentication](/agents/provider-authentication).
+
+## Use Kiro as a Connected Account in 0.3 development
+
+1. Sign in to Kiro CLI on the Linux Machine that has your login. This import path uses the Kiro CLI 3.10 credential store.
+2. In **Settings → Connected Accounts → Kiro**, choose **Import Kiro CLI sign-in** and select that Machine.
+3. Select the imported Kiro account when starting a Kiro Session. The Machine that runs the Session needs Kiro CLI with ACP client authentication support.
+
+The import saves the current access credential. Kiro CLI keeps the refresh grant. When Happier asks you to reconnect, refresh the CLI sign-in on its Machine and import it again.
+
+## Open existing local Sessions in 0.3 development
+
+Open **External Sessions** and select the Machine that ran Kiro. Choose the **CLI V3** source for current local history or **CLI V1** for the earlier chat store. You can browse the saved conversation and import it into Happier. Conversation-content search is available for the V1 chat store.
 
 ## Kiro and ACP
 
@@ -60,6 +73,13 @@ See:
 
 - Kiro runs locally on your machine through the real Kiro CLI.
 - When Kiro exposes more reliable non-interactive auth signals, Happier can surface richer status details here without changing the login flow.
+
+## Session hooks in 0.3 development
+
+For a managed Kiro Session, Happier can list and enable or disable hooks from
+standalone `.kiro/hooks/*.json` files in its workspace and user home. Kiro CLI V3
+reads the saved setting when a Session starts. Manage hooks supplied by a Kiro
+agent profile or Power in Kiro. [Kiro hook configuration](https://kiro.dev/docs/hooks/)
 
 ## Troubleshooting
 

@@ -21,6 +21,12 @@ devin auth status
 You can also open the native login flow and refresh its status from
 **Settings → Agents → Devin**.
 
+In 0.3 development builds, you can use a Devin personal access token on a
+machine with the CLI installed. In Happier, open **Settings → Connected
+services → Devin**, choose **Personal access token**, then select that account
+when you start a Devin session. Your Devin account needs permission to use
+personal access tokens. [Devin’s token setup guide](https://docs.devin.ai/api-reference/personal-access-tokens)
+
 ## Start and resume sessions
 
 ```bash
@@ -35,6 +41,21 @@ a structured **Reasoning effort** control. If Devin also advertises every
 matching standard and fast variant, Happier adds a **Speed** control with
 **Standard** and **Fast** choices. Incomplete or ambiguous families remain as
 separate model choices rather than being guessed.
+
+## Run a Devin Cloud Session
+
+Devin Cloud is experimental in 0.3 development builds. A paired Happier
+Machine connects the Session to Devin's hosted runtime. Connect an organization
+service-user key under **Connected services → Devin Cloud**. Use the organization
+that issued the key and a repository that the organization can access.
+[Devin's API authentication guide](https://docs.devin.ai/api-reference/authentication)
+
+In a new Devin Session, choose **In Devin Cloud** under **Where**, enter the
+organization ID and repository as `owner/repository`, then send a text prompt.
+Follow-up messages continue the same Devin Session. Refresh the Session to read
+its latest messages, status, usage in ACUs, and pull request links.
+
+Use **Open in Devin** for live progress, approvals, or vendor-side controls.
 
 ## Permissions
 

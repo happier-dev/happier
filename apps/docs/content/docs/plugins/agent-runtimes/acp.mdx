@@ -3,8 +3,8 @@ title: ACP Agent runtimes
 description: Compose a native AgentSessionRuntime for an Agent Client Protocol process.
 ---
 
-ACP has two deliberately different authoring modes. Choose one; do not add a
-custom factory or locator to a declarative ACP contribution.
+ACP supports host-owned declarative transport and custom composition. A declarative
+Agent can also contribute a separate factory for vendor Cloud Sessions.
 
 > This page describes the current plugin-preview contract in development
 > source. Published SDK availability may differ until that preview ships.
@@ -20,9 +20,8 @@ custom factory or locator to a declarative ACP contribution.
 ## Declarative ACP
 
 Declare `runtime.kind: 'acp'`, the transport, Session primary, and capabilities
-in the code-defined Agent declaration. This has no `factory`, generated
-registration, `sessionRunnerFactory`, or runner module. The host constructs the
-runtime directly from the declaration.
+in the code-defined Agent declaration. The host constructs the local runtime
+directly from the declaration.
 
 The optional `runtime.definition` is strict data, not a second runtime API. It
 can contain only `modelConfigOptionId`, data-only `stderrRules`, and an MCP
@@ -47,6 +46,20 @@ definition object at activation time. Kiro is the current positive consumer:
 its `definePlugin(...)` declaration supplies `modelConfigOptionId`, bounded
 stderr suppression rules, and `mcp: { policy: 'pass_through' }` beside its
 stdio transport, with no runtime factory or runner locator.
+
+## Vendor Cloud Sessions
+
+In 0.3 development source, an Agent can keep its declarative local ACP runtime
+and add a vendor Cloud runtime. Set `runtime: { kind: 'acp', cloud: true, transport }`
+and provide `factory` and the usual `sessionRunnerFactory` locator.
+
+The Cloud factory implements `sessions.resolveRetainedSourceDescriptor` for the
+admitted Cloud selection. Its returned Agent descriptor uses `agent.source:
+'cloud'`. The host selects the Cloud factory when opening that admitted
+descriptor, including when a retained Session reopens. Other opens use the
+host's ACP factory. The Cloud leaf receives the existing Session services and
+requester context. Use the Agent's declared Connected Account purpose for
+vendor credentials.
 
 ## Custom ACP composition
 
@@ -106,8 +119,10 @@ const steer: AgentAcpInFlightSteerDefinition = {
 };
 ```
 
-Require the native advertised capability in `isSupported`. Return `null` from
-`buildParams` for content the native method cannot represent, before any write.
+Require the native advertised capability in `isSupported`. The host passes
+`initialize.agentCapabilities` as the first argument and `initialize._meta` as
+the second. Return `null` from `buildParams` before any write if the native
+method cannot represent the content.
 `isRejected` is for a definite refusal: the host surfaces it through its existing
 retry/resend contract without ending the running turn. Other unaccepted replies
 or transport failures leave custody unknown; they must not trigger a blind resend.
@@ -232,6 +247,34 @@ Agent or host owner, and do not filter ordinary assistant chunks using text
 heuristics. This optional executable contract requires the matching development
 host; it is separate from the ACP wire epoch and a declarative manifest's
 data-only definition.
+
+An Agent that identifies a replayable child in its completed delegation
+result can provide `sessionUpdates.readCompletedChildReplay(result)`. Return
+`{ providerSessionId, text }` when the result identifies that exact child, or
+`null` when it does not. Use `text` for the displayable result. The host reads
+the child transcript and attaches it to the existing parent tool sidechain.
+
+When tool updates identify individual children, provide
+`sessionUpdates.projectToolChildObservations(update, tool)`. Return `null` for
+an unrelated call and `[]` for a native delegation that has yet to report a
+child. Each observation carries a child ID scoped to the tool call and a status.
+It can also carry a label, provider Session ID, and an identified text update.
+The host retains the tool correlation after the parent result and publishes the
+children to the existing Session transcript. Older retained calls can omit
+`tool.input` after the host releases the original payload.
+
+For host-owned declarative ACP runtimes, `nativeChildActivity` describes a
+vendor metadata format for live children. Its `started` and `completed` sections
+map the fields of native tool updates. The child ID from either update must
+match its `toolCallId`. Its `context` section names the metadata field that
+links child output to that ID. The host publishes the output to the parent
+Session's existing child transcript, including output from an identified child
+that continues after the parent turn completes.
+
+If the Agent negotiates child Stop, declare its capability, full wire method
+name, and the request keys for the provider Session and child IDs in `stop`.
+Happier checks the child is still running before sending Stop. An accepted
+request leaves the child active until its native lifecycle update arrives.
 
 In 0.3 development, `toolNameResolver` can return a tool-name string or a
 `{ toolName, input }` projection when your native wrapper also changes the input.

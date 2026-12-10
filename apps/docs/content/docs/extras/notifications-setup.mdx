@@ -58,6 +58,8 @@ For inline push replies, the push payload also contains the question key and exa
 
 Request details may appear on the lock screen or be received by your webhook endpoint. Disable request previews to omit command and question content from the notification and webhook request details. See [Attention surfaces](/organize/attention-surfaces) for the shared privacy controls.
 
+Push notifications from your machines carry the Session title, and any preview you allow, through Expo's push service to Apple or Google. Live Activity remote updates send the Session title, status and allowed preview to your Home, which forwards them to Apple. Turn off request previews, or lower the preview limit in the shared attention privacy policy, to share less.
+
 In development builds, one question with up to three choices can offer numbered answer buttons, and one short text question can offer a native `Reply` field. Request previews must be enabled. Multiple questions, multiple selections and longer forms keep the full session flow. Home-owned closed-app session alerts retain their existing open-session behavior.
 
 Long push previews are shortened with an ellipsis to fit the outbound payload budget while preserving session and request routing. If the complete inline question cannot fit, the notification uses `Answer` instead. Open the session for the complete content. Expo also enforces its own [notification payload limits](https://docs.expo.dev/push-notifications/sending-notifications/).
@@ -118,7 +120,7 @@ future alert.
 
 Sessions you collaborate on can also alert you while the Happier app is closed, without a daemon of your own running. Because your notification settings are end-to-end encrypted, this leg only works when you explicitly turn it on and enroll a device build that includes the native alert consumer:
 
-- **Allow remote session alerts** (per account) publishes a limited, derived copy of your alert policy — event categories, quiet hours and time zone, preview limits, and sound choices — to that Home. Session content, titles, and encryption keys are never shared.
+- **Allow remote session alerts** (per account) publishes a limited, derived copy of your alert policy — event categories, quiet hours and time zone, preview limits, and sound choices — to that Home. This copy contains no Session content or encryption keys.
 - **Receive on this device** (per device) enrolls this device's push registration. It is stored on the exact registration row this device already uses, and it publishes only the quiet-hours, in-app behavior, preview ceiling, and volume semantics from your device overrides. Local-only switches, badges, widgets, and Live Activity settings stay on this device.
 - The device switch appears only on app builds that ship the native alert consumer, and enrollment is only offered by Homes that support it. Older Homes keep ordinary notifications and show remote alerts as unavailable. Physical iOS/Android build and terminated-process behavior remains platform/release dependent.
 - The Home applies the remotely published mute and quiet-hours policy **before** sending, and the

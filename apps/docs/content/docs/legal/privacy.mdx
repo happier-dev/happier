@@ -3,7 +3,7 @@ title: Privacy Policy
 description: What Happier collects, why, who processes it, how long we keep it, and how to turn it off.
 ---
 
-*Last updated: December 6, 2026*
+*Last updated: December 9, 2026*
 
 ## Overview
 
@@ -118,7 +118,7 @@ Bug reports go to our report service at `reports.happier.dev`. Nothing is sent u
 There are two kinds of push notification, and they are not handled the same way:
 
 - **From your computer.** When an agent finishes or needs your approval, the Happier CLI on your computer sends the notification through Expo's push service, which hands it to Apple or Google. **Push notification payloads are not end-to-end encrypted.** By default, Happier sends status-only notifications without session titles, message previews, tool details, or private self-hosted server addresses. If you explicitly opt into rich previews in notification settings, the notification can include the session title, a short preview of the agent's last message, or approval details (with secrets redacted before sending), and Expo, Apple and Google can see that text.
-- **From Happier Cloud.** Our server sends only badge updates: the number on your app icon, with no title, no text and no session content.
+- **From Happier Cloud.** Our server sends badge updates (the number on your app icon) and short account notices: a new sign-in to your account, Backup Vault billing and deletion warnings, and general alerts such as "A machine you follow went offline". These never include session titles, message text or other session content, but Expo, Apple and Google can read the notice text.
 
 We store your device's push token so notifications can reach you. Expo, Apple and Google see that token.
 
@@ -190,20 +190,24 @@ If a personal data breach puts you at high risk, we tell you without undue delay
 
 Once the policy takes effect, Happier Cloud keeps messages based on a session's last activity:
 
-| Cloud plan | Session history | Subagent transcripts | Pins |
-| --- | --- | --- | --- |
-| Free | 60 days | 7 days | 50 |
-| Lite | 90 days | 14 days | 100 |
-| Plus | 1 year | 30 days | 500 |
-| Pro and Team | 1 year | 90 days | Unlimited |
+| Cloud plan | Session history | Subagent transcripts | Tool output | Pins |
+| --- | --- | --- | --- | --- |
+| Free | 60 days | 7 days | 30 days | 50 |
+| Lite | 90 days | 14 days | 30 days | 100 |
+| Plus | 1 year | 30 days | 30 days | 500 |
+| Pro and Team | 1 year | 90 days | 90 days | Unlimited |
 
-Pinned sessions stay while pinned. Their subagent transcripts follow the normal period. The app shows eligible sessions during the notice window, which defaults to 30 days. A session does not leave until that window has elapsed after its Account first receives the current policy notice. Paid history limits continue for 90 days after a paid plan ends. See [Plans & Supporter](https://happier.dev/plans) for current limits.
+Tool output is the full output of the commands and tools an agent ran. It is removed from Happier Cloud once it is older than your plan's tool output period. The message and the record of the tool call stay with the session.
+
+Pinned sessions stay while pinned. Their subagent transcripts and tool output follow the normal periods. The app shows eligible sessions during the notice window, which defaults to 30 days. A session, and its tool output, does not leave until that window has elapsed after its Account first receives the current policy notice. Paid history limits continue for 90 days after a paid plan ends. See [Plans & Supporter](https://happier.dev/plans) for current limits.
 
 When a session leaves Happier Cloud, we delete its messages, subagent transcripts and associated usage records, and remove its shares and public links. We cannot recover deleted messages. We keep the session record, including its title and metadata in the session's storage mode, account association, timestamps and counters, so it can stay in your list under External until you remove it or your account is deleted. Logs on your machine follow each coding agent's own retention rules.
 
 - **Analytics events** are kept only as long as they help us understand how Happier is used, and are deleted automatically under our analytics provider's retention settings.
 - **Crash reports** are kept while they help us fix problems, and are deleted automatically under our crash-reporting provider's retention settings.
 - **Bug reports** are kept while we investigate the issue and anything related to it, then deleted.
+- **Hosted analytics events** are kept for 90 days, then deleted automatically. Deleting the environment that collects them, or your account, deletes them sooner.
+- **Search Console data, crawl results, Data View results and scheduled posts** are kept while the service is on. They are deleted when you remove the site, view or post, or delete your account. When you move a site from Happier Cloud to your own machine, its crawl history and Search Console data on Happier Cloud are deleted once the move completes. Posts you scheduled on Happier Cloud stay there until you remove them or the site.
 - **Operational metadata** is kept as long as needed to run Happier Cloud.
 - **Accounting records** are kept for ten years under Swiss law. After account deletion, a previously assigned supporter number stays reserved.
 
@@ -233,8 +237,9 @@ Before you sign in, the app sends no analytics. Notification text from your comp
 | Sentry (EU) | App crash reports |
 | Deepgram | Speech-to-text processing when you opt into Hosted Voice (Happier Voice) |
 | Cartesia | Text-to-speech synthesis when you opt into Hosted Voice (Happier Voice) |
+| Google (Gemini), OpenAI | Voice assistant replies when you opt into Hosted Voice (Happier Voice) |
 | GitHub | Optional GitHub sign-in/supporter linking, contributor wall data, release/update checks, and on-demand voice model packs |
-| Expo, Apple and Google | Push tokens; status-only or opted-in preview notifications sent from your computer; badge counts sent by Happier Cloud |
+| Expo, Apple and Google | Push tokens; status-only or opted-in preview notifications sent from your computer; badge counts and short account notices sent by Happier Cloud |
 | RevenueCat | Happier account ID and store purchase history (Cloud / store-plan Homes only; never initialized on self-hosted Homes without store plans) |
 | Polar | Email, billing country, checkout IP (Team checkout), order and payment details for web and desktop purchases |
 | Amazon SES | Delivery of emails for the 0.3 Alpha list from Stockholm, Sweden |
@@ -256,7 +261,7 @@ Your device or computer sends what a request needs to the agent, model or voice 
 
 Happier runs no general-purpose AI coding model of its own. By default, neither Happier Cloud nor the apps send your content to an AI provider on Happier's behalf — coding agents and bring-your-own-key voice providers run under your own accounts. The explicit opt-in exceptions are **Hosted Voice (Happier Voice)** and **Always-On** hosted automations below.
 
-**Hosted Voice (Happier Voice).** When you explicitly opt into Hosted Voice instead of on-device or bring-your-own-key voice, your voice audio and the session context you choose to share travel through Happier's hosted voice bridge to our speech subprocessors (**Deepgram** for speech-to-text and **Cartesia** for text-to-speech) so we can synthesize and transcribe audio in transit. Hosted Voice audio is not end-to-end encrypted in transit through the bridge.
+**Hosted Voice (Happier Voice).** When you explicitly opt into Hosted Voice instead of on-device or bring-your-own-key voice, your voice audio and the session context you choose to share travel through Happier's hosted voice bridge to our speech subprocessors (**Deepgram** for speech-to-text and **Cartesia** for text-to-speech) so we can synthesize and transcribe audio in transit. The transcript and that context also go to a language model provider, **Google (Gemini)** by default or **OpenAI**, which writes the voice assistant's replies. Hosted Voice audio is not end-to-end encrypted in transit through the bridge.
 
 **Always-On inbound payloads and delegated secrets.** When you explicitly opt into Happier Cloud's Always-On features (inbound webhooks, Slack/Discord/Telegram/email channels, or waking cloud machines/sandboxes while your computer is asleep), Happier Cloud receives inbound payloads in transit before sealing them for your account, and any secret you explicitly delegate to Always-On (such as a cloud provider API token to wake a machine) is server-readable rather than end-to-end encrypted.
 
@@ -309,8 +314,11 @@ These services process some data on Happier's side. Each one is off until you tu
   - **Brokered mode:** the key stays on the owner's machine and requests pass through it.
   - **Direct sharing in readable mode:** the credential is stored on the server, encrypted at rest, for each member it is shared with.
 - **Hosted analytics:** events your website or app sends are stored in readable form so we can count and chart them. You control the snippet and what it sends.
-- **Growth and social tools:** pages we crawl for you, data from Search Console you connect, and media for posts you schedule are processed so the tool can work. Social platforms receive the posts you publish.
+- **Growth and social tools:** pages we crawl for you, data from Search Console you connect, and media for posts you schedule are stored and processed so the tool can work. Social platforms receive the posts you publish.
+- **Hosted Data Views and reports:** when you let Happier Cloud run a view, it connects to the database you choose with the read-only login you delegate, runs your saved query on schedule, and stores the result for your account. Reports and digests are rendered on Happier Cloud, which reads their contents while rendering them. For an end-to-end encrypted board, it reads a digest only if you turn on "Let Home read each digest to render it" for that digest: it then reads that one snapshot to render it and does not keep it, and the saved report stays encrypted.
+- **Data from Google:** Happier's use and transfer of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements. We use Search Console data only to show it to you and to run the growth features you turn on. We don't use it for advertising or to train AI models, and people at Happier don't read it except with your permission, for security, or where the law requires.
 - **Monitoring and managed servers:** we store the results of the checks you set up, and the actions taken on servers you put under Happier Cloud's management.
+- **Activity records:** we record each time Happier Cloud uses a secret you delegated, and each time it creates, starts, stops, suspends, resumes, rebuilds, resizes or deletes a server it manages for you, so you can see them in Activity. These records never contain the secret itself. On Happier Cloud they are kept for 12 months and then deleted. Deleting your account deletes them sooner.
 - **Backup Vault:** backups are encrypted on your device before upload, and Happier cannot read them. We store the encrypted data and its size.
 - **Previews:** traffic to a preview passes through the tunnel provider. Anyone with the link can open a public preview.
 
