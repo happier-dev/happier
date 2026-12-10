@@ -654,46 +654,6 @@ describe('machineRpcWithServerScope', () => {
         } finally { vi.useRealTimers(); }
     });
 
-    it.each(['reactNative', 'hostedWeb'] as const)('keeps an admitted %s Artifact byte read pending until its bytes arrive', async (family) => {
-        const { createPluginArtifactDaemonSource } = await import('@/sync/domains/plugins/availability/artifactDaemonSource');
-        getActiveServerSnapshotSpy.mockReturnValue({
-            serverId: 'server-a', serverUrl: 'https://server-a.example.test', kind: 'custom', generation: 1,
-        });
-        getReadyServerFeaturesSpy.mockResolvedValue(createRootLayoutFeaturesResponse({
-            features: { machines: { transfer: {
-                enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: true },
-            } } },
-        }));
-        vi.useFakeTimers();
-        try {
-            const digest = `sha256:${'a'.repeat(64)}` as const;
-            let complete!: (value: unknown) => void;
-            machineRpcSpy.mockImplementation(async (_machineId, _method, _params, options) => {
-                options?.onIssued?.();
-                return await new Promise(resolve => { complete = resolve; });
-            });
-            const source = createPluginArtifactDaemonSource({
-                transport: { machineId: 'machine-1', serverId: 'server-a' }, family,
-            });
-            const result = source.fetch({ artifact: {
-                pluginId: 'acme.preview', contributionId: 'preview', artifactId: 'preview',
-                tier: family, platform: 'web', digest, hostUiApiRange: '^1.0.0', releaseVersion: '1.0.0',
-            } });
-            const settled = vi.fn();
-            void result.then(settled, settled);
-            await vi.advanceTimersByTimeAsync(31_000);
-            expect(settled).not.toHaveBeenCalled();
-            complete({
-                ok: true, artifactFamily: family, cacheIdentity: { artifactDigest: digest },
-                artifact: family === 'reactNative'
-                    ? { artifactKind: 'reactNativeBundle', digest, format: 'plainJs', byteSize: 2 }
-                    : { artifactKind: 'hostedWebAsset', digest, byteSize: 2 },
-                files: [{ relativePath: 'entry.js', digest, byteSize: 2, bytesBase64: 'aGk=' }],
-            });
-            await expect(result).resolves.toEqual(new Map([['entry.js', new Uint8Array([104, 105])]]));
-        } finally { vi.useRealTimers(); }
-    });
-
     it.each(['daemon.filesystem.upload', 'daemon.filesystem.download'] as const)('keeps concrete transfer custody mounted while blocking approval is pending (%s)', async (actionId) => {
         const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         listServerProfilesSpy.mockReturnValue([{ id: 'server-a', serverUrl: 'https://server-a.example.test', serverIdentityId: 'srv_server_a' }]);

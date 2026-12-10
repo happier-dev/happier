@@ -25,8 +25,6 @@ import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serve
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { TestWebCryptoWorker } from '@/dev/testkit/harness/webCryptoWorkerBoundary';
-import { machineWorkspaceFileList } from '@/sync/ops/machineWorkspaceFileList';
-import { DaemonWorkspaceFileListRequestSchema, DaemonWorkspaceFileListResponseSchema } from '@happier-dev/protocol/machines/workspaceFiles';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -834,7 +832,7 @@ it('retires a physical socket after Machine admission fails without sending an R
     }
 });
 
-async function createDirectRelayHome(endpointPort: number, relayReply?: Promise<void>, accountReadDelayMs = 0, grantReply?: Promise<void>) {
+async function createDirectRelayHome(endpointPort: number, relayReply?: Promise<void>, grantReply?: Promise<void>) {
     const features = FeaturesResponseSchema.parse({ features: { machines: {
         enabled: true, rpc: { enabled: true, directPeer: { enabled: true } },
     } }, capabilities: {} });
@@ -842,9 +840,7 @@ async function createDirectRelayHome(endpointPort: number, relayReply?: Promise<
         response.setHeader('content-type', 'application/json');
         if (request.url === '/health' || request.url === '/v1/auth/ping') response.end('{}');
         else if (request.url === '/v1/features') response.end(JSON.stringify(features));
-        else if (request.url === '/v1/account/encryption') {
-            setTimeout(() => response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 })), accountReadDelayMs);
-        }
+        else if (request.url === '/v1/account/encryption') response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
         else if (request.url === '/v1/machines/machine-1' || request.url === '/v1/machines/read-batch') {
             response.end(serializeMachineReadFixture(request, { id: 'machine-1', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }));
         } else if (request.url === '/v1/machines/peer/mediation/route-grants') {
@@ -868,16 +864,13 @@ async function createDirectRelayHome(endpointPort: number, relayReply?: Promise<
     relay.on('connection', socket => {
         socket.on(SOCKET_RPC_EVENTS.CALL, async (packet: SocketRpcRequestPayload, ack: (response: unknown) => void) => {
             calls.push(packet);
-            const fileList = packet.method === `machine-1:${RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST}`;
-            if (!fileList && packet.method !== `machine-1:${RPC_METHODS.DAEMON_MEMORY_STATUS}`) {
+            if (packet.method !== `machine-1:${RPC_METHODS.DAEMON_MEMORY_STATUS}`) {
                 ack({ ok: false, error: 'RPC method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
                 return;
             }
             const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, packet.params, packet.method);
             await relayReply;
-            ack({ ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, fileList ? {
-                ok: true, paths: ['tmp/fsp-find-review/target.txt'], truncated: true,
-            } : {
+            ack({ ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, {
                 route: 'relay', params: decoded.params,
             }, decoded.callId) });
         });
@@ -893,9 +886,6 @@ async function createDirectRelayHome(endpointPort: number, relayReply?: Promise<
     const machine = createMachineFixture({ daemonState: { peerMediation: { loopback: { endpoint } } } });
     getStorage().setState({ machineListByServerId: { [home.id]: [machine] } });
     return { calls, scope: { serverId: home.id, accountId: 'account-a' },
-        fileList: (timeoutMs: number) => machineWorkspaceFileList(machine.id, { rootPath: '/', query: 'fsp-find-review' }, {
-            serverId: home.id, accountId: 'account-a', timeoutMs,
-        }),
         call: (options: { timeoutMs?: number; signal?: AbortSignal; method?: string } = {}) => machineRpcWithServerScope({
             serverId: home.id, accountId: 'account-a', machineId: machine.id,
             method: options.method ?? RPC_METHODS.DAEMON_MEMORY_STATUS, payload: { includeWorkers: true }, preferScoped: true,
@@ -932,28 +922,6 @@ it('preserves a real Home RPC refusal through the composed Computer Action and s
             });
         }
     } finally { await home.close(); }
-});
-
-it('transfers the remaining filename budget after setup and preserves a partial reply after domain expiry', async () => {
-    const relayReply = createDeferred<void>();
-    const home = await createDirectRelayHome(1, relayReply.promise, 100);
-    const release = setTimeout(() => relayReply.resolve(), 1_100);
-    try {
-        expect(DaemonWorkspaceFileListResponseSchema.parse(await home.fileList(1_000))).toEqual({
-            ok: true, paths: ['tmp/fsp-find-review/target.txt'], truncated: true,
-        });
-        expect(home.calls).toHaveLength(1);
-        expect(home.calls[0]?.timeoutMs).toBeNull();
-        const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, home.calls[0]!.params, home.calls[0]!.method);
-        const deliveredBudget = DaemonWorkspaceFileListRequestSchema.parse(decoded.params).budgetMs;
-        expect(deliveredBudget).toBeGreaterThan(0);
-        expect(deliveredBudget).toBeLessThanOrEqual(900);
-        expect(readMachineRequestReachabilityObservation(home.scope, 'machine-1')?.outcome).toBe('succeeded');
-    } finally {
-        clearTimeout(release);
-        relayReply.resolve();
-        await home.close();
-    }
 });
 
 it('relays an unreachable direct endpoint, skips it after relay success, and retries it after the exact reconnect', async () => {
@@ -1003,7 +971,7 @@ it('skips a remote browser loopback without probing or waiting for an unusable d
     const direct = createServer();
     const port = await listen(direct);
     const grantReply = createDeferred<void>();
-    const home = await createDirectRelayHome(port, undefined, 0, grantReply.promise);
+    const home = await createDirectRelayHome(port, undefined, grantReply.promise);
     publishLocalDaemonStatus(localRunner, null);
     const realFetch = globalThis.fetch;
     const attempts: string[] = [];

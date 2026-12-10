@@ -264,13 +264,13 @@ describe('prepared transfer Home RPC carrier', () => {
     });
 
     it.each([
-        { artifactFamily: 'hostedWeb', payloadKind: 'valid' },
-        { artifactFamily: 'reactNative', payloadKind: 'valid' },
-        { artifactFamily: 'hostedWeb', payloadKind: 'invalid_json' },
-        { artifactFamily: 'hostedWeb', payloadKind: 'invalid_schema' },
-        { artifactFamily: 'hostedWeb', payloadKind: 'cancelled' },
-        { artifactFamily: 'reactNative', payloadKind: 'native_home' },
-    ] as const)('reads a multi-megabyte Artifact or rejects invalid bytes through bounded encrypted Home phases ($artifactFamily/$payloadKind)', async ({ artifactFamily, payloadKind }) => {
+        { artifactFamily: 'hostedWeb', payloadKind: 'valid', name: 'holds hostedWeb Artifact prepare beyond 31 seconds and returns the exact bytes on release' },
+        { artifactFamily: 'reactNative', payloadKind: 'valid', name: 'holds reactNative Artifact prepare beyond 31 seconds and returns the exact bytes on release' },
+        { artifactFamily: 'hostedWeb', payloadKind: 'invalid_json', name: 'rejects invalid Artifact JSON through bounded encrypted Home phases' },
+        { artifactFamily: 'hostedWeb', payloadKind: 'invalid_schema', name: 'rejects invalid Artifact schema through bounded encrypted Home phases' },
+        { artifactFamily: 'hostedWeb', payloadKind: 'cancelled', name: 'cancels a hostedWeb Artifact during an encrypted chunk read' },
+        { artifactFamily: 'reactNative', payloadKind: 'native_home', name: 'reads a multi-megabyte reactNative Artifact through bounded encrypted native Home phases' },
+    ] as const)('$name', async ({ artifactFamily, payloadKind }) => {
         const { DaemonPluginUiArtifactBytesReadResponseSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const { createPluginArtifactDaemonSource } = await import('@/sync/domains/plugins/availability/artifactDaemonSource');
         const { startFiniteTransfer } = await import('./transferChunkEncryption');
@@ -298,6 +298,9 @@ describe('prepared transfer Home RPC carrier', () => {
         const preferredBoundary = artifactFamily === 'reactNative' && payloadKind === 'valid'
             ? installUnavailableBrowserEndpointBoundary() : null;
         if (preferredBoundary) await preferredBrowserRoute();
+        const preparation = payloadKind === 'valid'
+            ? { entered: createDeferred<void>(), reply: createDeferred<void>() }
+            : null;
         let sender: Awaited<ReturnType<typeof startFiniteTransfer>> | undefined;
         const phaseBodies: number[] = [];
         respond = async request => {
@@ -305,6 +308,10 @@ describe('prepared transfer Home RPC carrier', () => {
                 expect(request.params).toEqual({ t: 'plugin_ui_artifact_download_v1', request: {
                     artifactFamily, machineId, cacheIdentity: { artifactDigest: digest },
                 } });
+                if (preparation) {
+                    preparation.entered.resolve();
+                    await preparation.reply.promise;
+                }
                 return { ok: true, result: { success: true, transferId, name: 'plugin-ui-artifact.json',
                     sizeBytes: payload.length, manifestHash, expiresAt: expiresAt(),
                     endpointCandidates: [{ kind: 'http', url: endpoint(transferId), authorizationToken: 'artifact-token', expiresAt: expiresAt() }] } };
@@ -335,7 +342,29 @@ describe('prepared transfer Home RPC carrier', () => {
         };
         const source = createPluginArtifactDaemonSource({ family: artifactFamily, transport: { machineId, serverId } });
         if (expectsFiles) {
-            const downloaded = await source.fetch({ artifact, signal: controller.signal });
+            const fetch = () => source.fetch({ artifact, signal: controller.signal });
+            let downloaded: Awaited<ReturnType<typeof fetch>>;
+            if (preparation) {
+                vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+                try {
+                    const pending = fetch();
+                    const settled = vi.fn();
+                    void pending.then(settled, settled);
+                    await Promise.race([preparation.entered.promise, pending.then(() => {
+                        throw new Error('Artifact read settled before its prepared export reached the Machine');
+                    })]);
+                    await vi.advanceTimersByTimeAsync(31_000);
+                    expect(settled).not.toHaveBeenCalled();
+                    expect(phaseBodies).toEqual([]);
+                    preparation.reply.resolve();
+                    downloaded = await pending;
+                } finally {
+                    preparation.reply.resolve();
+                    vi.useRealTimers();
+                }
+            } else {
+                downloaded = await fetch();
+            }
             if (!downloaded || 'artifactGraph' in downloaded) throw new Error('expected the daemon source to return a file set');
             const file = downloaded.get('panel.js');
             expect(file?.byteLength).toBe(fileBytes.length);

@@ -8,6 +8,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { createDeferred } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
 
 const homes = createHomeGovernanceHarness();
@@ -164,6 +165,58 @@ describe('machineWorkspaceFileList', () => {
         controller.abort();
         await rejected;
         release?.();
+    });
+
+    it('sends the exact native filename budget and accepts a partial Action reply after the caller deadline', async () => {
+        const { machineWorkspaceFileList } = await import('./machineWorkspaceFileList');
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        const partial = { ok: true, paths: ['src/partial.ts'], truncated: true };
+        respond = async () => {
+            entered.resolve();
+            await release.promise;
+            return partial;
+        };
+
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const pending = machineWorkspaceFileList('m1', { rootPath: '/repo', query: 'partial' }, {
+            serverId, accountId: 'account-a', timeoutMs: 1_000,
+        });
+        const settled = vi.fn();
+        void pending.then(settled, settled);
+        try {
+            await Promise.race([entered.promise, pending.then(result => {
+                throw new Error(`Filename request settled before Action execution: ${JSON.stringify(result)}`);
+            })]);
+            expect(outgoing).toEqual([{ actionId: FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles,
+                surface: 'ui', authority: 'present_user', input: { rootPath: '/repo', query: 'partial', budgetMs: 1_000 } }]);
+            await vi.advanceTimersByTimeAsync(1_100);
+            expect(settled).not.toHaveBeenCalled();
+            release.resolve();
+            await expect(pending).resolves.toEqual(partial);
+            expect(outgoing).toHaveLength(1);
+            expect(rawRpcRequests).toEqual([]);
+        } finally {
+            release.resolve();
+            vi.useRealTimers();
+            await pending.catch(() => undefined);
+        }
+    });
+
+    it('validates a successful filename inventory once in the Action executor and once in the domain reader', async () => {
+        // Each full validation re-serializes the whole inventory for its byte bound (~4 MB on a 60k-file repository).
+        const { DaemonWorkspaceFileListResponseSchema } = await import('@happier-dev/protocol/machines/workspaceFiles');
+        const validations = vi.spyOn(DaemonWorkspaceFileListResponseSchema, 'safeParse');
+        const { machineWorkspaceFileList } = await import('./machineWorkspaceFileList');
+        const paths = Array.from({ length: 500 }, (_, index) => `src/file${index}.ts`);
+        respond = async () => ({ ok: true, paths, truncated: false });
+        await expect(machineWorkspaceFileList('m1', { rootPath: '/repo' }, { serverId, accountId: 'account-a' }))
+            .resolves.toEqual({ ok: true, paths, truncated: false });
+        expect(validations).toHaveBeenCalledTimes(2);
+        // A declared native failure stays a domain result rather than an Action refusal.
+        respond = async () => ({ ok: false, errorCode: 'ripgrep_unavailable' });
+        await expect(machineWorkspaceFileList('m1', { rootPath: '/repo' }, { serverId, accountId: 'account-a' }))
+            .resolves.toEqual({ ok: false, errorCode: 'ripgrep_unavailable' });
     });
 
     it('distinguishes a successful empty result from an unavailable old daemon', async () => {
