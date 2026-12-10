@@ -34,7 +34,9 @@ export const en = {
         // The Home cannot serve this draft address at all, so it is kept on
         // this device permanently rather than waiting for a reconnect.
         unsupported: 'Not synced — this Home can’t sync this draft',
-        startInterrupted: 'Start interrupted',
+        // The launch this draft handed to the background: still running, or finished without a Session.
+        starting: 'Starting',
+        startFailed: 'Couldn’t start',
         storageError: 'This device couldn’t save the draft locally.',
         cryptoError: 'This device couldn’t sync the draft because it couldn’t encrypt or open it.',
         transportError: 'This device couldn’t sync the draft with its Home.',

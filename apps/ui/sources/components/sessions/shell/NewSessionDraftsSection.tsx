@@ -11,9 +11,14 @@ import {
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { summarizeComposerAttachmentDraftAvailability } from '@/components/sessions/composer/composerScopeAdapters';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { isNewSessionDraftDeletionBlocked, resolveRunnerDraftActivation } from '@/components/sessions/drafts/newSessionDraftDeletion';
+import {
+    resolveNewSessionDraftLaunchState,
+    type NewSessionDraftLaunchState,
+} from '@/components/sessions/new/modules/newSessionDraftLaunchCustody';
 export { isNewSessionDraftDeletionBlocked } from '@/components/sessions/drafts/newSessionDraftDeletion';
 import { readAllActionOperations, useAllActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import {
@@ -127,6 +132,7 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
     machineUnavailable: boolean;
     pluginUnavailable: boolean;
     attachmentNeedsAttention: boolean;
+    launchState: NewSessionDraftLaunchState | null;
     onContinue: (draftId: string, scope?: ServerAccountScope) => void;
     onDelete: (draftId: string, scope?: ServerAccountScope) => Promise<boolean>;
     registerRowTarget: (draftId: string, target: FocusableDraftTarget | null) => void;
@@ -153,11 +159,6 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
     const deleteGlyphColor = !props.deleteDisabled && (deleteHovered || deletePressed)
         ? theme.colors.state.danger.foreground
         : theme.colors.text.secondary;
-    const presentation = buildNewSessionDraftRowPresentation(props.draft, {
-        machineUnavailable: props.machineUnavailable,
-        pluginUnavailable: props.pluginUnavailable,
-        attachmentNeedsAttention: props.attachmentNeedsAttention,
-    });
     // Schema parsing returns a fresh public-reference object. Preserve it for
     // the draft revision so the observer effect does not refetch on each state
     // projection and create a render/request loop.
@@ -177,11 +178,16 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
     const pressableRef = React.useCallback((target: FocusableDraftTarget | null) => {
         props.registerRowTarget(draftId, target);
     }, [draftId, props.registerRowTarget]);
-    const activationStatusKey = runnerDraftStatusKey(runnerLaunch.status);
-    const statusKey = props.draft.status === 'conflict'
-        ? presentation.statusKey
-        : activationStatusKey ?? presentation.statusKey;
-    const status = statusKey ? t(statusKey) : null;
+    // One owner decides what this row's single status line says, across the launch, the
+    // Temporary-computer activation and the draft's own sync state.
+    const presentation = buildNewSessionDraftRowPresentation(props.draft, {
+        machineUnavailable: props.machineUnavailable,
+        pluginUnavailable: props.pluginUnavailable,
+        attachmentNeedsAttention: props.attachmentNeedsAttention,
+        launchState: props.launchState,
+        activationStatusKey: runnerDraftStatusKey(runnerLaunch.status),
+    });
+    const status = presentation.statusKey ? t(presentation.statusKey) : null;
     const minimal = props.density === 'minimal';
     const { itemDensity, densityViewState, readableNativePhoneMinimal, titleTextMetrics } = resolveSessionListGroupRowGeometry(
         props.density, { isTablet, windowWidth },
@@ -192,7 +198,14 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
     });
     const agentId = resolveNewSessionDraftAgentId(props.draft);
     const machineId = resolveNewSessionDraftMachineId(props.draft);
-    const subtitleTextMetrics = resolveSessionListRowStatusTextMetrics(props.density);
+    const baseSubtitleTextMetrics = resolveSessionListRowStatusTextMetrics(props.density);
+    const dangerStatus = presentation.statusTone === 'danger';
+    const subtitleTextMetrics = React.useMemo(
+        () => (dangerStatus
+            ? { ...baseSubtitleTextMetrics, color: theme.colors.state.danger.foreground }
+            : baseSubtitleTextMetrics),
+        [baseSubtitleTextMetrics, dangerStatus, theme.colors.state.danger.foreground],
+    );
     const accessibleSummary = [
         presentation.title, status, t('sessionDrafts.continueEditing'),
     ].filter(Boolean).join(', ');
@@ -236,9 +249,24 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
                     testID={`session-draft-action-slot:new-session:${draftId}`}
                     style={[
                         stylesheet.actionSlot,
-                        deleteShown ? stylesheet.actionSlotShown : stylesheet.actionSlotHidden,
+                        deleteShown || props.launchState === 'launching'
+                            ? stylesheet.actionSlotShown
+                            : stylesheet.actionSlotHidden,
                     ]}
                 >
+                    {props.launchState === 'launching' ? (
+                        // A launch the Action-operation owner still holds cannot be deleted, so the
+                        // row shows what it is doing in the control's place — including the minimal
+                        // row, which has no status line.
+                        <View style={stylesheet.deleteButton}>
+                            <ActivitySpinner
+                                testID={`session-draft-launching:new-session:${draftId}`}
+                                size={iconMatchedSpinnerSize(ICON_SIZE.xs)}
+                                color={theme.colors.text.secondary}
+                                accessibilityLabel={t('sessionDrafts.status.starting')}
+                            />
+                        </View>
+                    ) : (
                     <HappierPressable
                         testID={`session-draft-delete:new-session:${draftId}`}
                         style={[
@@ -271,6 +299,7 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
                             style={stylesheet.deleteIcon}
                         />
                     </HappierPressable>
+                    )}
                 </View>
             )}
             rightElementOutsidePressable
@@ -288,6 +317,7 @@ export const NewSessionDraftsSectionView = React.memo(function NewSessionDraftsS
     onContinue: (draftId: string, scope?: ServerAccountScope) => void;
     onDelete: (draftId: string, scope?: ServerAccountScope) => Promise<boolean>;
     deleteDisabledDraftIds?: ReadonlySet<string>;
+    launchStateByDraftId?: ReadonlyMap<string, NewSessionDraftLaunchState>;
     density?: SessionRowDensity;
     serverId?: string | null;
     sectionTitle?: string;
@@ -367,6 +397,7 @@ export const NewSessionDraftsSectionView = React.memo(function NewSessionDraftsS
                         onDelete={handleDelete}
                         registerRowTarget={registerRowTarget}
                         deleteDisabled={props.deleteDisabledDraftIds?.has(draft.draftId) === true}
+                        launchState={props.launchStateByDraftId?.get(draft.draftId) ?? null}
                         density={props.density ?? 'default'}
                         serverId={props.serverId ?? null}
                         runnerActivationClient={props.runnerActivationClient ?? null}
@@ -429,6 +460,14 @@ const ServerScopedNewSessionDraftsSection = React.memo(function ServerScopedNewS
                 operations: actionOperations,
             }) ? [draft.draftId] : []
     ))), [actionOperations, drafts, props.scope.accountId]);
+    const launchStateByDraftId = React.useMemo(() => new Map(drafts.flatMap((draft) => {
+        const launchState = resolveNewSessionDraftLaunchState({
+            accountId: props.scope.accountId,
+            launchUserAttemptId: draft.localSupplement.launchUserAttemptId,
+            operations: actionOperations,
+        });
+        return launchState ? [[draft.draftId, launchState] as const] : [];
+    })), [actionOperations, drafts, props.scope.accountId]);
     const onlineMachineIds = React.useMemo(() => new Set(machineMembership.selectableMachineIds), [machineMembership.selectableMachineIds]);
     const availabilityByDraftId = React.useMemo(() => {
         const attachments = pluginInputs?.phase === 'current' ? pluginInputs.attachments : undefined;
@@ -532,6 +571,7 @@ const ServerScopedNewSessionDraftsSection = React.memo(function ServerScopedNewS
             onContinue={handleContinue}
             onDelete={handleDelete}
             deleteDisabledDraftIds={deleteDisabledDraftIds}
+            launchStateByDraftId={launchStateByDraftId}
             density={props.density}
             serverId={props.scope.serverId}
             sectionTitle={displayedSectionTitle}

@@ -78,3 +78,54 @@ describe('new Session draft Agent presentation', () => {
         expect(resolveNewSessionDraftAgentId(draft(target))).toBe('');
     });
 });
+
+describe('new Session draft row status', () => {
+    const syncing = { ...draft(undefined), status: 'pending' as const };
+
+    it('says the launch it is running, ahead of routine sync and availability status', () => {
+        expect(buildNewSessionDraftRowPresentation(syncing, {
+            machineUnavailable: true,
+            pluginUnavailable: false,
+            attachmentNeedsAttention: false,
+            launchState: 'launching',
+        })).toMatchObject({ statusKey: 'sessionDrafts.status.starting', statusTone: null });
+    });
+
+    it('says a failed launch in danger ink, ahead of the activation it has already left behind', () => {
+        expect(buildNewSessionDraftRowPresentation(syncing, {
+            machineUnavailable: false,
+            pluginUnavailable: false,
+            attachmentNeedsAttention: false,
+            launchState: 'failed',
+            activationStatusKey: 'newSession.temporaryComputer.status.waiting_for_computer',
+        })).toMatchObject({ statusKey: 'sessionDrafts.status.startFailed', statusTone: 'danger' });
+    });
+
+    it('keeps a conflict that needs review above every launch state', () => {
+        expect(buildNewSessionDraftRowPresentation({ ...draft(undefined), status: 'conflict' }, {
+            machineUnavailable: false,
+            pluginUnavailable: false,
+            attachmentNeedsAttention: false,
+            launchState: 'failed',
+        }).statusKey).toBe('sessionDrafts.status.conflict');
+    });
+
+    it('keeps the Temporary-computer activation above a launch that has not reached the machine', () => {
+        expect(buildNewSessionDraftRowPresentation(syncing, {
+            machineUnavailable: false,
+            pluginUnavailable: false,
+            attachmentNeedsAttention: false,
+            launchState: 'launching',
+            activationStatusKey: 'newSession.temporaryComputer.status.waiting_for_computer',
+        }).statusKey).toBe('newSession.temporaryComputer.status.waiting_for_computer');
+    });
+
+    it('keeps the existing status order when no launch is running', () => {
+        expect(buildNewSessionDraftRowPresentation(syncing, {
+            machineUnavailable: true,
+            pluginUnavailable: false,
+            attachmentNeedsAttention: false,
+        }).statusKey).toBe('sessionDrafts.availability.machineUnavailable');
+        expect(buildNewSessionDraftRowPresentation(syncing).statusKey).toBe('sessionDrafts.status.syncing');
+    });
+});

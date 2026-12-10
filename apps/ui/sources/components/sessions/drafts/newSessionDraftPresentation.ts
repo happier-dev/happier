@@ -10,18 +10,30 @@ import {
     resolveAgentIdFromFlavor,
     resolveBundledAgentIdFromContributionIdentity,
 } from '@/agents/catalog/catalog';
+import type { NewSessionDraftLaunchState } from '@/components/sessions/new/modules/newSessionDraftLaunchCustody';
 import { t, type TranslationKey } from '@/text';
 import { resolveSessionDraftStatusKey } from './sessionDraftStatusPresentation';
 
 export type NewSessionDraftRowPresentation = Readonly<{
     title: string;
     statusKey: TranslationKey | null;
+    statusTone: 'danger' | null;
 }>;
 
 export type NewSessionDraftAvailabilitySummary = Readonly<{
     machineUnavailable: boolean;
     pluginUnavailable: boolean;
     attachmentNeedsAttention: boolean;
+}>;
+
+/**
+ * Everything the one status line on a draft row can say, in one place: the launch the Action-operation
+ * owner is running or failed, the Temporary-computer activation, and how the draft itself is syncing.
+ * The row renders what this returns instead of layering its own precedence on top.
+ */
+export type NewSessionDraftRowStatusInputs = NewSessionDraftAvailabilitySummary & Readonly<{
+    launchState?: NewSessionDraftLaunchState | null;
+    activationStatusKey?: TranslationKey | null;
 }>;
 
 function readAuthoringValue(draft: Pick<NewSessionDraftProjection, 'document'>, fieldId: string): unknown {
@@ -107,17 +119,32 @@ export function resolveNewSessionDraftMachineId(draft: NewSessionDraftProjection
         : null;
 }
 
-function resolveStatusKey(
+type ResolvedDraftStatus = Readonly<{ key: TranslationKey; tone: 'danger' | null }>;
+
+function resolveStatus(
     draft: NewSessionDraftProjection,
-    availability?: NewSessionDraftAvailabilitySummary,
-): TranslationKey | null {
-    if (draft.status === 'conflict' || draft.status === 'offline' || draft.status === 'error') {
-        return resolveSessionDraftStatusKey(draft.status);
+    inputs?: NewSessionDraftRowStatusInputs,
+): ResolvedDraftStatus | null {
+    // A conflict still needs review before anything else. Then comes what the draft is doing right
+    // now: a launch that could not start, the machine it is waiting for, the launch in flight.
+    if (draft.status === 'conflict') {
+        const key = resolveSessionDraftStatusKey(draft.status);
+        return key ? { key, tone: null } : null;
     }
-    if (availability?.machineUnavailable) return 'sessionDrafts.availability.machineUnavailable';
-    if (availability?.pluginUnavailable) return 'sessionDrafts.availability.pluginUnavailable';
-    if (availability?.attachmentNeedsAttention) return 'sessionDrafts.availability.attachmentNeedsAttention';
-    if (draft.status === 'pending') return resolveSessionDraftStatusKey(draft.status);
+    if (inputs?.launchState === 'failed') return { key: 'sessionDrafts.status.startFailed', tone: 'danger' };
+    if (inputs?.activationStatusKey) return { key: inputs.activationStatusKey, tone: null };
+    if (inputs?.launchState === 'launching') return { key: 'sessionDrafts.status.starting', tone: null };
+    if (draft.status === 'offline' || draft.status === 'error') {
+        const key = resolveSessionDraftStatusKey(draft.status);
+        return key ? { key, tone: draft.status === 'error' ? 'danger' : null } : null;
+    }
+    if (inputs?.machineUnavailable) return { key: 'sessionDrafts.availability.machineUnavailable', tone: null };
+    if (inputs?.pluginUnavailable) return { key: 'sessionDrafts.availability.pluginUnavailable', tone: null };
+    if (inputs?.attachmentNeedsAttention) return { key: 'sessionDrafts.availability.attachmentNeedsAttention', tone: null };
+    if (draft.status === 'pending') {
+        const key = resolveSessionDraftStatusKey(draft.status);
+        return key ? { key, tone: null } : null;
+    }
     return null;
 }
 
@@ -131,10 +158,12 @@ export function buildNewSessionDraftTitle(
 
 export function buildNewSessionDraftRowPresentation(
     draft: NewSessionDraftProjection,
-    availability?: NewSessionDraftAvailabilitySummary,
+    inputs?: NewSessionDraftRowStatusInputs,
 ): NewSessionDraftRowPresentation {
+    const status = resolveStatus(draft, inputs);
     return {
         title: buildNewSessionDraftTitle(draft, draft.readView?.composer.text.value ?? ''),
-        statusKey: resolveStatusKey(draft, availability),
+        statusKey: status?.key ?? null,
+        statusTone: status?.tone ?? null,
     };
 }

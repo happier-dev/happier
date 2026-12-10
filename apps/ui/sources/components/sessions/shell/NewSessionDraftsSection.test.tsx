@@ -304,7 +304,7 @@ describe('NewSessionDraftsSection', () => {
 
     it('derives a prompt-first title without routine machine, folder, agent, or model metadata', () => {
         const presentation = buildNewSessionDraftRowPresentation(draft());
-        expect(presentation).toEqual({ title: 'Fix login', statusKey: 'sessionDrafts.status.syncing' });
+        expect(presentation).toEqual({ title: 'Fix login', statusKey: 'sessionDrafts.status.syncing', statusTone: null });
         expect(JSON.stringify(presentation)).not.toContain('machine-a');
         expect(JSON.stringify(presentation)).not.toContain('private-project');
         expect(JSON.stringify(presentation)).not.toContain('codex');
