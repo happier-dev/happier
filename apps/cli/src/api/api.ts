@@ -32,6 +32,7 @@ import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/co
 import { postSessionCreationRequest } from '@/session/transport/http/sessionsHttp';
 import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PROVIDER_BROKER_MODEL_CATALOG_AUTHORIZE_HTTP_PATH_V1, PROVIDER_BROKER_READINESS_AUTHORIZE_HTTP_PATH_V1, PROVIDER_BROKER_REQUEST_ADMISSION_HTTP_PATH_V1, ProviderBrokerModelCatalogAuthorizationV1Schema, ProviderBrokerModelCatalogAuthorizationResponseV1Schema, ProviderBrokerRequestAdmissionV1Schema, ProviderBrokerRequestAdmissionResponseV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { ProviderBrokerOpenRequestV1, ProviderBrokerOpenResponseV1, ProviderBrokerModelCatalogAuthorizationV1, ProviderBrokerModelCatalogAuthorizationResponseV1, ProviderBrokerRequestAdmissionV1, ProviderBrokerRequestAdmissionResponseV1 } from '@happier-dev/protocol';
 import { RunnerBrokerReadinessResponseV1Schema } from '@happier-dev/protocol/teams/credentials/readinessV1';
@@ -208,6 +209,7 @@ import type {
   SessionOwnerMetadataV1,
 } from '@happier-dev/protocol';
 import { resolveSessionCreateEncryptionMode } from '@/api/session/resolveSessionCreateEncryptionMode';
+import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { consumeMachineReplacementCandidateAfterRegistration } from '@/daemon/machineIdentity/machineReplacementCandidates';
 import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/resolveMachineRegistrationIdentity';
 import { forgetStalePairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
@@ -690,16 +692,27 @@ export class ApiClient {
     } = encryptionModeResolution;
     const initialAccessCreateFields = buildSessionInitialAccessCreateFields(opts, serverFeaturesSnapshot);
     const creationMetadata = addSessionInitialAccessTeamShareStatement(opts.metadata, initialAccessCreateFields, desiredSessionEncryptionMode);
+    // The requester runtime supplies this Machine only after own-Account custody is admitted.
+    const usesRequesterAccountRoot = opts.localBirthMachineId !== undefined
+      && opts.localBirthMachineId === localBirthMachineId
+      && this.credential.encryption?.type === 'rotatedContent'
+      && admitAccountWritePolicy(accountEncryptionCurrentness).writeRule === 'current';
+    const usesLocalMachineAccountRoot = this.localMachineId != null && localBirthMachineId === this.localMachineId
+      && !this.credential.requesterSessionCredentialScope && !opts.creationAuthorization;
     const writesSessionSelf = desiredSessionEncryptionMode === 'e2ee' && pqcWriterActivationEnabled
       && accountEncryptionCurrentness.pqEnrollmentAvailable === true
       && !hasSessionInitialAccessAudienceV1(initialAccessCreateFields)
-      && this.localMachineId != null && localBirthMachineId === this.localMachineId
-      && !this.credential.requesterSessionCredentialScope && !opts.creationAuthorization && !managedCreation;
+      && !managedCreation && (usesLocalMachineAccountRoot || usesRequesterAccountRoot);
     const launchInstallationId = writesSessionSelf ? readInstallationIdentityIfExistsSync()?.installationId : undefined;
     if (writesSessionSelf && !launchInstallationId) {
       throw createHttpStatusError(409, 'The launch Machine is waiting for its Account content root', SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE);
     }
-    const resourceCredentials = writesSessionSelf
+    if (writesSessionSelf && usesRequesterAccountRoot) {
+      await resolveCliAccountContentStorageForIdentity({
+        currentness: accountEncryptionCurrentness, credentials: this.credential, signal: opts.signal,
+      });
+    }
+    const resourceCredentials = writesSessionSelf && !usesRequesterAccountRoot
       ? await readCurrentMachineContentRootCredential(birthServerId, this.credential)
       : this.credential;
     const encryptionContext = desiredSessionEncryptionMode === 'e2ee'

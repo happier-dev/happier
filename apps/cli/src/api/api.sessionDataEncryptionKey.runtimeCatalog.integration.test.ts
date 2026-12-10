@@ -5,6 +5,8 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import nacl from 'tweetnacl';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { openSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -157,7 +159,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
     expect(session).toMatchObject({ projectKey: 'accepted-project' });
   });
 
-  it.each(['recovery', 'paired'] as const)('creates a pre-ID SELF envelope for an installed %s Machine when Home enables it', async kind => {
+  it.each(['recovery', 'paired', 'rotated requester'] as const)('creates a pre-ID SELF envelope for an installed %s Machine when Home enables it', async kind => {
     const secret = new Uint8Array(32).fill(17);
     const contentRoot = deriveAccountContentRootV2(secret);
     const publicKey = kind === 'recovery' ? libsodiumPublicKeyFromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret))
@@ -172,14 +174,18 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
         if (!predecessor) throw new Error('Expected installed predecessor credentials');
         api = await ApiClient.create(predecessor);
         expect(await commitMachineContentRootToCredentials(testHome.serverId, predecessor, contentRoot)).toBe(true);
+      } else if (kind === 'rotated requester') {
+        api = await ApiClient.create({ token, encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32) } });
       } else {
         api = await ApiClient.create({ token, encryption: { type: 'legacy', secret } });
       }
-      api.setLocalMachineId('installed-machine');
+      if (kind !== 'rotated requester') api.setLocalMachineId('installed-machine');
       mockGet.mockResolvedValue({ status: 200, data: {
         mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1,
         recipientEnvelopeReadiness: { status: 'available' }, pqEnrollmentAvailable: true,
         accountScopedWriteV2At: 1,
+        ...(kind === 'rotated requester' ? { rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
+          await deriveAccountXWingDraft11PublicKey(contentRoot)) } : {}),
       } });
       const metadata = {
         path: '/tmp', host: 'localhost', homeDir: '/home/user', happyHomeDir: '/home/user/.happy',
@@ -205,7 +211,10 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
           createdAt: Date.now(), updatedAt: Date.now(),
         } } };
       });
-      await expect(api.getOrCreateSession({ tag: 'self-without-id', metadata, state: null }))
+      await expect(api.getOrCreateSession({
+        tag: 'self-without-id', metadata, state: null,
+        ...(kind === 'rotated requester' ? { localBirthMachineId: 'installed-machine', creationAuthorization: { token: 'admitted-birth' } } : {}),
+      }))
         .resolves.toMatchObject({ id: 'allocated-by-home', metadata, encryptionVariant: 'dataKey' });
       expect(sessionKeyOpener.openSessionDataEncryptionKey).toHaveBeenCalledTimes(0);
     } finally {
