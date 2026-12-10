@@ -148,12 +148,7 @@ describe('createCliReportBoardDigestAction', () => {
         plugins: [{ manifest: transport.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
           instantiateCommittedModule: () => ({ activate: transport.activate }) }],
         async resolveContributes(happyHomeDir) {
-          // Keep the Channels declaration and its executable Collection contract on the same source revision.
-          const locators = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS
-            .filter(locator => pluginIds.includes(locator.pluginId))
-            .map(({ manifestRelativePath, ...locator }) => locator.pluginId === CHANNELS_PLUGIN.manifest.id
-              ? { ...locator, manifest: CHANNELS_PLUGIN.manifest }
-              : { ...locator, manifestRelativePath });
+          const locators = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter(locator => pluginIds.includes(locator.pluginId));
           const { loadedPlugins, admittedGraph } = loadBundledPluginLocatorResult(locators);
           const bundled = projectLoadedPluginContributes({
             loadResult: { loadedPlugins, diagnosticsByPluginId: {} }, provenance: 'first_party', admittedGraph,
