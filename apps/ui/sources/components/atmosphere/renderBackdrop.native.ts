@@ -54,32 +54,56 @@ export function renderNativeWallpaperHaze(image: SkImage, input: Readonly<{
         try {
             const canvas = surface.getCanvas();
             const rect = api.XYWHRect(0, 0, width, height);
-            for (const layer of options.layers) {
-                const paint = api.Paint(), mask = api.Paint();
-                const blur = api.ImageFilter.MakeBlur(layer.blur * options.dpr, layer.blur * options.dpr, decal);
-                const matrix = api.Matrix([layer.rx * width, 0, options.x * options.dpr, 0, layer.ry * height, options.y * options.dpr, 0, 0, 1]);
-                const shader = api.Shader.MakeRadialGradient({ x: 0, y: 0 }, 1, [api.Color('#000'), api.Color('#000'), api.Color('transparent')], [0, layer.solid, 1], clamp, matrix);
-                try {
-                    canvas.saveLayer();
-                    paint.setImageFilter(blur);
-                    canvas.drawImageRect(source, api.XYWHRect(0, 0, source.width(), source.height()), rect, paint);
-                    mask.setShader(shader); mask.setBlendMode(dstIn); canvas.drawRect(rect, mask);
-                    canvas.restore();
-                } finally { paint.dispose(); mask.dispose(); blur.dispose(); matrix.dispose(); shader.dispose(); }
-            }
+            const srcRect = api.XYWHRect(0, 0, source.width(), source.height());
             const veil = options.veil;
-            if (veil) {
-                const paint = api.Paint(), mask = api.Paint();
-                const matrix = api.Matrix([veil.rx * width, 0, veil.at.x * width, 0, veil.ry * height, veil.at.y * height, 0, 0, 1]);
-                const shader = api.Shader.MakeRadialGradient({ x: 0, y: 0 }, 1, [api.Color('#000'), api.Color('#000'), api.Color('transparent')], [0, veil.solid, 1], clamp, matrix);
+            if (options.layers.length > 0 || veil) {
+                const black = api.Color('#000');
+                const transparent = api.Color('transparent');
+                const gradientColors = [black, black, transparent];
+                const paint = api.Paint();
+                const mask = api.Paint();
+                mask.setBlendMode(dstIn);
                 try {
-                    canvas.saveLayer();
-                    paint.setColor(api.Color(veil.color));
-                    paint.setAlphaf(veil.alpha);
-                    canvas.drawRect(rect, paint);
-                    mask.setShader(shader); mask.setBlendMode(dstIn); canvas.drawRect(rect, mask);
-                    canvas.restore();
-                } finally { paint.dispose(); mask.dispose(); matrix.dispose(); shader.dispose(); }
+                    for (const layer of options.layers) {
+                        const blur = api.ImageFilter.MakeBlur(layer.blur * options.dpr, layer.blur * options.dpr, decal);
+                        const matrix = api.Matrix([layer.rx * width, 0, options.x * options.dpr, 0, layer.ry * height, options.y * options.dpr, 0, 0, 1]);
+                        const shader = api.Shader.MakeRadialGradient({ x: 0, y: 0 }, 1, gradientColors, [0, layer.solid, 1], clamp, matrix);
+                        try {
+                            canvas.saveLayer();
+                            paint.setImageFilter(blur);
+                            canvas.drawImageRect(source, srcRect, rect, paint);
+                            mask.setShader(shader);
+                            canvas.drawRect(rect, mask);
+                            canvas.restore();
+                        } finally {
+                            paint.setImageFilter(null);
+                            mask.setShader(null);
+                            blur.dispose();
+                            matrix.dispose();
+                            shader.dispose();
+                        }
+                    }
+                    if (veil) {
+                        const matrix = api.Matrix([veil.rx * width, 0, veil.at.x * width, 0, veil.ry * height, veil.at.y * height, 0, 0, 1]);
+                        const shader = api.Shader.MakeRadialGradient({ x: 0, y: 0 }, 1, gradientColors, [0, veil.solid, 1], clamp, matrix);
+                        try {
+                            canvas.saveLayer();
+                            paint.setColor(api.Color(veil.color));
+                            paint.setAlphaf(veil.alpha);
+                            canvas.drawRect(rect, paint);
+                            mask.setShader(shader);
+                            canvas.drawRect(rect, mask);
+                            canvas.restore();
+                        } finally {
+                            mask.setShader(null);
+                            matrix.dispose();
+                            shader.dispose();
+                        }
+                    }
+                } finally {
+                    paint.dispose();
+                    mask.dispose();
+                }
             }
             surface.flush();
             return surface.makeImageSnapshot();
@@ -110,7 +134,7 @@ export function readNativePicturePixels(image: SkImage, maxSide: number): Promis
             try {
                 const bytes = snapshot.readPixels(0, 0, { width: w, height: h, colorType, alphaType });
                 if (!(bytes instanceof Uint8Array)) throw new Error('Atmosphere tone pixels are unavailable');
-                return { rgba: new Uint8ClampedArray(bytes), w, h };
+                return { rgba: new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength), w, h };
             } finally { snapshot.dispose(); }
         } finally { surface.dispose(); }
     }, image, maxSide);
@@ -149,7 +173,7 @@ export async function createNativeBackdropTransition(input: Readonly<{
             const w = image.width(), h = image.height();
             const bytes = image.readPixels(0, 0, { width: w, height: h, colorType, alphaType });
             if (!(bytes instanceof Uint8Array)) throw new Error('Atmosphere transition pixels are unavailable');
-            return { rgba: new Uint8ClampedArray(bytes), w, h };
+            return { rgba: new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength), w, h };
         };
         globalThis.__happierAtmosphereTransitions ??= new Map();
         globalThis.__happierAtmosphereTransitions.set(key, createAtmosphereWorkletCore().createAtmosphereTransition(options.kind,
@@ -219,7 +243,7 @@ async function renderNativeBackdrop(request: BackdropRenderRequest, signal: Abor
                         try {
                             const rgba = sampled.readPixels(0, 0, { width: input.width, height: input.height, colorType: rgbaType, alphaType: unpremul });
                             if (!rgba || !(rgba instanceof Uint8Array)) throw new Error('Atmosphere source pixels are unavailable');
-                            pixels = { rgba: new Uint8ClampedArray(rgba), w: input.width, h: input.height };
+                            pixels = { rgba: new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength), w: input.width, h: input.height };
                         } finally { sampled.dispose(); }
                     } finally { surface.dispose(); }
                 } finally { image.dispose(); }

@@ -66,18 +66,24 @@ half4 main(float2 pos) {
 }
 `;
 
-// Null-safe: absent RuntimeEffect (e.g. node test env) simply reports
-// unsupported and the owner falls back to the tier-2 ring.
-const liquidFillEffect = (() => {
-    try {
-        return Skia?.RuntimeEffect?.Make?.(LIQUID_FILL_SKSL) ?? null;
-    } catch {
-        return null;
+// Null-safe and lazy: compile the SkSL shader on first use rather than at module import time.
+let liquidFillEffectResolved = false;
+let cachedLiquidFillEffect: ReturnType<NonNullable<typeof Skia.RuntimeEffect.Make>> | null = null;
+
+function resolveLiquidFillEffect(): ReturnType<NonNullable<typeof Skia.RuntimeEffect.Make>> | null {
+    if (!liquidFillEffectResolved) {
+        liquidFillEffectResolved = true;
+        try {
+            cachedLiquidFillEffect = Skia?.RuntimeEffect?.Make?.(LIQUID_FILL_SKSL) ?? null;
+        } catch {
+            cachedLiquidFillEffect = null;
+        }
     }
-})();
+    return cachedLiquidFillEffect;
+}
 
 export function isLiquidFillSupported(): boolean {
-    return liquidFillEffect !== null;
+    return resolveLiquidFillEffect() !== null;
 }
 
 function colorToFloat4(color: string): [number, number, number, number] {
@@ -142,6 +148,9 @@ export const LiquidFill = React.memo(function LiquidFill(props: LiquidFillProps)
     React.useEffect(() => {
         setFrameActive(running);
     }, [running, setFrameActive]);
+    React.useEffect(() => () => {
+        setFrameActive(false);
+    }, [setFrameActive]);
 
     // 85% fill opacity over the track; amplitude ≤ 8% of radius (5% base, ×1.5 streaming).
     const toneFloat4 = React.useMemo(() => ({
@@ -168,12 +177,14 @@ export const LiquidFill = React.memo(function LiquidFill(props: LiquidFillProps)
         };
     }, [radius, running, toneFloat4]);
 
-    if (!liquidFillEffect) return null;
+    const canvasStyle = React.useMemo(() => ({ width: size, height: size }), [size]);
+    const effect = resolveLiquidFillEffect();
+    if (!effect) return null;
 
     return (
-        <Canvas testID={props.testID} style={{ width: size, height: size }}>
+        <Canvas testID={props.testID} style={canvasStyle}>
             <Fill>
-                <Shader source={liquidFillEffect} uniforms={uniforms} />
+                <Shader source={effect} uniforms={uniforms} />
             </Fill>
         </Canvas>
     );

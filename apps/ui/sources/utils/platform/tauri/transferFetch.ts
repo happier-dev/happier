@@ -63,8 +63,22 @@ const sharedTextDecoder = new TextDecoder();
 let tauriCoreModulePromise: Promise<typeof import('@tauri-apps/api/core')> | null = null;
 
 function loadTauriCoreModule(): Promise<typeof import('@tauri-apps/api/core')> {
-    tauriCoreModulePromise ??= import('@tauri-apps/api/core');
+    tauriCoreModulePromise ??= import('@tauri-apps/api/core').catch((error) => {
+        tauriCoreModulePromise = null;
+        throw error;
+    });
     return tauriCoreModulePromise;
+}
+
+function writeUint32Le(target: Uint8Array, value: number): void {
+    target[0] = value & 0xff;
+    target[1] = (value >>> 8) & 0xff;
+    target[2] = (value >>> 16) & 0xff;
+    target[3] = (value >>> 24) & 0xff;
+}
+
+function readUint32Le(source: Uint8Array): number {
+    return (source[0]! | (source[1]! << 8) | (source[2]! << 16) | (source[3]! << 24)) >>> 0;
 }
 
 type DesktopHttpHead = Readonly<{
@@ -90,7 +104,7 @@ function readFrameBytes(value: unknown): Uint8Array {
 /** Decodes the host frame `[u32 LE head length][head JSON][body bytes]`. */
 function decodeFetchFrame(value: unknown): Readonly<{ head: DesktopHttpHead; body: Uint8Array }> {
     const frame = readFrameBytes(value);
-    const headLength = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(0, true);
+    const headLength = readUint32Le(frame);
     const head = JSON.parse(sharedTextDecoder.decode(frame.subarray(4, 4 + headLength))) as DesktopHttpHead;
     return { head, body: frame.subarray(4 + headLength) };
 }
@@ -106,21 +120,57 @@ function normalizeFetchMethod(method: string | undefined): string {
  * defaults, and the body bytes follow the head unchanged.
  */
 async function encodeRequestFrame(requestId: number, input: RequestInfo | URL, init: RequestInit | undefined): Promise<Uint8Array> {
-    if ((typeof input === 'string' || input instanceof URL) && init?.body == null) {
-        const headers = init?.headers ? Array.from(new Headers(init.headers).entries()) : [];
-        const url = input instanceof URL ? input.toString() : input;
-        const head = sharedTextEncoder.encode(JSON.stringify({
-            requestId,
-            method: normalizeFetchMethod(init?.method),
-            url,
-            headers,
-            // The host reads redirect control from here, not from RequestInit.redirect.
-            ...(init?.redirect === 'manual' ? { maxRedirections: 0 } : {}),
-        }));
-        const frame = new Uint8Array(4 + head.byteLength);
-        new DataView(frame.buffer).setUint32(0, head.byteLength, true);
-        frame.set(head, 4);
-        return frame;
+    if (typeof input === 'string' || input instanceof URL) {
+        const method = normalizeFetchMethod(init?.method);
+        const bodyInput = init?.body;
+        if (bodyInput == null) {
+            const headers = init?.headers ? Array.from(new Headers(init.headers).entries()) : [];
+            const url = input instanceof URL ? input.toString() : input;
+            const head = sharedTextEncoder.encode(JSON.stringify({
+                requestId,
+                method,
+                url,
+                headers,
+                // The host reads redirect control from here, not from RequestInit.redirect.
+                ...(init?.redirect === 'manual' ? { maxRedirections: 0 } : {}),
+            }));
+            const frame = new Uint8Array(4 + head.byteLength);
+            writeUint32Le(frame, head.byteLength);
+            frame.set(head, 4);
+            return frame;
+        }
+        if (method !== 'GET' && method !== 'HEAD') {
+            let bodyBytes: Uint8Array | null = null;
+            let defaultContentType: string | null = null;
+            if (typeof bodyInput === 'string') {
+                bodyBytes = sharedTextEncoder.encode(bodyInput);
+                defaultContentType = 'text/plain;charset=UTF-8';
+            } else if (bodyInput instanceof ArrayBuffer) {
+                bodyBytes = new Uint8Array(bodyInput);
+            } else if (ArrayBuffer.isView(bodyInput)) {
+                bodyBytes = new Uint8Array(bodyInput.buffer, bodyInput.byteOffset, bodyInput.byteLength);
+            }
+            if (bodyBytes !== null) {
+                const headersObj = init?.headers ? new Headers(init.headers) : new Headers();
+                if (defaultContentType !== null && !headersObj.has('content-type')) {
+                    headersObj.set('content-type', defaultContentType);
+                }
+                const url = input instanceof URL ? input.toString() : input;
+                const head = sharedTextEncoder.encode(JSON.stringify({
+                    requestId,
+                    method,
+                    url,
+                    headers: Array.from(headersObj.entries()),
+                    // The host reads redirect control from here, not from RequestInit.redirect.
+                    ...(init?.redirect === 'manual' ? { maxRedirections: 0 } : {}),
+                }));
+                const frame = new Uint8Array(4 + head.byteLength + bodyBytes.byteLength);
+                writeUint32Le(frame, head.byteLength);
+                frame.set(head, 4);
+                frame.set(bodyBytes, 4 + head.byteLength);
+                return frame;
+            }
+        }
     }
 
     const headers = new Headers(init?.headers);
@@ -138,7 +188,7 @@ async function encodeRequestFrame(requestId: number, input: RequestInfo | URL, i
         ...(init?.redirect === 'manual' ? { maxRedirections: 0 } : {}),
     }));
     const frame = new Uint8Array(4 + head.byteLength + body.byteLength);
-    new DataView(frame.buffer).setUint32(0, head.byteLength, true);
+    writeUint32Le(frame, head.byteLength);
     frame.set(head, 4);
     frame.set(new Uint8Array(body), 4 + head.byteLength);
     return frame;

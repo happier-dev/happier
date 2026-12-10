@@ -348,30 +348,37 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         onReadyRef.current = props.onReady;
         const findOpenRef = React.useRef(false);
         const findSnapshotRef = React.useRef<CodeEditorFindSnapshot>({ query: '', options: { matchCase: false, regex: false }, status: { kind: 'idle' } });
-        const findListenersRef = React.useRef(new Set<() => void>());
+        const [findListeners] = React.useState(() => new Set<() => void>());
+        const findListenersRef = React.useRef(findListeners);
         const pendingInitRef = React.useRef<null | { doc: string }>(null);
         // Synchronous mirror of the current document (R5) + the latest content the
         // fallback path hands to `onUnavailable` (R-A17).
         const lastDocRef = React.useRef(props.value);
-        const pendingDocRequestRef = React.useRef(
-            new Map<string, { resolve: (confirmed: boolean) => void; timeoutId: ReturnType<typeof setTimeout> }>(),
+        const [pendingDocRequests] = React.useState(
+            () => new Map<string, { resolve: (confirmed: boolean) => void; timeoutId: ReturnType<typeof setTimeout> }>(),
         );
+        const pendingDocRequestRef = React.useRef(pendingDocRequests);
         const latestReadOnlyRef = React.useRef(readOnly);
         latestReadOnlyRef.current = readOnly;
 
         // Selection subscribers for the controller. The latest state is replayed to
         // new subscribers so a toolbar mounting after a selection still reflects it.
-        const selectionSubscribersRef = React.useRef(new Set<(state: MarkdownSelectionState) => void>());
+        const [selectionSubscribers] = React.useState(() => new Set<(state: MarkdownSelectionState) => void>());
+        const selectionSubscribersRef = React.useRef(selectionSubscribers);
         const lastSelectionStateRef = React.useRef<MarkdownSelectionState | null>(null);
 
         // Lane F: menu trigger subscribers.
-        const menuTriggerSubscribersRef = React.useRef(new Set<(state: MenuTriggerState | null) => void>());
-        const menuKeyDownSubscribersRef = React.useRef(new Set<(event: MenuTriggerKeyDownEvent) => boolean>());
+        const [menuTriggerSubscribers] = React.useState(() => new Set<(state: MenuTriggerState | null) => void>());
+        const menuTriggerSubscribersRef = React.useRef(menuTriggerSubscribers);
+        const [menuKeyDownSubscribers] = React.useState(() => new Set<(event: MenuTriggerKeyDownEvent) => boolean>());
+        const menuKeyDownSubscribersRef = React.useRef(menuKeyDownSubscribers);
         // Lane H: link bubble subscribers + last-known state for replay.
-        const linkBubbleSubscribersRef = React.useRef(new Set<(state: LinkBubbleState | null) => void>());
+        const [linkBubbleSubscribers] = React.useState(() => new Set<(state: LinkBubbleState | null) => void>());
+        const linkBubbleSubscribersRef = React.useRef(linkBubbleSubscribers);
         const lastLinkBubbleStateRef = React.useRef<LinkBubbleState | null>(null);
         // Lane F: viewport layout subscribers (D40).
-        const viewportLayoutSubscribersRef = React.useRef(new Set<(rect: EditorViewportWindowRect | null) => void>());
+        const [viewportLayoutSubscribers] = React.useState(() => new Set<(rect: EditorViewportWindowRect | null) => void>());
+        const viewportLayoutSubscribersRef = React.useRef(viewportLayoutSubscribers);
         const lastViewportLayoutRef = React.useRef<EditorViewportWindowRect | null>(null);
         // Ref to the outer View for measuring the WebView viewport in window coords.
         const outerViewRef = React.useRef<View>(null);
@@ -381,7 +388,8 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         const historyRef = React.useRef(props.history);
         historyRef.current = props.history;
         const historyCommandRef = React.useRef<Promise<void> | null>(null);
-        const historySubscribersRef = React.useRef(new Set<(state: CodeEditorHistory) => void>());
+        const [historySubscribers] = React.useState(() => new Set<(state: CodeEditorHistory) => void>());
+        const historySubscribersRef = React.useRef(historySubscribers);
         const onUnavailableRef = React.useRef(props.onUnavailable);
         onChangeRef.current = props.onChange;
         onUnavailableRef.current = props.onUnavailable;
@@ -417,9 +425,13 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         // re-sends on every resetKey remount. The wire format stays byte-identical:
         // the hook encodes through the same `chunkedBridge` with the same
         // `maxChunkBytes` + the same default base-36 message-id generator.
+        const forwardEnvelope = React.useCallback(
+            (decoded: WebViewBridgeEnvelopeV1) => handleEnvelopeRef.current(decoded),
+            [],
+        );
         const messenger = useWebViewBridgeMessenger({
             maxChunkBytes,
-            onEnvelope: (decoded) => handleEnvelopeRef.current(decoded),
+            onEnvelope: forwardEnvelope,
         });
 
         const postEnvelope = React.useCallback(
@@ -857,19 +869,24 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         // Keep the messenger's `onEnvelope` pointed at the latest handler.
         handleEnvelopeRef.current = handleEnvelope;
 
+        const containerStyle = React.useMemo(
+            () => ({
+                flex: 1,
+                borderWidth: proseLayout.frameWidth,
+                borderColor: webViewTheme.dividerColor,
+                borderRadius: canvas ? 0 : 10,
+                overflow: 'hidden' as const,
+                backgroundColor: webViewTheme.backgroundColor,
+            }),
+            [canvas, proseLayout.frameWidth, webViewTheme.backgroundColor, webViewTheme.dividerColor],
+        );
+
         return (
             <View
                 ref={outerViewRef}
                 testID={props.testID}
                 onLayout={handleViewLayout}
-                style={{
-                    flex: 1,
-                    borderWidth: proseLayout.frameWidth,
-                    borderColor: webViewTheme.dividerColor,
-                    borderRadius: canvas ? 0 : 10,
-                    overflow: 'hidden',
-                    backgroundColor: webViewTheme.backgroundColor,
-                }}
+                style={containerStyle}
             >
                 <MemoizedWebView
                     key={props.resetKey}

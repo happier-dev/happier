@@ -283,26 +283,32 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
     // left/right wobble of the whole header row (transform-only, native-driven),
     // signalling "type a value here". Skipped under reduced-motion (the parent
     // still focuses the field, which is the functional part).
-    const shakeValue = React.useRef(new Animated.Value(0)).current;
+    const [shakeValue] = React.useState(() => new Animated.Value(0));
     const lastAttentionNonceRef = React.useRef(props.attentionNonce ?? 0);
     React.useEffect(() => {
         const nonce = props.attentionNonce ?? 0;
-        if (nonce === lastAttentionNonceRef.current) return;
+        if (nonce === lastAttentionNonceRef.current) return undefined;
         lastAttentionNonceRef.current = nonce;
-        if (nonce === 0 || reducedMotion) return;
+        if (nonce === 0 || reducedMotion) return undefined;
         shakeValue.setValue(0);
-        Animated.sequence([
+        const animation = Animated.sequence([
             Animated.timing(shakeValue, { toValue: 1, duration: 55, useNativeDriver: true }),
             Animated.timing(shakeValue, { toValue: -1, duration: 55, useNativeDriver: true }),
             Animated.timing(shakeValue, { toValue: 0.6, duration: 50, useNativeDriver: true }),
             Animated.timing(shakeValue, { toValue: -0.6, duration: 50, useNativeDriver: true }),
             Animated.timing(shakeValue, { toValue: 0, duration: 45, useNativeDriver: true }),
-        ]).start();
+        ]);
+        animation.start();
+        return () => animation.stop();
     }, [props.attentionNonce, reducedMotion, shakeValue]);
-    const shakeTranslateX = React.useMemo(
-        () => shakeValue.interpolate({
-            inputRange: [-1, 1],
-            outputRange: [-6, 6],
+    const shakeStyle = React.useMemo(
+        () => ({
+            transform: [{
+                translateX: shakeValue.interpolate({
+                    inputRange: [-1, 1],
+                    outputRange: [-6, 6],
+                }),
+            }],
         }),
         [shakeValue],
     );
@@ -432,7 +438,7 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
     return (
         <Animated.View
             testID={props.testID}
-            style={[styles.container, props.style, { transform: [{ translateX: shakeTranslateX }] }]}
+            style={[styles.container, props.style, shakeStyle]}
         >
             <SelectionListSearchHeaderLeadingSlot
                 rootTestID={props.testID}

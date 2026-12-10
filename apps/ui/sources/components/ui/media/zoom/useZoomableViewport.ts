@@ -45,6 +45,7 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
     const viewport = useSharedValue(input.viewportSize);
     const dpr = useSharedValue(initialDpr);
     const reducedMotion = useSharedValue(input.reducedMotion ?? preferredReducedMotion);
+    const fitScale = useSharedValue(initialBounds.min);
     const scale = useSharedValue(initialBounds.min);
     const translationX = useSharedValue(0);
     const translationY = useSharedValue(0);
@@ -80,13 +81,15 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
         if ((panActive.value || pinchStarted.value) && previous.width === next.viewportSize.width) return;
         const previousScale = image.value.width === 0 || image.value.height === 0 ? 0 : scale.value;
         const state = resizeZoom({ scale: previousScale, x: translationX.value, y: translationY.value }, next.imageSize, previous, next.viewportSize, nextDpr, false);
+        const nextBounds = resolveZoomBounds(next.imageSize, next.viewportSize, nextDpr);
         image.value = next.imageSize;
         viewport.value = next.viewportSize;
         dpr.value = nextDpr;
+        fitScale.value = nextBounds.min;
         scale.value = state.scale;
         translationX.value = state.x;
         translationY.value = state.y;
-    }, [dpr, image, panActive, pinchStarted, scale, translationX, translationY, viewport]);
+    }, [dpr, fitScale, image, panActive, pinchStarted, scale, translationX, translationY, viewport]);
 
     React.useEffect(syncDimensions, [input.imageSize.width, input.imageSize.height, input.viewportSize.width, input.viewportSize.height, input.devicePixelRatio, syncDimensions]);
     React.useEffect(() => {
@@ -104,6 +107,10 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
         cancelAnimation(dismissY);
         cancelAnimation(pageTranslation);
     }, [dismissX, dismissY, pageTranslation, scale, translationX, translationY]);
+
+    React.useEffect(() => () => {
+        stopMotion();
+    }, [stopMotion]);
 
     const settle = React.useCallback((state: ZoomState, velocity: ZoomPoint = { x: 0, y: 0 }) => {
         'worklet';
@@ -272,9 +279,9 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
     }, [boundaryEmitted, onePointerPan, dismissEnabled, dismissX, dismissY, dpr, image, pageTranslation, paging, panActive, panMode, panStart, pinchActive, pinchFocal, pinchStart, pinchStarted, publishBoundary, publishDismiss, publishPage, publishTap, reducedMotion, scale, settle, stopMotion, syncDimensions, translationX, translationY, viewport, zoomAt]);
 
     const contentStyle = useAnimatedStyle(() => {
-        const fitScale = resolveZoomBounds(image.value, viewport.value, dpr.value).min;
-        return { width: image.value.width * fitScale, height: image.value.height * fitScale, transform: [{ translateX: translationX.value }, { translateY: translationY.value }, { scale: fitScale === 0 ? 1 : scale.value / fitScale }] };
-    }, [dpr, image, scale, translationX, translationY, viewport]);
+        const currentFit = fitScale.value;
+        return { width: image.value.width * currentFit, height: image.value.height * currentFit, transform: [{ translateX: translationX.value }, { translateY: translationY.value }, { scale: currentFit === 0 ? 1 : scale.value / currentFit }] };
+    }, [fitScale, image, scale, translationX, translationY]);
     const dismissStyle = useAnimatedStyle(
         () => ({ transform: [{ translateX: dismissX.value }, { translateY: dismissY.value }, { scale: reducedMotion.value ? 1 : dismissPresentation(dismissY.value, viewport.value.height).scale }] }),
         [dismissX, dismissY, reducedMotion, viewport],

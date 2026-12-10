@@ -86,8 +86,10 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
     const intelligenceRef = React.useRef<CodeEditorLanguageIntelligence | null>(null);
     const intelligenceSubscriptionRef = React.useRef<(() => void) | null>(null);
     const nextEditSubscriptionRef = React.useRef<(() => void) | null>(null);
-    const intelligenceRequestsRef = React.useRef(new Map<string, AbortController>());
-    const formatRequestsRef = React.useRef(new Map<string, () => void>());
+    const [intelligenceRequests] = React.useState(() => new Map<string, AbortController>());
+    const intelligenceRequestsRef = React.useRef(intelligenceRequests);
+    const [formatRequests] = React.useState(() => new Map<string, () => void>());
+    const formatRequestsRef = React.useRef(formatRequests);
     const nextEditApplyRef = React.useRef<null | { requestId: string; resolve(applied: boolean): void }>(null);
     const settleNextEditApply = React.useCallback((applied: boolean) => {
         const pending = nextEditApplyRef.current;
@@ -95,13 +97,15 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         pending?.resolve(applied);
     }, []);
     const signatureRef = React.useRef<LanguageIntelligenceSignatureHelp | null>(null);
-    const signatureListenersRef = React.useRef(new Set<() => void>());
+    const [signatureListeners] = React.useState(() => new Set<() => void>());
+    const signatureListenersRef = React.useRef(signatureListeners);
     const pendingInitRef = React.useRef<null | { doc: string }>(null);
     const lastDocRef = React.useRef(props.value);
     const propsRef = React.useRef(props);
     propsRef.current = props;
     const historyCommandRef = React.useRef<Promise<void> | null>(null);
-    const pendingDocRequestRef = React.useRef(new Map<string, { resolve: (confirmed: boolean) => void; timeoutId: ReturnType<typeof setTimeout>; change?: CodeEditorDocumentChange }>());
+    const [pendingDocRequests] = React.useState(() => new Map<string, { resolve: (confirmed: boolean) => void; timeoutId: ReturnType<typeof setTimeout>; change?: CodeEditorDocumentChange }>());
+    const pendingDocRequestRef = React.useRef(pendingDocRequests);
     const latestLanguageRef = React.useRef(props.language);
     const latestReadOnlyRef = React.useRef(false);
     const gutterPropsRef = React.useRef({ lineNumberDigits: props.lineNumberDigits ?? 1, reviewLaneWidth: props.reviewLaneWidth ?? 0 });
@@ -112,17 +116,23 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
     const findSnapshotRef = React.useRef<CodeEditorFindSnapshot>({
         query: '', options: { matchCase: false, regex: false }, status: { kind: 'idle' },
     });
-    const findListenersRef = React.useRef(new Set<() => void>());
+    const [findListeners] = React.useState(() => new Set<() => void>());
+    const findListenersRef = React.useRef(findListeners);
     const cursorRef = React.useRef<ReturnType<NonNullable<CodeEditorHandle['getCursorPosition']>>>(null);
-    const pointerListenersRef = React.useRef(new Set<Parameters<NonNullable<CodeEditorHandle['onPointerPosition']>>[0]>());
-    const activationListenersRef = React.useRef(new Set<Parameters<NonNullable<CodeEditorHandle['onActivatePosition']>>[0]>());
+    const [pointerListeners] = React.useState(() => new Set<Parameters<NonNullable<CodeEditorHandle['onPointerPosition']>>[0]>());
+    const pointerListenersRef = React.useRef(pointerListeners);
+    const [activationListeners] = React.useState(() => new Set<Parameters<NonNullable<CodeEditorHandle['onActivatePosition']>>[0]>());
+    const activationListenersRef = React.useRef(activationListeners);
     const inlineContextRef = React.useRef<CodeEditorInlineContext | null>(null);
     const inlineSuggestionRef = React.useRef<CodeEditorInlineSuggestion | null>(null);
-    const inlineListenersRef = React.useRef(new Set<() => void>());
-    const inlineEventsRef = React.useRef(new Set<(event: CodeEditorInlineEvent) => void>());
+    const [inlineListeners] = React.useState(() => new Set<() => void>());
+    const inlineListenersRef = React.useRef(inlineListeners);
+    const [inlineEvents] = React.useState(() => new Set<(event: CodeEditorInlineEvent) => void>());
+    const inlineEventsRef = React.useRef(inlineEvents);
     const inlineGuardRef = React.useRef<((id: string) => boolean) | null>(null);
     const historyRef = React.useRef<CodeEditorHistory>({ canUndo: false, canRedo: false });
-    const historyListenersRef = React.useRef(new Set<(state: CodeEditorHistory) => void>());
+    const [historyListeners] = React.useState(() => new Set<(state: CodeEditorHistory) => void>());
+    const historyListenersRef = React.useRef(historyListeners);
     const pendingRevealRef = React.useRef<null | { line: number; focus?: boolean; select?: boolean; behavior?: 'smooth' | 'instant' }>(
         props.initialLine ? { line: props.initialLine, behavior: 'instant' } : null,
     );
@@ -138,10 +148,13 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         geometryRef.current.clear();
         geometryWatchRef.current.clear();
     }, [props.resetKey]);
-    const decorationsRef = React.useRef(new Map<EditorDecorationLayer, readonly EditorDecoration[]>());
-    const decorationListenersRef = React.useRef(new Set<Parameters<CodeEditorHandle['onDecorationPress']>[0]>());
+    const [decorations] = React.useState(() => new Map<EditorDecorationLayer, readonly EditorDecoration[]>());
+    const decorationsRef = React.useRef(decorations);
+    const [decorationListeners] = React.useState(() => new Set<Parameters<CodeEditorHandle['onDecorationPress']>[0]>());
+    const decorationListenersRef = React.useRef(decorationListeners);
     const selectionRef = React.useRef<ReturnType<NonNullable<CodeEditorHandle['getSelection']>>>(null);
-    const selectionListenersRef = React.useRef(new Set<() => void>());
+    const [selectionListeners] = React.useState(() => new Set<() => void>());
+    const selectionListenersRef = React.useRef(selectionListeners);
     const publishSelection = React.useCallback((selection: typeof selectionRef.current) => {
         selectionRef.current = selection;
         for (const listener of selectionListenersRef.current) listener();
@@ -151,8 +164,10 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
     type GeometryRect = NonNullable<ReturnType<NonNullable<CodeEditorHandle['getLineRect']>>>;
     const containerRef = React.useRef<View | null>(null);
     const originRef = React.useRef({ x: 0, y: 0 });
-    const geometryRef = React.useRef(new Map<string, GeometryRect | null>());
-    const geometryWatchRef = React.useRef(new Map<string, { line: number; character: number | null }>());
+    const [geometryMap] = React.useState(() => new Map<string, GeometryRect | null>());
+    const geometryRef = React.useRef(geometryMap);
+    const [geometryWatchMap] = React.useState(() => new Map<string, { line: number; character: number | null }>());
+    const geometryWatchRef = React.useRef(geometryWatchMap);
 
     const wrapLines = props.wrapLines ?? true;
     const showLineNumbers = props.showLineNumbers ?? true;
@@ -803,12 +818,24 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         onMessageRef.current(event);
     }, []);
 
+    const containerStyle = React.useMemo(
+        () => ({
+            flex: 1,
+            borderWidth: canvas ? 0 : 1,
+            borderColor: editorTheme.dividerColor,
+            borderRadius: canvas ? 0 : 10,
+            overflow: 'hidden' as const,
+            backgroundColor: editorTheme.backgroundColor,
+        }),
+        [canvas, editorTheme.backgroundColor, editorTheme.dividerColor],
+    );
+
     return (
         <View
             ref={containerRef}
             collapsable={false}
             testID={props.testID}
-            style={{ flex: 1, borderWidth: canvas ? 0 : 1, borderColor: editorTheme.dividerColor, borderRadius: canvas ? 0 : 10, overflow: 'hidden', backgroundColor: editorTheme.backgroundColor }}
+            style={containerStyle}
         >
             <MemoizedWebView
                 key={props.resetKey}

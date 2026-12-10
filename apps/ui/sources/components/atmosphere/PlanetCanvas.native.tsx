@@ -33,13 +33,19 @@ export const PlanetCanvas = React.memo(function PlanetCanvas(props: PlanetCanvas
     const ink = props.mark?.ink ?? props.ink;
     const picture = React.useMemo(() => createPicture(canvas => {
         const paint = Skia.Paint();
-        paint.setAntiAlias(true);
-        canvas.scale(scale, scale);
-        paintNativePlanetDots(canvas, paint, dots, ink);
-        paint.dispose();
+        try {
+            paint.setAntiAlias(true);
+            canvas.scale(scale, scale);
+            paintNativePlanetDots(canvas, paint, dots, ink);
+        } finally {
+            paint.dispose();
+        }
     }, { width: box.width, height: box.height }), [box.height, box.width, dots, ink, scale]);
     React.useEffect(() => () => { picture.dispose(); }, [picture]);
-    const style = [props.style, { width: box.width, height: box.height }];
+    const style = React.useMemo(
+        () => [props.style, { width: box.width, height: box.height }],
+        [box.height, box.width, props.style],
+    );
     if (props.capture) return <CapturePlanetPicture picture={picture} box={box} capture={props.capture}
         style={style} testID={props.testID} />;
     return <Canvas pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" testID={props.testID} style={style}>

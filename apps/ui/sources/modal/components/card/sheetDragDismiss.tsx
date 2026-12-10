@@ -59,25 +59,47 @@ export function useSheetDrag(onDismiss: (() => void) | null) {
     onDismissRef.current = onDismiss;
     const reducedMotionRef = React.useRef(reducedMotion);
     reducedMotionRef.current = reducedMotion;
-    const offset = React.useRef(new Animated.Value(0)).current;
+    const [offset] = React.useState(() => new Animated.Value(0));
     const height = React.useRef(0);
+    const settleAnimationRef = React.useRef<Animated.CompositeAnimation | null>(null);
+    React.useEffect(() => () => {
+        settleAnimationRef.current?.stop();
+        settleAnimationRef.current = null;
+    }, []);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => { height.current = event.nativeEvent.layout.height; }, []);
     const handlers = React.useMemo(() => PanResponder.create({
         // Take over only once the pointer starts a drag; tapping the grabber does not dismiss.
         onStartShouldSetPanResponder: () => false,
         onMoveShouldSetPanResponder: (_event, gesture) => onDismissRef.current !== null && Math.abs(gesture.dy) > Math.abs(gesture.dx),
-        onPanResponderMove: (_event, gesture) => { offset.setValue(Math.max(0, gesture.dy)); },
+        onPanResponderMove: (_event, gesture) => {
+            settleAnimationRef.current?.stop();
+            settleAnimationRef.current = null;
+            offset.setValue(Math.max(0, gesture.dy));
+        },
         onPanResponderRelease: (_event, gesture) => {
+            settleAnimationRef.current?.stop();
+            settleAnimationRef.current = null;
             const release = resolveSheetDragRelease({ translationY: gesture.dy, velocityY: gesture.vy, sheetHeightPx: height.current });
             const dismiss = onDismissRef.current;
             if (release === 'dismiss' && dismiss) {
                 dismiss();
                 return;
             }
-            if (reducedMotionRef.current) offset.setValue(0);
-            else Animated.timing(offset, { toValue: 0, duration: motionTokens.durationMs.fast, useNativeDriver: Platform.OS !== 'web' }).start();
+            if (reducedMotionRef.current) {
+                offset.setValue(0);
+            } else {
+                const animation = Animated.timing(offset, { toValue: 0, duration: motionTokens.durationMs.fast, useNativeDriver: Platform.OS !== 'web' });
+                settleAnimationRef.current = animation;
+                animation.start(() => {
+                    if (settleAnimationRef.current === animation) settleAnimationRef.current = null;
+                });
+            }
         },
-        onPanResponderTerminate: () => { offset.setValue(0); },
+        onPanResponderTerminate: () => {
+            settleAnimationRef.current?.stop();
+            settleAnimationRef.current = null;
+            offset.setValue(0);
+        },
     }), [offset]);
     return { offset, panHandlers: handlers.panHandlers, onLayout };
 }

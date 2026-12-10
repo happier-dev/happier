@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Animated } from 'react-native';
 import ReanimatedAnimated, {
+    cancelAnimation,
     useAnimatedStyle,
     useSharedValue,
     withTiming,
@@ -46,8 +47,8 @@ export const SelectionListSearchHeaderLeadingSlot = React.memo(function Selectio
 ): React.ReactElement {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const searchOpacity = React.useRef(new Animated.Value(props.canPop ? 0 : 1)).current;
-    const backOpacity = React.useRef(new Animated.Value(props.canPop ? 1 : 0)).current;
+    const [searchOpacity] = React.useState(() => new Animated.Value(props.canPop ? 0 : 1));
+    const [backOpacity] = React.useState(() => new Animated.Value(props.canPop ? 1 : 0));
     const lastCanPopRef = React.useRef<boolean>(props.canPop);
     const leadingWidth = useSharedValue(
         props.canPop ? LEADING_WIDTH_BACK_CHIP_PX : LEADING_WIDTH_SEARCH_PX,
@@ -61,16 +62,16 @@ export const SelectionListSearchHeaderLeadingSlot = React.memo(function Selectio
     }, [props.reducedMotion, targetWidth, leadingWidth]);
 
     React.useEffect(() => {
-        if (lastCanPopRef.current === props.canPop) return;
+        if (lastCanPopRef.current === props.canPop) return undefined;
         lastCanPopRef.current = props.canPop;
         const next = props.canPop ? LEADING_WIDTH_BACK_CHIP_PX : LEADING_WIDTH_SEARCH_PX;
         if (props.reducedMotion) {
             searchOpacity.setValue(props.canPop ? 0 : 1);
             backOpacity.setValue(props.canPop ? 1 : 0);
             leadingWidth.value = next;
-            return;
+            return undefined;
         }
-        Animated.parallel([
+        const animation = Animated.parallel([
             Animated.timing(searchOpacity, {
                 toValue: props.canPop ? 0 : 1,
                 duration: LEADING_SWAP_DURATION_MS,
@@ -81,8 +82,13 @@ export const SelectionListSearchHeaderLeadingSlot = React.memo(function Selectio
                 duration: LEADING_SWAP_DURATION_MS,
                 useNativeDriver: true,
             }),
-        ]).start();
+        ]);
+        animation.start();
         leadingWidth.value = withTiming(next, { duration: LEADING_SWAP_DURATION_MS });
+        return () => {
+            animation.stop();
+            cancelAnimation(leadingWidth);
+        };
     }, [props.canPop, props.reducedMotion, searchOpacity, backOpacity, leadingWidth]);
 
     const leadingAnimatedStyle = useAnimatedStyle(() => ({

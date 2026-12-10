@@ -43,6 +43,11 @@ import { fileOpenActionLabel } from '@/sync/runtime/files/saveFileBytes';
 const PDF_SLICE_BYTES = Math.floor(
   (WEBVIEW_INJECTED_MESSAGE_MAX_BYTES * 3) / 4,
 );
+const PDF_ORIGIN_WHITELIST = ['about:blank'];
+const PDF_FLEX_ONE_STYLE = { flex: 1 } as const;
+const MemoizedWebView = React.memo(WebView);
+const handleShouldStartLoadWithRequest = (request: Readonly<{ url: string }>) =>
+  shouldAllowPdfWebViewNavigation(request.url);
 
 type BodyState =
   | Readonly<{ status: 'loading' }>
@@ -131,6 +136,11 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
     theme.colors.surface.inset,
     theme.space.s16,
   ]);
+  const webViewStyle = React.useMemo(
+    () => ({ flex: 1, backgroundColor: theme.colors.surface.inset }),
+    [theme.colors.surface.inset],
+  );
+  const handleLoadEnd = React.useCallback(() => setLoaded(true), []);
 
   // Move the bytes once the page has loaded and the preview owns its cache file.
   React.useLayoutEffect(() => {
@@ -256,16 +266,14 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
           onOpenInDefaultApp={props.onOpenInDefaultApp}
         />
       ) : (
-        <View style={{ flex: 1 }}>
+        <View style={PDF_FLEX_ONE_STYLE}>
           {preview.status === 'loaded' ? (
-          <WebView
+          <MemoizedWebView
             ref={webView}
             source={webViewSource}
-            style={{ flex: 1, backgroundColor: theme.colors.surface.inset }}
-            originWhitelist={['about:blank']}
-            onShouldStartLoadWithRequest={(request) =>
-              shouldAllowPdfWebViewNavigation(request.url)
-            }
+            style={webViewStyle}
+            originWhitelist={PDF_ORIGIN_WHITELIST}
+            onShouldStartLoadWithRequest={handleShouldStartLoadWithRequest}
             injectedJavaScriptBeforeContentLoaded={PDFJS_WEBVIEW_BUNDLE_JS}
             injectedJavaScriptForMainFrameOnly
             javaScriptCanOpenWindowsAutomatically={false}
@@ -281,7 +289,7 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
             accessibilityLabel={props.title}
             accessibilityElementsHidden={challenge !== null}
             importantForAccessibility={challenge ? 'no-hide-descendants' : 'auto'}
-            onLoadEnd={() => setLoaded(true)}
+            onLoadEnd={handleLoadEnd}
             onMessage={onMessage}
           />
           ) : null}

@@ -2,6 +2,9 @@ import * as React from 'react';
 import { Animated, Easing, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
+
 import {
     STATIC_MARKDOWN_RENDER_PLACEHOLDER_MAX_OPACITY,
     STATIC_MARKDOWN_RENDER_PLACEHOLDER_MIN_OPACITY,
@@ -9,10 +12,18 @@ import {
 } from './staticMarkdownRenderPlaceholderConfig';
 
 export function StaticMarkdownRenderPlaceholder() {
-    const opacity = React.useRef(new Animated.Value(STATIC_MARKDOWN_RENDER_PLACEHOLDER_MIN_OPACITY)).current;
+    const reducedMotion = useReducedMotionPreference();
+    const [opacity] = React.useState(
+        () => new Animated.Value(STATIC_MARKDOWN_RENDER_PLACEHOLDER_MIN_OPACITY),
+    );
+    const containerStyle = React.useMemo(
+        () => [styles.container, { opacity }],
+        [opacity],
+    );
 
-    React.useEffect(() => {
+    useHostActivelyViewedEffect((viewed) => {
         opacity.setValue(STATIC_MARKDOWN_RENDER_PLACEHOLDER_MIN_OPACITY);
+        if (!viewed || reducedMotion) return undefined;
         const animation = Animated.loop(
             Animated.sequence([
                 Animated.timing(opacity, {
@@ -33,7 +44,7 @@ export function StaticMarkdownRenderPlaceholder() {
         return () => {
             animation.stop();
         };
-    }, [opacity]);
+    }, [opacity, reducedMotion]);
 
     return (
         <Animated.View
@@ -41,7 +52,7 @@ export function StaticMarkdownRenderPlaceholder() {
             pointerEvents="none"
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
-            style={[styles.container, { opacity }]}
+            style={containerStyle}
         >
             <View style={[styles.line, styles.lineWide]} />
             <View style={[styles.line, styles.lineMedium]} />

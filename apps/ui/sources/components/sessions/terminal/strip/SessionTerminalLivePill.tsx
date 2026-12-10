@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Animated } from 'react-native';
+import { Animated, Platform } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { DETAILS_TAB_HEADER_METRICS, DETAILS_TAB_STRIP_METRICS } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
@@ -30,19 +30,31 @@ export const SessionTerminalLivePill = React.memo(function SessionTerminalLivePi
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const reducedMotion = useReducedMotionPreference();
-    const arrival = React.useRef(new Animated.Value(reducedMotion ? 1 : 0)).current;
+    const [arrival] = React.useState(() => new Animated.Value(reducedMotion ? 1 : 0));
     const [ringing, setRinging] = React.useState(true);
     React.useEffect(() => {
-        const animation = Animated.timing(arrival, {
-            toValue: 1,
-            duration: reducedMotion ? 0 : 200,
-            easing: motionTokens.easing.standard,
-            useNativeDriver: false,
-        });
-        animation.start();
+        let animation: Animated.CompositeAnimation | null = null;
+        if (reducedMotion) {
+            arrival.setValue(1);
+        } else {
+            animation = Animated.timing(arrival, {
+                toValue: 1,
+                duration: 200,
+                easing: motionTokens.easing.standard,
+                useNativeDriver: Platform.OS !== 'web',
+            });
+            animation.start();
+        }
         const timer = setTimeout(() => setRinging(false), ARRIVAL_RING_MS);
-        return () => { animation.stop(); clearTimeout(timer); };
+        return () => { animation?.stop(); clearTimeout(timer); };
     }, [arrival, props.url, reducedMotion]);
+    const arrivalStyle = React.useMemo(
+        () => ({
+            opacity: arrival,
+            transform: [{ translateY: arrival.interpolate({ inputRange: [0, 1], outputRange: [ARRIVAL_RISE_PX, 0] }) }],
+        }),
+        [arrival],
+    );
     const address = describeTerminalAddress(props.url);
     return (
         <Animated.View
@@ -50,7 +62,7 @@ export const SessionTerminalLivePill = React.memo(function SessionTerminalLivePi
             style={[
                 styles.pill,
                 ringing ? styles.pillFresh : null,
-                { opacity: arrival, transform: [{ translateY: arrival.interpolate({ inputRange: [0, 1], outputRange: [ARRIVAL_RISE_PX, 0] }) }] },
+                arrivalStyle,
             ]}
         >
             <Icon name="globe" size={12} color={theme.colors.text.secondary} />

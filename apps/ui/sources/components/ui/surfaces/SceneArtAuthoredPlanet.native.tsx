@@ -27,7 +27,11 @@ export const SceneArtAuthoredPlanet = React.memo(function SceneArtAuthoredPlanet
 /** Use the loaded typefaces directly. Skia 2.4.18's getTypeface adopts and can free a borrowed reference. */
 export function paintNativeSceneArtPlanet(canvas: SkCanvas, scene: PlanetScene, regular: SkTypeface | null, strong: SkTypeface | null) {
     const paint = Skia.Paint(); paint.setAntiAlias(true);
-    const fonts = new Map<string, { font: ReturnType<typeof Skia.Font>; metrics: ReturnType<ReturnType<typeof Skia.Font>['getMetrics']> }>();
+    const fonts = new Map<string, {
+        font: ReturnType<typeof Skia.Font>;
+        halfCenterY: number;
+        halfWidths: Map<string, number>;
+    }>();
     const rgba = new Float32Array(4);
     const resolveFont = (over: boolean, fs: number, embolden: boolean) => {
         const size = Number(fs.toFixed(2));
@@ -39,21 +43,28 @@ export function paintNativeSceneArtPlanet(canvas: SkCanvas, scene: PlanetScene, 
         const font = Skia.Font(typeface, size);
         // Native Skia 2.4.18 reads a JSI number despite its shared boolean declaration.
         font.setEmbolden(Number(embolden) as unknown as boolean);
-        entry = { font, metrics: font.getMetrics() };
+        const metrics = font.getMetrics();
+        entry = { font, halfCenterY: (metrics.ascent + metrics.descent) / 2, halfWidths: new Map<string, number>() };
         fonts.set(key, entry);
         return entry;
     };
     const cells = (over: boolean) => {
         for (const cell of scene.cells) {
             if (cell.over !== over) continue;
-            const { font, metrics } = resolveFont(over, cell.fs, over && cell.cut);
+            const entry = resolveFont(over, cell.fs, over && cell.cut);
+            const { font, halfCenterY, halfWidths } = entry;
+            let halfWidth = halfWidths.get(cell.ch);
+            if (halfWidth === undefined) {
+                halfWidth = font.getGlyphWidths(font.getGlyphIDs(cell.ch))[0] / 2;
+                halfWidths.set(cell.ch, halfWidth);
+            }
             rgba[0] = Math.round(cell.rgb[0]) / 255;
             rgba[1] = Math.round(cell.rgb[1]) / 255;
             rgba[2] = Math.round(cell.rgb[2]) / 255;
             rgba[3] = over ? Math.min(1, cell.a * (cell.cut ? 1.6 : 3.2)) : cell.a;
             paint.setColor(rgba);
             paint.setBlendMode(over && !cell.cut ? BlendMode.SrcATop : BlendMode.SrcOver);
-            canvas.drawText(cell.ch, cell.x - font.getGlyphWidths(font.getGlyphIDs(cell.ch))[0] / 2, cell.y - (metrics.ascent + metrics.descent) / 2, paint, font);
+            canvas.drawText(cell.ch, cell.x - halfWidth, cell.y - halfCenterY, paint, font);
         }
         paint.setBlendMode(BlendMode.SrcOver);
     };

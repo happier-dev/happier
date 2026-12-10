@@ -65,6 +65,9 @@ const subscribeNone = () => () => {};
 const readNone = () => null;
 const readFalse = () => false;
 const isReplacingComposer = (seat: FindComposerSlotSeat | null): seat is FindComposerSlotSeat & { leaving: false } => seat !== null && !seat.leaving;
+const HIDDEN_STYLE = Object.freeze({ display: 'none' as const });
+const RELATIVE_STYLE = Object.freeze({ position: 'relative' as const });
+const LEAVING_OVERLAY_STYLE = Object.freeze({ position: 'absolute' as const, left: 0, right: 0, top: 0 });
 
 /** Subscribe only to slot ownership, not to each frame published by the seated bar. */
 export function useFindComposerSlotReplacing(): boolean {
@@ -93,14 +96,17 @@ export function FindComposerSlotHost(props: Readonly<{ composer: React.ReactNode
     const reducedMotion = useReducedMotionPreference();
     const [foldHidden, setFoldHidden] = React.useState(folded);
     // 0: in place; 1: folded down by its own height and faded out.
-    const progress = React.useRef(new Animated.Value(folded ? 1 : 0)).current;
-    const height = React.useRef(new Animated.Value(0)).current;
+    const [progress] = React.useState(() => new Animated.Value(folded ? 1 : 0));
+    const [height] = React.useState(() => new Animated.Value(0));
+    const settledFoldedRef = React.useRef(folded);
     React.useLayoutEffect(() => {
+        if (settledFoldedRef.current === folded) return undefined;
+        settledFoldedRef.current = folded;
         progress.stopAnimation();
         if (reducedMotion) {
             progress.setValue(folded ? 1 : 0);
             setFoldHidden(folded);
-            return;
+            return undefined;
         }
         if (!folded) setFoldHidden(false);
         const animation = Animated.timing(progress, {
@@ -116,16 +122,22 @@ export function FindComposerSlotHost(props: Readonly<{ composer: React.ReactNode
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         if (event.nativeEvent.layout.height > 0) height.setValue(event.nativeEvent.layout.height);
     }, [height]);
-    const motionStyle = React.useMemo(() => ({
-        opacity: progress.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
-        transform: [{ translateY: Animated.multiply(progress, height) }],
-    }), [height, progress]);
+    const visibleStyle = React.useMemo(
+        () => [
+            RELATIVE_STYLE,
+            {
+                opacity: progress.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
+                transform: [{ translateY: Animated.multiply(progress, height) }],
+            },
+        ],
+        [height, progress],
+    );
     const hidden = (replacing && !folded) || (folded && foldHidden);
     return <>
         {replacing && !folded ? <View testID="find-composer-slot">{seat.node}</View> : null}
-        <Animated.View onLayout={onLayout} style={hidden ? { display: 'none' } : [{ position: 'relative' }, motionStyle]}>
+        <Animated.View onLayout={onLayout} style={hidden ? HIDDEN_STYLE : visibleStyle}>
             {props.composer}
-            {seat?.leaving ? <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0 }}>{seat.node}</View> : null}
+            {seat?.leaving ? <View pointerEvents="none" style={LEAVING_OVERLAY_STYLE}>{seat.node}</View> : null}
         </Animated.View>
     </>;
 }

@@ -145,7 +145,8 @@ function createDefaultOutputScheduler(input: Parameters<CreateOutputScheduler>[0
     const channel = buffer.getChannelData(0);
     let sum = 0;
     for (let index = 0; index < samples.length; index += 1) {
-      const sample = samples[index]! / (samples[index]! < 0 ? 32768 : 32767);
+      const raw = samples[index]!;
+      const sample = raw / (raw < 0 ? 32768 : 32767);
       channel[index] = sample;
       sum += sample * sample;
     }
@@ -191,10 +192,12 @@ function createDefaultOutputScheduler(input: Parameters<CreateOutputScheduler>[0
       if (stopped) return 'unsupported';
       if (candidateMode) return candidateMode;
       const now = input.context.currentTime;
-      const pendingSamples = [...sources].reduce((total, scheduled) => total + Math.max(
-        0,
-        scheduled.samples.length - Math.max(0, Math.floor((now - scheduled.startAt) * input.sampleRate)),
-      ), 0);
+      let pendingSamples = 0;
+      for (const scheduled of sources) {
+        const elapsed = Math.floor((now - scheduled.startAt) * input.sampleRate);
+        const remaining = scheduled.samples.length - (elapsed > 0 ? elapsed : 0);
+        if (remaining > 0) pendingSamples += remaining;
+      }
       if (pendingSamples > maxRetainedSamples) {
         if (!gainNode) return 'unsupported';
         candidateMode = 'ducked';

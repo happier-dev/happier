@@ -25,6 +25,7 @@ import { reanimatedMotionTokens as motionTokens } from '@/components/ui/motion/r
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCloseButton } from '@/modal/components/card/ModalCloseButton';
 import { putSupporterRing } from '@/sync/api/account/apiAccountPlan';
@@ -239,6 +240,7 @@ export function SupporterThanks(props: Readonly<{
     const tiltX = useSharedValue(0);
     const tiltY = useSharedValue(0);
 
+    const floatStartedRef = React.useRef(false);
     React.useEffect(() => {
         const fade = { duration: motionTokens.durationMs.slow, easing: motionTokens.easing.standard };
         stage.value = withTiming(1, fade);
@@ -250,18 +252,30 @@ export function SupporterThanks(props: Readonly<{
         assemble.value = withTiming(1, { duration: ASSEMBLE_MS, easing: Easing.linear });
         words.value = withDelay(ASSEMBLE_MS * 0.55, withTiming(1, { duration: 520, easing: motionTokens.easing.standard }));
         controls.value = withDelay(ASSEMBLE_MS + TURN_MS * 0.6, withTiming(1, { duration: 420, easing: motionTokens.easing.standard }));
-        // The resting float starts once the turn has landed, and stops with the stage.
-        const breathe = { duration: FLOAT_HALF_MS, easing: Easing.inOut(Easing.sin) };
-        float.value = withDelay(ASSEMBLE_MS + TURN_MS, withRepeat(
-            withSequence(withTiming(1, breathe), withTiming(0, breathe)),
-            -1,
-        ));
         return () => {
-            cancelAnimation(float);
             cancelAnimation(assemble);
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
+
+    // Pause the perpetual resting float whenever the app is backgrounded or inactive, without re-rendering.
+    useHostActivelyViewedEffect((viewed) => {
+        if (!animate || !viewed) {
+            cancelAnimation(float);
+            return undefined;
+        }
+        const delayMs = floatStartedRef.current ? 0 : ASSEMBLE_MS + TURN_MS;
+        floatStartedRef.current = true;
+        const breathe = { duration: FLOAT_HALF_MS, easing: Easing.inOut(Easing.sin) };
+        const loop = withRepeat(
+            withSequence(withTiming(1, breathe), withTiming(0, breathe)),
+            -1,
+        );
+        float.value = delayMs > 0 ? withDelay(delayMs, loop) : loop;
+        return () => {
+            cancelAnimation(float);
+        };
+    }, [animate, float]);
 
     React.useEffect(() => {
         if (!revealed) return;
@@ -290,7 +304,7 @@ export function SupporterThanks(props: Readonly<{
         tiltY.value = withTiming(0, settle);
     }, [tiltX, tiltY]);
 
-    const stageStyle = useAnimatedStyle(() => ({ opacity: stage.value }));
+    const stageStyle = useAnimatedStyle(() => ({ opacity: stage.value }), [stage]);
     const passStyle = useAnimatedStyle(() => {
         const materialize = interpolate(assemble.value, [0.4, 0.95], [0, 1], Extrapolation.CLAMP);
         const breath = float.value * 2 - 1;
@@ -305,26 +319,26 @@ export function SupporterThanks(props: Readonly<{
                 { scale: 0.9 + materialize * 0.1 },
             ],
         };
-    });
+    }, [assemble, float, tiltX, tiltY]);
     // A light band across the face that slides with the tilt, like a print catching the lamp.
     const sheenStyle = useAnimatedStyle(() => ({
         opacity: interpolate(Math.abs(tiltY.value) + Math.abs(tiltX.value), [0, 10], [0.08, 0.32], Extrapolation.CLAMP),
         transform: [{ translateX: tiltY.value * 7 }, { translateY: -tiltX.value * 5 }],
-    }));
+    }), [tiltX, tiltY]);
     const glowStyle = useAnimatedStyle(() => ({
         opacity: interpolate(assemble.value, [0.3, 1], [0, 1], Extrapolation.CLAMP) * (0.85 + float.value * 0.15),
-    }));
+    }), [assemble, float]);
     // Under reduced motion the words and controls only fade; nothing rises.
     const rise = animate ? 1 : 0;
     const wordsStyle = useAnimatedStyle(() => ({
         opacity: words.value,
         transform: [{ translateY: (1 - words.value) * 10 * rise }],
-    }));
-    const numberLineStyle = useAnimatedStyle(() => ({ opacity: numberLine.value }));
+    }), [rise, words]);
+    const numberLineStyle = useAnimatedStyle(() => ({ opacity: numberLine.value }), [numberLine]);
     const controlsStyle = useAnimatedStyle(() => ({
         opacity: controls.value,
         transform: [{ translateY: (1 - controls.value) * 12 * rise }],
-    }));
+    }), [controls, rise]);
 
     const gold = theme.colors.supporter.accent;
     const pillEdge = { borderColor: theme.colors.glass.border, boxShadow: theme.colors.glass.innerShadow };
@@ -381,7 +395,7 @@ export function SupporterThanks(props: Readonly<{
                     </Animated.View>
                     <Animated.View style={[styles.passLayer, passStyle]}>
                         <SupporterPass editionLabel={props.editionLabel ?? t('planSurface.passSupporterEdition')} identity={shownIdentity} width={passWidth} />
-                        {animate ? (
+                        {tiltEnabled ? (
                             <View pointerEvents="none" style={[styles.sheenClip, { borderRadius: passRadius }]}>
                                 <Animated.View style={[styles.sheen, styles.passLayer, { width: passWidth * 1.8, height: passHeight * 1.6, left: -passWidth * 0.4, top: -passHeight * 0.3 }, sheenStyle]}>
                                     <Svg width="100%" height="100%">
