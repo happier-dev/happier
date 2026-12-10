@@ -81,8 +81,8 @@ export function createPluginSurfaceLocalHostHandlers(
             const parsed = PluginUiDeviceStateRequestV1Schema.safeParse(request.payload);
             if (!parsed.success) return invalidPayload('plugin_device_state_invalid');
             if (!input.deviceScope) return { status: 'unavailable', reason: 'scope_unavailable' };
-            const namespace = [input.deviceScope.serverId, input.deviceScope.accountId, input.surfaceContext.pluginId, input.surfaceContext.contributionId];
-            try { return createPluginDeviceState(getPersistenceStorage(), namespace)(parsed.data); }
+            const namespace = [input.deviceScope.serverId, input.deviceScope.accountId, input.surfaceContext.pluginId];
+            try { return createPluginDeviceState(getPersistenceStorage(), namespace, input.surfaceContext.contributionId)(parsed.data); }
             catch { return { status: 'unavailable', reason: 'storage_unavailable' }; }
         },
         openResource: async (request: PluginUiHostApiRequestEnvelopeV1, options?: PluginSurfaceHostApiRequestOptions): Promise<PluginUiJsonValueV1> => {

@@ -62,15 +62,17 @@ it('opens the existing document share sheet for an Artifact admitted in the moun
     }
 });
 
-function mountDeviceState(serverId: string, accountId: string, requestSurface = workbench) {
+function mountDeviceState(serverId: string, accountId: string, requestSurface = workbench,
+    target: ReturnType<typeof createPluginSurfaceContextFixture>['target'] = { kind: 'app' }) {
     const host = createPluginSurfaceHostApi({
         surfaceContext: requestSurface,
         handlers: createPluginSurfaceLocalHostHandlers({ surfaceContext: requestSurface, deviceScope: { serverId, accountId } }),
     });
     const adapter = createCanonicalPluginReactNativeHostApiAdapter({
         surface: createPluginSurfaceContextFixture({
-            mount: { kind: 'destination', destination: { pluginId: requestSurface.pluginId, localId: requestSurface.contributionId }, container: 'appPage' },
-            target: { kind: 'app' },
+            mount: { kind: 'destination', destination: { pluginId: requestSurface.pluginId, localId: requestSurface.contributionId },
+                container: target.kind === 'app' ? 'appPage' : 'detailsTab' },
+            target,
         }),
         requestSurface,
         installedMethods: host.installedMethods,
@@ -118,5 +120,35 @@ it('round-trips a structured Console key through the web mount without sharing d
         await expect(reopened.api.deviceState({ operation: 'read', key })).resolves.toEqual({ status: 'ready', value: null });
     } finally {
         for (const mount of [reopened, anotherHome, anotherAccount, anotherPlugin, anotherContribution]) mount.dispose();
+    }
+});
+
+it('adopts a legacy Console draft once and shares that target across Project and Session on the same device', async () => {
+    const key = JSON.stringify(['database-console', 'machine-1', 'shared-target']);
+    const unrelatedKey = JSON.stringify(['database-console', 'machine-1', 'unrelated-target']);
+    const draft = { sql: 'select 1', history: [{ sql: 'select 1' }] };
+    const next = { sql: 'select 2', history: draft.history };
+    const project = mountDeviceState('home-1', 'account-1', { ...workbench, contributionId: 'project' },
+        { kind: 'project', projectKey: 'project-1' });
+    const session = mountDeviceState('home-1', 'account-1', { ...workbench, contributionId: 'session' },
+        { kind: 'session', sessionId: 'session-1' });
+    const app = mountDeviceState('home-1', 'account-1');
+    const otherHome = mountDeviceState('other-home', 'account-1');
+    const otherAccount = mountDeviceState('home-1', 'other-account');
+    const otherPlugin = mountDeviceState('home-1', 'account-1', { ...workbench, pluginId: 'acme.other' });
+    const shared = { key, scope: 'plugin' } as const;
+    try {
+        await project.api.deviceState({ operation: 'write', key, value: draft });
+        await expect(project.api.deviceState({ operation: 'read', ...shared })).resolves.toEqual({ status: 'ready', value: draft });
+        await expect(session.api.deviceState({ operation: 'read', ...shared })).resolves.toEqual({ status: 'ready', value: draft });
+        await session.api.deviceState({ operation: 'write', ...shared, value: next });
+        await expect(project.api.deviceState({ operation: 'read', ...shared })).resolves.toEqual({ status: 'ready', value: next });
+        await expect(app.api.deviceState({ operation: 'read', ...shared })).resolves.toEqual({ status: 'ready', value: next });
+        await expect(session.api.deviceState({ operation: 'read', ...shared, key: unrelatedKey })).resolves.toEqual({ status: 'ready', value: null });
+        for (const mount of [otherHome, otherAccount, otherPlugin]) {
+            await expect(mount.api.deviceState({ operation: 'read', ...shared })).resolves.toEqual({ status: 'ready', value: null });
+        }
+    } finally {
+        for (const mount of [project, session, app, otherHome, otherAccount, otherPlugin]) mount.dispose();
     }
 });

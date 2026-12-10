@@ -487,7 +487,8 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
               ? translate('plugins.database.console.errorAtLine', 'Line {line}: {message}', {
                 line: String(editorPosition(sql.error.positionedIn, sql.error.range.start).line), message: errorMessage ?? sql.error.message })
               : errorMessage ?? sql.error.message}
-            details={[nativeErrorCode ?? sql.error.code, sql.error.phase, sql.error.requestId].filter(Boolean).join(' · ') || undefined}
+            details={[sql.error.code, nativeErrorCode === sql.error.code ? undefined : nativeErrorCode,
+              sql.error.phase, sql.error.requestId].filter(Boolean).join(' · ') || undefined}
             description={[sql.error.hint, sql.error.outcomeUnknown || (sql.mode === 'write' && engineIsMysql) ? null
               : translate('plugins.database.console.nothingChanged', 'Nothing was changed.')].filter(Boolean).join('\n') || undefined}
           />

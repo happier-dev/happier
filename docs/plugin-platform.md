@@ -4477,8 +4477,14 @@ the current device. It performs no startup scan and writes no Account settings.
 Missing scope or unavailable storage returns a typed unavailable result; the
 plugin keeps its live input and presents the failure through its existing UI.
 
-The database console uses this bridge for SQL and SQL-only history, with a key
-that includes Machine and structured database target identity. Parameters,
+An explicit `scope: 'plugin'` on a read or write shares that authored key's
+value across the plugin's contributions on the same Home, Account and device.
+On the first shared read with an existing draft in the mounted contribution,
+the host copies that draft to the shared key if the shared key is empty.
+
+The database console uses this scope for SQL and SQL-only history across the
+Project, Session and app placements. Its key includes Machine and structured
+database target identity. Parameters,
 result cells and staged edits stay out of that record. Staged changes, filters,
 location and widths belong to the workbench instance; its unsaved-change flag
 uses the page navigation guard above.

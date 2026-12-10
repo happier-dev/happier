@@ -12312,6 +12312,12 @@ worktree access owner enforces before any write. Addresses that omit the
 field keep their existing access. Load matching 0.3 SDK, manifest, client, and
 daemon readers together. The released 0.2 client has no matching contract.
 
+An explicit `scope: 'plugin'` on a 0.3 development plugin device-draft read or
+write uses the shared Home, Account and plugin namespace. Requests without the
+field keep their contribution namespace. The host can copy the mounted
+contribution's saved value to an empty shared key. Load matching 0.3 Protocol,
+host and Workbench readers for the optional request field.
+
 Unreleased 0.3 Hosted Analytics adds an `overview` operation to the existing
 Environment analytics query. It returns the selected and preceding trends,
 pageviews, and the initial Product breakdowns in one admitted read. An

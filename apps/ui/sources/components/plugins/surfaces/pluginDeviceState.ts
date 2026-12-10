@@ -2,17 +2,26 @@ import { PluginUiJsonValueV1Schema, type PluginUiDeviceStateRequestV1, type Plug
 import { Platform } from 'react-native';
 
 export type PluginDeviceStorage = Readonly<{ getString(key: string): string | undefined; set(key: string, value: string): void; delete(key: string): void }>;
-export function createPluginDeviceState(storage: PluginDeviceStorage, namespace: readonly string[]) {
-    return (request: PluginUiDeviceStateRequestV1): PluginUiDeviceStateResultV1 => {
-        const tuple = JSON.stringify([...namespace, request.key]);
+export function createPluginDeviceState(storage: PluginDeviceStorage, namespace: readonly string[], contributionId: string) {
+    function storageKeyFor(parts: readonly string[], authoredKey: string): string {
+        const tuple = JSON.stringify([...parts, authoredKey]);
         // MMKV web reserves backslashes. Encoded tuples start with %5B, keeping them distinct from existing [ tuples.
         const storageKey = Platform.OS === 'web' && tuple.includes('\\') ? encodeURIComponent(tuple) : tuple;
-        const key = `plugin-device-state:${storageKey}`;
+        return `plugin-device-state:${storageKey}`;
+    }
+    const contributionNamespace = [...namespace, contributionId];
+    return (request: PluginUiDeviceStateRequestV1): PluginUiDeviceStateResultV1 => {
+        const shared = request.operation !== 'remove' && request.scope === 'plugin';
+        const key = storageKeyFor(shared ? namespace : contributionNamespace, request.key);
         if (request.operation === 'write') storage.set(key, JSON.stringify(request.value));
         else if (request.operation === 'remove') storage.delete(key);
         else {
-            const saved = storage.getString(key);
-            return { status: 'ready', value: saved === undefined ? null : PluginUiJsonValueV1Schema.parse(JSON.parse(saved)) };
+            const current = storage.getString(key);
+            const saved = current ?? (shared ? storage.getString(storageKeyFor(contributionNamespace, request.key)) : undefined);
+            if (saved === undefined) return { status: 'ready', value: null };
+            const value = PluginUiJsonValueV1Schema.parse(JSON.parse(saved));
+            if (current === undefined) storage.set(key, saved);
+            return { status: 'ready', value };
         }
         return { status: 'ready', value: null };
     };

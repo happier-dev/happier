@@ -25,6 +25,9 @@ async function storageFixture() {
         surface: null, surfaceContext: createSurfaceContextFixture(), adapter,
         handlers: { deviceState(request) {
             if (unavailable) return { status: 'unavailable', reason: 'storage_unavailable' };
+            if (request.operation !== 'remove' && request.scope !== 'plugin') {
+                throw new Error('Console drafts must be available across contributions');
+            }
             if (request.operation === 'write') values.set(request.key, request.value);
             if (request.operation === 'remove') values.delete(request.key);
             return { status: 'ready', value: values.get(request.key) ?? null };

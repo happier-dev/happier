@@ -3742,6 +3742,12 @@ describe('Database workbench surfaces', () => {
               source: 'engine', code: '25006', message: 'cannot execute INSERT in a read-only transaction', statementIndex: 0,
             } } };
           }
+          if (request.requestId === 'run-read-refused') {
+            expect(request.preparation?.input).toMatchObject({ mode: 'read', statement: { sql: 'INSERT INTO public.invoices SELECT NULL WHERE false' } });
+            return { ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error', cause: {
+              source: 'engine', code: '25006', message: 'cannot execute INSERT in a read-only transaction', statementIndex: 0,
+            } } };
+          }
           if (request.requestId === 'run-unknown-console') {
             return { ok: true, result: { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause: {
               source: 'transport', code: 'ECONNRESET', message: 'Connection reset during COMMIT',
@@ -3820,7 +3826,8 @@ describe('Database workbench surfaces', () => {
       // A positioned engine error leads with the line it points at (lab dbConsole/error "Line 6: …").
       expect(await fixture.queryByText('Line 1: syntax error at or near "WHERE"')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
-      expect(await fixture.queryByText('42601')).toBeTruthy();
+      expect(document.body.textContent).toContain('database_engine_error');
+      expect(document.body.textContent).toContain('42601');
       expect(document.body.textContent).toContain('Use the column i.due_at.');
       expect(saved).toMatchObject({ history: [{ sql, finishedAt: expect.any(Number), failed: true }] });
 
@@ -3828,8 +3835,8 @@ describe('Database workbench surfaces', () => {
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-read-refused' }); });
       await settle();
       expect(await fixture.queryByText('Read mode only runs statements that leave the database unchanged.')).toBeTruthy();
-      if (!(await fixture.queryByText('25006'))) await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
-      expect(await fixture.queryByText('25006')).toBeTruthy();
+      if (!document.body.textContent?.includes('25006')) await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+      expect(document.body.textContent).toContain('25006');
       await editDraft(sql);
 
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-unknown-console' }); });

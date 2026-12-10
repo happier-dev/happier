@@ -35,12 +35,12 @@ export function createConsoleDeviceStorage(
         projectNativeJsonValueForTransport(descriptor.target)]);
     return {
         async read() {
-            const result = await host.deviceState({ operation: 'read', key });
+            const result = await host.deviceState({ operation: 'read', scope: 'plugin', key });
             if (result.status === 'unavailable') throw new Error(`Device draft storage unavailable: ${result.reason}`);
             return readConsoleState(result.value);
         },
         async write(state) {
-            const result = await host.deviceState({ operation: 'write', key,
+            const result = await host.deviceState({ operation: 'write', scope: 'plugin', key,
                 value: { sql: state.sql, history: state.history.map(projectConsoleHistoryEntry) } });
             if (result.status === 'unavailable') throw new Error(`Device draft storage unavailable: ${result.reason}`);
         },
