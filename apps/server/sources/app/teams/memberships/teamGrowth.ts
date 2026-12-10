@@ -54,7 +54,7 @@ export async function assertTeamCanGrowInTx(
     // The free Team limit comes from the Hosted offer even before an operator
     // configures the Polar product ID needed to sell paid seats.
     const config = readPlansConfig(input.env);
-    const free = plansEnabled && readPolarConfig(input.env) && config.ok
+    const free = plansEnabled && config.ok
         ? config.config?.teams?.freeSeats ?? null : null;
     if (max === null && free === null && input.role !== TeamRole.guest) return null;
 
