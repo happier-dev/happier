@@ -2,6 +2,10 @@ import { onTestFinished, vi } from 'vitest';
 import { Modal } from '@/modal';
 import { createDeferred } from '../hooks/createDeferred';
 
+// The confirmation presenter imports the review card on first use. Load it here, during collection, so that
+// first presentation is not charged to the test's own wait.
+await import('@/components/approvals/ActionConfirmationReview');
+
 /**
  * An Ask from the person's own control confirms in place and creates no Inbox Artifact. Hold the next native
  * confirmation (a plain confirm, or the review card when the Action carries a preview) until the test settles it,

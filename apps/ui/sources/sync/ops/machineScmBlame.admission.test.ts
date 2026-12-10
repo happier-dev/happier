@@ -1,13 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { act, renderHook, standardCleanup } from '@/dev/testkit';
+import { renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { decideApprovalAsInbox, installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -44,47 +42,39 @@ describe('Show blame Action admission', () => {
             machineId: 'machine', accountId: 'acct', payload: expect.objectContaining({ path: 'a.ts', expectedHash: 'a'.repeat(64) }) }));
     });
 
-    it('withdraws superseded Ask blame and delivers only the newest approved native receipt', async () => {
+    // An Ask from the person's own File page confirms in place (no Inbox Artifact); the Machine read then
+    // delivers the admitted confirmation's result to the page that is still waiting for it.
+    it('withdraws a superseded Ask blame and delivers only the newest confirmed read', async () => {
         await homes.requireUiApproval(serverId, 'scm.blame.get');
-        await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId, accountId: 'acct', machineId: 'machine' });
+        const superseded = holdNativeConfirmation();
         const hook = await renderHook(useFileBlame, { initialProps: input() });
-        const artifacts = homes.artifacts(serverId);
-        await waitForHomeGovernance(() => expect(artifacts.list().length > 0 || !hook.getCurrent().loading).toBe(true));
-        expect(artifacts.list()).toHaveLength(1);
-        const oldId = artifacts.list()[0]!.id;
+        await waitForHomeGovernance(() => expect(superseded.presented).toHaveLength(1));
         expect(hook.getCurrent()).toMatchObject({ loading: true, runs: [] });
         expect(rpc.call).not.toHaveBeenCalled();
+        const newest = holdNativeConfirmation();
         await hook.rerender({ ...input(), content: { text: 'new saved\n', hash: 'b'.repeat(64) } });
-        await waitForHomeGovernance(() => expect(artifacts.list()).toHaveLength(2));
-        expect(StoredApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(oldId)!)).status).toBe('canceled');
-        await decideApprovalAsInbox(serverId, oldId, 'approve');
-        expect(rpc.call).not.toHaveBeenCalled();
-        const newest = artifacts.list().find(artifact => artifact.id !== oldId)!.id;
-        expect(await decideApprovalAsInbox(serverId, newest, 'approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
-        await act(async () => { publishHomeAccountChange(serverId, [newest]); });
+        await waitForHomeGovernance(() => expect(newest.presented).toHaveLength(1));
+        superseded.settle(true);
+        newest.settle(true);
         await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ loading: false,
             runs: [{ kind: 'uncommitted', lineCount: 1 }] }));
-        expect(StoredApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(newest)!)))
-            .toMatchObject({ status: 'executed', approval: { flow: 'deferred' }, execution: { ok: true, result } });
+        expect(homes.artifacts(serverId).list()).toHaveLength(0);
         expect(rpc.call.mock.calls.map(([request]) => request.payload.expectedHash)).toEqual(['b'.repeat(64)]);
     });
 
     it.each(['reject', 'hide'] as const)('settles a %s of pending Show blame without reading the file', async decision => {
         await homes.requireUiApproval(serverId, 'scm.blame.get');
+        const confirmation = holdNativeConfirmation();
         const hook = await renderHook(useFileBlame, { initialProps: input() });
-        const artifacts = homes.artifacts(serverId);
-        await waitForHomeGovernance(() => expect(artifacts.list()).toHaveLength(1));
-        const artifactId = artifacts.list()[0]!.id;
+        await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
         if (decision === 'hide') await hook.rerender({ ...input(), enabled: false });
-        else {
-            await decideApprovalAsInbox(serverId, artifactId, 'reject');
-            await act(async () => { publishHomeAccountChange(serverId, [artifactId]); });
-        }
+        else confirmation.settle(false);
         await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
-        await waitForHomeGovernance(() => expect(StoredApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(artifactId)!)).status)
-            .toBe(decision === 'hide' ? 'canceled' : 'rejected'));
+        // A withdrawn card may still be answered afterwards; the abandoned read stays unread.
+        if (decision === 'hide') confirmation.settle(true);
         expect(hook.getCurrent().runs).toEqual([]);
         if (decision === 'reject') expect(hook.getCurrent().errorCode).toBe('COMMAND_CANCELLED');
+        expect(homes.artifacts(serverId).list()).toHaveLength(0);
         expect(rpc.call).not.toHaveBeenCalled();
     });
 
@@ -94,20 +84,17 @@ describe('Show blame Action admission', () => {
         await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
         expect(rpc.call).not.toHaveBeenCalled();
         await homes.requireUiApproval(serverId, 'scm.blame.get');
-        await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId, accountId: 'acct', machineId: 'machine' });
+        const confirmation = holdNativeConfirmation();
         await hook.rerender({ active: true });
-        const artifacts = homes.artifacts(serverId);
-        await waitForHomeGovernance(() => expect(artifacts.list()).toHaveLength(1));
-        const artifactId = artifacts.list()[0]!.id;
+        await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
         // pushRetainingCurrent keeps the File page mounted but selects Inbox.
         await hook.rerender({ active: false });
-        expect(StoredApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(artifactId)!)).status).toBe('open');
-        expect(await decideApprovalAsInbox(serverId, artifactId, 'approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
-        await act(async () => { publishHomeAccountChange(serverId, [artifactId]); });
+        confirmation.settle(true);
         await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ loading: false,
             runs: [{ kind: 'uncommitted', lineCount: 1 }] }));
         await hook.rerender({ active: true });
-        expect(artifacts.list()).toHaveLength(1);
+        expect(homes.artifacts(serverId).list()).toHaveLength(0);
+        expect(confirmation.presented).toHaveLength(1);
         expect(rpc.call.mock.calls.map(([request]) => request.payload.expectedHash)).toEqual(['a'.repeat(64)]);
     });
 });
