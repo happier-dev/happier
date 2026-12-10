@@ -34,7 +34,7 @@ describe('readSessionFileUploadAvailability', () => {
     });
 
     it('keeps an offline target unavailable without borrowing a same-id Machine from another Home', async () => {
-        const offline = transferMachine({ active: false });
+        const offline = transferMachine({ active: false, presenceProtocolVersion: 1 });
         installTransferProjection({ machine: offline, globalMachine: transferMachine() });
         storage.setState({ sessionListRowsByServerId: { 'server-1': { s1: createSessionListRenderableSessionFixture({
             id: 's1', active: false, metadata: { machineId: 'machine-1', path: '/repo' },

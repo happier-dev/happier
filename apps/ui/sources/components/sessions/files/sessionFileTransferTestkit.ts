@@ -4,7 +4,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
+import { observeMachinePresenceForTest, publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 import { setActiveServer } from '@/sync/domains/server/serverRuntime';
@@ -92,6 +92,7 @@ export function installTransferProjection(input: Readonly<{
         ? createSessionFixture({ id: sessionId, serverId, active: true, metadata: { machineId: machine?.id ?? 'machine-1', path: '/repo', host: 'tester.local' } })
         : input.session;
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: input.features ?? transferFeatures() } });
+    if (machine) publishMachineActivityForTest([machine]);
     storage.setState((state) => ({
         sessions: session ? { [sessionId]: session } : {},
         machines: input.globalMachine ? { [input.globalMachine.id]: input.globalMachine } : machine ? { [machine.id]: machine } : {},
