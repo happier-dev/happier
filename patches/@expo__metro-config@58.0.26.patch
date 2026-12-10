@@ -12,6 +12,7 @@ index 70db7bd..d76647f 100644
      return asset;
  }
 
+diff --git a/build/serializer/chunking/computeBitSetChunks.js b/build/serializer/chunking/computeBitSetChunks.js
 --- a/build/serializer/chunking/computeBitSetChunks.js
 +++ b/build/serializer/chunking/computeBitSetChunks.js
 @@ -60,7 +60,7 @@
@@ -186,6 +187,7 @@ index 70db7bd..d76647f 100644
 +}
 +
  //# sourceMappingURL=computeBitSetChunks.js.map
+diff --git a/build/serializer/chunking/createGranularChunkingStrategy.js b/build/serializer/chunking/createGranularChunkingStrategy.js
 --- a/build/serializer/chunking/createGranularChunkingStrategy.js
 +++ b/build/serializer/chunking/createGranularChunkingStrategy.js
 @@ -183,6 +183,7 @@
@@ -210,6 +212,7 @@ index 70db7bd..d76647f 100644
              ownerChunk = new _Chunk.Chunk(`/__shared-${hash}.js`, new Set(), graph, options, strategy, true);
              chunks.add(ownerChunk);
          }
+diff --git a/build/serializer/fork/js.js b/build/serializer/fork/js.js
 --- a/build/serializer/fork/js.js
 +++ b/build/serializer/fork/js.js
 @@ -91,7 +91,7 @@
