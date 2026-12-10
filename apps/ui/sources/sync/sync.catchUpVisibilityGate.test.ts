@@ -230,9 +230,10 @@ describe('sync catch-up visibility gate', () => {
         }
     });
 
-    it('sends Cloud visibility and explicit transcript refresh to the exact Session owner', async () => {
+    it('projects Cloud observation outcomes and refreshes Home while the vendor read is held', async () => {
         const method = `${SESSION_ID}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`;
         const observations: SocketRpcRequestPayload[] = [];
+        const heldObservation = Promise.withResolvers<void>();
         const replies = [
             { status: 'unavailable', code: 'target_unavailable' },
             { status: 'unavailable', code: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE },
@@ -246,6 +247,7 @@ describe('sync catch-up visibility gate', () => {
                 if (event === SOCKET_RPC_EVENTS.CALL && request.method === method) {
                     observations.push(request);
                     if (observations.length === 2) {
+                        await heldObservation.promise;
                         return { ok: false, error: 'Socket disconnected before the read completed', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE };
                     }
                     return { ok: true, result: replies[observations.length - 1] };
@@ -267,7 +269,19 @@ describe('sync catch-up visibility gate', () => {
             sync.onSessionVisible(SESSION_ID, demand.signal);
             const readIssue = () => storage.getState().getSessionCloudTranscriptIssue(SESSION_ID);
             await vi.waitFor(() => expect(readIssue()).toEqual(replies[0]));
-            for (const reply of replies.slice(1)) {
+            await sync.refreshSessionMessages(SESSION_ID);
+            const previousHomeReads = messagesRequestPaths().length;
+            const refresh = sync.refreshSessionMessages(SESSION_ID, { awaitQueue: false, cloudObservationDemand: demand.signal });
+            try {
+                await vi.waitFor(() => expect(observations).toHaveLength(2));
+                await vi.waitFor(() => expect(messagesRequestPaths().length).toBeGreaterThan(previousHomeReads));
+                expect(readIssue()).toEqual(replies[0]);
+            } finally {
+                heldObservation.resolve();
+                await refresh;
+            }
+            expect(readIssue()).toEqual(replies[1]);
+            for (const reply of replies.slice(2)) {
                 await sync.refreshSessionMessages(SESSION_ID, { awaitQueue: false, cloudObservationDemand: demand.signal });
                 expect(readIssue()).toEqual(reply.status === 'observed' ? null : reply);
             }

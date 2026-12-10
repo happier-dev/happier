@@ -806,9 +806,7 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
         const demand = new AbortController();
         refreshDemand.current = demand;
         try {
-            // The shared message queue owns retry/backoff and may continue recovering in the
-            // background. The banner action only needs to enqueue a fresh attempt; waiting for
-            // an unbounded queue would make the Retry control look stuck again.
+            // The Home queue refreshes in the background while this action awaits the Cloud observation.
             await sync.refreshSessionMessages(sessionId, { awaitQueue: false, cloudObservationDemand: demand.signal });
         } catch {
             // Sync records the typed failure at the transcript-loading owner. Keep the

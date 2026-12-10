@@ -1437,6 +1437,14 @@ type SessionRealtimeHomeScope = Readonly<{
     isCurrent: () => boolean;
 }>;
 
+type HomeSessionMessageRefreshOptions = Readonly<{
+    authority?: ServerAccountRequestAuthority;
+    /** Captured exact-Account callers can read a Home other than the active Home. */
+    scopeCurrentness?: () => boolean;
+    /** Start the shared retry cycle without waiting for an unbounded background retry. */
+    awaitQueue?: boolean;
+}>;
+
 function throwForFailedSessionRouteHydration(result: EnsureSessionVisibleForRouteResult): void {
     if (result.kind === 'available') return;
     const errorCode = result.kind === 'awaiting_push'
@@ -4300,22 +4308,20 @@ class Sync {
 
         refreshSessionMessages = async (
             sessionId: string,
-            options?: Readonly<{
-                authority?: ServerAccountRequestAuthority;
-                /** Captured exact-Account callers can read a Home other than the active Home. */
-                scopeCurrentness?: () => boolean;
-                /** Start the shared retry cycle without waiting for an unbounded background retry. */
-                awaitQueue?: boolean;
-                /** Lifetime of a direct person-requested transcript refresh on the mounted view. */
-                cloudObservationDemand?: AbortSignal;
-            }>,
+            options?: HomeSessionMessageRefreshOptions & Readonly<{ cloudObservationDemand?: AbortSignal }>,
         ): Promise<void> => {
             const normalized = String(sessionId ?? '').trim();
             if (!normalized) return;
-            if (options?.cloudObservationDemand) {
-                await this.observeCloudSessionTranscript(normalized, options.cloudObservationDemand);
-                if (options.cloudObservationDemand.aborted) return;
-            }
+            const homeRefresh = this.refreshHomeSessionMessages(normalized, options);
+            const demand = options?.cloudObservationDemand;
+            if (!demand) return homeRefresh;
+            await Promise.all([homeRefresh, this.observeCloudSessionTranscript(normalized, demand)]);
+        };
+
+        private refreshHomeSessionMessages = async (
+            normalized: string,
+            options?: HomeSessionMessageRefreshOptions,
+        ): Promise<void> => {
             if (options?.authority) {
                 const authority = options.authority;
                 const cipherLifetime = captureEncryptionGenerationCurrentness(authority.context.encryption, authority.scope);
