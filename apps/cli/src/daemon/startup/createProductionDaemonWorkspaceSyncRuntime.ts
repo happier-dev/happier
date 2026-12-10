@@ -1887,13 +1887,16 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       const isPrepare = descriptor.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
         || descriptor.routing.phase === 'prepare';
       const nextDescriptor = isPrepare && hooks?.beforePrepare ? hooks.beforePrepare(descriptor) : descriptor;
-      const result = await input.callWorkspaceTargetPhase!(nextDescriptor, isPrepare && hooks?.beforePrepare
+      const dispatch = isPrepare ? { ...nextDescriptor, onBootstrapTargetWitnessed: (endpoint: MachineInstallationPublicIdentityV1) => {
+        preparedTargetEndpoint = endpoint;
+      } } : nextDescriptor;
+      const result = await input.callWorkspaceTargetPhase!(dispatch, isPrepare && hooks?.beforePrepare
         ? ctx
         : { ...ctx, ...(descriptor.operationContext ? { localActionContext: descriptor.operationContext } : {}) });
       if (isPrepare) {
         const ready = WorkspaceSyncTargetBootstrapPrepareResultV1Schema.parse(result);
         hooks?.onPrepared?.(nextDescriptor, ready);
-        preparedTargetEndpoint = ready.physicalEndpoint;
+        preparedTargetEndpoint = ready.physicalEndpoint ?? preparedTargetEndpoint;
       }
       return result;
     };

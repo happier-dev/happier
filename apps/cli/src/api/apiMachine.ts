@@ -5346,6 +5346,7 @@ export class ApiMachineClient {
         signedEffectActionId?: string;
         physicalEndpoint?: MachineInstallationPublicIdentityV1;
         physicalEndpointInstallationId?: string;
+        onBootstrapTargetWitnessed?: WorkspaceSyncTargetPhaseDescriptor['onBootstrapTargetWitnessed'];
         seedCarrier?: Readonly<{ publicKey: string; onGranted: (carrier: WorkspaceSyncSeedCarrierV1) => void }>;
         operationContext?: WorkspaceSyncTargetPhaseDescriptor['operationContext'];
         retainedCheckoutTeardown?: WorkspaceSyncTargetPhaseDescriptor['retainedCheckoutTeardown'];
@@ -5572,6 +5573,10 @@ export class ApiMachineClient {
                 machineId: destination.machineId, installationId: destination.installationId,
                 installationPublicKey: decodeBase64(destination.installationPublicKey, 'base64url'), randomBytes, data: teardown.data,
             }) : signedAuthorization;
+            if (writerTarget.target.phase === 'prepare' && !writerTarget.target.targetManaged
+                && destination.machineId === writerTarget.target.targetMachineId) {
+                input.onBootstrapTargetWitnessed?.(destination);
+            }
             const result = readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
                 params: input.request, content, workspaceSyncSourceWriterTargetRouting: writerTarget,
                 ...removalContinuation,

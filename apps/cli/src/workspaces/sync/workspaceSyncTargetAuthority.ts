@@ -108,6 +108,8 @@ export type WorkspaceSyncTargetPhaseDescriptor = Readonly<{
   routing: Omit<WorkspaceSyncTargetRoutingV1, 'targetContext'>;
   /** Exact public managed controller or Home-witnessed recipient; never a Machine access grant. */
   physicalEndpoint?: MachineInstallationPublicIdentityV1;
+  /** The Home-verified recipient of a direct bootstrap, available before its reply. */
+  onBootstrapTargetWitnessed?: (endpoint: MachineInstallationPublicIdentityV1) => void;
   /** Current reviewed retirement continuation; never inherited from the native create. */
   callerInputAuthorization?: RpcHandlerContext['callerInputAuthorization'];
   /** Live containing operation ports; transported only by the private request continuation. */
