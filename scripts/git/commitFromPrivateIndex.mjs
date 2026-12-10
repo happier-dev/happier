@@ -113,9 +113,11 @@ function reconcileCheckout(cwd, env, commit) {
   for (const name of names) {
     let missingHunks = [];
     let missing;
-    const warn = (reason, detail, hunks = missingHunks) => {
+    let dirty = '';
+    let hasMissingAddition = false;
+    const warn = (reason, detail, hunks = missingHunks, { genuineMissingAddition = false } = {}) => {
       const ranges = hunks.map(({ oldLine, oldCount, newLine, newCount }) => ({ oldLine, oldCount, newLine, newCount }));
-      unresolved.push({ name, reason, count: hunks.length });
+      unresolved.push({ name, reason, count: hunks.length, hunks: ranges, detail, genuineMissingAddition });
       console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${JSON.stringify({ commit, path: name, reason, hunks: ranges, detail })}`);
     };
     try {
@@ -134,6 +136,7 @@ function reconcileCheckout(cwd, env, commit) {
       const deletions = landedHunks.filter(hunk => hunk.newCount === 0);
       const checkoutHunks = textHunks(checkout);
       missingHunks = landedHunks.filter(hunk => missingTextHunk(hunk, checkoutHunks));
+      hasMissingAddition = /^new file mode /m.test(landed) || missingHunks.some(hunk => hunk.newCount > 0);
       const remainingDeletions = deletions.filter(hunk => checkoutHunks.some(edit =>
         oldStart(edit) <= hunk.newLine && hunk.newLine <= oldStart(edit) + edit.oldCount));
       // A reversal can remove text another lane still owns even if a previous
@@ -145,7 +148,7 @@ function reconcileCheckout(cwd, env, commit) {
       }
       missing = missingHunk(landed, checkout);
       if (!missing) continue;
-      const dirty = diff(parent, before, name);
+      dirty = diff(parent, before, name);
       apply(patch(parent, commit, name), '--cached', '--3way');
       const merged = git('write-tree').trim();
       const update = patch(before, merged, name);
@@ -168,7 +171,7 @@ function reconcileCheckout(cwd, env, commit) {
         continue;
       }
       if (diff(commit, 'HEAD', name) || before !== snapshot()) {
-        warn('checkout-moved', 'HEAD or the checkout changed during reconciliation');
+        warn('checkout-moved', 'HEAD or the checkout changed during reconciliation', missingHunks, { genuineMissingAddition: hasMissingAddition });
         continue;
       }
       if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
@@ -184,7 +187,10 @@ function reconcileCheckout(cwd, env, commit) {
       // --index also checks the live path against our private snapshot at apply.
       apply(update, '--index');
     } catch (error) {
-      warn('unproven-preimage', [missing, error.stderr?.trim() || error.message].filter(Boolean).join('. '));
+      const isGenuineAddition = !dirty && hasMissingAddition;
+      warn(isGenuineAddition ? 'missing-addition' : 'unproven-preimage',
+        [missing, error.stderr?.trim() || error.message].filter(Boolean).join('. '),
+        missingHunks, { genuineMissingAddition: isGenuineAddition });
     }
   }
   return unresolved;
@@ -193,13 +199,27 @@ function reconcileCheckout(cwd, env, commit) {
 function reconcilePublishedCheckout(cwd, env, commit) {
   const unresolved = reconcileCheckout(cwd, env, commit);
   if (!unresolved.length) return;
+  const urgent = unresolved.filter(item => item.genuineMissingAddition);
+  const localOnly = unresolved.filter(item => !item.genuineMissingAddition);
+  if (localOnly.length) {
+    try {
+      const gitDir = gitAt(cwd, env)('rev-parse', '--path-format=absolute', '--git-common-dir').trim();
+      const timestamp = new Date().toISOString();
+      const lines = localOnly.map(({ name, reason, count, hunks, detail }) =>
+        `${JSON.stringify({ timestamp, commit, path: name, reason, count, hunks, detail })}\n`).join('');
+      fs.appendFileSync(path.join(gitDir, 'checkout-drift.jsonl'), lines, { mode: 0o600 });
+    } catch (error) {
+      console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT_LOG_FAILED ${commit}: ${error.message}`);
+    }
+  }
+  if (!urgent.length) return;
   try {
     const lane = commitLane(args => runGit(cwd, env, args), commit);
     const recipients = lane && lane !== 'P03 ORCH' ? `${lane}, P03 ORCH` : 'P03 ORCH';
     const stamp = execFileSync('date', ['-u', '+%Y-%m-%d %H:%M'], { encoding: 'utf8' }).trim();
     const board = path.join(cwd, BOARD_PATH);
     const entry = path.join(path.dirname(env.GIT_INDEX_FILE), 'checkout-drift.md');
-    const files = unresolved.map(({ name, reason, count }) =>
+    const files = urgent.map(({ name, reason, count }) =>
       `- ${JSON.stringify(name)} — ${count} missing hunk${count === 1 ? '' : 's'} (${reason})`);
     fs.writeFileSync(entry, [
       `### ${stamp} UTC — TOOLING-GATE-1207-C → ${recipients} — URGENT — Shared checkout needs landed hunks from ${commit.slice(0, 11)}`,

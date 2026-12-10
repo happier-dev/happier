@@ -424,7 +424,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' };
             delete inheritedEnv.HAPPIER_ADMISSION_DURATION_CLASS;
             delete inheritedEnv.HAPPIER_ADMISSION_DURATION_P99_MS;
-            applyWorkerLimit(inheritedEnv, response.workers, className);
+            applyWorkerLimit(inheritedEnv, response.workers, className, { explicitVitestArg: hasExplicitVitestWorkerFlag(commandArgs) });
             return await runInherited(inheritedEnv);
           }
           if (response.kind === 'admitted' && !payload) {
@@ -442,7 +442,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               HAPPIER_HEAVYWEIGHT_ADMISSION_FLOOR_KIB: String(selectedFloorKiB),
               HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' };
             const workers = selectedWorkers ?? selectedCpuCores;
-            if (workers !== undefined) applyWorkerLimit(acquiredEnv, workers, className);
+            if (workers !== undefined) applyWorkerLimit(acquiredEnv, workers, className, { explicitVitestArg: hasExplicitVitestWorkerFlag(commandArgs) });
             // Include the terminal scope observation before the lifetime socket
             // closes. The broker combines it with its in-flight observations.
             const report = line => Promise.all([...slotConnections].map(socket =>
@@ -647,16 +647,32 @@ async function admissionJudgment({ repoDir, component, commandArgs, selectedFile
   return { treeIds: checkoutTree ? [checkoutTree] : treeIds, commandDigest };
 }
 
-function applyWorkerLimit(env, workers, className) {
+function hasExplicitVitestWorkerFlag(commandArgs = []) {
+  return commandArgs.some(arg => {
+    if (typeof arg !== 'string') return false;
+    const [flag] = arg.split('=', 2);
+    return flag !== '--test-concurrency' && ADMISSION_CPU_WORKER_FLAGS.includes(flag);
+  });
+}
+
+function applyWorkerLimit(env, workers, className, { explicitVitestArg = false } = {}) {
   const limit = String(workers);
   env.HAPPIER_ADMISSION_WORKERS = limit;
   env.GOMAXPROCS = limit; // Go, esbuild, Bun, and the destination TypeScript launcher
+  env.ESBUILD_WORKER_THREADS = env.ESBUILD_WORKER_THREADS !== undefined
+    ? String(boundedWorkerOption(env.ESBUILD_WORKER_THREADS, workers)) : limit;
   env.UV_THREADPOOL_SIZE = limit;
   env.npm_config_child_concurrency = limit;
   env.HAPPIER_VITEST_GOVERNOR_MAX_WORKERS = limit;
   for (const name of ['HAPPIER_VITEST_MAX_WORKERS', 'VITEST_UI_MAX_FORKS',
-    'VITEST_MAX_FORKS', 'VITEST_MIN_FORKS', 'VITEST_MAX_THREADS', 'VITEST_MIN_THREADS']) {
+    'VITEST_MIN_FORKS', 'VITEST_MIN_THREADS']) {
     if (env[name] !== undefined) env[name] = String(boundedWorkerOption(env[name], workers));
+  }
+  const vitestCeiling = env.HAPPIER_VITEST_MAX_WORKERS !== undefined
+    ? boundedWorkerOption(env.HAPPIER_VITEST_MAX_WORKERS, workers) : workers;
+  for (const name of ['VITEST_MAX_FORKS', 'VITEST_MAX_THREADS']) {
+    if (env[name] !== undefined) env[name] = String(boundedWorkerOption(env[name], workers));
+    else if (!explicitVitestArg) env[name] = String(vitestCeiling);
   }
   if (className === SOURCE_WEB_EXPORT_ADMISSION_CLASS) env.HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS = limit;
 }

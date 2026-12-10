@@ -987,3 +987,107 @@ test('pinned heavyweight admission refuses below the target host memory floor',
     assert.ok(messages.mock.calls.some(call => /host below memory floor.*retry or pick another host/.test(call.arguments[0])));
     assert.equal(await runAdmissionCommand({ ...options, env: withHostFloor(1) }), 42);
   });
+
+test('admitted payloads propagate ESBUILD_WORKER_THREADS and Vitest concurrency strictly from the broker slot budget while preserving explicit --maxWorkers',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const gib = 1024 * 1024;
+    const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      readCpuCapacity: () => 128,
+      readCpuPressure: () => 0,
+      sampleResources: async () => ({ availableMemoryKiB: 100 * gib, totalMemoryKiB: 100 * gib }) });
+    await broker.start();
+    t.after(() => broker.close());
+
+    const probePath = join(fixture.root, 'probe-workers.json');
+    const { binPath: fakeVitest } = writeFakeBin({ root: fixture.root, name: 'vitest', content: `#!/bin/sh
+node -e 'require("fs").writeFileSync(process.env.PROBE_OUT, JSON.stringify({
+  args: process.argv.slice(1),
+  esbuild: process.env.ESBUILD_WORKER_THREADS ?? null,
+  go: process.env.GOMAXPROCS ?? null,
+  gov: process.env.HAPPIER_VITEST_GOVERNOR_MAX_WORKERS ?? null,
+  forks: process.env.VITEST_MAX_FORKS ?? null,
+  threads: process.env.VITEST_MAX_THREADS ?? null,
+  admission: process.env.HAPPIER_ADMISSION_WORKERS ?? null,
+}))' -- "$@"
+` });
+
+    const statusCold = await runAdmissionCommand({
+      root: fixture.native.admissionRoot, className: 'validation', floorKiB: 2 * gib,
+      component: '.', entry: 'vitest', projects: [],
+      machine: 'fixture', repoDir: fixture.root, cacheBaseDir: fixture.root,
+      readJobPeakKiB: () => null,
+      env: { ...buildNativeAdmissionFixtureEnv(), PROBE_OUT: probePath },
+      command: fakeVitest, args: ['run', 'sample.test.ts'],
+    });
+    assert.equal(statusCold, 0);
+    const coldObs = JSON.parse(await readFile(probePath, 'utf8'));
+    assert.equal(coldObs.admission, '3');
+    assert.equal(coldObs.esbuild, '3', 'ESBUILD_WORKER_THREADS must equal broker slot budget');
+    assert.equal(coldObs.forks, '3', 'VITEST_MAX_FORKS must equal broker slot budget when no explicit --maxWorkers is passed');
+    assert.equal(coldObs.threads, '3', 'VITEST_MAX_THREADS must equal broker slot budget when no explicit --maxWorkers is passed');
+
+    const learnedKey = JSON.stringify(['cpu-millicores/validation', '.', 'vitest', []]);
+    await writeFile(join(fixture.native.admissionRoot, 'identity-kernel-peaks.json'), JSON.stringify({ [learnedKey]: [4000] }));
+    await broker.close();
+    const broker2 = createAdmissionBroker({ root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      readCpuCapacity: () => 128,
+      readCpuPressure: () => 0,
+      sampleResources: async () => ({ availableMemoryKiB: 100 * gib, totalMemoryKiB: 100 * gib }) });
+    await broker2.start();
+    t.after(() => broker2.close());
+
+    const statusLearned = await runAdmissionCommand({
+      root: fixture.native.admissionRoot, className: 'validation', floorKiB: 2 * gib,
+      component: '.', entry: 'vitest', projects: [],
+      machine: 'fixture', repoDir: fixture.root, cacheBaseDir: fixture.root,
+      readJobPeakKiB: () => null,
+      env: { ...buildNativeAdmissionFixtureEnv(), PROBE_OUT: probePath },
+      command: fakeVitest, args: ['run', 'sample.test.ts'],
+    });
+    assert.equal(statusLearned, 0);
+    const learnedObs = JSON.parse(await readFile(probePath, 'utf8'));
+    assert.equal(learnedObs.admission, '6');
+    assert.equal(learnedObs.esbuild, '6');
+    assert.equal(learnedObs.forks, '6');
+    assert.equal(learnedObs.threads, '6');
+
+    const statusExplicit = await runAdmissionCommand({
+      root: fixture.native.admissionRoot, className: 'validation', floorKiB: 2 * gib,
+      component: '.', entry: 'vitest', projects: [],
+      machine: 'fixture', repoDir: fixture.root, cacheBaseDir: fixture.root,
+      readJobPeakKiB: () => null,
+      env: { ...buildNativeAdmissionFixtureEnv(), PROBE_OUT: probePath },
+      command: fakeVitest, args: ['run', 'sample.test.ts', '--maxWorkers=2'],
+    });
+    assert.equal(statusExplicit, 0);
+    const explicitObs = JSON.parse(await readFile(probePath, 'utf8'));
+    assert.deepEqual(explicitObs.args, ['run', 'sample.test.ts', '--maxWorkers=2']);
+    assert.equal(explicitObs.esbuild, '6');
+    assert.equal(explicitObs.forks, null, 'must not inject VITEST_MAX_FORKS over explicit --maxWorkers');
+    assert.equal(explicitObs.threads, null, 'must not inject VITEST_MAX_THREADS over explicit --maxWorkers');
+
+    const statusSmallEsbuild = await runAdmissionCommand({
+      root: fixture.native.admissionRoot, className: 'validation', floorKiB: 2 * gib,
+      component: '.', entry: 'vitest', projects: [],
+      machine: 'fixture', repoDir: fixture.root, cacheBaseDir: fixture.root,
+      readJobPeakKiB: () => null,
+      env: { ...buildNativeAdmissionFixtureEnv(), PROBE_OUT: probePath, ESBUILD_WORKER_THREADS: '2' },
+      command: fakeVitest, args: ['run', 'sample.test.ts'],
+    });
+    assert.equal(statusSmallEsbuild, 0);
+    assert.equal(JSON.parse(await readFile(probePath, 'utf8')).esbuild, '2');
+
+    const statusLargeEsbuild = await runAdmissionCommand({
+      root: fixture.native.admissionRoot, className: 'validation', floorKiB: 2 * gib,
+      component: '.', entry: 'vitest', projects: [],
+      machine: 'fixture', repoDir: fixture.root, cacheBaseDir: fixture.root,
+      readJobPeakKiB: () => null,
+      env: { ...buildNativeAdmissionFixtureEnv(), PROBE_OUT: probePath, ESBUILD_WORKER_THREADS: '32' },
+      command: fakeVitest, args: ['run', 'sample.test.ts'],
+    });
+    assert.equal(statusLargeEsbuild, 0);
+    assert.equal(JSON.parse(await readFile(probePath, 'utf8')).esbuild, '6');
+  });

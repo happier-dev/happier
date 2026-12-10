@@ -187,6 +187,8 @@ export function renderMutagenProject({ sourceDir, targets, config = null, ownerI
     'sync:',
     '  defaults:',
     '    mode: "one-way-replica"',
+    '    symlink:',
+    '      mode: "ignore"',
     '    ignore:',
     '      vcs: true',
     '      paths:',

@@ -131,9 +131,52 @@ const isScopedCoherence = item => isCoherence(item) && item.projects?.includes(C
 const identityProjects = item => isScopedCoherence(item)
   ? item.projects.filter(project => project !== COMMIT_TYPE_COHERENCE_SCOPED_PROJECT) : item.projects;
 
+const EPHEMERAL_REPO_ANCHOR = /(?:^|\/)((?:apps|packages|scripts|node_modules)\/.+)$/;
+const EPHEMERAL_TMP_PATH = /^(?:(?:\/private)?\/tmp|\/var\/tmp|\/dev\/shm|(?:\.\.\/)*(?:var\/)?tmp)\/(.+)$/;
+const EMBEDDED_EPHEMERAL_TMP = /(?:file:\/\/)?(?:(?:\/private)?\/tmp|\/var\/tmp|\/dev\/shm)\/[^\s"\x27`)]+/g;
+const EMBEDDED_PROJECT_TMP = /(?:file:\/\/)?(?:\/[^\s"\x27`)]*\/)?\.project\/tmp(?:\/[^\s"\x27`)]*)?/g;
+
+const hasRawEphemeralPath = value =>
+  value.includes('/tmp/') || value.includes('.project/tmp/') || value.includes('/dev/shm/')
+  || value.includes('var/tmp/') || value.includes('../tmp/') || value.includes('"tmp/') || value.startsWith('tmp/');
+
+function normalizeIdentityPath(value) {
+  if (typeof value !== 'string' || !value || !hasRawEphemeralPath(value)) return value;
+  const normalized = value.replaceAll('\\', '/');
+  if (/(?:^|\/)\.project\/tmp(?:\/|$)/.test(normalized)) return '.project/tmp';
+  const match = EPHEMERAL_TMP_PATH.exec(normalized);
+  if (match) {
+    const anchor = EPHEMERAL_REPO_ANCHOR.exec(match[1]);
+    if (anchor) return anchor[1];
+    const base = match[1].split('/').filter(Boolean).at(-1);
+    return base ? `<tmp>/${base}` : '<tmp>';
+  }
+  return value;
+}
+
+function normalizeIdentityEntry(entry) {
+  if (typeof entry !== 'string' || !entry || !hasRawEphemeralPath(entry)) return entry;
+  const space = entry.indexOf(' ');
+  if (space < 0) return normalizeIdentityPath(entry);
+  const head = entry.slice(0, space);
+  const tail = entry.slice(space + 1);
+  if (!/[\s"\x27`]/.test(tail)) return `${head} ${normalizeIdentityPath(tail)}`;
+  return `${head} ${tail
+    .replace(EMBEDDED_PROJECT_TMP, '.project/tmp')
+    .replace(EMBEDDED_EPHEMERAL_TMP, match => normalizeIdentityPath(match.replace(/^file:\/\//, '')))}`;
+}
+
+function normalizeIdentityProjects(projects) {
+  return [...new Set((projects ?? []).map(normalizeIdentityPath))].sort();
+}
+
+function normalizeIdentityTuple(className, component, entry, projects) {
+  return [className, normalizeIdentityPath(component), normalizeIdentityEntry(entry), normalizeIdentityProjects(projects)];
+}
+
 // Systemic 20:31Z: class + component + script/entry + sorted projects, never argv.
 const identityKey = item => typeof item.entry === 'string' && item.entry && typeof item.component === 'string'
-  ? JSON.stringify([item.resourceClass ?? item.className, item.component, item.entry, [...(identityProjects(item) ?? [])].sort()]) : null;
+  ? JSON.stringify(normalizeIdentityTuple(item.resourceClass ?? item.className, item.component, item.entry, identityProjects(item))) : null;
 
 const safeDiagnosticPath = value => /^[A-Za-z0-9_.@-][A-Za-z0-9_.@/-]*$/.test(value)
   && !value.split('/').includes('..');
@@ -305,7 +348,9 @@ export function createAdmissionBroker({ root,
           if (Array.isArray(identity) && identity.length === 4
             && identity.slice(0, 3).every(part => typeof part === 'string')
             && Array.isArray(identity[3]) && identity[3].every(project => typeof project === 'string')) {
-            identityPeaks.set(key, peaks.slice(-IDENTITY_PEAK_WINDOW));
+            const normalizedKey = hasRawEphemeralPath(key) ? JSON.stringify(normalizeIdentityTuple(identity[0], identity[1], identity[2], identity[3])) : key;
+            const existing = identityPeaks.get(normalizedKey);
+            identityPeaks.set(normalizedKey, existing ? [...existing, ...peaks].slice(-IDENTITY_PEAK_WINDOW) : peaks.slice(-IDENTITY_PEAK_WINDOW));
           }
         } catch (error) { recordFailure(error); }
       }
@@ -318,7 +363,17 @@ export function createAdmissionBroker({ root,
     identityDurations = new Map();
     try {
       for (const [key, durations] of Object.entries(JSON.parse(readFileSync(join(root, IDENTITY_DURATIONS_FILENAME), 'utf8')))) {
-        if (Array.isArray(durations) && durations.every(value => Number.isFinite(value) && value > 0)) identityDurations.set(key, durations);
+        if (!Array.isArray(durations) || !durations.every(value => Number.isFinite(value) && value > 0)) continue;
+        let normalizedKey = key;
+        try {
+          const identity = JSON.parse(key);
+          if (Array.isArray(identity) && identity.length === 4
+            && identity.slice(0, 3).every(part => typeof part === 'string')
+            && Array.isArray(identity[3]) && identity[3].every(project => typeof project === 'string')) {
+            if (hasRawEphemeralPath(key)) normalizedKey = JSON.stringify(normalizeIdentityTuple(identity[0], identity[1], identity[2], identity[3]));
+          }
+        } catch { /* retain legacy non-tuple duration keys */ }
+        identityDurations.set(normalizedKey, [...(identityDurations.get(normalizedKey) ?? []), ...durations].slice(-DURATION_WINDOW));
       }
     } catch (error) { if (error.code !== 'ENOENT') recordFailure(error); }
     return identityDurations;
@@ -346,7 +401,8 @@ export function createAdmissionBroker({ root,
     if (own) return nearestRank(own, 0.95);
 
     const resourceClass = item.resourceClass ?? item.className;
-    const projects = [...(identityProjects(item) ?? [])].sort();
+    const normalizedEntry = normalizeIdentityEntry(item.entry);
+    const projects = normalizeIdentityProjects(identityProjects(item));
     const projectSet = JSON.stringify(projects);
     const supersets = [];
     const family = [];
@@ -360,7 +416,7 @@ export function createAdmissionBroker({ root,
       const typical = nearestRank(peaks, 0.5);
       sameClass.push(typical);
       if (key === null) continue;
-      if (entry === item.entry) {
+      if (entry === normalizedEntry) {
         family.push(typical);
         if (projects.length && projects.every(inner => recordedProjects.some(outer =>
           outer === '.' || outer === inner || inner.startsWith(`${outer}/`)))) supersets.push(typical);

@@ -4054,3 +4054,70 @@ test('a waiting source bundle limits commit entry loads to their two-core share'
   await producer.release();
   await gate.release();
 });
+
+test('normalizes ephemeral /tmp and .project/tmp paths in broker identityKey so learned peaks are reused across ephemeral runs', linux, async t => {
+  const gib = 1024 * 1024;
+  const { root, broker } = await fixture(t, { cpuCores: 128, readCpuPressure: () => 0,
+    readMemory: () => ({ availableMemoryKiB: 100 * gib, totalMemoryKiB: 100 * gib }) });
+  const runA = {
+    className: 'package-dist',
+    component: '../../../../../tmp/w78-ephemeral-aaaaaa/packages/agents',
+    entry: 'node /tmp/w78-ephemeral-aaaaaa/scripts/workspaces/ensureWorkspacePackagesBuilt.mjs',
+    projects: ['.project/tmp/LANE-A-1210/tsconfig.focused.json'],
+  };
+  const runB = {
+    className: 'package-dist',
+    component: '../../../../../tmp/w78-ephemeral-bbbbbb/packages/agents',
+    entry: 'node /tmp/w78-ephemeral-bbbbbb/scripts/workspaces/ensureWorkspacePackagesBuilt.mjs',
+    projects: ['.project/tmp/LANE-B-1210/tsconfig.focused.json'],
+  };
+  const first = await runAdmittedTask({ root, ...runA, floorKiB: 6 * gib,
+    readJobPeakKiB: () => Math.round(3.25 * gib), repoDir: root, cacheBaseDir: root }, () => 0);
+  assert.equal(first, 0);
+  await requestAdmissionSample(root);
+  const secondFloor = broker.recordedIdentityFloorKiB({ ...runB, resourceClass: runB.className, floorKiB: 6 * gib });
+  assert.equal(secondFloor, 3.5 * gib, 'ephemeral /tmp and .project/tmp paths must reuse the learned working-set floor');
+  const second = await runAdmittedTask({ root, ...runB, floorKiB: 6 * gib,
+    readJobPeakKiB: () => Math.round(3.25 * gib), repoDir: root, cacheBaseDir: root }, () => 0);
+  assert.equal(second, 0);
+  await requestAdmissionSample(root);
+  const recorded = JSON.parse(await readFile(join(root, 'identity-kernel-peaks.json'), 'utf8'));
+  const memoryKeys = Object.keys(recorded).filter(k => !k.startsWith('["cpu-millicores/'));
+  assert.equal(memoryKeys.length, 1, 'expected one normalized memory key, got: ' + JSON.stringify(memoryKeys));
+  assert.doesNotMatch(memoryKeys[0], /w78-ephemeral-|LANE-A-1210|LANE-B-1210/);
+});
+
+test('collapses historical /tmp and .project/tmp keys when reading identity-kernel-peaks.json without evicting unrelated repo keys', linux, async t => {
+  const gib = 1024 * 1024;
+  const { root, broker } = await fixture(t, { cpuCores: 128, readCpuPressure: () => 0,
+    readMemory: () => ({ availableMemoryKiB: 100 * gib, totalMemoryKiB: 100 * gib }) });
+  const keepKeyA = JSON.stringify(['validation', 'apps/cli', 'pnpm run test', ['apps/cli']]);
+  const keepKeyB = JSON.stringify(['package-dist', 'packages/protocol', 'node scripts/workspaces/ensureWorkspacePackagesBuilt.mjs', ['packages/protocol']]);
+  const history = {
+    [keepKeyA]: [4 * gib],
+    [keepKeyB]: [5 * gib],
+    [JSON.stringify(['validation', '.', 'node /tmp/P03-QUEUE-WASTE.aaa111/replica-import.mjs', ['.']])]: [2.25 * gib],
+    [JSON.stringify(['validation', '.', 'node /tmp/P03-QUEUE-WASTE.bbb222/replica-import.mjs', ['.']])]: [2.25 * gib],
+    [JSON.stringify(['validation', '.', 'bash .project/tmp/TRIAGE-1/run.sh', ['.']])]: [1.25 * gib],
+    [JSON.stringify(['validation', '.', 'bash /home/dev/0.3/.project/tmp/TRIAGE-2/other.sh', ['.']])]: [1.25 * gib],
+  };
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify(history));
+  const reusedTmp = broker.recordedIdentityFloorKiB({
+    className: 'validation', resourceClass: 'validation', component: '.',
+    entry: 'node /tmp/P03-QUEUE-WASTE.zzz999/replica-import.mjs', projects: ['.'], floorKiB: 8 * gib,
+  });
+  assert.equal(reusedTmp, 2.5 * gib, 'new /tmp temp dir must reuse normalized historical peak');
+  const reusedProjTmp = broker.recordedIdentityFloorKiB({
+    className: 'validation', resourceClass: 'validation', component: '.',
+    entry: 'bash .project/tmp/TRIAGE-9/third.sh', projects: ['.'], floorKiB: 8 * gib,
+  });
+  assert.equal(reusedProjTmp, 1.5 * gib, 'new .project/tmp path must reuse normalized historical peak');
+  assert.equal(broker.recordedIdentityFloorKiB({
+    className: 'validation', resourceClass: 'validation', component: 'apps/cli',
+    entry: 'pnpm run test', projects: ['apps/cli'], floorKiB: 8 * gib,
+  }), 4 * gib);
+  assert.equal(broker.recordedIdentityFloorKiB({
+    className: 'package-dist', resourceClass: 'package-dist', component: 'packages/protocol',
+    entry: 'node scripts/workspaces/ensureWorkspacePackagesBuilt.mjs', projects: ['packages/protocol'], floorKiB: 8 * gib,
+  }), 5 * gib);
+});

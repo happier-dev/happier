@@ -879,3 +879,72 @@ test('the commit lock stays held across awaits and another writer in the same pr
   }
   assert.deepEqual(order, ['holder', 'contender']);
 });
+
+test('logs benign unproven-deletion and unproven-preimage overlap locally without posting BOARD.md URGENT', async t => {
+  const f = fixture(t);
+  const boardPath = path.join(f.cwd, '.project/plans/2026-10-26-implementation/BOARD.md');
+  fs.mkdirSync(path.dirname(boardPath), { recursive: true });
+  const initialBoard = '# Board\n';
+  fs.writeFileSync(boardPath, initialBoard);
+
+  f.write('changed', 'selected\n');
+  f.write('preimage.patch', f.git('diff', '--full-index', '--', 'changed'));
+  f.write('changed', 'conflicting foreign edit\n');
+  const preimageRun = spawnSync(process.execPath, [
+    fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--message-file', f.messageFile, '--patch-file', path.join(f.cwd, 'preimage.patch'),
+  ], { cwd: f.cwd, encoding: 'utf8' });
+  assert.equal(preimageRun.status, 0, preimageRun.stderr);
+  assert.equal(checkoutDrift(preimageRun.stderr).reason, 'unproven-preimage');
+  assert.equal(fs.readFileSync(boardPath, 'utf8'), initialBoard, 'unproven-preimage must not spam BOARD.md URGENT');
+
+  const common = 'a\nb\nc\nd\ne\nf\ng\nh\n';
+  const earlier = 'lane A start\nlane B text\nlane A end\n' + common;
+  f.write('unrelated', earlier);
+  await commitFromPrivateIndex({ ...f, paths: ['unrelated'] });
+  f.write('unrelated', 'lane A start\nlane A end\n' + common);
+  f.write('deletion.patch', f.git('diff', '--full-index', '--', 'unrelated'));
+  f.write('unrelated', earlier + 'lane B follow-up\n');
+  const deletionRun = spawnSync(process.execPath, [
+    fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--message-file', f.messageFile, '--patch-file', path.join(f.cwd, 'deletion.patch'),
+  ], { cwd: f.cwd, encoding: 'utf8' });
+  assert.equal(deletionRun.status, 0, deletionRun.stderr);
+  assert.equal(checkoutDrift(deletionRun.stderr).reason, 'unproven-deletion');
+  assert.equal(fs.readFileSync(boardPath, 'utf8'), initialBoard, 'unproven-deletion must not spam BOARD.md URGENT');
+
+  const ledgerPath = path.join(f.cwd, '.git', 'checkout-drift.jsonl');
+  assert.equal(fs.existsSync(ledgerPath), true, 'benign overlap must be logged to local checkout-drift.jsonl');
+  const records = fs.readFileSync(ledgerPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(records.map(r => r.reason), ['unproven-preimage', 'unproven-deletion']);
+});
+
+test('still emits BOARD.md URGENT for genuine missing additions while excluding benign deletion overlap', async t => {
+  const f = fixture(t);
+  const boardPath = path.join(f.cwd, '.project/plans/2026-10-26-implementation/BOARD.md');
+  fs.mkdirSync(path.dirname(boardPath), { recursive: true });
+  fs.writeFileSync(boardPath, '# Board\n');
+
+  const index = path.join(f.cwd, '.git/packet-add-del');
+  const git = (...args) => execFileSync('git', args, { cwd: f.cwd, encoding: 'utf8',
+    env: { ...process.env, GIT_INDEX_FILE: index } });
+  f.write('brand-new-addition.txt', 'must land on disk\n');
+  fs.unlinkSync(path.join(f.cwd, 'deleted'));
+  git('read-tree', 'HEAD');
+  git('add', '-A', '--', 'brand-new-addition.txt', 'deleted');
+  f.write('mixed.patch', git('diff', '--cached', '--binary', '--full-index'));
+  f.write('deleted', 'base\n');
+  fs.unlinkSync(path.join(f.cwd, 'brand-new-addition.txt'));
+  fs.mkdirSync(path.join(f.cwd, 'brand-new-addition.txt'));
+  fs.writeFileSync(path.join(f.cwd, 'brand-new-addition.txt', 'occupant'), 'block\n');
+
+  const run = spawnSync(process.execPath, [
+    fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--message-file', f.messageFile, '--patch-file', path.join(f.cwd, 'mixed.patch'),
+  ], { cwd: f.cwd, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  const board = fs.readFileSync(boardPath, 'utf8');
+  assert.match(board, /URGENT — Shared checkout needs landed hunks from/);
+  assert.match(board, /"brand-new-addition\.txt"/);
+  assert.doesNotMatch(board, /"deleted"/, 'benign deletion overlap must stay out of BOARD.md URGENT');
+});

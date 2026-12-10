@@ -466,3 +466,15 @@ test('standby SSH copies retain target access control in home and scoped forms',
     assert.ok(!scoped.includes(`- "${name}"`));
   }
 });
+
+test('renderMutagenProject ignores symlinks under sync defaults so stray absolute symlinks never poison alpha scans', () => {
+  const rendered = renderMutagenProject({
+    sourceDir: '/Users/dev/happier',
+    targets,
+  });
+  const defaultsStart = rendered.indexOf('sync:\n  defaults:\n');
+  const ignoreStart = rendered.indexOf('    ignore:\n', defaultsStart);
+  assert.ok(defaultsStart >= 0 && ignoreStart > defaultsStart, rendered);
+  const defaultsHeader = rendered.slice(defaultsStart, ignoreStart);
+  assert.match(defaultsHeader, /    symlink:\n      mode: "ignore"\n/);
+});
