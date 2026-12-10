@@ -20,7 +20,7 @@ import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAc
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
 import { ScmHostingProviderRefSchema } from '@happier-dev/protocol/scm/pullRequests';
-import { HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 const SESSION_LIST_ROW_HEIGHT_DEFAULT = HAPPIER_COLLECTION_ROW_METRICS.height.detailed;
 import { applySessionOrganizationLegacyTestSettings, buildSessionOrganizationSnapshotFromLegacyTestSettings } from './sessionOrganizationProjectionTestFixture';
@@ -1753,21 +1753,21 @@ describe('SessionsList (native virtualization)', () => {
         expect(findRecordedGestureDetectors(screen)).toHaveLength(0);
     });
 
-    it('passes canonical virtualization hints without deprecated size estimates', async () => {
+    it('uses the collection minimum row height as the fallback size estimate', async () => {
         await renderSessionsList();
 
-        expect(virtualizedListState.current?.props?.estimatedItemSize).toBeUndefined();
+        expect(virtualizedListState.current?.props?.estimatedItemSize).toBe(HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight);
         expect(typeof virtualizedListState.current?.props?.getItemType).toBe('function');
     });
 
-    it('disables native maintain-visible-content-position for the session list surface', async () => {
+    it('maintains the native viewport for size changes without anchoring data mutations', async () => {
         await renderSessionsListWithSurfaceOwnership({
             visible: true,
             interactive: true,
             dataActive: true,
         });
 
-        expect(virtualizedListState.current?.props?.maintainVisibleContentPosition).toBe(false);
+        expect(virtualizedListState.current?.props?.maintainVisibleContentPosition).toEqual({ size: true, data: false });
         expect(virtualizedListState.current?.props?.recycleItems).toBe(false);
     });
 
