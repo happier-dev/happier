@@ -4,7 +4,8 @@ import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/act
 import { readMachineIsolationPolicyV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { resolveManagedAgentSandbox } from '@happier-dev/protocol/teams/managedDefaults';
 import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDefaults';
-import { evaluateNativeForkEligibility, readProviderSessionIdSessionState } from '@happier-dev/agents';
+import { evaluateNativeForkEligibility } from '@happier-dev/agents/session/controls/nativeForkEligibility';
+import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { isAcpForkEligibleForAgent } from '@/agent/acp/acpForkEligibility';
 import { readAgentSessionCapabilities, readAgentNativeSandboxCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';

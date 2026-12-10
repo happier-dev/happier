@@ -1,5 +1,5 @@
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
-import { getAgentStaticModels } from '@happier-dev/agents';
+import { getAgentStaticModels } from '@happier-dev/agents/models';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol';
 
 import type { ProviderContributionRegistryView } from './types';

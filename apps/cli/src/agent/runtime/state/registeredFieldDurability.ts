@@ -6,7 +6,7 @@ import type {
   SessionStateFieldWriteValue,
   SessionStateMetadataWriteResult,
 } from '@happier-dev/agents';
-import { getSessionStateFieldDescriptor } from '@happier-dev/agents';
+import { getSessionStateFieldDescriptor } from '@happier-dev/agents/session/state/fieldRegistry';
 import type { SessionStateFieldId } from '@happier-dev/protocol';
 
 type RegisteredSessionStateFieldEnqueuer = (

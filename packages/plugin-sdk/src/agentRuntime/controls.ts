@@ -1,4 +1,4 @@
-import { isProviderAttachTerminalHost } from '@happier-dev/agents';
+import { isProviderAttachTerminalHost } from '@happier-dev/agents/runtime/terminal/inputInjection';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { SessionGoalControlFailureV1 } from '../actions/dtos/pluginActionDtoSupport.generated.js';
 import type { SkillCatalogItemV1 } from '@happier-dev/protocol/runtime/catalog/skills';

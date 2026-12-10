@@ -1,5 +1,5 @@
 import { readConnectedServiceCredentialKindRefusal } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
-import { resolveConnectedServiceSessionSelection } from '@happier-dev/agents';
+import { resolveConnectedServiceSessionSelection } from '@happier-dev/agents/connectedServices/sessionOptions';
 import type { AccountProfileResponse, ActionExecutorDeps, ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
 import type { ScmDiffSummaryCatalogUnavailableTargetV1 } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
 import { isQualifiedConnectedAccountProfileUsableV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';

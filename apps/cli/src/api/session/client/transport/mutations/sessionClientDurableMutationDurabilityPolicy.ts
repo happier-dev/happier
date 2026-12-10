@@ -1,4 +1,4 @@
-import { getSessionStateFieldDescriptor } from '@happier-dev/agents';
+import { getSessionStateFieldDescriptor } from '@happier-dev/agents/session/state/fieldRegistry';
 
 import {
     SESSION_CLIENT_DURABLE_MUTATION_DELIVERY_CLASSIFICATION,

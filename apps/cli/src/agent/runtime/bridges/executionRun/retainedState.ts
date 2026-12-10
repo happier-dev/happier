@@ -1,5 +1,5 @@
 import { z } from 'zod/mini';
-import { PERMISSION_INTENTS } from '@happier-dev/agents';
+import { PERMISSION_INTENTS } from '@happier-dev/agents/types';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { BackendTargetRefSchema } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';

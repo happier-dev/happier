@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { configuration } from '@/configuration';
 import { SessionRoleEditSchema, type SessionRoleEdit } from '@/session/roles/sessionRoleEdit';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
-import { getSessionStateFieldDescriptor } from '@happier-dev/agents';
+import { getSessionStateFieldDescriptor } from '@happier-dev/agents/session/state/fieldRegistry';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { hasSessionStateFieldMetadataBinding } from '@happier-dev/agents/session/state/metadataWriters';
 import { SessionRoleIdV1Schema, StoredSessionRoleConfigurationV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';

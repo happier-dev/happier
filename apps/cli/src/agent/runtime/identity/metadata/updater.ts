@@ -1,10 +1,7 @@
 import type { Metadata } from '@/api/types';
 import type { SessionStateCapabilitiesV1 } from '@happier-dev/protocol';
-import {
-  createSessionStateSyncEngine,
-  type MetadataUpdatePort,
-  type VendorResumeIdField,
-} from '@happier-dev/agents';
+import { createSessionStateSyncEngine } from '@happier-dev/agents/session/state/syncEngine';
+import type { MetadataUpdatePort, VendorResumeIdField } from '@happier-dev/agents';
 
 const PROVIDER_SESSION_ID_METADATA_CAPABILITIES: SessionStateCapabilitiesV1 = {
   identity: {

@@ -1,6 +1,4 @@
-import {
-  resolveConnectedServiceSessionSelection,
-} from '@happier-dev/agents';
+import { resolveConnectedServiceSessionSelection } from '@happier-dev/agents/connectedServices/sessionOptions';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedAccountCatalogSnapshotV1, ConnectedAccountCatalogUnavailableReasonV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
 import type { ConnectedServicesDefaultUnavailableDetailsV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';

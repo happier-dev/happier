@@ -1,11 +1,7 @@
 import type { Metadata } from '@/api/types';
-import {
-  createSessionStateSyncEngine,
-  resolveFingerprintPublication,
-  rollbackFingerprintPublication,
-  type MetadataUpdatePort,
-  type SessionStateFieldWriteValue,
-} from '@happier-dev/agents';
+import { createSessionStateSyncEngine } from '@happier-dev/agents/session/state/syncEngine';
+import { resolveFingerprintPublication, rollbackFingerprintPublication } from '@happier-dev/agents/session/state/policies/fingerprintPublication';
+import type { MetadataUpdatePort, SessionStateFieldWriteValue } from '@happier-dev/agents';
 import type { RuntimeDescriptorV1, SessionStateCapabilitiesV1 } from '@happier-dev/protocol';
 
 const RUNTIME_DESCRIPTOR_METADATA_CAPABILITIES: SessionStateCapabilitiesV1 = {

@@ -6,7 +6,7 @@ import type { SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/proto
 import type { PermissionMode } from '@/api/permissionModes';
 import { configuration } from '@/configuration';
 
-export { parsePermissionIntentAlias as normalizePermissionModeToIntent } from '@happier-dev/agents';
+export { parsePermissionIntentAlias as normalizePermissionModeToIntent } from '@happier-dev/agents/permissions';
 
 export type SessionPermissionModeRefusal =
   | Readonly<{ ok: false; reason: 'permission_mode_not_granted' }>

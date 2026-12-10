@@ -1,4 +1,4 @@
-import { getSessionStateFieldDescriptor } from '@happier-dev/agents';
+import { getSessionStateFieldDescriptor } from '@happier-dev/agents/session/state/fieldRegistry';
 import { SessionStateFieldIdSchema } from '@happier-dev/protocol/sessions/state/fieldRegistrySchema';
 import type { SessionStateFieldId } from '@happier-dev/protocol';
 

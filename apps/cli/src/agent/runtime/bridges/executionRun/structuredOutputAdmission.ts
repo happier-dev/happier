@@ -1,4 +1,4 @@
-import { getAgentStaticModels } from '@happier-dev/agents';
+import { getAgentStaticModels } from '@happier-dev/agents/models';
 import type { ExecutionRunIntentProfile } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
 import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';

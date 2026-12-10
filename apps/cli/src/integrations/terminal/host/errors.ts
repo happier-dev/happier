@@ -1,4 +1,4 @@
-import { isMultiplexerTerminalHost } from '@happier-dev/agents';
+import { isMultiplexerTerminalHost } from '@happier-dev/agents/runtime/terminal/inputInjection';
 import type { TerminalHostKind } from './_types';
 import { TerminalHostUnavailableSpawnErrorDetailSchema } from '@happier-dev/protocol/spawnSession';
 import type { TerminalHostUnavailableSpawnErrorDetail } from '@happier-dev/protocol';

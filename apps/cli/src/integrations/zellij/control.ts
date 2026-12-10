@@ -1,10 +1,10 @@
-import {
-  type TerminalControlCaptureResult,
-  type TerminalControlPort,
-  type TerminalControlSendFailureReason,
-  type TerminalControlSendResult,
-  type TerminalControlUnsupportedReason,
-} from '@happier-dev/agents';
+import type {
+  TerminalControlCaptureResult,
+  TerminalControlPort,
+  TerminalControlSendFailureReason,
+  TerminalControlSendResult,
+  TerminalControlUnsupportedReason,
+} from '@happier-dev/agents/runtime/terminal/control';
 
 import { buildTerminalControlCapture } from '../terminalHost/controlCapture';
 import { TERMINAL_SPECIAL_KEY_RAW_SEQUENCES } from '../terminalHost/controlTypes';

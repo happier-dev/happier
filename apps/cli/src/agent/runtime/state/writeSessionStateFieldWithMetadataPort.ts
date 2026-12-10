@@ -1,10 +1,7 @@
 import type { Metadata } from '@/api/types';
-import {
-  createSessionStateSyncEngine,
-  getSessionStateFieldDescriptor,
-  type SessionStateApplyReason,
-  type SessionStateFieldWriteValue,
-} from '@happier-dev/agents';
+import { getSessionStateFieldDescriptor } from '@happier-dev/agents/session/state/fieldRegistry';
+import { createSessionStateSyncEngine } from '@happier-dev/agents/session/state/syncEngine';
+import type { SessionStateApplyReason, SessionStateFieldWriteValue } from '@happier-dev/agents';
 import type {
   SessionStateCapabilitiesV1,
   SessionStateFieldId,

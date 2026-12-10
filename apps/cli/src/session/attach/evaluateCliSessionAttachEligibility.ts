@@ -1,9 +1,7 @@
-import { isProviderAttachTerminalHost } from '@happier-dev/agents';
-import {
-  readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata,
-  resolveAgentIdFromSessionMetadata,
-  type AttachSessionMetadataV1,
-} from '@happier-dev/agents';
+import { isProviderAttachTerminalHost } from '@happier-dev/agents/runtime/terminal/inputInjection';
+import { readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import type { AttachSessionMetadataV1 } from '@happier-dev/agents';
 import { compareMachineHosts } from '@happier-dev/protocol/machines/host/normalizeMachineHost';
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 

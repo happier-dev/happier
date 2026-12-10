@@ -1,4 +1,6 @@
-import { getBackendCatalogDefinition, legacyCustomAcpCompat, resolveAgentRoutingId, type AgentRoutingIdentityEntry } from '@happier-dev/agents';
+import * as legacyCustomAcpCompat from '@happier-dev/agents/compat/customAcp';
+import { getBackendCatalogDefinition } from '@happier-dev/agents/definitions';
+import { resolveAgentRoutingId, type AgentRoutingIdentityEntry } from '@happier-dev/agents/runtime/identity/routing';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { AgentExecutionTargetV1Schema, buildConfiguredAcpAgentSelectionV1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { supportsAgentNativeFunctionTools } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';

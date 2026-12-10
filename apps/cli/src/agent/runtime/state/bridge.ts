@@ -2,15 +2,8 @@ import type {
   SessionStateCapabilitiesV1,
   SessionStateFieldId,
 } from '@happier-dev/protocol';
-import {
-  createSessionStateSyncEngine,
-  type MetadataUpdatePort,
-  type RuntimeFacetCtx,
-  type SessionStateApplyReason,
-  type SessionStateFacet,
-  type SessionStateFieldWriteValue,
-  type SessionStateSyncEngine,
-} from '@happier-dev/agents';
+import { createSessionStateSyncEngine, type SessionStateSyncEngine } from '@happier-dev/agents/session/state/syncEngine';
+import type { MetadataUpdatePort, RuntimeFacetCtx, SessionStateApplyReason, SessionStateFacet, SessionStateFieldWriteValue } from '@happier-dev/agents';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { StoredCredentials } from '@/persistence';

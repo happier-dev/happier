@@ -2,7 +2,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { prepareTerminalPromptTextForInjection, type TerminalControlPort, type TerminalHostHandle, type TerminalInputInjectionResult, type TerminalPromptInput } from '@happier-dev/agents';
+import { prepareTerminalPromptTextForInjection } from '@happier-dev/agents/runtime/terminal/promptTextSafety';
+import type { TerminalControlPort, TerminalHostHandle, TerminalInputInjectionResult, TerminalPromptInput } from '@happier-dev/agents';
 import { encodeTerminalPasteInput } from '@happier-dev/protocol/terminal/inputEncoding';
 
 import { extensionForSessionMediaMimeType, normalizeSessionMediaMimeType } from '@/session/media/mime';

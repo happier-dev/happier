@@ -1,9 +1,7 @@
 import type { StoredCredentials } from '@/persistence';
 import { SessionAgentTitleUpdateDenied } from '@/agent/permissions/codingPromptTitlePermission';
-import {
-  createSessionStateSyncEngine,
-  type SessionStateFieldWriteValue,
-} from '@happier-dev/agents';
+import { createSessionStateSyncEngine } from '@happier-dev/agents/session/state/syncEngine';
+import type { SessionStateFieldWriteValue } from '@happier-dev/agents';
 import type { SessionStateCapabilitiesV1, SessionStateFieldId, SessionStateFieldValue } from '@happier-dev/protocol';
 import { HOST_SESSION_STATE_METADATA_CAPABILITIES } from '@/agent/runtime/state/sessionStateMetadataCapabilities';
 import {

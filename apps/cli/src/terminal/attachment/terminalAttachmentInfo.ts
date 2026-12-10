@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import type { Metadata } from '@/api/types';
-import { isMultiplexerTerminalHost, type TerminalHostHandle } from '@happier-dev/agents';
+import { isMultiplexerTerminalHost } from '@happier-dev/agents/runtime/terminal/inputInjection';
+import type { TerminalHostHandle } from '@happier-dev/agents';
 import { normalizeHerdrCoreTerminalIdentity, readAgentManagerTerminalIdentity } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';

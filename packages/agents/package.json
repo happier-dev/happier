@@ -240,6 +240,51 @@
       "happier-source": "./src/session/state/syncEngine.ts",
       "types": "./dist/session/state/syncEngine.d.ts",
       "default": "./dist/session/state/syncEngine.js"
+    },
+    "./types": {
+      "happier-source": "./src/types.ts",
+      "types": "./dist/types.d.ts",
+      "default": "./dist/types.js"
+    },
+    "./models": {
+      "happier-source": "./src/models.ts",
+      "types": "./dist/models.d.ts",
+      "default": "./dist/models.js"
+    },
+    "./runtime/terminal/inputInjection": {
+      "happier-source": "./src/runtime/terminal/inputInjection.ts",
+      "types": "./dist/runtime/terminal/inputInjection.d.ts",
+      "default": "./dist/runtime/terminal/inputInjection.js"
+    },
+    "./runtime/terminal/promptTextSafety": {
+      "happier-source": "./src/runtime/terminal/promptTextSafety.ts",
+      "types": "./dist/runtime/terminal/promptTextSafety.d.ts",
+      "default": "./dist/runtime/terminal/promptTextSafety.js"
+    },
+    "./runtime/identity/readAgentSurfaceRuntimeDescriptorV1": {
+      "happier-source": "./src/runtime/identity/readAgentSurfaceRuntimeDescriptorV1.ts",
+      "types": "./dist/runtime/identity/readAgentSurfaceRuntimeDescriptorV1.d.ts",
+      "default": "./dist/runtime/identity/readAgentSurfaceRuntimeDescriptorV1.js"
+    },
+    "./session/state/fieldRegistry": {
+      "happier-source": "./src/session/state/fieldRegistry.ts",
+      "types": "./dist/session/state/fieldRegistry.d.ts",
+      "default": "./dist/session/state/fieldRegistry.js"
+    },
+    "./session/state/policies/fingerprintPublication": {
+      "happier-source": "./src/session/state/policies/fingerprintPublication.ts",
+      "types": "./dist/session/state/policies/fingerprintPublication.d.ts",
+      "default": "./dist/session/state/policies/fingerprintPublication.js"
+    },
+    "./session/controls/nativeForkEligibility": {
+      "happier-source": "./src/session/controls/nativeForkEligibility.ts",
+      "types": "./dist/session/controls/nativeForkEligibility.d.ts",
+      "default": "./dist/session/controls/nativeForkEligibility.js"
+    },
+    "./connectedServices/sessionOptions": {
+      "happier-source": "./src/connectedServices/sessionOptions.ts",
+      "types": "./dist/connectedServices/sessionOptions.d.ts",
+      "default": "./dist/connectedServices/sessionOptions.js"
     }
   },
   "files": [
