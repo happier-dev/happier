@@ -135,6 +135,74 @@ describe('machine launch readiness', () => {
             await hook.unmount();
         }
     });
+    it('keeps Cloud available when the selected Controller has no native executable', async () => {
+        const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
+        const { createMachineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+        const { resolveAgentCloudUi } = await import('@/agents/registry/agentCloudUi');
+        const { resolveBundledAgentIdFromContributionIdentity } = await import('@/agents/catalog/catalog');
+        const { MachineAgentInventoryItemSchema } = await import('@happier-dev/protocol/capabilities');
+        const entries = getResolvedBackendCatalogEntries({ enabledAgentIds: ['devin', 'cursor', 'droid', 'codex', 'claude'] });
+        const home = await network.addHome('https://cloud-picker.example.test', 'cloud-picker-owner');
+        const machine = createMachineFixture({ id: 'cloud-picker-controller', active: true, activeAt: Date.now() });
+        const inventory = createMachineAgentInventoryStore();
+        const items = entries.map(({ agentId, title }) => MachineAgentInventoryItemSchema.parse({
+            agentId, title, installed: false, version: null, latestVersion: null,
+            update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
+            platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null },
+            dependencies: [],
+        }));
+        inventory.publish(machine.id, { status: 'ready', items, lastCheckedAt: Date.now(),
+            installedAgentIds: [], installedAgentsCheckedAt: Date.now(),
+        });
+        const options = {
+            machineAgents: { ...inventory.read(machine.id), refresh: async () => {} },
+            selectedMachineId: machine.id, selectedMachine: machine, capabilityServerId: home.id,
+            machineProbesEnabled: false, externalSessionsFeatureEnabled: false, settings: settingsDefaults,
+            resumeSessionId: null, backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: entries,
+            selectedBackendEntry: null, setBackendTarget: vi.fn(), machines: [machine], allProfiles: [],
+            offersCloudPlacement: (entry: typeof entries[number]) => resolveAgentCloudUi(
+                resolveBundledAgentIdFromContributionIdentity(entry.agentCatalogEntry.identity),
+            ) !== undefined,
+        };
+        const hook = await renderHook(() => useNewSessionAvailabilityState(options));
+        try {
+            const availability = hook.getCurrent();
+            const selectable = entries.filter(availability.isBackendEntrySelectable).map(entry => entry.agentId);
+            expect(selectable.sort()).toEqual(['codex', 'cursor', 'devin', 'droid']);
+
+            const { buildNewSessionAgentPickerOptions } = await import('./buildNewSessionAgentPickerOptions');
+            const { applyNewSessionDraftAgentIntent } = await import('./useNewSessionAgentPickerEngineSelectionState');
+            const draftPlacements = new Map<string, 'machine' | 'cloud'>();
+            const picker = buildNewSessionAgentPickerOptions({
+                useProfiles: false, projectionCurrent: true, resolvedBackendEntries: entries,
+                selectedProfileId: null, profileMap: new Map(), selectedMachineId: machine.id, capabilityServerId: home.id,
+                selectedPath: null, selectedBackendTargetKey: 'none', selectedModelId: 'default',
+                getCompatibleProfileBackendEntries: availability.getCompatibleProfileBackendEntries,
+                isBackendEntrySelectable: availability.isBackendEntrySelectable,
+                getBackendEntryUnavailabilityReason: availability.getBackendEntryUnavailabilityReason,
+                getBackendEntryMachineAgent: availability.getBackendEntryMachineAgent,
+                getEngineSelectionForTargetKey: () => ({ modelId: 'default', sessionModeId: null, configOverrides: {} }),
+                renderMachineAgentSetup: () => null,
+                selectBackendTarget: (entry) => applyNewSessionDraftAgentIntent({
+                    intent: { kind: 'target', backendTarget: entry.backendTarget }, entries,
+                    getPreferredPlacement: candidate => availability.getBackendEntryPlacementAvailability(candidate).preferred,
+                    selectBackendTarget: candidate => { draftPlacements.set(candidate.agentId, 'machine'); },
+                    selectCloudPlacement: candidate => { draftPlacements.set(candidate.agentId, 'cloud'); },
+                    selectEngineSelection: () => {}, setSessionMode: () => {}, setConfigOption: () => {},
+                }),
+                selectEngineSelection: () => {},
+            });
+            for (const entry of entries) {
+                picker.agentPickerOptions?.find(option => option.id === entry.backendTargetKey)?.onSelectImmediate?.();
+            }
+            expect(draftPlacements).toEqual(new Map(selectable.map(agentId => [agentId, 'cloud'])));
+            const claude = entries.find(entry => entry.agentId === 'claude');
+            expect(picker.agentPickerOptions?.find(option => option.id === claude?.backendTargetKey)?.sectionId).toBe('notOnMachine');
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('explains Account Project restrictions until the chosen folder is an accepted Project', async () => {
         const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
         const { createProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');

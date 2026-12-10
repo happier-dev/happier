@@ -23,9 +23,10 @@ import type { SessionAgentPickerSelection } from '@/components/sessions/agentPic
 export function applyNewSessionDraftAgentIntent(params: Readonly<{
     intent: NewSessionDraftAgentIntent;
     entries: readonly ResolvedBackendCatalogEntry[];
-    isSelectable: (entry: ResolvedBackendCatalogEntry) => boolean;
+    getPreferredPlacement: (entry: ResolvedBackendCatalogEntry) => 'machine' | 'cloud' | null;
     selectBackendTarget: (entry: ResolvedBackendCatalogEntry) => void;
     selectEngineSelection: (entry: ResolvedBackendCatalogEntry, selection: SessionAgentPickerSelection) => boolean | void;
+    selectCloudPlacement: (entry: ResolvedBackendCatalogEntry) => void;
     setSessionMode: (sessionModeId: string | null) => void;
     setConfigOption: (configId: string, value: string) => void;
 }>): boolean {
@@ -39,9 +40,12 @@ export function applyNewSessionDraftAgentIntent(params: Readonly<{
     }
     const targetKey = formatBackendTargetKeyV2(params.intent.backendTarget);
     const entry = params.entries.find(candidate => candidate.backendTargetKey === targetKey);
-    if (!entry || !params.isSelectable(entry)) return false;
+    if (!entry) return false;
+    const placement = params.getPreferredPlacement(entry);
+    if (placement === null) return false;
     if (params.intent.kind === 'target') params.selectBackendTarget(entry);
     else if (params.selectEngineSelection(entry, params.intent.selection) === false) return false;
+    if (placement === 'cloud') params.selectCloudPlacement(entry);
     return true;
 }
 

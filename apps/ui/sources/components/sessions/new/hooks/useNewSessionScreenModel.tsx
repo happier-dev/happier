@@ -106,7 +106,7 @@ import { DEFAULT_AGENT_ID, getAgentCore, isBundledAgentId, resolveBundledAgentId
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { useEnabledAgentIds } from '@/agents/hooks/useEnabledAgentIds';
 import { buildBackendTargetRouteParams, resolveBackendTargetFromRouteParams } from '@/agents/backendCatalog/backendTargetRouteParams';
-import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import { getResolvedBackendCatalogEntries, type ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { resolveAgentExecutionTargetForBackendTarget } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
 import { createTemporaryComputerCreatorDependencies } from './creator/temporaryComputerCreatorDependencies';
@@ -1631,10 +1631,15 @@ export function useNewSessionScreenModel(input?: Readonly<{
         return Object.freeze([...keys]);
     }, [canonicalAgentTarget, currentProjectionInputs?.pluginProjectionV2]);
 
+    const canChooseCloud = !directoryIntentFixed && executionTarget?.kind !== 'temporary_computer';
+    const getCloudUiForIdentity = React.useCallback((identity: unknown) =>
+        canChooseCloud ? resolveAgentCloudUi(resolveBundledAgentIdFromContributionIdentity(identity)) : undefined,
+    [canChooseCloud]);
+    const offersCloudPlacement = React.useCallback((entry: ResolvedBackendCatalogEntry) => (
+        entry.capabilities?.session?.supported !== false && getCloudUiForIdentity(entry.agentCatalogEntry.identity) !== undefined
+    ), [getCloudUiForIdentity]);
     const agentOptionState = backendNewSessionOptionStateByTargetKey[selectedBackendTargetKey] ?? null;
-    const cloudUi = canonicalAgentTarget && !directoryIntentFixed && executionTarget?.kind !== 'temporary_computer'
-        ? resolveAgentCloudUi(resolveBundledAgentIdFromContributionIdentity(canonicalAgentTarget.identity))
-        : undefined;
+    const cloudUi = canonicalAgentTarget ? getCloudUiForIdentity(canonicalAgentTarget.identity) : undefined;
     const hydratedCloudSelection = React.useMemo(() => hydratedTempBackendTarget
         && resolveBackendTargetKeyV2(hydratedTempBackendTarget) === selectedBackendTargetKey
         ? readAgentSessionCloudProviderSelectionV1(hydratedTempAuthoringDraft?.providerSessionResume)
@@ -1647,12 +1652,15 @@ export function useNewSessionScreenModel(input?: Readonly<{
         return parsed.success ? parsed.data : undefined;
     }, [agentOptionState?.providerSessionResume, hydratedCloudSelection]);
     const cloudEnvironmentId = cloudSelection && 'savedEnvironmentId' in cloudSelection ? cloudSelection.savedEnvironmentId : '';
-    const selectCloudMode = React.useCallback((selected: boolean) => {
-        setBackendNewSessionOptionStateByTargetKey(previous => ({
+    const setCloudModeForTarget = React.useCallback((targetKey: string, selected: boolean) => {
+        setBackendNewSessionOptionStateByTargetKey(previous => previous[targetKey]?.cloudSelected === selected ? previous : ({
             ...previous,
-            [selectedBackendTargetKey]: { ...previous[selectedBackendTargetKey], cloudSelected: selected },
+            [targetKey]: { ...previous[targetKey], cloudSelected: selected },
         }));
-    }, [selectedBackendTargetKey, setBackendNewSessionOptionStateByTargetKey]);
+    }, [setBackendNewSessionOptionStateByTargetKey]);
+    const selectCloudMode = React.useCallback((selected: boolean) => {
+        setCloudModeForTarget(selectedBackendTargetKey, selected);
+    }, [selectedBackendTargetKey, setCloudModeForTarget]);
     const setCloudEnvironmentId = React.useCallback((savedEnvironmentId: string) => {
         const selection = AgentSessionCloudProviderSelectionV1Schema.safeParse({
             kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId,
@@ -2035,6 +2043,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         isAgentSelectable,
         isBackendEntrySelectable,
         getBackendEntryUnavailabilityReason,
+        getBackendEntryPlacementAvailability,
         getCompatibleProfileBackendEntries,
         profileAvailabilityById,
         selectedMachineIsWindows,
@@ -2063,6 +2072,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         resumeSessionId,
         backendNewSessionOptionStateByTargetKey,
         resolvedBackendEntries,
+        offersCloudPlacement,
         selectedBackendEntry,
         setBackendTarget,
         machines,
@@ -2537,7 +2547,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         documentActive: embeddedHost?.documentActive,
         setDirectoryIntent: directoryIntentFixed ? undefined : setDirectoryIntent,
         applyAgentIntent: async intent => applyNewSessionDraftAgentIntent({ intent, entries: resolvedBackendEntries,
-            isSelectable: isBackendEntrySelectable, selectEngineSelection: (entry, selection) => {
+            getPreferredPlacement: entry => getBackendEntryPlacementAvailability(entry).preferred,
+            selectEngineSelection: (entry, selection) => {
                 if (applyDraftConnectedAccountBinding(selection.modelSelection?.ref ?? null, selection.connectedAccountBinding)) {
                     engineSelectionState.selectEngineSelection(entry, selection);
                     return true;
@@ -2545,6 +2556,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 return false;
             },
             selectBackendTarget: engineSelectionState.selectBackendTarget,
+            selectCloudPlacement: entry => setCloudModeForTarget(entry.backendTargetKey, true),
             setSessionMode: setAcpSessionModeIdAndRemember, setConfigOption: setAcpConfigOptionOverrideAndRemember }),
         applyModelIntent: async intent => {
             if (intent.kind === 'team') {

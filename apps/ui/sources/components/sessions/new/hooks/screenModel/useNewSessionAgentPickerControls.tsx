@@ -51,6 +51,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     resolvedBackendEntries: readonly ResolvedBackendCatalogEntry[];
     machineAllowedAgentIds?: readonly string[];
     getCompatibleProfileBackendEntries: (profile: AIBackendProfile) => readonly ResolvedBackendCatalogEntry[];
+    /** The composer placement owner admits a row when either Machine or Cloud is selectable. */
     isBackendEntrySelectable: (entry: ResolvedBackendCatalogEntry) => boolean;
     getBackendEntryUnavailabilityReason?: (entry: ResolvedBackendCatalogEntry) => NewSessionProfileAvailabilityReason | null;
     selectedBackendEntry: ResolvedBackendCatalogEntry | null;

@@ -81,6 +81,7 @@ export function useNewSessionAvailabilityState(params: Readonly<{
     resumeSessionId: string | null;
     backendNewSessionOptionStateByTargetKey: Readonly<BackendNewSessionOptionStateByTargetKey>;
     resolvedBackendEntries: readonly ResolvedBackendCatalogEntry[];
+    offersCloudPlacement?: (entry: ResolvedBackendCatalogEntry) => boolean;
     selectedBackendEntry: ResolvedBackendCatalogEntry | null;
     setBackendTarget: React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>;
     machines: ReadonlyArray<Machine>;
@@ -205,12 +206,19 @@ export function useNewSessionAvailabilityState(params: Readonly<{
             ?? resolveSessionProjectKeyV1(metadata, rows.scope.serverId, rows.workspaceRefs, workspaceRefResolutionContextV1());
         return project?.kind === 'resolved' ? project.projectKey.projectKey : null;
     }, hasProjectLimitedAgent && !!params.projectDirectory);
-    const getBackendEntryUnavailabilityReason = React.useCallback((entry: ResolvedBackendCatalogEntry) => {
+    const getBackendEntryPlacementAvailability = React.useCallback((entry: ResolvedBackendCatalogEntry) => {
         const pluginId = entry.agentCatalogEntry?.identity?.pluginId;
         const projectScope = pluginId ? accountAvailability?.readCurrentAccountIntent(pluginId)?.projectScope : undefined;
-        return resolvePluginProjectScopeRefusalV1(projectScope, acceptedProjectKey)
+        const machineRefusal = resolvePluginProjectScopeRefusalV1(projectScope, acceptedProjectKey)
             ?? resolveBackendEntryUnavailabilityReasonForNewSession({ entry, machineAgentsById, machineAgentsStatus: machineAgents.status });
-    }, [acceptedProjectKey, accountAvailability, machineAgentsById, machineAgents.status]);
+        if (machineRefusal === null) return { preferred: 'machine', reason: null } as const;
+        if (params.offersCloudPlacement?.(entry) && resolvePluginProjectScopeRefusalV1(projectScope, null) === null) {
+            return { preferred: 'cloud', reason: null } as const;
+        }
+        return { preferred: null, reason: machineRefusal } as const;
+    }, [acceptedProjectKey, accountAvailability, machineAgentsById, machineAgents.status, params.offersCloudPlacement]);
+    const getBackendEntryUnavailabilityReason = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
+        getBackendEntryPlacementAvailability(entry).reason, [getBackendEntryPlacementAvailability]);
     const isBackendEntrySelectable = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
         getBackendEntryUnavailabilityReason(entry) === null, [getBackendEntryUnavailabilityReason]);
 
@@ -328,6 +336,7 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         isAgentSelectable,
         isBackendEntrySelectable,
         getBackendEntryUnavailabilityReason,
+        getBackendEntryPlacementAvailability,
         getCompatibleProfileBackendEntries,
         profileAvailabilityById,
         selectedMachineIsWindows,
