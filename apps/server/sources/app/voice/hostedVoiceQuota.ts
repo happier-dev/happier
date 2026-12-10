@@ -8,6 +8,7 @@ import { readVoiceMonthlyConversationTotalsInTx, readVoiceUnsettledRowsInTx } fr
 import { readVoicePackBalanceInTx } from "./voicePackLedger";
 import { isVoicePackCheckoutReady, readVoicePacksConfig } from "./voicePacksConfig";
 import { resolveVoiceQuotaWindow } from "./voiceQuotaWindow";
+import { unmeteredVoiceGrant } from "./hostedVoiceBillingSeconds";
 
 /** Internal operator cost projection; it never enters a public balance or feature payload. */
 export function readHostedVoiceProviderDollarCapSeconds(env: NodeJS.ProcessEnv): number | null {
@@ -45,8 +46,8 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     const voiceMinutes = !entitlement.voiceBillingBlocked ? (entitlement.limits.voiceMinutesPerMonth ?? 0) : 0;
     const included = voiceMinutes * 60;
     const maxSessionSeconds = Math.max(30, parseIntEnv(env.VOICE_MAX_SESSION_SECONDS, 20 * 60));
-    // Self-hosted Voice has no monthly plan meter. Expose one renewable session's
-    // budget through the finite balance contract used by mint admission.
+    // The default self-hosted lease renews each session. Explicit monthly
+    // allowances on self-hosted Homes use the same meter as plan allowances.
     const selfHostedDefault = entitlement.selfHosted && env.VOICE_FREE_MINUTES_PER_MONTH === undefined;
     const { periodKey, resetsAt } = resolveVoiceQuotaWindow(now);
     const reset = selfHostedDefault || entitlement.voiceBillingBlocked ? null : await tx.usageGrant.aggregate({
@@ -55,13 +56,14 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
         _sum: { amount: true },
     });
     const monthlyGrantSeconds = reset?._sum.amount ?? 0;
-    const monthlyIncludedSeconds = selfHostedDefault ? maxSessionSeconds
+    const monthlyIncludedSeconds = selfHostedDefault ? 0
         : Number.isSafeInteger(included) && included >= 0
             ? included + monthlyGrantSeconds : 0;
-    const grantedBy = entitlement.plan && !entitlement.inGrace && !entitlement.voiceBillingBlocked ? "subscription" : "free";
+    const grantedBy = selfHostedDefault ? unmeteredVoiceGrant
+        : entitlement.plan && !entitlement.inGrace && !entitlement.voiceBillingBlocked ? "subscription" : "free";
     const freeSessionsPerMonth = grantedBy === "free" ? Math.max(0, parseIntEnv(env.VOICE_FREE_SESSIONS_PER_MONTH, 0)) : 0;
     const [conversation, unsettled] = await Promise.all([
-        monthlyIncludedSeconds > 0 && !selfHostedDefault
+        monthlyIncludedSeconds > 0
             ? readVoiceMonthlyConversationTotalsInTx(tx, accountId, periodKey)
             : { used: 0, free: 0, legacyUnknown: 0, linkedFree: 0 },
         // Include pack exposure from prior months and active leases straddling a UTC boundary.
@@ -83,8 +85,7 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
         freeSessions += conversation.linkedFree;
     }
     const monthlySessionLimitReached = freeSessionsPerMonth > 0 && freeSessions >= freeSessionsPerMonth;
-    const monthlyRemainingSeconds = selfHostedDefault ? maxSessionSeconds
-        : monthlySessionLimitReached ? 0 : Math.max(0, monthlyIncludedSeconds - monthlyUsedSeconds);
+    const monthlyRemainingSeconds = monthlySessionLimitReached ? 0 : Math.max(0, monthlyIncludedSeconds - monthlyUsedSeconds);
     const { balance: packRemainingSeconds, nextExpiry } = await readVoicePackBalanceInTx(tx, accountId, now,
         unsettled.map(lease => ({ seconds: lease.packSeconds, admittedAt: lease.createdAt })));
     const hasExtraAllowance = packRemainingSeconds > 0 || (monthlyGrantSeconds > 0 && monthlyRemainingSeconds > 0);
@@ -94,25 +95,28 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     );
     // Preserve unspent pack credit while billing blocks new sessions.
     const remainingSeconds = entitlement.voiceBillingBlocked ? 0 : monthlyRemainingSeconds + packRemainingSeconds;
+    const admissionSeconds = entitlement.voiceBillingBlocked ? 0 : selfHostedDefault ? maxSessionSeconds : remainingSeconds;
     const packConfig = readVoicePacksConfig(env);
     const packCheckoutReady = packConfig.ok && Boolean(packConfig.config?.packs.length) && isVoicePackCheckoutReady(env);
-    const packOffers = !entitlement.voiceBillingBlocked && packCheckoutReady
+    const packOffers = !selfHostedDefault && !entitlement.voiceBillingBlocked && packCheckoutReady
         ? packConfig.config?.packs.map(({ minutes, amountMinor, currency }) => ({ minutes, amountMinor, currency: currency.toUpperCase() }))
         : undefined;
     const balance: HostedVoiceBalance = {
         remainingSeconds,
         monthlyIncludedSeconds,
+        ...(selfHostedDefault && { sessionLimitSeconds: maxSessionSeconds }),
         packRemainingSeconds,
         ...(nextExpiry && { packNextExpiry: { at: nextExpiry.at.toISOString(), amount: nextExpiry.amount } }),
         resetsAt: resetsAt.toISOString(),
         planId: entitlement.plan?.id ?? null,
         canPurchaseTopUp: Boolean(packOffers?.length),
         ...(packOffers?.length ? { packOffers } : {}),
-        status: monthlyIncludedSeconds === 0 && packRemainingSeconds === 0 ? "no_minutes_on_plan"
+        status: selfHostedDefault ? (admissionSeconds > 0 ? "ready" : "depleted")
+            : monthlyIncludedSeconds === 0 && packRemainingSeconds === 0 ? "no_minutes_on_plan"
             : remainingSeconds === 0 ? "depleted"
             : remainingSeconds < maxSessionSeconds && remainingSeconds < monthlyIncludedSeconds ? "low" : "ready",
     };
-    return { ok: true as const, balance, periodKey, grantedBy, maxSessionSeconds, maxConcurrentSessions,
+    return { ok: true as const, balance, admissionSeconds, periodKey, grantedBy, maxSessionSeconds, maxConcurrentSessions,
         selfHosted: entitlement.selfHosted,
         activeSessions, monthlyGrantSeconds, monthlyUsedSeconds, monthlyRemainingSeconds, monthlySessionLimitReached, packCheckoutReady };
 }

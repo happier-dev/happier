@@ -175,9 +175,9 @@ export function registerVoiceMintRoute(
                     return { ok: false as const, statusCode: 503 as const, reason: "misconfigured" satisfies VoiceDenyReason };
                 }
 
-                const { periodKey, maxSessionSeconds, maxConcurrentSessions } = quota;
+                const { periodKey, maxSessionSeconds, maxConcurrentSessions, admissionSeconds } = quota;
                 const depleted = { ok: false as const, statusCode: 403 as const, reason: "voice_balance_depleted" satisfies VoiceDenyReason };
-                if (quota.balance.remainingSeconds <= 0) {
+                if (admissionSeconds <= 0) {
                     return quota.monthlySessionLimitReached
                         ? { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason }
                         : depleted;
@@ -187,7 +187,7 @@ export function registerVoiceMintRoute(
                     ? maxMinutesPerDay * 60 - await readDailyHostedVoiceUsage(tx, now, userId)
                     : maxSessionSeconds;
                 const accountRemainingSeconds = Math.min(maxSessionSeconds,
-                    hostedVoiceMaxDurationSeconds(quota.balance.remainingSeconds, purpose), dailyRemainingSeconds);
+                    hostedVoiceMaxDurationSeconds(admissionSeconds, purpose), dailyRemainingSeconds);
                 if (accountRemainingSeconds <= 0) return depleted;
 
                 if (quota.activeSessions >= maxConcurrentSessions) {
@@ -205,7 +205,8 @@ export function registerVoiceMintRoute(
 
                 const bindingNonce = createVoiceProviderBindingNonce();
                 const billedSeconds = hostedVoiceBilledSeconds(reservedSeconds, purpose);
-                const packReservedSeconds = Math.max(0, billedSeconds - quota.monthlyRemainingSeconds);
+                const packReservedSeconds = quota.balance.sessionLimitSeconds === undefined
+                    ? Math.max(0, billedSeconds - quota.monthlyRemainingSeconds) : 0;
                 const expiresAt = new Date(Date.now() + reservedSeconds * 1000);
                 const { id: leaseId } = await tx.voiceSessionLease.create({
                     data: {

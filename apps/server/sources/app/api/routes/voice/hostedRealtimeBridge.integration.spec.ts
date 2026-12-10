@@ -148,6 +148,78 @@ it("projects the authenticated account balance and admits only known personas an
     }
 });
 
+it("reports renewable Voice separately from monthly credit after conversation and dictation complete", async () => {
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-renewable-", env: {
+        HAPPIER_PLANS__CONFIG: undefined,
+        HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        VOICE_FREE_MINUTES_PER_MONTH: undefined,
+        VOICE_MAX_SESSION_SECONDS: "1200",
+        VOICE_BRIDGE_WS_URL: "ws://localhost/v1/realtime",
+        VOICE_BRIDGE_SIGNING_SECRET: "test-signing",
+        VOICE_BRIDGE_INTERNAL_SECRET: "test-internal",
+    } });
+    const app = createAuthenticatedTestApp();
+    app.register(fastifyRateLimit, { global: false });
+    voiceRoutes(app, () => true);
+    const internalApp = createAuthenticatedTestApp();
+    registerVoiceBridgeLeaseRoutes(internalApp);
+    let accountId: string | undefined;
+    try {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        accountId = account.id;
+        const headers = { "x-test-user-id": account.id };
+        const balance = async () => {
+            const response = await app.inject({ method: "GET", url: "/v1/voice/balance", headers });
+            expect(response.statusCode, response.body).toBe(200);
+            return hostedVoiceBalanceSchema.parse(response.json());
+        };
+        const finishSession = async (purpose: "conversation" | "dictation", durationSeconds: number, sessionId: string) => {
+            const admission = await app.inject({ method: "POST", url: "/v1/voice/token", headers,
+                payload: { purpose, personaId: "nora" } });
+            expect(admission.statusCode, admission.body).toBe(200);
+            expect(admission.json()).toMatchObject({ reservedSeconds: 1200 });
+            const { leaseId } = admission.json();
+            const callback = (action: string, payload: object) => internalApp.inject({
+                method: "POST", url: `/internal/voice/leases/${leaseId}/${action}`,
+                headers: { authorization: "Bearer test-internal" }, payload,
+            });
+            const startedAtMs = Date.now();
+            expect((await callback("claim", { sessionId })).statusCode).toBe(200);
+            expect((await callback("close", {
+                sessionId, durationSeconds, startedAtMs, endedAtMs: startedAtMs + durationSeconds * 1000,
+            })).statusCode).toBe(200);
+            const complete = () => app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
+                payload: { leaseId, providerConversationId: sessionId } });
+            for (const result of [await complete(), await complete()]) {
+                expect(result.statusCode, result.body).toBe(200);
+                expect(result.json()).toEqual({ ok: true, durationSeconds });
+            }
+        };
+        const before = await balance();
+        await finishSession("conversation", 4, "renewable-conversation");
+        await finishSession("dictation", 8, "renewable-dictation");
+        const after = await balance();
+        expect(after).toEqual(before);
+        expect(after).toMatchObject({
+            planId: null, status: "ready", remainingSeconds: 0, monthlyIncludedSeconds: 0, sessionLimitSeconds: 1200,
+        });
+        harness.resetEnv({ VOICE_FREE_MINUTES_PER_MONTH: "20" });
+        expect(await balance()).toMatchObject({ remainingSeconds: 1200, monthlyIncludedSeconds: 1200 });
+        await finishSession("conversation", 4, "metered-conversation");
+        expect(await balance()).toMatchObject({ remainingSeconds: 1196 });
+        await finishSession("dictation", 8, "metered-dictation");
+        expect(await balance()).toMatchObject({ remainingSeconds: 1192 });
+    } finally {
+        try {
+            await internalApp.close();
+            await app.close();
+            if (accountId) await db.account.delete({ where: { id: accountId } });
+        } finally {
+            await harness.close();
+        }
+    }
+});
+
 it.each([false, true])("settles monthly before pack credit (lot expires after admission: %s)", async (expiresAfterAdmission) => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-pack-metering-", env: {
         HAPPIER_FEATURE_VOICE__ENABLED: "true",

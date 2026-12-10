@@ -8,7 +8,7 @@ import { getActivePrismaRuntime } from '@/storage/prisma';
 import { storageSql } from '@/storage/storageSql';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { hostedRealtimeBridgeProviderId } from '@/voice/providers/hostedRealtimeBridge';
-import { splitHostedVoiceCharge } from './hostedVoiceBillingSeconds';
+import { splitHostedVoiceCharge, unmeteredVoiceGrant } from './hostedVoiceBillingSeconds';
 import { readVoiceUnsettledRowsInTx, voiceMonthlyUsedSql } from './voiceMonthlyUsageSql';
 
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -37,6 +37,9 @@ it('projects identical monthly and pack charge on SQLite, PostgreSQL, and MySQL'
     const priorMonth = await db.voiceSessionLease.create({ data: { accountId: account.id, periodKey: '2026-11',
         grantedBy: 'subscription', purpose: 'conversation', reservedSeconds: 5, packReservedSeconds: 5,
         expiresAt: new Date('2026-12-06T12:01:00.000Z') } });
+    const renewable = await db.voiceSessionLease.create({ data: { accountId: account.id, periodKey: '2026-12',
+        grantedBy: unmeteredVoiceGrant, purpose: 'conversation', reservedSeconds: 1200,
+        expiresAt: new Date('2026-12-06T12:01:00.000Z') } });
 
     const sql = getActivePrismaRuntime();
     const { identifier: id } = storageSql();
@@ -50,4 +53,5 @@ it('projects identical monthly and pack charge on SQLite, PostgreSQL, and MySQL'
     for (const [lease, raw] of [[active, 9], [expired, 5], [priorMonth, 5]] as const) {
         expect(rows.find(row => row.id === lease.id)).toMatchObject(splitHostedVoiceCharge(lease, raw));
     }
+    expect(rows.find(row => row.id === renewable.id)).toMatchObject({ monthlySeconds: 0, packSeconds: 0 });
 });

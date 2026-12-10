@@ -117,6 +117,23 @@ describe('VoiceStatusCard', () => {
     expect(homes.requestsFor('/v1/account/plan')).toHaveLength(0);
   });
 
+  it('omits the monthly meter and depletion message for renewable Voice', async () => {
+    const renewable = {
+      ...balance({
+        remainingSeconds: 0, monthlyIncludedSeconds: 0, packRemainingSeconds: 0, planId: null,
+        canPurchaseTopUp: false, packOffers: undefined,
+      }),
+      sessionLimitSeconds: 1200,
+    };
+    homes.answer(serverId, '/v1/voice/balance', { body: renewable });
+    const screen = await renderScreen(<VoiceStatusCard voice={voiceIn('hosted')} />);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); });
+
+    expect(screen.findAllByTestId('voice-status-card.meter')).toHaveLength(0);
+    expect(screen.findAllByTestId('voice-status-card.facts')).toHaveLength(0);
+  });
+
   it('shows the next pack expiry in the hosted balance meter', async () => {
     const at = '2027-05-24T12:00:00Z';
     const screen = await render(voiceIn('hosted'), balance({ packNextExpiry: { at, amount: 3600 } }));

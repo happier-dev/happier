@@ -5,6 +5,7 @@ import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { storageSql, storedDateTimestamp } from '@/storage/storageSql';
 import { hostedRealtimeBridgeProviderId } from '@/voice/providers/hostedRealtimeBridge';
+import { unmeteredVoiceGrant } from './hostedVoiceBillingSeconds';
 
 type Numeric = number | bigint | Prisma.Decimal | null;
 
@@ -28,7 +29,8 @@ function unsettledChargeSql(now: Date) {
     const reserved = sql.sql`lease.${id('reservedSeconds')}`;
     const purpose = sql.sql`lease.${id('purpose')}`;
     const raw = sql.sql`(CASE WHEN ${expiry} > ${storedNow(now)} THEN ${reserved} ELSE COALESCE(${attested}, 0) END)`;
-    const billed = billedSecondsSql(raw, purpose);
+    const billed = sql.sql`(CASE WHEN lease.${id('grantedBy')} = ${unmeteredVoiceGrant}
+        THEN 0 ELSE ${billedSecondsSql(raw, purpose)} END)`;
     const monthlyReservation = sql.sql`(${billedSecondsSql(reserved, purpose)} - lease.${id('packReservedSeconds')})`;
     const monthly = sql.sql`(CASE WHEN ${monthlyReservation} < ${billed}
         THEN ${monthlyReservation} ELSE ${billed} END)`;

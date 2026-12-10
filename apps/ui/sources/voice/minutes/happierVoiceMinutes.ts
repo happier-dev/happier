@@ -105,10 +105,12 @@ const selectBalanceEntry = (entry: HostedVoiceBalanceEntry) => entry;
 export function useHappierVoiceMinutes(
   enabled: boolean,
 ): HappierVoiceMinutes | null {
-  const entry = useHostedVoiceBalance(selectBalanceEntry, enabled);
+  const balance = useHostedVoiceBalance(selectBalanceEntry, enabled).data;
   return React.useMemo(
-    () => (entry.data ? projectHappierVoiceMinutes(entry.data) : null),
-    [entry.data],
+    () => (balance && balance.sessionLimitSeconds === undefined
+      ? projectHappierVoiceMinutes(balance)
+      : null),
+    [balance],
   );
 }
 

@@ -109,7 +109,7 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     ]);
     if (!voice.ok) return null;
     const granted = voice.monthlyGrantSeconds;
-    const limit = entitlement.selfHosted ? null : voice.balance.monthlyIncludedSeconds;
+    const limit = voice.balance.sessionLimitSeconds === undefined ? voice.balance.monthlyIncludedSeconds : null;
     return { period: formatUtcUsagePeriod(now), expiresAt: utcUsagePeriodExpiresAt(now).toISOString(),
         resets: resets.flatMap(grant => grant.expiresAt ? [{ grantId: grant.id, meter: grant.meter,
             amount: grant.amount, claimExpiresAt: grant.expiresAt.toISOString() }] : []),

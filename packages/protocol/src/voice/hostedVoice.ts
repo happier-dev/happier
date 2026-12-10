@@ -90,6 +90,8 @@ export const voicePackExpirySchema = z.object({
 export const hostedVoiceBalanceSchema = z.object({
     remainingSeconds: seconds,
     monthlyIncludedSeconds: seconds,
+    /** A renewable self-hosted session limit, separate from monthly and pack credit. */
+    sessionLimitSeconds: z.optional(seconds.check(z.positive())),
     packRemainingSeconds: seconds,
     packNextExpiry: z.optional(voicePackExpirySchema),
     resetsAt: z.iso.datetime(),

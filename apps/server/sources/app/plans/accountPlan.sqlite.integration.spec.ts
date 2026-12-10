@@ -687,8 +687,8 @@ describe("Account plan state on a real database", () => {
         delete process.env.HAPPIER_PLANS__CONFIG;
         const quota = await inTx(tx => readHostedVoiceQuota(tx, selfHosted.id, process.env, now));
         expect(quota).toMatchObject({ ok: true, maxConcurrentSessions: 1,
-            balance: { remainingSeconds: expect.any(Number), status: "ready" } });
-        if (quota.ok) expect(quota.balance.remainingSeconds).toBeGreaterThanOrEqual(quota.maxSessionSeconds);
+            balance: { monthlyIncludedSeconds: 0, remainingSeconds: 0, status: "ready" } });
+        if (quota.ok) expect(quota.balance.sessionLimitSeconds).toBe(quota.maxSessionSeconds);
     });
 
     it("keeps Voice reset seconds in the UTC month and paid pack seconds outside it", async () => {
