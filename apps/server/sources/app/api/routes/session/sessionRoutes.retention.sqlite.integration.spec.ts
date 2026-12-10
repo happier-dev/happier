@@ -75,6 +75,13 @@ describe('session retention routes', () => {
         expect((await leaving.invoke({ userId: 'viewer' })).response).toMatchObject({
             count: 3, sessions: [{ id: 'due-a' }, { id: 'due-b' }, { id: 'moved' }],
         });
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__DRY_RUN', 'true');
+        await withAuthenticatedTestApp(registerSessionLeavingRoutes, async app => {
+            const preview = await app.inject({ url: '/v2/sessions/retention-summary', headers: { 'x-test-user-id': 'viewer' } });
+            expect(preview.statusCode).toBe(200);
+            expect(preview.json()).toMatchObject({ sessions: 4, pinnedOlderThanCutoff: 1 });
+            expect(preview.json().ticks.filter((tick: { leaving: boolean }) => tick.leaving)).toHaveLength(3);
+        });
 
         vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'false');
         expect((await leaving.invoke({ userId: 'viewer' })).reply.statusCode).toBe(404);

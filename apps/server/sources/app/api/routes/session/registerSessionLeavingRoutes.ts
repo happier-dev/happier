@@ -11,7 +11,7 @@ import { readAccountPlanEntitlementInTx } from '@/app/plans/accountPlanEntitleme
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { inReadSnapshot } from '@/storage/inTx';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
-import { cloudTranscriptSessionWhere, retentionEligibleSessionWhere } from '@/app/retention/retentionEligibleSessionWhere';
+import { retentionEligibleSessionWhere, retentionSessionStorageWhere } from '@/app/retention/retentionEligibleSessionWhere';
 import { resolveRetentionNoticeRule, RETENTION_DAY_MS } from '@/app/retention/retentionNotice';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { db } from '@/storage/db';
@@ -146,13 +146,14 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         const now = new Date();
-        const rule = (await readNoticeRule(request.userId, now, await readRequestHomeEnv(request)))?.rule ?? null;
+        const admission = await readNoticeRule(request.userId, now, await readRequestHomeEnv(request));
+        const rule = admission?.rule ?? null;
         const windowStartMs = now.getTime() - SUMMARY_WINDOW_DAYS * RETENTION_DAY_MS;
         const olderThan = rule ? new Date(now.getTime() - rule.retentionDays * RETENTION_DAY_MS) : null;
         const rows = await db.session.findMany({
             where: {
                 accountId: request.userId,
-                ...cloudTranscriptSessionWhere(),
+                ...retentionSessionStorageWhere(admission?.notice.mode ?? 'remove_cloud_copy'),
                 OR: [
                     { updatedAt: { gte: new Date(windowStartMs) } },
                     ...(olderThan ? [{

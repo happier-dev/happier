@@ -3,12 +3,13 @@ import type { InactiveSessionRetentionPolicy } from './config/retentionPolicyTyp
 
 export type RetentionSessionWhere = Prisma.SessionWhereInput;
 
-export function cloudTranscriptSessionWhere() {
+export function retentionSessionStorageWhere(mode: InactiveSessionRetentionPolicy['mode']): RetentionSessionWhere {
+    if (mode !== 'remove_cloud_copy') return {};
     return {
         cloudCopyLeftAt: null,
         currentStorageState: { in: ['hosted', 'snapshot_complete'] },
         NOT: { tag: { startsWith: 'direct:v1:' }, seq: 0 },
-    } satisfies RetentionSessionWhere;
+    };
 }
 
 export function retentionEligibleSessionWhere(
@@ -21,7 +22,7 @@ export function retentionEligibleSessionWhere(
         updatedAt: { lt: cutoff },
         lastActiveAt: { lt: cutoff },
         sessionPins: { none: {} },
-        ...(mode === 'remove_cloud_copy' ? cloudTranscriptSessionWhere() : {}),
+        ...retentionSessionStorageWhere(mode),
         ...(tierWhere ? { AND: [tierWhere] } : {}),
     };
 }
