@@ -63,8 +63,13 @@ it('joins through one parent approval with a declared managed dependency', async
   expect(fixture.approvalCreates.map(request => request.actionId)).toEqual(['machines.reachability.configure']);
 }, 120_000);
 
-it('reviews keyless plugin membership using its inspected profile without preparing a Saved Secret', async () => {
-  const authoredProvider = createDockerNetworkAuthoredProvider(false, true, false, { keyless: true, observedMembership: true });
+it.each([
+  { install: 'without an install declaration', executableInstall: undefined },
+  { install: 'with a declared managed executable', executableInstall: 'managedDependency' as const },
+])('reviews keyless plugin membership using its inspected profile $install', async ({ executableInstall }) => {
+  const authoredProvider = createDockerNetworkAuthoredProvider(false, true, false, {
+    keyless: true, observedMembership: true, executableInstall,
+  });
   const selected: AccessProviderSelectionV1 = { ...selection, credentialRefs: [] };
   const fixture = await journey('external', [], { providerSelection: selected, authoredProvider, keylessNetworkClient: true });
   const api = await createGenericDefaultFactoryJourney(fixture);
