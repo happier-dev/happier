@@ -131,6 +131,7 @@ describe('native connected-service Action adapter', () => {
   it.each([
     { mode: 'plain', provider: 'anthropic' }, { mode: 'e2ee', provider: 'anthropic' }, { mode: 'locked', provider: 'anthropic' },
     { mode: 'plain', provider: 'openai' }, { mode: 'plain', provider: 'gemini' }, { mode: 'e2ee', provider: 'gemini' },
+    { mode: 'plain', provider: 'cursor' }, { mode: 'e2ee', provider: 'cursor' },
   ] as const)('saves an Account-direct $provider key as one Saved Secret record using the $mode Account authority without machine routing', async ({ mode, provider }) => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(19) };
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'direct-key-requester' })).toString('base64url')}.signature`;
@@ -164,9 +165,12 @@ describe('native connected-service Action adapter', () => {
       resolveHeaders: () => ({ Authorization: `Bearer ${token}` }),
       callMachineAction: async () => { machineCalls += 1; throw new Error('Account save has no Machine'); } });
     try {
-      const service = provider === 'gemini' ? { pluginId: 'happier.agent.gemini', localId: 'gemini-account' }
-        : provider === 'openai' ? { pluginId: 'happier.voice.openai', localId: 'openai' }
-          : { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+      const service = {
+        anthropic: { pluginId: 'happier.agent.claude', localId: 'anthropic' },
+        openai: { pluginId: 'happier.voice.openai', localId: 'openai' },
+        gemini: { pluginId: 'happier.agent.gemini', localId: 'gemini-account' },
+        cursor: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' },
+      }[provider];
       const result = await createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action }).execute('connectedServices.accounts.credentials.save',
         { account: { service, accountId: 'direct-key-account' }, modeId: 'api-key', fields: { token: 'sk-ant-direct-key' } },
         accountDirectUserContext);
@@ -192,7 +196,7 @@ describe('native connected-service Action adapter', () => {
           ? { kind: 'credential', accountMode: 'plain', envelope: write.content }
           : { kind: 'credential', accountMode: 'e2ee', material, envelope: write.content });
         const stored = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: write.ref, authenticationModeId: write.authenticationModeId, plaintext });
-        const key = provider === 'gemini' ? 'apiKey' : 'token';
+        const key = provider === 'gemini' || provider === 'cursor' ? 'apiKey' : 'token';
         expect(stored).toEqual({ v: 1, values: {}, secretRefs: { [key]: formatSharedSavedSecretRefV1(promotion.resourceId) } });
         const payload = await resolveQualifiedConnectedAccountCredentialValuesV1(stored,
           async ref => ref === formatSharedSavedSecretRefV1(promotion.resourceId) ? 'sk-ant-direct-key' : null);

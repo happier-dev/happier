@@ -60,6 +60,7 @@ import { MACHINE_OUTCOME_SUMMARY_PREFIX } from '@happier-dev/protocol/machines/r
 import { readManagedBoundSessionHttpPurpose } from './externalActionManagedSessionPurpose';
 import { isExternalActionConnectedAccountInventoryHttpPurpose, isManagedProvisionerCatalogHttpPurpose } from './externalActionConnectedAccountInventoryPurpose';
 import { isExternalActionConnectedSubscriptionPriceHttpPurpose } from './externalActionConnectedMetadataPurpose';
+import { isExternalActionConnectedCredentialPromotionHttpPurpose } from './externalActionConnectedCredentialPromotionPurpose';
 import * as z from 'zod/mini';
 import type { ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -2232,6 +2233,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         memory: isMemoryExposureReadEffect(binding.actionId, effectActionId),
         personalUsage: isPersonalUsageReadEffect(binding, effectActionId),
         personalSavedSecret: personalSavedSecretResourceMutationActionIdV1(binding.actionId) === effectActionId,
+        connectedCredentialPromotion: isExternalActionConnectedCredentialPromotionHttpPurpose(binding.actionId, effectActionId, proof),
         publicProfile: isPublicProfilePreparationEffect(binding.actionId, effectActionId),
         teamUsage: isTeamCredentialUsageExportReadEffect(binding.actionId, effectActionId),
         archiveStop: isSessionArchiveStopEffect(binding.actionId, effectActionId),
@@ -2277,7 +2279,8 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
                 || Object.values(sibling).some(Boolean) || crossesEffectFamily || templateDeployEffect));
     const usesRootCredential = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || Boolean(rolloutRecovery) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect
         || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
-        || sibling.declaredEffect || sibling.personalUsage || sibling.personalSavedSecret || sibling.publicProfile || prepareSession !== null || deploymentWorkspaceRead || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
+        || sibling.declaredEffect || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
+        || sibling.publicProfile || prepareSession !== null || deploymentWorkspaceRead || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
     const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead;
     return { managedProvisionerCatalog, effectFamilyAdmitted, usesRootCredential, usesPublicRootCredential, machineGrantSetRead, managedExecWake, databaseReadAccessBindings,
         createPreparationEffect, targetRetentionPurpose, reviewedMachineSetupChild, reviewedSessionAgentReadinessChild, reviewedManagedAcquirePurpose,
@@ -4654,6 +4657,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     // The admitted spawn already bound the Team operand. The catalog route owns
     // requester membership, sign-in qualification and disclosure.
     if (verified.signedChildPurpose.sibling.spawnTeamCredentialCatalog) return true;
+    if (verified.signedChildPurpose.sibling.connectedCredentialPromotion) return verified.boundMachineSigned === true;
     if (isPluginCollectionSharingActionIdV1(root))
         return verified.effectActionId === root && isCollectionSharingHttpPurpose(root, proof);
     const invokedPluginData = isInvokedPluginDataHttpPurpose(verified, proof);

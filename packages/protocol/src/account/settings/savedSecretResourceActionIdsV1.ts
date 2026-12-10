@@ -1,9 +1,10 @@
 export const SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 = 'secrets.shared.hostedCredentials.list' as const;
+export const SHARED_SAVED_SECRET_PROMOTE_ACTION_ID_V1 = 'secrets.shared.promote' as const;
 export const SHARED_SAVED_SECRET_ACTION_IDS_V1 = [
   'secrets.shared.list',
   SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
   'secrets.shared.create',
-  'secrets.shared.promote',
+  SHARED_SAVED_SECRET_PROMOTE_ACTION_ID_V1,
   'secrets.shared.grants.set',
   'secrets.shared.update',
   'secrets.shared.delete',
