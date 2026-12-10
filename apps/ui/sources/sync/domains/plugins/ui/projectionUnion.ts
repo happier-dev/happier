@@ -1519,7 +1519,9 @@ function publishPluginUnionChanges(snapshot: PluginUiProjectionUnion, members: r
 function declarationContent(record: UnknownRecord): UnknownRecord {
     const { occurrenceId, executionOrigin, sourceCustody, immutableGenerationId, generation,
         enabled, availability, available, runtimeMode, runtimeDiagnostics, diagnostics, ...content } = record;
-    const runtime = content.contributionKind === 'surfacePlacement' ? asRecord(content.runtime) : null;
+    const runtime = content.contributionKind === 'surfacePlacement' || content.contributionKind === 'settingsPage'
+        ? asRecord(content.runtime)
+        : null;
     if (runtime && Object.hasOwn(runtime, 'resourceCapability')) {
         // Resource capability belongs to the exact supplier, outside the installed declaration.
         const { resourceCapability, ...otherRuntime } = runtime;

@@ -644,7 +644,11 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
                     executionOrigin, occurrenceId: widget.occurrenceId, execution: { target: 'daemon' },
                     scopes: ['global'], surfaces: ['ui'], dangerLevel: 'writesRemote', confirmation: { title: 'Review write' }, available: true } } } : {}),
                 familiesById: options.channels ? { pluginUi: { family: 'pluginUi', entriesById: Object.fromEntries(
-                    Object.entries(channelUiEntries).map(([id, entry]) => [id, { ...entry, occurrenceId: widget.occurrenceId, executionOrigin }]),
+                    Object.entries(channelUiEntries).map(([id, entry]) => [id, { ...entry, occurrenceId: widget.occurrenceId, executionOrigin,
+                        ...(entry.contributionKind === 'settingsPage' ? {
+                            runtime: { resourceCapability: { readable: true, dynamic: true } },
+                        } : {}),
+                    }]),
                 ) } } : { ...(options.unrelatedStoreCatalog ? { storeKinds: { family: 'storeKinds', entriesById: {
                     'acme.unopened/catalog': projectPluginStoreKindDeclarationV1({
                         pluginId: 'acme.unopened', pluginVersion: '1.0.0', definition: {
@@ -715,7 +719,9 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
     });
     const materializations = machines.map(machine => PluginMachineMaterializationV1Schema.parse({ serverIdentityId, machineId: machine.id,
         materializationId: `triage-${machine.id}`, pluginId, version: pluginVersion, sourceClass: 'localPath',
-        portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1 }));
+        portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
+        ...(options.channels ? { declaredUiEntries: channelUiEntries } : {}),
+    }));
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
     const reviewArtifact: DecryptedArtifact = { id: reviewRoot.reviewId!, title: 'Cold finding task', isDecrypted: true,
         header: { kind: 'review.v1', v: 1, reviewId: reviewRoot.reviewId!, title: 'Cold finding task' },
@@ -1103,6 +1109,7 @@ it('keeps Channels pending through held inventory HTTP until named origins popul
         function PresentedChannels() {
             const projection = useAppShellPluginUiProjection(value => value);
             execution = usePluginSurfaceExecutionOrigin({ pluginId, projection: projection.pluginUiProjection,
+                entry: projection.pluginUiProjection?.settingsPagesById[`settingsPage:${pluginId}:connections`],
                 enabled: true, includeMachineCandidates: true });
             const router = useRouter();
             return <>
@@ -1132,6 +1139,9 @@ it('keeps Channels pending through held inventory HTTP until named origins popul
             await flushHookEffects();
             expect(execution?.loading).toBe(false);
             expect(execution?.selection.state.kind).toBe('selected');
+            expect(execution?.selectedSupply).toMatchObject({ phase: 'current', interactionEnabled: true,
+                resourceCapability: { readable: true, dynamic: true } });
+            expect(execution?.isExecutionOriginCurrent()).toBe(true);
             expect(originRow().props.title).toContain('tester.local');
             expect(tree!.tree.root.findAll(node => typeof node.props.testID === 'string'
                 && node.props.testID.startsWith('settings-plugin-page-item.') && node.props.title === 'Channels').length)

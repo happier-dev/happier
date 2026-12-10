@@ -27,7 +27,7 @@ import { createPluginAccountAvailabilityReader } from '@/sync/domains/plugins/av
 import { resolvePluginMachineExecutionOriginState } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { resolvePluginSurfaceDestinationOpen } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 
-import { normalizePluginUiProjection, EMPTY_PLUGIN_UI_PROJECTION } from './projection';
+import { normalizePluginInstalledUiDeclarations, normalizePluginUiProjection, EMPTY_PLUGIN_UI_PROJECTION } from './projection';
 import * as projectionUnion from './projectionUnion';
 import { selectPluginSurfacePlacementsForBinding } from './surfacePlacementSelectors';
 import { readPluginUiDaemonProjectionSelection, readPluginUiGeneratedArtifactGraph } from './artifactAdoption';
@@ -63,6 +63,40 @@ it('retains proven installed declarations on a cold client without fabricating r
     expect(merged?.surfacePlacementsById[String(entry.id)]?.occurrenceId).toBeUndefined();
     expect(merged?.generation).toBeNull();
     expect(mergeInstalledPluginUiProjections([], null)).toBeNull();
+});
+
+it('preserves the current Machine supplier of a Settings page when its daemon adds Resource capability', () => {
+    const pluginId = 'acme.settings-supply';
+    const graph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'page', tier: 'reactNative',
+        digest: `sha256:${'a'.repeat(64)}`, entry: 'react-native/page/entry.cjs.bundle',
+        files: [{ relativePath: 'react-native/page/entry.cjs.bundle', digest: `sha256:${'a'.repeat(64)}`, byteSize: 1 }],
+        executable: { exports: ['renderSurface'] }, builtWith: { bundler: 'esbuild', version: '0.27.2' }, hostUiApiRange: '^1.0.0' });
+    const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId, version: '1.0.0',
+        displayName: 'Settings supplier', runtime: { apiVersion: 1 }, contributes: { ui: {
+            renderers: [{ id: 'page', kind: 'reactNative', artifact: 'page', requiredHostMethods: [] }],
+            settingsPages: [{ id: 'settings', title: 'Settings supplier', group: { kind: 'host', id: 'general' }, renderer: 'page' }],
+        } } });
+    const entries = projectPluginPortableUiDeclarationsV1(manifest, [graph]);
+    const declaration = normalizePluginInstalledUiDeclarations(entries, 'web', { id: pluginId, displayName: manifest.displayName,
+        enabled: true, source: { kind: 'bundled', locator: `app-bundle:${pluginId}` } });
+    const machineId = 'settings-machine';
+    const origin = selectedOrigin(pluginId, machineId);
+    const occurrenceId = 'settings-daemon-occurrence';
+    const id = `settingsPage:${pluginId}:settings`;
+    const resourceCapability = { readable: true, dynamic: true };
+    const runtime = member({ machineId, generation: 1, producerOriginsByPluginId: { [pluginId]: origin }, entriesById: {
+        ...entries, [id]: { ...entries[id], executionOrigin: origin, occurrenceId, runtime: { resourceCapability } },
+    } });
+    const readSupplies = (projection: PluginUiProjectionUnionMember['projection']) => {
+        const union = unionPluginUiProjections([{ ...runtime, projection, serverIdentityId: origin.serverIdentityId }],
+            selectedOrigins(origin)).pluginUiProjection;
+        return readPluginUiContributionSupplies(union?.settingsPagesById[id]);
+    };
+    const expectedSupplies = [
+        { machineId, executionOrigin: origin, occurrenceId, resourceCapability, phase: 'current', interactionEnabled: true },
+    ];
+    expect(readSupplies(runtime.projection)).toMatchObject(expectedSupplies);
+    expect(readSupplies(mergeInstalledPluginUiProjections([declaration], runtime.projection))).toMatchObject(expectedSupplies);
 });
 
 it('retains current Account authentication descriptors through AppShell composition and withdraws retired selections', () => {
