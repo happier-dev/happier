@@ -25,13 +25,31 @@ function matchMedia(query: string): boolean {
     }
 }
 
+const MOBILE_USER_AGENT_RE = /mobi|android|iphone|ipod|ipad/i;
+const MACINTOSH_USER_AGENT_RE = /Macintosh/i;
+const DESKTOP_USER_AGENT_RE = /Windows NT|X11|Macintosh|CrOS|Linux (?:x86_64|i[3-6]86|aarch64)/i;
+
+let cachedUa: string | undefined;
+let cachedUaIsMobile = false;
+let cachedUaIsMacintosh = false;
+let cachedUaIsDesktop = false;
+
+function classifyUserAgent(ua: string): void {
+    if (ua === cachedUa) return;
+    cachedUa = ua;
+    cachedUaIsMobile = ua.length > 0 && MOBILE_USER_AGENT_RE.test(ua);
+    cachedUaIsMacintosh = !cachedUaIsMobile && ua.length > 0 && MACINTOSH_USER_AGENT_RE.test(ua);
+    cachedUaIsDesktop = !cachedUaIsMobile && ua.length > 0 && (cachedUaIsMacintosh || DESKTOP_USER_AGENT_RE.test(ua));
+}
+
 function isMobileUserAgent(nav: NavigatorLike | null): boolean {
     if (!nav) return false;
     if (nav.userAgentData?.mobile === true) return true;
     // A desktop user agent cannot override an explicit mobile-platform client hint.
     if (nav.userAgentData?.platform === 'Android' || nav.userAgentData?.platform === 'iOS') return true;
     const ua = typeof nav.userAgent === 'string' ? nav.userAgent : '';
-    return /mobi|android|iphone|ipod|ipad/i.test(ua);
+    classifyUserAgent(ua);
+    return cachedUaIsMobile;
 }
 
 function isTouchOrCoarsePointer(nav: NavigatorLike | null): boolean {
@@ -53,10 +71,11 @@ export function isWebMobileHost(): boolean {
     const nav = readNavigator();
     if (isMobileUserAgent(nav)) return true;
     const ua = typeof nav?.userAgent === 'string' ? nav.userAgent : '';
+    classifyUserAgent(ua);
     // iPadOS can advertise a Mac user agent, including when a trackpad can hover.
-    if (/Macintosh/i.test(ua) && typeof nav?.maxTouchPoints === 'number' && nav.maxTouchPoints > 1) return true;
+    if (cachedUaIsMacintosh && typeof nav?.maxTouchPoints === 'number' && nav.maxTouchPoints > 1) return true;
     // Pointer capability alone cannot turn a touchscreen computer into a phone/tablet.
-    if (/Windows NT|X11|Macintosh|CrOS|Linux (?:x86_64|i[3-6]86|aarch64)/i.test(ua)) return false;
+    if (cachedUaIsDesktop) return false;
     return isCoarsePrimaryPointerEnvironment();
 }
 

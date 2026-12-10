@@ -7,12 +7,76 @@ export type StorageSubscriptionScope = Readonly<{
 type Notification = Readonly<{ kind: 'state'; state: StorageState; previous: StorageState }>
     | Readonly<{ kind: 'settings'; scope: AccountSettingsScope }>;
 type Subscription = { listener: (event: Notification) => void; active: boolean; order: number };
-type Node = { children: Map<PropertyKey, Node>; subscriptions: Set<Subscription> };
-const node = (): Node => ({ children: new Map(), subscriptions: new Set() });
-const root = node();
+type Node = {
+    parent: Node | null;
+    key: PropertyKey | undefined;
+    children: Map<PropertyKey, Node> | null;
+    singleSub: Subscription | null;
+    subscriptions: Set<Subscription> | null;
+};
+const createNode = (parent: Node | null, key: PropertyKey | undefined): Node => ({
+    parent,
+    key,
+    children: null,
+    singleSub: null,
+    subscriptions: null,
+});
+const root: Node = createNode(null, undefined);
 let nextOrder = 0;
 
 const NOOP_UNSUBSCRIBE = () => {};
+
+function getOrCreateChild(parent: Node, key: PropertyKey): Node {
+    let children = parent.children;
+    if (children === null) {
+        children = new Map();
+        parent.children = children;
+    }
+    let child = children.get(key);
+    if (child === undefined) {
+        child = createNode(parent, key);
+        children.set(key, child);
+    }
+    return child;
+}
+
+function addLeafSubscription(leaf: Node, subscription: Subscription): void {
+    const subs = leaf.subscriptions;
+    if (subs !== null) {
+        subs.add(subscription);
+        return;
+    }
+    const existing = leaf.singleSub;
+    if (existing === null) {
+        leaf.singleSub = subscription;
+        return;
+    }
+    if (existing === subscription) return;
+    const promoted = new Set<Subscription>();
+    promoted.add(existing);
+    promoted.add(subscription);
+    leaf.singleSub = null;
+    leaf.subscriptions = promoted;
+}
+
+function detachLeafSubscription(leaf: Node, subscription: Subscription): void {
+    if (leaf.singleSub === subscription) {
+        leaf.singleSub = null;
+    } else if (leaf.subscriptions !== null) {
+        leaf.subscriptions.delete(subscription);
+    }
+    let current: Node | null = leaf;
+    while (current !== null && current.parent !== null) {
+        if (current.singleSub !== null
+            || (current.subscriptions !== null && current.subscriptions.size > 0)
+            || (current.children !== null && current.children.size > 0)) {
+            break;
+        }
+        const parent: Node = current.parent;
+        parent.children?.delete(current.key!);
+        current = parent;
+    }
+}
 
 /** One notification index for live state and addressed persisted Settings demand. No state is stored here. */
 export function subscribeStoragePaths(paths: readonly (readonly PropertyKey[])[], listener: (event: Notification) => void): () => void {
@@ -23,101 +87,33 @@ export function subscribeStoragePaths(paths: readonly (readonly PropertyKey[])[]
     // Fast path for single-path subscriptions (95%+ of useStorage hooks): zero array/tuple allocations.
     if (pathCount === 1) {
         const path = paths[0]!;
-        const len = path.length;
-        if (len === 1) {
-            const k0 = path[0]!;
-            let n1 = root.children.get(k0);
-            if (!n1) { n1 = node(); root.children.set(k0, n1); }
-            n1.subscriptions.add(subscription);
-            const leaf = n1;
-            return () => {
-                if (!subscription.active) return;
-                subscription.active = false;
-                leaf.subscriptions.delete(subscription);
-                if (leaf.subscriptions.size === 0 && leaf.children.size === 0) {
-                    root.children.delete(k0);
-                }
-            };
+        let leaf = root;
+        for (let j = 0; j < path.length; j += 1) {
+            leaf = getOrCreateChild(leaf, path[j]!);
         }
-        if (len === 2) {
-            const k0 = path[0]!;
-            const k1 = path[1]!;
-            let n1 = root.children.get(k0);
-            if (!n1) { n1 = node(); root.children.set(k0, n1); }
-            let n2 = n1.children.get(k1);
-            if (!n2) { n2 = node(); n1.children.set(k1, n2); }
-            n2.subscriptions.add(subscription);
-            const p1 = n1;
-            const leaf = n2;
-            return () => {
-                if (!subscription.active) return;
-                subscription.active = false;
-                leaf.subscriptions.delete(subscription);
-                if (leaf.subscriptions.size === 0 && leaf.children.size === 0) {
-                    p1.children.delete(k1);
-                    if (p1.subscriptions.size === 0 && p1.children.size === 0) {
-                        root.children.delete(k0);
-                    }
-                }
-            };
-        }
-        if (len === 3) {
-            const k0 = path[0]!;
-            const k1 = path[1]!;
-            const k2 = path[2]!;
-            let n1 = root.children.get(k0);
-            if (!n1) { n1 = node(); root.children.set(k0, n1); }
-            let n2 = n1.children.get(k1);
-            if (!n2) { n2 = node(); n1.children.set(k1, n2); }
-            let n3 = n2.children.get(k2);
-            if (!n3) { n3 = node(); n2.children.set(k2, n3); }
-            n3.subscriptions.add(subscription);
-            const p1 = n1;
-            const p2 = n2;
-            const leaf = n3;
-            return () => {
-                if (!subscription.active) return;
-                subscription.active = false;
-                leaf.subscriptions.delete(subscription);
-                if (leaf.subscriptions.size === 0 && leaf.children.size === 0) {
-                    p2.children.delete(k2);
-                    if (p2.subscriptions.size === 0 && p2.children.size === 0) {
-                        p1.children.delete(k1);
-                        if (p1.subscriptions.size === 0 && p1.children.size === 0) {
-                            root.children.delete(k0);
-                        }
-                    }
-                }
-            };
-        }
+        addLeafSubscription(leaf, subscription);
+        return () => {
+            if (!subscription.active) return;
+            subscription.active = false;
+            detachLeafSubscription(leaf, subscription);
+        };
     }
 
-    const branches: { current: Node; parents: [Node, PropertyKey, Node][] }[] = new Array(pathCount);
+    const leaves: Node[] = new Array(pathCount);
     for (let i = 0; i < pathCount; i += 1) {
         const path = paths[i]!;
         let current = root;
-        const parents: [Node, PropertyKey, Node][] = new Array(path.length);
         for (let j = 0; j < path.length; j += 1) {
-            const key = path[j]!;
-            let child = current.children.get(key);
-            if (!child) { child = node(); current.children.set(key, child); }
-            parents[j] = [current, key, child];
-            current = child;
+            current = getOrCreateChild(current, path[j]!);
         }
-        current.subscriptions.add(subscription);
-        branches[i] = { current, parents };
+        addLeafSubscription(current, subscription);
+        leaves[i] = current;
     }
     return () => {
         if (!subscription.active) return;
         subscription.active = false;
-        for (let i = 0; i < branches.length; i += 1) {
-            const { current, parents } = branches[i]!;
-            current.subscriptions.delete(subscription);
-            for (let j = parents.length - 1; j >= 0; j -= 1) {
-                const [parent, key, child] = parents[j]!;
-                if (child.subscriptions.size || child.children.size) break;
-                parent.children.delete(key);
-            }
+        for (let i = 0; i < leaves.length; i += 1) {
+            detachLeafSubscription(leaves[i]!, subscription);
         }
     };
 }
@@ -151,43 +147,75 @@ function readProperty(value: unknown, key: PropertyKey): unknown {
 export function publishStoragePaths(prefix: readonly PropertyKey[], next: unknown, previous: unknown, event: Notification,
     equal?: (path: readonly PropertyKey[], next: unknown, previous: unknown) => boolean): void {
     let branch: Node | undefined = root;
-    for (const key of prefix) branch = branch?.children.get(key);
+    for (let i = 0; i < prefix.length; i += 1) {
+        branch = branch?.children?.get(prefix[i]!);
+    }
     if (!branch) return;
+    let firstSingleSub: Subscription | null = null;
     let firstNodeSubscriptions: Set<Subscription> | null = null;
     let ready: Set<Subscription> | null = null;
     const visit = (current: Node, path: readonly PropertyKey[], after: unknown, before: unknown) => {
         if (equal ? equal(path, after, before) : Object.is(after, before)) return;
-        if (current.subscriptions.size > 0) {
+        const single = current.singleSub;
+        if (single !== null) {
             if (ready !== null) {
-                for (const subscription of current.subscriptions) ready.add(subscription);
-            } else if (firstNodeSubscriptions === null) {
-                firstNodeSubscriptions = current.subscriptions;
-            } else if (firstNodeSubscriptions !== current.subscriptions) {
+                ready.add(single);
+            } else if (firstNodeSubscriptions !== null) {
                 ready = new Set(firstNodeSubscriptions);
-                for (const subscription of current.subscriptions) ready.add(subscription);
+                ready.add(single);
+            } else if (firstSingleSub === null) {
+                firstSingleSub = single;
+            } else if (firstSingleSub !== single) {
+                ready = new Set([firstSingleSub, single]);
+            }
+        } else {
+            const subs = current.subscriptions;
+            if (subs !== null && subs.size > 0) {
+                if (ready !== null) {
+                    for (const subscription of subs) ready.add(subscription);
+                } else if (firstSingleSub !== null) {
+                    ready = new Set(subs);
+                    ready.add(firstSingleSub);
+                } else if (firstNodeSubscriptions === null) {
+                    firstNodeSubscriptions = subs;
+                } else if (firstNodeSubscriptions !== subs) {
+                    ready = new Set(firstNodeSubscriptions);
+                    for (const subscription of subs) ready.add(subscription);
+                }
             }
         }
-        if (current.children.size === 0) return;
+        const children = current.children;
+        if (children === null || children.size === 0) return;
         const hint = after !== null && typeof after === 'object' ? changedKeysByObject.get(after) : undefined;
         if (hint && hint.previous === before) {
-            if (hint.keys.size <= current.children.size) {
+            if (hint.keys.size <= children.size) {
                 for (const key of hint.keys) {
-                    const child = current.children.get(key);
+                    const child = children.get(key);
                     if (child) visit(child, equal ? [...path, key] : EMPTY_PATH, readProperty(after, key), readProperty(before, key));
                 }
             } else {
-                for (const [key, child] of current.children) {
+                for (const [key, child] of children) {
                     if (hint.keys.has(key)) visit(child, equal ? [...path, key] : EMPTY_PATH, readProperty(after, key), readProperty(before, key));
                 }
             }
             return;
         }
-        for (const [key, child] of current.children) visit(child, equal ? [...path, key] : EMPTY_PATH, readProperty(after, key), readProperty(before, key));
+        for (const [key, child] of children) visit(child, equal ? [...path, key] : EMPTY_PATH, readProperty(after, key), readProperty(before, key));
     };
     visit(branch, equal ? prefix : EMPTY_PATH, next, previous);
     const resolvedReady = ready as Set<Subscription> | null;
+    const resolvedSingle = firstSingleSub as Subscription | null;
     const resolvedFirst = firstNodeSubscriptions as Set<Subscription> | null;
     if (resolvedReady === null) {
+        if (resolvedSingle !== null) {
+            if (!resolvedSingle.active) return;
+            try {
+                resolvedSingle.listener(event);
+            } catch (error) {
+                console.error('[storage] Subscriber failed', error);
+            }
+            return;
+        }
         if (!resolvedFirst || resolvedFirst.size === 0) return;
         // A single node's Set is already in strictly ascending registration order;
         // snapshot the order watermark so listeners added mid-dispatch wait for the next write.
@@ -226,8 +254,21 @@ export function publishStoragePaths(prefix: readonly PropertyKey[], next: unknow
     }
 }
 
+const ROOT_STATE_PATHS: readonly (readonly PropertyKey[])[] = Object.freeze([Object.freeze(['state'])]);
+
 export function storageScopePaths(scope?: StorageSubscriptionScope): readonly (readonly PropertyKey[])[] {
-    if (!scope) return [['state']];
-    return Object.entries(scope).flatMap(([key, entries]) => entries === true
-        ? [['state', key]] : entries?.map(entry => ['state', key, entry]) ?? []);
+    if (!scope) return ROOT_STATE_PATHS;
+    const out: (readonly PropertyKey[])[] = [];
+    for (const key in scope) {
+        if (!Object.hasOwn(scope, key)) continue;
+        const entries = scope[key as keyof StorageState];
+        if (entries === true) {
+            out.push(['state', key]);
+        } else if (entries !== undefined) {
+            for (let i = 0; i < entries.length; i += 1) {
+                out.push(['state', key, entries[i]!]);
+            }
+        }
+    }
+    return out;
 }

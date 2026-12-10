@@ -11,7 +11,10 @@ type UnistylesFontRule = Readonly<{
     selectorText: string;
     media: readonly string[];
     metric: UnistylesFontMetric;
+    overrideCss: string;
 }>;
+
+const FONT_METRIC_CSS_TEXT_RE = /font|line-height|letter-spacing/i;
 
 function isCssStyleRule(rule: CSSRule): rule is CSSStyleRule {
     return rule.type === 1;
@@ -68,22 +71,31 @@ function collectRuleFontMetrics(
         for (let parent = rule.parentRule; parent; parent = parent.parentRule) {
             if (parent.type === 4) media.unshift((parent as CSSMediaRule).conditionText);
         }
-        const key = JSON.stringify([media, selectorText]);
+        const key = media.length === 0 ? selectorText : `${media.join('\u0000')}\u0001${selectorText}`;
         const previous = cache.get(key)?.metric;
         if (!previous || previous.fontSize !== metric.fontSize || previous.lineHeight !== metric.lineHeight
             || previous.letterSpacing !== metric.letterSpacing) {
-            cache.set(key, { selectorText, media, metric });
+            const overrideCss = buildOverrideRule({ selectorText, media, metric });
+            cache.set(key, { selectorText, media, metric, overrideCss });
             added++;
         }
     } else if (isCssGroupingRule(rule)) {
-        for (const child of Array.from(rule.cssRules)) added += collectRuleFontMetrics(child, cache, observeRule);
+        const children = rule.cssRules;
+        for (let i = 0; i < children.length; i += 1) {
+            added += collectRuleFontMetrics(children[i]!, cache, observeRule);
+        }
     }
     return added;
 }
 
 function collectSheetFontMetrics(sheet: CSSStyleSheet, cache: Map<string, UnistylesFontRule>, observeRule?: (rule: CSSRule) => void): number {
     try {
-        return Array.from(sheet.cssRules).reduce((added, rule) => added + collectRuleFontMetrics(rule, cache, observeRule), 0);
+        const rules = sheet.cssRules;
+        let added = 0;
+        for (let i = 0; i < rules.length; i += 1) {
+            added += collectRuleFontMetrics(rules[i]!, cache, observeRule);
+        }
+        return added;
     } catch {
         // Cross-origin sheets can be inaccessible; they were never admitted font sources.
         return 0;
@@ -96,8 +108,9 @@ function scanDocumentForUnistylesFontMetrics(
     observeRule?: (rule: CSSRule) => void,
 ): number {
     let added = 0;
-    for (const sheet of Array.from(document.styleSheets)) {
-        added += collectSheetFontMetrics(sheet, cache, observeRule);
+    const sheets = document.styleSheets;
+    for (let i = 0; i < sheets.length; i += 1) {
+        added += collectSheetFontMetrics(sheets[i]!, cache, observeRule);
     }
 
     return added;
@@ -132,7 +145,7 @@ export function relativeLineHeight(metric: UnistylesFontMetric): string | null {
     return String(Math.ceil((parseFloat(metric.lineHeight) / fontSize) * 1e6) / 1e6);
 }
 
-function buildOverrideRule({ selectorText, media, metric }: UnistylesFontRule): string {
+function buildOverrideRule({ selectorText, media, metric }: Omit<UnistylesFontRule, 'overrideCss'>): string {
     const parts: string[] = [];
     if (metric.fontSize) {
         parts.push(`font-size: calc(${metric.fontSize} * var(${HAPPIER_UI_FONT_SCALE_CSS_VAR})) !important;`);
@@ -160,7 +173,7 @@ function syncOverrideStyleElement(
     let next = `[data-happier-ui-font-scaling="disabled"] { ${HAPPIER_UI_FONT_SCALE_CSS_VAR}: 1; }\n`;
 
     for (const fontRule of cache.values()) {
-        const rule = buildOverrideRule(fontRule);
+        const rule = fontRule.overrideCss;
         if (!rule) continue;
         next += rule;
         appended += 1;
@@ -213,40 +226,66 @@ export function observeDocumentUnistylesFontMetrics(document: Document): () => v
         };
         const restorers: (() => void)[] = [];
         const patched = new WeakSet<object>();
+        const patchedInsertRuleProtos = new WeakSet<object>();
+        const patchedCssTextProtos = new WeakSet<object>();
         // CSSOM writes do not emit DOM mutations. Unistyles inserts empty nested
         // rules and then fills cssText; observe those same boundaries as well.
-        const patchProperty = (target: object, key: 'insertRule' | 'cssText', wrap: (descriptor: PropertyDescriptor) => PropertyDescriptor) => {
+        const patchProperty = (
+            target: object,
+            key: 'insertRule' | 'cssText',
+            patchedProtos: WeakSet<object>,
+            wrap: (descriptor: PropertyDescriptor) => PropertyDescriptor,
+        ) => {
+            const targetProto = Object.getPrototypeOf(target);
+            if (targetProto && targetProto !== Object.prototype && patchedProtos.has(targetProto)) return;
             let owner: object | null = target;
             while (owner && !Object.getOwnPropertyDescriptor(owner, key)) owner = Object.getPrototypeOf(owner);
-            if (!owner || patched.has(owner)) return;
+            if (!owner) return;
+            if (patched.has(owner)) {
+                if (owner !== target && targetProto && targetProto !== Object.prototype) patchedProtos.add(targetProto);
+                return;
+            }
             const descriptor = Object.getOwnPropertyDescriptor(owner, key)!;
             const next = wrap(descriptor);
             Object.defineProperty(owner, key, next);
             patched.add(owner);
+            if (owner !== target && targetProto && targetProto !== Object.prototype) patchedProtos.add(targetProto);
             const propertyOwner = owner;
             restorers.push(() => {
                 const current = Object.getOwnPropertyDescriptor(propertyOwner, key);
                 if (current?.value === next.value && current?.set === next.set) Object.defineProperty(propertyOwner, key, descriptor);
             });
         };
-        const observeInsertions = (target: object) => patchProperty(target, 'insertRule', descriptor => ({
+        const wrapInsertRule = (descriptor: PropertyDescriptor): PropertyDescriptor => ({
             ...descriptor,
             value: function (this: CSSStyleSheet | CSSGroupingRule, rule: string, index = 0) {
                 const result = (descriptor.value as CSSStyleSheet['insertRule']).call(this, rule, index);
                 if (active) publishAdded(collectRuleFontMetrics(this.cssRules[result]!, cache, observeRule));
                 return result;
             },
-        }));
+        });
+        const wrapCssText = (descriptor: PropertyDescriptor): PropertyDescriptor => ({
+            ...descriptor,
+            set: function (this: CSSStyleDeclaration, value: string) {
+                descriptor.set!.call(this, value);
+                if (!active) return;
+                if (typeof value === 'string' && !FONT_METRIC_CSS_TEXT_RE.test(value)) return;
+                if (this.parentRule) publishAdded(collectRuleFontMetrics(this.parentRule, cache));
+            },
+        });
+        const observeInsertions = (target: object) => patchProperty(target, 'insertRule', patchedInsertRuleProtos, wrapInsertRule);
         const observeRule = (rule: CSSRule) => {
-            if (isCssGroupingRule(rule)) observeInsertions(rule);
-            else if (isCssStyleRule(rule) && rule.selectorText.includes('unistyles_')) {
-                patchProperty(rule.style, 'cssText', descriptor => ({
-                    ...descriptor,
-                    set: function (this: CSSStyleDeclaration, value: string) {
-                        descriptor.set!.call(this, value);
-                        if (active && this.parentRule) publishAdded(collectRuleFontMetrics(this.parentRule, cache, observeRule));
-                    },
-                }));
+            if (isCssGroupingRule(rule)) {
+                const proto = Object.getPrototypeOf(rule);
+                if (proto && patchedInsertRuleProtos.has(proto)) return;
+                observeInsertions(rule);
+            } else if (isCssStyleRule(rule)) {
+                const style = rule.style;
+                const proto = style ? Object.getPrototypeOf(style) : null;
+                if (proto && patchedCssTextProtos.has(proto)) return;
+                if (rule.selectorText.includes('unistyles_')) {
+                    patchProperty(style, 'cssText', patchedCssTextProtos, wrapCssText);
+                }
             }
         };
         const sheetPrototype = document.defaultView?.CSSStyleSheet?.prototype;

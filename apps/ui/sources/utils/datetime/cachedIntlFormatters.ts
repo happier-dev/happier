@@ -7,21 +7,41 @@ const optionsKeyCache = new WeakMap<object, string>();
 
 let cachedDateTimeFormatCtor: typeof Intl.DateTimeFormat | undefined;
 let cachedNumberFormatCtor: typeof Intl.NumberFormat | undefined;
+let frozenDateTimeByOptions = new WeakMap<object, Map<string, Intl.DateTimeFormat>>();
+let frozenNumberByOptions = new WeakMap<object, Map<string, Intl.NumberFormat>>();
 let lastDateTimeKey: string | undefined;
 let lastDateTimeFormatter: Intl.DateTimeFormat | undefined;
+let lastDateTimeLocale: string | undefined;
+let lastDateTimeFrozenOptions: object | undefined;
+let lastDateTimeOptKeys: string[] = [];
+let lastDateTimeOptVals: unknown[] = [];
+let lastDateTimeOptCount = -1;
 let lastNumberKey: string | undefined;
 let lastNumberFormatter: Intl.NumberFormat | undefined;
+let lastNumberLocale: string | undefined;
+let lastNumberFrozenOptions: object | undefined;
+let lastNumberOptKeys: string[] = [];
+let lastNumberOptVals: unknown[] = [];
+let lastNumberOptCount = -1;
 
 function clearDateTimeCache(): void {
     dateTimeFormatterCache.clear();
+    frozenDateTimeByOptions = new WeakMap();
     lastDateTimeKey = undefined;
     lastDateTimeFormatter = undefined;
+    lastDateTimeLocale = undefined;
+    lastDateTimeFrozenOptions = undefined;
+    lastDateTimeOptCount = -1;
 }
 
 function clearNumberCache(): void {
     numberFormatterCache.clear();
+    frozenNumberByOptions = new WeakMap();
     lastNumberKey = undefined;
     lastNumberFormatter = undefined;
+    lastNumberLocale = undefined;
+    lastNumberFrozenOptions = undefined;
+    lastNumberOptCount = -1;
 }
 
 function readDateTimeFormatCtor(): typeof Intl.DateTimeFormat | null {
@@ -81,6 +101,8 @@ function serializeOptionsKey(
     let v1: unknown;
     let k2: string | undefined;
     let v2: unknown;
+    let k3: string | undefined;
+    let v3: unknown;
     let keys: string[] | null = null;
     let count = 0;
 
@@ -97,8 +119,11 @@ function serializeOptionsKey(
         } else if (count === 2) {
             k2 = key;
             v2 = value;
+        } else if (count === 3) {
+            k3 = key;
+            v3 = value;
         } else {
-            if (keys === null) keys = [k0!, k1!, k2!];
+            if (keys === null) keys = [k0!, k1!, k2!, k3!];
             keys.push(key);
         }
         count += 1;
@@ -129,6 +154,13 @@ function serializeOptionsKey(
             }
         }
         serialized = `${serializeOptionPair(k0!, v0)}\u0002${serializeOptionPair(k1!, v1)}\u0002${serializeOptionPair(k2!, v2)}`;
+    } else if (count === 4) {
+        if (k0! > k1!) { const tk = k0; k0 = k1; k1 = tk; const tv = v0; v0 = v1; v1 = tv; }
+        if (k2! > k3!) { const tk = k2; k2 = k3; k3 = tk; const tv = v2; v2 = v3; v3 = tv; }
+        if (k0! > k2!) { const tk = k0; k0 = k2; k2 = tk; const tv = v0; v0 = v2; v2 = tv; }
+        if (k1! > k3!) { const tk = k1; k1 = k3; k3 = tk; const tv = v1; v1 = v3; v3 = tv; }
+        if (k1! > k2!) { const tk = k1; k1 = k2; k2 = tk; const tv = v1; v1 = v2; v2 = tv; }
+        serialized = `${serializeOptionPair(k0!, v0)}\u0002${serializeOptionPair(k1!, v1)}\u0002${serializeOptionPair(k2!, v2)}\u0002${serializeOptionPair(k3!, v3)}`;
     } else {
         keys!.sort();
         serialized = serializeOptionPair(keys![0]!, record[keys![0]!]);
@@ -153,13 +185,91 @@ function buildFormatterCacheKey(
     return optionsKey ? `${localeKey}\u0000${optionsKey}` : localeKey;
 }
 
+function matchesCapturedOptions(
+    options: object,
+    capturedKeys: readonly string[],
+    capturedVals: readonly unknown[],
+    capturedCount: number,
+): boolean {
+    const record = options as Record<string, unknown>;
+    let seen = 0;
+    for (const key in record) {
+        if (!Object.hasOwn(record, key)) continue;
+        const value = record[key];
+        if (value === undefined) continue;
+        if (seen >= capturedCount || capturedKeys[seen] !== key || !Object.is(capturedVals[seen], value)) {
+            return false;
+        }
+        seen += 1;
+    }
+    return seen === capturedCount;
+}
+
+function captureOptionsSnapshot(
+    options: object,
+    targetKeys: string[],
+    targetVals: unknown[],
+): number {
+    const record = options as Record<string, unknown>;
+    let count = 0;
+    for (const key in record) {
+        if (!Object.hasOwn(record, key)) continue;
+        const value = record[key];
+        if (value === undefined) continue;
+        targetKeys[count] = key;
+        targetVals[count] = value;
+        count += 1;
+    }
+    return count;
+}
+
 function resolveDateTimeFormatter(
     DateTimeFormatCtor: typeof Intl.DateTimeFormat,
     locales: Intl.LocalesArgument | undefined,
     options: Intl.DateTimeFormatOptions | undefined,
 ): Intl.DateTimeFormat {
+    const isSimpleLocale = locales === undefined || typeof locales === 'string';
+    if (isSimpleLocale) {
+        const localeKey = locales ?? '';
+        if (options === undefined) {
+            if (lastDateTimeFormatter !== undefined && lastDateTimeFrozenOptions === undefined && lastDateTimeOptCount === 0 && lastDateTimeLocale === localeKey) {
+                return lastDateTimeFormatter;
+            }
+        } else {
+            if (lastDateTimeFormatter !== undefined && lastDateTimeLocale === localeKey) {
+                if (lastDateTimeFrozenOptions === options) return lastDateTimeFormatter;
+                if (lastDateTimeOptCount > 0 && matchesCapturedOptions(options, lastDateTimeOptKeys, lastDateTimeOptVals, lastDateTimeOptCount)) {
+                    return lastDateTimeFormatter;
+                }
+            }
+            const byLocale = frozenDateTimeByOptions.get(options);
+            if (byLocale !== undefined) {
+                const cachedFrozen = byLocale.get(localeKey);
+                if (cachedFrozen !== undefined) {
+                    lastDateTimeFormatter = cachedFrozen;
+                    lastDateTimeLocale = localeKey;
+                    lastDateTimeFrozenOptions = options;
+                    lastDateTimeOptCount = -1;
+                    return cachedFrozen;
+                }
+            }
+        }
+    }
     const key = buildFormatterCacheKey(locales, options);
     if (lastDateTimeFormatter !== undefined && lastDateTimeKey === key) {
+        if (isSimpleLocale) {
+            lastDateTimeLocale = locales ?? '';
+            if (options === undefined) {
+                lastDateTimeFrozenOptions = undefined;
+                lastDateTimeOptCount = 0;
+            } else if (optionsKeyCache.has(options)) {
+                lastDateTimeFrozenOptions = options;
+                lastDateTimeOptCount = -1;
+            } else {
+                lastDateTimeFrozenOptions = undefined;
+                lastDateTimeOptCount = captureOptionsSnapshot(options, lastDateTimeOptKeys, lastDateTimeOptVals);
+            }
+        }
         return lastDateTimeFormatter;
     }
     let formatter = dateTimeFormatterCache.get(key);
@@ -169,6 +279,30 @@ function resolveDateTimeFormatter(
     }
     lastDateTimeKey = key;
     lastDateTimeFormatter = formatter;
+    if (isSimpleLocale) {
+        const localeKey = locales ?? '';
+        lastDateTimeLocale = localeKey;
+        if (options === undefined) {
+            lastDateTimeFrozenOptions = undefined;
+            lastDateTimeOptCount = 0;
+        } else if (optionsKeyCache.has(options)) {
+            let byLocale = frozenDateTimeByOptions.get(options);
+            if (!byLocale) {
+                byLocale = new Map();
+                frozenDateTimeByOptions.set(options, byLocale);
+            }
+            byLocale.set(localeKey, formatter);
+            lastDateTimeFrozenOptions = options;
+            lastDateTimeOptCount = -1;
+        } else {
+            lastDateTimeFrozenOptions = undefined;
+            lastDateTimeOptCount = captureOptionsSnapshot(options, lastDateTimeOptKeys, lastDateTimeOptVals);
+        }
+    } else {
+        lastDateTimeLocale = undefined;
+        lastDateTimeFrozenOptions = undefined;
+        lastDateTimeOptCount = -1;
+    }
     return formatter;
 }
 
@@ -177,8 +311,48 @@ function resolveNumberFormatter(
     locales: Intl.LocalesArgument | undefined,
     options: Intl.NumberFormatOptions | undefined,
 ): Intl.NumberFormat {
+    const isSimpleLocale = locales === undefined || typeof locales === 'string';
+    if (isSimpleLocale) {
+        const localeKey = locales ?? '';
+        if (options === undefined) {
+            if (lastNumberFormatter !== undefined && lastNumberFrozenOptions === undefined && lastNumberOptCount === 0 && lastNumberLocale === localeKey) {
+                return lastNumberFormatter;
+            }
+        } else {
+            if (lastNumberFormatter !== undefined && lastNumberLocale === localeKey) {
+                if (lastNumberFrozenOptions === options) return lastNumberFormatter;
+                if (lastNumberOptCount > 0 && matchesCapturedOptions(options, lastNumberOptKeys, lastNumberOptVals, lastNumberOptCount)) {
+                    return lastNumberFormatter;
+                }
+            }
+            const byLocale = frozenNumberByOptions.get(options);
+            if (byLocale !== undefined) {
+                const cachedFrozen = byLocale.get(localeKey);
+                if (cachedFrozen !== undefined) {
+                    lastNumberFormatter = cachedFrozen;
+                    lastNumberLocale = localeKey;
+                    lastNumberFrozenOptions = options;
+                    lastNumberOptCount = -1;
+                    return cachedFrozen;
+                }
+            }
+        }
+    }
     const key = buildFormatterCacheKey(locales, options);
     if (lastNumberFormatter !== undefined && lastNumberKey === key) {
+        if (isSimpleLocale) {
+            lastNumberLocale = locales ?? '';
+            if (options === undefined) {
+                lastNumberFrozenOptions = undefined;
+                lastNumberOptCount = 0;
+            } else if (optionsKeyCache.has(options)) {
+                lastNumberFrozenOptions = options;
+                lastNumberOptCount = -1;
+            } else {
+                lastNumberFrozenOptions = undefined;
+                lastNumberOptCount = captureOptionsSnapshot(options, lastNumberOptKeys, lastNumberOptVals);
+            }
+        }
         return lastNumberFormatter;
     }
     let formatter = numberFormatterCache.get(key);
@@ -188,6 +362,30 @@ function resolveNumberFormatter(
     }
     lastNumberKey = key;
     lastNumberFormatter = formatter;
+    if (isSimpleLocale) {
+        const localeKey = locales ?? '';
+        lastNumberLocale = localeKey;
+        if (options === undefined) {
+            lastNumberFrozenOptions = undefined;
+            lastNumberOptCount = 0;
+        } else if (optionsKeyCache.has(options)) {
+            let byLocale = frozenNumberByOptions.get(options);
+            if (!byLocale) {
+                byLocale = new Map();
+                frozenNumberByOptions.set(options, byLocale);
+            }
+            byLocale.set(localeKey, formatter);
+            lastNumberFrozenOptions = options;
+            lastNumberOptCount = -1;
+        } else {
+            lastNumberFrozenOptions = undefined;
+            lastNumberOptCount = captureOptionsSnapshot(options, lastNumberOptKeys, lastNumberOptVals);
+        }
+    } else {
+        lastNumberLocale = undefined;
+        lastNumberFrozenOptions = undefined;
+        lastNumberOptCount = -1;
+    }
     return formatter;
 }
 

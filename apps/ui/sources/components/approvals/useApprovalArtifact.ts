@@ -62,6 +62,15 @@ export type ApprovalArtifactRead = Readonly<{
 const subscribeNothing = () => () => {};
 const readFocused = () => true;
 const EMPTY_STRING_LIST: readonly string[] = Object.freeze([]);
+const NOOP_APPROVAL_REFRESH = async (): Promise<DecryptedArtifact | null | undefined> => undefined;
+const IDLE_AUTOMATIC_CHECKS_INPUT = Object.freeze({
+    request: null,
+    serverId: null,
+    artifactId: '',
+    accessGrants: null,
+    unavailable: false,
+    scope: null,
+});
 
 /** One exact-Home approval reader for the detail screen and its originating form. */
 export function useApprovalArtifact(input: Readonly<{
@@ -222,7 +231,7 @@ export function useApprovalArtifact(input: Readonly<{
     const invalidArtifact = fetchedInvalid;
     const readNotCurrent = React.useRef(false);
     readNotCurrent.current = error || artifact === null || (input.includeAccountActorRoster === true && accessGrants === null);
-    const refresh = React.useCallback(async (options?: Readonly<{ fresh?: true; joinInFlight?: true; reuseLoadedAccessGrants?: true }>) => {
+    const runRefresh = React.useCallback(async (options?: Readonly<{ fresh?: true; joinInFlight?: true; reuseLoadedAccessGrants?: true }>) => {
         const fresh = options?.fresh === true;
         const loadKey = `${artifactId ?? ''}:${serverId ?? ''}:${resolution.kind}:${resolution.kind === 'bound' ? `${resolution.scope.serverId}:${resolution.scope.accountId}` : ''}`;
         if (!fresh && options?.joinInFlight === true && pendingPromise.current?.key === loadKey) {
@@ -315,6 +324,7 @@ export function useApprovalArtifact(input: Readonly<{
         }
         return await run;
     }, [artifactId, input.includeAccountActorRoster, input.scope, onArtifactRead, requestedByPortableIdentity, requestedServerIdentityId, resolution, scopeMatches, serverId, unresolvedServer]);
+    const refresh = hasApproval ? runRefresh : NOOP_APPROVAL_REFRESH;
     React.useEffect(() => {
         observedHeaderOnlyRevision.current = headerOnlyLocalRevision;
         // Binding the active Home must not create new demand for retained content,
@@ -351,9 +361,18 @@ export function useApprovalArtifact(input: Readonly<{
     }, [artifactId, observing, refresh, resolution, serverId]);
     const homeUnavailable = Boolean(artifactId) && (homeUnreachable || unresolvedServer || !scopeMatches
         || Boolean(serverId && resolution.kind !== 'bound' && resolution.kind !== 'resolving'));
-    const automaticChecksPresentation = useApprovalAutomaticChecksPresentation({ request: automaticConsentRequest,
-        serverId: automaticConsentRequest ? serverId : null, artifactId: artifactId ?? '', accessGrants, unavailable: homeUnavailable,
-        scope: resolution.kind === 'bound' ? resolution.scope : null });
+    const automaticChecksPresentation = useApprovalAutomaticChecksPresentation(
+        hasApproval
+            ? {
+                request: automaticConsentRequest,
+                serverId: automaticConsentRequest ? serverId : null,
+                artifactId: artifactId ?? '',
+                accessGrants,
+                unavailable: homeUnavailable,
+                scope: resolution.kind === 'bound' ? resolution.scope : null,
+            }
+            : IDLE_AUTOMATIC_CHECKS_INPUT,
+    );
     return {
         artifact,
         serverId,

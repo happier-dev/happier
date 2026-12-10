@@ -291,6 +291,7 @@ type StillDocumentCache = {
     entries: Map<string, StillCacheEntry>;
     sceneKeyToFrameKey: Map<string, string>;
     totalBytes: number;
+    mruKey: string | null;
 };
 const stillCacheByDocument = new WeakMap<Document, StillDocumentCache>();
 const atlasPixelDigestCache = new WeakMap<Uint8Array, string>();
@@ -415,7 +416,7 @@ export function readWebGlyphAtlasDigest(atlas: Atlas): string {
 function getStillDocumentCache(doc: Document): StillDocumentCache {
     let cache = stillCacheByDocument.get(doc);
     if (!cache) {
-        cache = { entries: new Map(), sceneKeyToFrameKey: new Map(), totalBytes: 0 };
+        cache = { entries: new Map(), sceneKeyToFrameKey: new Map(), totalBytes: 0, mruKey: null };
         stillCacheByDocument.set(doc, cache);
     }
     return cache;
@@ -459,6 +460,7 @@ function storeStillCacheEntry(
     }
     const entry: StillCacheEntry = { canvas, bytes, sceneKeys };
     cache.entries.set(key, entry);
+    cache.mruKey = key;
     bindStillSceneKey(cache, key, entry, sceneKey);
     cache.totalBytes += bytes;
     while (cache.entries.size > MAX_STILL_CACHE_ENTRIES || cache.totalBytes > MAX_STILL_CACHE_BYTES) {
@@ -470,6 +472,37 @@ function storeStillCacheEntry(
         cache.totalBytes -= oldest.bytes;
         releaseCanvasBackingStore(oldest.canvas);
     }
+    return true;
+}
+
+function promoteStillCacheHit(cache: StillDocumentCache, frameKey: string, cached: StillCacheEntry): void {
+    if (cache.mruKey !== frameKey) {
+        cache.entries.delete(frameKey);
+        cache.entries.set(frameKey, cached);
+        cache.mruKey = frameKey;
+    }
+}
+
+function paintCachedWebStillWithContext(
+    target: CanvasRenderingContext2D,
+    doc: Document,
+    sceneKey: string,
+    width: number,
+    height: number,
+): boolean {
+    const cache = stillCacheByDocument.get(doc);
+    if (!cache) return false;
+    const frameKey = cache.sceneKeyToFrameKey.get(sceneKey);
+    if (frameKey === undefined) return false;
+    const cached = cache.entries.get(frameKey);
+    if (!cached || cached.canvas.width !== width || cached.canvas.height !== height) {
+        cache.sceneKeyToFrameKey.delete(sceneKey);
+        return false;
+    }
+    promoteStillCacheHit(cache, frameKey, cached);
+    target.globalCompositeOperation = 'copy';
+    target.drawImage(cached.canvas, 0, 0);
+    target.globalCompositeOperation = 'source-over';
     return true;
 }
 
@@ -491,8 +524,7 @@ export function paintCachedWebStill(
     }
     const target = canvas.getContext('2d');
     if (!target) return false;
-    cache.entries.delete(frameKey);
-    cache.entries.set(frameKey, cached);
+    promoteStillCacheHit(cache, frameKey, cached);
     target.globalCompositeOperation = 'copy';
     target.drawImage(cached.canvas, 0, 0);
     target.globalCompositeOperation = 'source-over';
@@ -504,7 +536,7 @@ export function paintWebStill(canvas: HTMLCanvasElement, frame: GlyphFrame, atla
     const { width, height } = frame;
     if (!target || width <= 0 || height <= 0) return;
     const doc = canvas.ownerDocument;
-    if (sceneKey && paintCachedWebStill(canvas, sceneKey, width, height)) {
+    if (sceneKey && paintCachedWebStillWithContext(target, doc, sceneKey, width, height)) {
         return;
     }
     // When a deterministic sceneKey is supplied by GlyphSurface, key the cache directly by it
@@ -514,8 +546,7 @@ export function paintWebStill(canvas: HTMLCanvasElement, frame: GlyphFrame, atla
     const cached = cache.entries.get(cacheKey);
     if (cached && cached.canvas.width === width && cached.canvas.height === height) {
         // Promote hit to MRU and blit directly without re-running CPU sprite rasterization.
-        cache.entries.delete(cacheKey);
-        cache.entries.set(cacheKey, cached);
+        promoteStillCacheHit(cache, cacheKey, cached);
         bindStillSceneKey(cache, cacheKey, cached, sceneKey);
         target.globalCompositeOperation = 'copy';
         target.drawImage(cached.canvas, 0, 0);

@@ -556,21 +556,84 @@ function sameMessageActionReference(
     );
 }
 
+const EMPTY_SCOPES: readonly PluginActionScopeV2[] = Object.freeze([]);
+const EMPTY_PLACEMENTS: readonly PluginActionPlacementV2[] = Object.freeze([]);
+const actionScopesCache = new WeakMap<readonly unknown[], readonly PluginActionScopeV2[]>();
+const actionPlacementBindingsCache = new WeakMap<readonly unknown[], readonly PluginActionPlacementV2[]>();
+
+let validActionScopesSet: ReadonlySet<string> | null = null;
+let validActionPlacementsSet: ReadonlySet<string> | null = null;
+
+function readValidActionScopesSet(): ReadonlySet<string> | null {
+    if (validActionScopesSet !== null) return validActionScopesSet;
+    const options = (PluginActionScopeV2Schema as unknown as { options?: readonly string[] }).options;
+    if (Array.isArray(options)) {
+        validActionScopesSet = new Set(options);
+        return validActionScopesSet;
+    }
+    return null;
+}
+
+function readValidActionPlacementsSet(): ReadonlySet<string> | null {
+    if (validActionPlacementsSet !== null) return validActionPlacementsSet;
+    const options = (PluginActionPlacementV2Schema as unknown as { options?: readonly string[] }).options;
+    if (Array.isArray(options)) {
+        validActionPlacementsSet = new Set(options);
+        return validActionPlacementsSet;
+    }
+    return null;
+}
+
 function actionScopes(action: PluginProjectionAction): readonly PluginActionScopeV2[] {
-    return action.scopes.flatMap((scope) => {
-        const parsed = PluginActionScopeV2Schema.safeParse(scope);
-        return parsed.success ? [parsed.data] : [];
-    });
+    const raw = action.scopes;
+    if (!Array.isArray(raw) || raw.length === 0) return EMPTY_SCOPES;
+    const cached = actionScopesCache.get(raw);
+    if (cached !== undefined) return cached;
+    const validSet = readValidActionScopesSet();
+    const out: PluginActionScopeV2[] = [];
+    if (validSet !== null) {
+        for (let i = 0; i < raw.length; i += 1) {
+            const scope = raw[i];
+            if (typeof scope === 'string' && validSet.has(scope)) {
+                out.push(scope as PluginActionScopeV2);
+            }
+        }
+    } else {
+        for (let i = 0; i < raw.length; i += 1) {
+            const parsed = PluginActionScopeV2Schema.safeParse(raw[i]);
+            if (parsed.success) out.push(parsed.data);
+        }
+    }
+    const result = out.length === 0 ? EMPTY_SCOPES : Object.freeze(out);
+    actionScopesCache.set(raw, result);
+    return result;
 }
 
 function actionPlacementBindings(
     action: PluginProjectionAction,
 ): readonly PluginActionPlacementV2[] {
-    const bindings = Array.isArray(action.placementBindings) ? action.placementBindings : [];
-    return bindings.flatMap((binding) => {
-        const parsed = PluginActionPlacementV2Schema.safeParse(binding);
-        return parsed.success ? [parsed.data] : [];
-    });
+    const raw = action.placementBindings;
+    if (!Array.isArray(raw) || raw.length === 0) return EMPTY_PLACEMENTS;
+    const cached = actionPlacementBindingsCache.get(raw);
+    if (cached !== undefined) return cached;
+    const validSet = readValidActionPlacementsSet();
+    const out: PluginActionPlacementV2[] = [];
+    if (validSet !== null) {
+        for (let i = 0; i < raw.length; i += 1) {
+            const binding = raw[i];
+            if (typeof binding === 'string' && validSet.has(binding)) {
+                out.push(binding as PluginActionPlacementV2);
+            }
+        }
+    } else {
+        for (let i = 0; i < raw.length; i += 1) {
+            const parsed = PluginActionPlacementV2Schema.safeParse(raw[i]);
+            if (parsed.success) out.push(parsed.data);
+        }
+    }
+    const result = out.length === 0 ? EMPTY_PLACEMENTS : Object.freeze(out);
+    actionPlacementBindingsCache.set(raw, result);
+    return result;
 }
 
 function hasComposerSlashTokens(
@@ -628,6 +691,28 @@ function withExecutionTarget(target: PluginActionExecutionV2['target'] | undefin
 
 const COMPOSER_SLASH_SELECTOR: PluginContributedActionSelector = Object.freeze({ placement: 'composer.slash', scope: 'session' });
 
+type CachedActionIdentity = Readonly<{
+    pluginId: string;
+    localId: string;
+    identity: Readonly<{ pluginId: string; localId: string }> | null;
+}>;
+const validatedActionIdentityCache = new WeakMap<PluginProjectionAction, CachedActionIdentity>();
+
+function resolveValidatedActionIdentity(
+    action: PluginProjectionAction,
+    pluginId: string,
+): Readonly<{ pluginId: string; localId: string }> | null {
+    const localId = action.id;
+    const cached = validatedActionIdentityCache.get(action);
+    if (cached !== undefined && cached.pluginId === pluginId && cached.localId === localId) {
+        return cached.identity;
+    }
+    const parsed = PluginContributionIdentityV1Schema.safeParse({ pluginId, localId });
+    const identity = parsed.success ? parsed.data : null;
+    validatedActionIdentityCache.set(action, { pluginId, localId, identity });
+    return identity;
+}
+
 function descriptorForAction(params: Readonly<{
     pluginId: string;
     /** The plugin's projection entry title (its display name). */
@@ -638,11 +723,8 @@ function descriptorForAction(params: Readonly<{
     selector: PluginContributedActionSelector;
     resolveContributedAction?: PluginContributedActionCurrentSnapshot['resolveContributedAction'];
 }>): PluginContributedActionDescriptor | null {
-    const identity = PluginContributionIdentityV1Schema.safeParse({
-        pluginId: params.pluginId,
-        localId: params.action.id,
-    });
-    if (!identity.success) return null;
+    const validatedIdentity = resolveValidatedActionIdentity(params.action, params.pluginId);
+    if (!validatedIdentity) return null;
     if (!actionMatchesSelector(params.action, params.selector)) return null;
     const scopes = actionScopes(params.action);
     const presentation = resolvePluginProjectedActionPresentation({
@@ -653,8 +735,8 @@ function descriptorForAction(params: Readonly<{
         locale: getPreferredLanguage(),
     });
     const base = {
-        identity: identity.data,
-        qualifiedActionId: buildQualifiedPluginContributionKey(identity.data),
+        identity: validatedIdentity,
+        qualifiedActionId: buildQualifiedPluginContributionKey(validatedIdentity),
         title: presentation.title,
         description: presentation.description,
         pluginTitle: params.pluginTitle?.trim() || null,
@@ -664,7 +746,7 @@ function descriptorForAction(params: Readonly<{
         slash: params.action.slash ?? null,
         scope: params.selector.scope,
         scopes,
-        ...withExecutionTarget(params.resolveContributedAction?.(identity.data)?.execution.target),
+        ...withExecutionTarget(params.resolveContributedAction?.(validatedIdentity)?.execution.target),
     };
     const inputHints = presentation.inputHints;
     return inputHints?.fields.length
@@ -1168,9 +1250,23 @@ export function createPluginContributedActionController(params: Readonly<{
         return { kind: 'resolved' };
     }
 
-    function canPresentAction(resolved: ResolvedCurrentAction, placement?: PluginActionPlacementV2): boolean {
+    function canPresentAction(
+        resolved: ResolvedCurrentAction,
+        placement?: PluginActionPlacementV2,
+        cachedCanManageHost?: Readonly<{
+            serverId: string | null | undefined;
+            machineId: string | null | undefined;
+            canManage: boolean;
+        }>,
+    ): boolean {
         const { machineId, serverId } = resolved.snapshot.host;
-        if (!machineId || canManageMachine(resolveServerScopedMachine(storage.getState(), serverId, machineId))) return true;
+        if (!machineId) return true;
+        const canManage = cachedCanManageHost !== undefined
+            && cachedCanManageHost.serverId === serverId
+            && cachedCanManageHost.machineId === machineId
+            ? cachedCanManageHost.canManage
+            : canManageMachine(resolveServerScopedMachine(storage.getState(), serverId, machineId));
+        if (canManage) return true;
         // Session identity alone does not change client Action admission. Reuse
         // the exact host-presented invocation that execution will carry.
         const invocation = resolveHostInvocation({ resolved, placement });
@@ -1925,15 +2021,27 @@ export function createPluginContributedActionController(params: Readonly<{
         list(selector, presentation) {
             const snapshot = currentSnapshot();
             if (!snapshot || hostStatus(snapshot).kind !== 'ready') return [];
+            let cachedCanManageHost: { serverId: string | null | undefined; machineId: string | null | undefined; canManage: boolean } | undefined;
             const actions: PluginContributedActionDescriptor[] = [];
-            for (const plugin of Object.values(snapshot.pluginProjectionById)) {
+            const pluginsById = snapshot.pluginProjectionById;
+            for (const pluginKey in pluginsById) {
+                if (!Object.hasOwn(pluginsById, pluginKey)) continue;
+                const plugin = pluginsById[pluginKey]!;
                 if (plugin.enabled !== true) continue;
                 for (const action of plugin.actions) {
                     if (!actionMatchesSelector(action, selector)) continue;
                     const identity = { pluginId: plugin.pluginId, localId: action.id };
                     const actionSnapshot = currentSnapshot(identity);
-                    if (!actionSnapshot || hostStatus(actionSnapshot).kind !== 'ready'
-                        || !canPresentAction({ snapshot: actionSnapshot, identity }, selector.placement)) continue;
+                    if (!actionSnapshot || hostStatus(actionSnapshot).kind !== 'ready') continue;
+                    if (cachedCanManageHost === undefined && actionSnapshot.host.machineId) {
+                        const { serverId, machineId } = actionSnapshot.host;
+                        cachedCanManageHost = {
+                            serverId,
+                            machineId,
+                            canManage: canManageMachine(resolveServerScopedMachine(storage.getState(), serverId, machineId)),
+                        };
+                    }
+                    if (!canPresentAction({ snapshot: actionSnapshot, identity }, selector.placement, cachedCanManageHost)) continue;
                     if (
                         !isActionCurrent(snapshot, identity)
                         || !hasCurrentClientActionRegistration(snapshot, identity)
@@ -1956,13 +2064,25 @@ export function createPluginContributedActionController(params: Readonly<{
         listSlashCommands() {
             const snapshot = currentSnapshot();
             if (!snapshot || hostStatus(snapshot).kind !== 'ready') return [];
+            let cachedCanManageHost: { serverId: string | null | undefined; machineId: string | null | undefined; canManage: boolean } | undefined;
             const actions: PluginContributedActionDescriptor[] = [];
-            for (const plugin of Object.values(snapshot.pluginProjectionById)) {
+            const pluginsById = snapshot.pluginProjectionById;
+            for (const pluginKey in pluginsById) {
+                if (!Object.hasOwn(pluginsById, pluginKey)) continue;
+                const plugin = pluginsById[pluginKey]!;
                 if (plugin.enabled !== true) continue;
                 for (const action of plugin.actions) {
                     if (!actionMatchesSelector(action, COMPOSER_SLASH_SELECTOR)) continue;
                     const identity = { pluginId: plugin.pluginId, localId: action.id };
-                    if (!canPresentAction({ snapshot, identity }, 'composer.slash')) continue;
+                    if (cachedCanManageHost === undefined && snapshot.host.machineId) {
+                        const { serverId, machineId } = snapshot.host;
+                        cachedCanManageHost = {
+                            serverId,
+                            machineId,
+                            canManage: canManageMachine(resolveServerScopedMachine(storage.getState(), serverId, machineId)),
+                        };
+                    }
+                    if (!canPresentAction({ snapshot, identity }, 'composer.slash', cachedCanManageHost)) continue;
                     if (
                         !isActionCurrent(snapshot, identity)
                         || !hasCurrentClientActionRegistration(snapshot, identity)

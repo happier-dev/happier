@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import {
     createGlyphFrameSampler,
+    glyphDigitStepS,
     glyphFieldDurationS,
     glyphFieldRippleLifeS,
     glyphFieldTrailLifeS,
@@ -100,6 +101,14 @@ function loadWebGlyphBackend(): Promise<Backend> {
  * Matches `packages/brand/glyph-field.mjs` (`phase = phaseS + glyphFieldPhase(elapsedS)`) and
  * `packages/brand/glyph-scene.mjs` (`progress = smooth((time - startS) / durationS)`).
  */
+function hasExtraFieldPlanetKeys(planet: Record<string, unknown>): boolean {
+    for (const key in planet) {
+        if (!Object.hasOwn(planet, key)) continue;
+        if (key !== 'cx' && key !== 'cy' && key !== 'R' && planet[key] !== undefined) return true;
+    }
+    return false;
+}
+
 function canonicalizeLayersForStillKey(layers: readonly GlyphLayer[], seconds: number): readonly GlyphLayer[] {
     let changed = false;
     const out: GlyphLayer[] = new Array(layers.length);
@@ -113,13 +122,21 @@ function canonicalizeLayersForStillKey(layers: readonly GlyphLayer[], seconds: n
                 && !(layer.ripples?.some((r) => layer.stampTimeS! >= r.at && layer.stampTimeS! - r.at < glyphFieldRippleLifeS) ?? false);
             if (isSettledAnimated || layer.mode === 'still') {
                 const planet = layer.planet;
-                const planetHasExtraKeys = planet !== undefined && Object.keys(planet).length > 3;
+                const planetHasExtraKeys = planet !== undefined && hasExtraFieldPlanetKeys(planet as unknown as Record<string, unknown>);
+                const hasEmptyQuiet = layer.quiet !== undefined && layer.quiet.length === 0;
+                const hasDefaultSeed = layer.seed === 0;
+                const hasDefaultStrength = layer.strength === 1;
+                const hasDefaultPhase = layer.phaseS === 0;
                 const needsCanonicalField = isSettledAnimated
                     || layer.elapsedS !== undefined
                     || layer.stampTimeS !== undefined
                     || layer.stirs !== undefined
                     || layer.ripples !== undefined
-                    || planetHasExtraKeys;
+                    || planetHasExtraKeys
+                    || hasEmptyQuiet
+                    || hasDefaultSeed
+                    || hasDefaultStrength
+                    || hasDefaultPhase;
                 if (needsCanonicalField) {
                     changed = true;
                     out[i] = {
@@ -129,19 +146,37 @@ function canonicalizeLayersForStillKey(layers: readonly GlyphLayer[], seconds: n
                         stampTimeS: undefined,
                         stirs: undefined,
                         ripples: undefined,
+                        ...(hasEmptyQuiet ? { quiet: undefined } : {}),
+                        ...(hasDefaultSeed ? { seed: undefined } : {}),
+                        ...(hasDefaultStrength ? { strength: undefined } : {}),
+                        ...(hasDefaultPhase ? { phaseS: undefined } : {}),
                         ...(planet ? { planet: { cx: planet.cx, cy: planet.cy, R: planet.R } } : {}),
                     };
                     continue;
                 }
             }
         }
-        if (layer.kind === 'planet' && layer.settle !== undefined) {
-            const settleEnd = (layer.settle.startS ?? 0) + layer.settle.durationS;
-            if (seconds >= settleEnd) {
+        if (layer.kind === 'planet') {
+            const settleDone = layer.settle !== undefined
+                && seconds >= (layer.settle.startS ?? 0) + layer.settle.durationS;
+            const hasDefaultIntensity = layer.intensity === 'full';
+            const hasDefaultSoft = layer.soft === false;
+            const hasDefaultDigits = layer.digits === false;
+            const hasIgnoredDigitTime = !layer.digits && layer.digitTimeS !== undefined;
+            const quantizedDigitTime = layer.digits && typeof layer.digitTimeS === 'number' && Number.isFinite(layer.digitTimeS)
+                ? Math.floor(layer.digitTimeS / glyphDigitStepS) * glyphDigitStepS
+                : layer.digitTimeS;
+            const hasUnquantizedDigitTime = Boolean(layer.digits) && quantizedDigitTime !== layer.digitTimeS;
+            if (settleDone || hasDefaultIntensity || hasDefaultSoft || hasDefaultDigits || hasIgnoredDigitTime || hasUnquantizedDigitTime) {
                 changed = true;
                 out[i] = {
                     ...layer,
-                    settle: undefined,
+                    ...(settleDone ? { settle: undefined } : {}),
+                    ...(hasDefaultIntensity ? { intensity: undefined } : {}),
+                    ...(hasDefaultSoft ? { soft: undefined } : {}),
+                    ...(hasDefaultDigits ? { digits: undefined } : {}),
+                    ...(hasIgnoredDigitTime ? { digitTimeS: undefined } : {}),
+                    ...(hasUnquantizedDigitTime ? { digitTimeS: quantizedDigitTime } : {}),
                 };
                 continue;
             }
@@ -151,7 +186,91 @@ function canonicalizeLayersForStillKey(layers: readonly GlyphLayer[], seconds: n
     return changed ? out : layers;
 }
 
+function fmtNum(value: number | undefined): string {
+    return value === undefined ? '' : Number.isFinite(value) ? String(value) : 'NaN';
+}
+
+/**
+ * Allocation-free fast encoder for resting field and planet layers.
+ * Falls back to appendVisualSignature if any non-standard property is present.
+ */
+function tryEncodeCanonicalRestingLayer(layer: GlyphLayer): string | null {
+    const rec = layer as unknown as Record<string, unknown>;
+    if (layer.kind === 'field' && (layer.mode === 'still' || layer.mode === 'off')) {
+        for (const k in rec) {
+            if (!Object.hasOwn(rec, k) || rec[k] === undefined) continue;
+            if (k !== 'kind' && k !== 'mode' && k !== 'quiet' && k !== 'seed' && k !== 'strength' && k !== 'phaseS' && k !== 'planet') {
+                return null;
+            }
+        }
+        let quietPart = '';
+        if (layer.quiet && layer.quiet.length > 0) {
+            for (let i = 0; i < layer.quiet.length; i += 1) {
+                const q = layer.quiet[i] as Record<string, unknown>;
+                for (const qk in q) {
+                    if (!Object.hasOwn(q, qk) || q[qk] === undefined) continue;
+                    if (qk !== 'x' && qk !== 'y' && qk !== 'width' && qk !== 'height' && qk !== 'level' && qk !== 'feather') {
+                        return null;
+                    }
+                }
+                const qr = layer.quiet[i]!;
+                quietPart += `(${fmtNum(qr.x)},${fmtNum(qr.y)},${fmtNum(qr.width)},${fmtNum(qr.height)},${fmtNum(qr.level)},${fmtNum(qr.feather)})`;
+            }
+        }
+        const p = layer.planet;
+        const planetPart = p ? `${fmtNum(p.cx)},${fmtNum(p.cy)},${fmtNum(p.R)}` : '';
+        return `F|${layer.mode}|${fmtNum(layer.seed)}|${fmtNum(layer.strength)}|${fmtNum(layer.phaseS)}|${planetPart}|${quietPart}`;
+    }
+    if (layer.kind === 'planet') {
+        for (const k in rec) {
+            if (!Object.hasOwn(rec, k) || rec[k] === undefined) continue;
+            if (k !== 'kind' && k !== 'geometry' && k !== 'intensity' && k !== 'digits' && k !== 'digitTimeS' && k !== 'fade' && k !== 'soft') {
+                return null;
+            }
+        }
+        const g = layer.geometry as unknown as Record<string, unknown> | undefined;
+        if (!g || typeof g !== 'object') return null;
+        for (const gk in g) {
+            if (!Object.hasOwn(g, gk) || g[gk] === undefined) continue;
+            if (gk !== 'cx' && gk !== 'cy' && gk !== 'R' && gk !== 'rotate' && gk !== 'halo') return null;
+        }
+        const halo = layer.geometry.halo as Record<string, unknown> | undefined;
+        let haloPart = '';
+        if (halo) {
+            for (const hk in halo) {
+                if (!Object.hasOwn(halo, hk) || halo[hk] === undefined) continue;
+                if (hk !== 'top' && hk !== 'right' && hk !== 'bottom' && hk !== 'left') return null;
+            }
+            const h = layer.geometry.halo!;
+            haloPart = `${fmtNum(h.top)},${fmtNum(h.right)},${fmtNum(h.bottom)},${fmtNum(h.left)}`;
+        }
+        const fade = layer.fade as Record<string, unknown> | undefined;
+        let fadePart = '';
+        if (fade) {
+            for (const fk in fade) {
+                if (!Object.hasOwn(fade, fk) || fade[fk] === undefined) continue;
+                if (fk !== 'from' && fk !== 'to') return null;
+            }
+            fadePart = `${fmtNum(layer.fade!.from)},${fmtNum(layer.fade!.to)}`;
+        }
+        return `P|${fmtNum(layer.geometry.cx)},${fmtNum(layer.geometry.cy)},${fmtNum(layer.geometry.R)},${fmtNum(layer.geometry.rotate)}|${haloPart}|${layer.intensity ?? ''}|${layer.digits ? 1 : 0}|${fmtNum(layer.digitTimeS)}|${fadePart}|${layer.soft ? 1 : 0}`;
+    }
+    return null;
+}
+
 function buildStaticLayersSignature(layers: readonly GlyphLayer[]): string | null {
+    const len = layers.length;
+    if (len === 0) return '[]';
+    if (len === 1) {
+        const fast0 = tryEncodeCanonicalRestingLayer(layers[0]!);
+        if (fast0 !== null) return fast0;
+    } else if (len === 2) {
+        const fast0 = tryEncodeCanonicalRestingLayer(layers[0]!);
+        if (fast0 !== null) {
+            const fast1 = tryEncodeCanonicalRestingLayer(layers[1]!);
+            if (fast1 !== null) return `${fast0};${fast1}`;
+        }
+    }
     const parts: string[] = [];
     return appendVisualSignature(parts, layers, 0) ? parts.join('') : null;
 }

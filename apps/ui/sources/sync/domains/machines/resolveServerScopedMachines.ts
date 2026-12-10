@@ -261,31 +261,107 @@ type MachineInventoryInput<T extends MachineLike> = MachineInventoryState<T> & R
     serverIdAliases?: readonly string[];
 }>;
 
-/** Ordered and exact readers consume one source decision, including the loading fallback. */
-function resolveMachineInventorySource(
+type ResolvedMachineInventorySource =
+    | Readonly<{ kind: 'active'; status: MachineInventoryStatus }>
+    | Readonly<{ kind: 'scoped'; serverId: string | undefined; status: MachineInventoryStatus }>;
+
+type CachedMachineInventorySource =
+    | Readonly<{ kind: 'fixed'; result: ResolvedMachineInventorySource }>
+    | Readonly<{
+        kind: 'activeIfRows';
+        active: Readonly<{ kind: 'active'; status: MachineInventoryStatus }>;
+        scoped: Readonly<{ kind: 'scoped'; serverId: string | undefined; status: MachineInventoryStatus }>;
+    }>;
+
+const EMPTY_STATUS_MAP: Readonly<Record<string, MachineInventoryStatus>> = Object.freeze({});
+const inventorySourceCache = new WeakMap<
+    ProfileScopeResolver,
+    WeakMap<object, WeakMap<object, Map<string, CachedMachineInventorySource>>>
+>();
+
+function readCachedMachineInventorySource(
     params: Omit<MachineInventoryInput<MachineLike>, 'activeMachines'>,
-    hasActiveMachines: () => boolean,
     resolveScopeId: ProfileScopeResolver,
-): Readonly<{ kind: 'active'; status: MachineInventoryStatus }>
-    | Readonly<{ kind: 'scoped'; serverId: string | undefined; status: MachineInventoryStatus }> {
-    const activeServerId = String(params.activeServerId ?? '').trim();
+): CachedMachineInventorySource {
+    const statusMap = params.machineListStatusByServerId ?? EMPTY_STATUS_MAP;
+    const aliases = params.serverIdAliases;
+    const rawServerId = String(params.serverId ?? '');
+    const rawActiveServerId = String(params.activeServerId ?? '');
+    const cacheKey = !aliases || aliases.length === 0
+        ? `${rawServerId}\0${rawActiveServerId}`
+        : `${rawServerId}\0${rawActiveServerId}\0${aliases.join('\0')}`;
+
+    let byList = inventorySourceCache.get(resolveScopeId);
+    let byStatus = byList?.get(params.machineListByServerId);
+    let byKey = byStatus?.get(statusMap);
+    const cached = byKey?.get(cacheKey);
+    if (cached !== undefined) return cached;
+
+    const activeServerId = rawActiveServerId.trim();
     const serverIds = resolveServerScopedMachineInventoryKeys(params, resolveScopeId);
-    const statusServerId = serverIds.find((serverId) => params.machineListStatusByServerId?.[serverId] !== undefined);
-    const status = statusServerId ? params.machineListStatusByServerId?.[statusServerId] : undefined;
+    let status: MachineInventoryStatus;
+    if (params.machineListStatusByServerId) {
+        for (let i = 0; i < serverIds.length; i += 1) {
+            const candidate = params.machineListStatusByServerId[serverIds[i]!];
+            if (candidate !== undefined) {
+                status = candidate;
+                break;
+            }
+        }
+    }
     // A refresh does not surrender the canonical Home's retained answer to an
     // older profile-alias snapshot. Rows and readiness resolve the same ordered keys.
-    const scopedServerId = serverIds.find((serverId) => Array.isArray(params.machineListByServerId[serverId]));
-    if (scopedServerId && (params.machineListStatusByServerId?.[scopedServerId] === 'idle'
-        || params.machineListStatusByServerId?.[scopedServerId] === 'error')) {
-        return { kind: 'scoped', serverId: scopedServerId, status };
-    }
-    const targetsActiveServer = activeServerId.length > 0
-        && serverIds.some((serverId) => areServerProfileIdentifiersEquivalent(serverId, activeServerId, resolveScopeId));
-    if (targetsActiveServer && (status === 'idle' || hasActiveMachines())) {
-        return { kind: 'active', status };
+    let scopedServerId: string | undefined;
+    for (let i = 0; i < serverIds.length; i += 1) {
+        const sid = serverIds[i]!;
+        if (Array.isArray(params.machineListByServerId[sid])) {
+            scopedServerId = sid;
+            break;
+        }
     }
 
-    return { kind: 'scoped', serverId: scopedServerId, status };
+    let entry: CachedMachineInventorySource;
+    const scopedStatus = scopedServerId ? params.machineListStatusByServerId?.[scopedServerId] : undefined;
+    if (scopedServerId && (scopedStatus === 'idle' || scopedStatus === 'error')) {
+        entry = { kind: 'fixed', result: Object.freeze({ kind: 'scoped', serverId: scopedServerId, status }) };
+    } else {
+        let targetsActiveServer = false;
+        if (activeServerId.length > 0) {
+            for (let i = 0; i < serverIds.length; i += 1) {
+                if (areServerProfileIdentifiersEquivalent(serverIds[i]!, activeServerId, resolveScopeId)) {
+                    targetsActiveServer = true;
+                    break;
+                }
+            }
+        }
+        if (targetsActiveServer) {
+            const activeResult = Object.freeze({ kind: 'active' as const, status });
+            entry = status === 'idle'
+                ? { kind: 'fixed', result: activeResult }
+                : {
+                    kind: 'activeIfRows',
+                    active: activeResult,
+                    scoped: Object.freeze({ kind: 'scoped' as const, serverId: scopedServerId, status }),
+                };
+        } else {
+            entry = { kind: 'fixed', result: Object.freeze({ kind: 'scoped', serverId: scopedServerId, status }) };
+        }
+    }
+
+    if (!byList) {
+        byList = new WeakMap();
+        inventorySourceCache.set(resolveScopeId, byList);
+    }
+    if (!byStatus) {
+        byStatus = new WeakMap();
+        byList.set(params.machineListByServerId, byStatus);
+    }
+    if (!byKey) {
+        byKey = new Map();
+        byStatus.set(statusMap, byKey);
+    }
+    byKey.set(cacheKey, entry);
+    return entry;
 }
 
 export function resolveServerScopedMachineInventory<T extends MachineLike>(params: MachineInventoryInput<T>,
@@ -295,27 +371,70 @@ export function resolveServerScopedMachineInventory<T extends MachineLike>(param
 }> {
     const { activeMachineRecords, machineId } = params;
     let activeRows: readonly T[] | undefined;
-    const readActiveRows = () => activeRows ??= params.activeMachines
-        ?? Object.values(activeMachineRecords ?? {}).filter((row): row is T => row !== undefined);
-    const source = resolveMachineInventorySource(params, () => {
-        if (!machineId || !activeMachineRecords) return readActiveRows().length > 0;
-        if (Object.hasOwn(activeMachineRecords, machineId) && activeMachineRecords[machineId]) return true;
-        for (const id in activeMachineRecords) if (activeMachineRecords[id]) return true;
-        return false;
-    }, resolveScopeId);
+    const readActiveRows = (): readonly T[] => {
+        if (activeRows !== undefined) return activeRows;
+        if (params.activeMachines !== undefined) {
+            activeRows = params.activeMachines;
+            return activeRows;
+        }
+        if (!activeMachineRecords) {
+            activeRows = [];
+            return activeRows;
+        }
+        const rows: T[] = [];
+        for (const id in activeMachineRecords) {
+            if (!Object.hasOwn(activeMachineRecords, id)) continue;
+            const row = activeMachineRecords[id];
+            if (row !== undefined) rows.push(row);
+        }
+        activeRows = rows;
+        return activeRows;
+    };
+
+    const cachedSource = readCachedMachineInventorySource(params, resolveScopeId);
+    let source: ResolvedMachineInventorySource;
+    if (cachedSource.kind === 'fixed') {
+        source = cachedSource.result;
+    } else {
+        let hasActive = false;
+        if (!machineId || !activeMachineRecords) {
+            hasActive = readActiveRows().length > 0;
+        } else if (Object.hasOwn(activeMachineRecords, machineId) && activeMachineRecords[machineId]) {
+            hasActive = true;
+        } else {
+            for (const id in activeMachineRecords) {
+                if (activeMachineRecords[id]) {
+                    hasActive = true;
+                    break;
+                }
+            }
+        }
+        source = hasActive ? cachedSource.active : cachedSource.scoped;
+    }
     const { status } = source;
     if (source.kind === 'scoped' && !source.serverId) return { machines: null, status };
     const scopedServerId = source.kind === 'scoped' ? source.serverId : undefined;
     const records = scopedServerId ? params.machineRecordsByServerId?.[scopedServerId] : activeMachineRecords;
-    const readRows = () => scopedServerId ? params.machineListByServerId[scopedServerId] : readActiveRows();
     if (machineId) {
-        const machine = records
-            ? Object.hasOwn(records, machineId) ? records[machineId] : undefined
-            : readRows()?.find(row => row.id === machineId);
+        let machine: T | undefined;
+        if (records) {
+            machine = Object.hasOwn(records, machineId) ? records[machineId] : undefined;
+        } else {
+            const rows = scopedServerId ? params.machineListByServerId[scopedServerId] : readActiveRows();
+            if (rows) {
+                for (let i = 0; i < rows.length; i += 1) {
+                    if (rows[i]!.id === machineId) {
+                        machine = rows[i]!;
+                        break;
+                    }
+                }
+            }
+        }
         // An observed list without the requested Machine still answers the inventory read.
         return { machines: machine ? [machine] : [], status };
     }
-    return { machines: readRows() ?? null, status };
+    const rows = scopedServerId ? params.machineListByServerId[scopedServerId] : readActiveRows();
+    return { machines: rows ?? null, status };
 }
 
 export function resolveServerScopedMachines<T extends MachineLike>(params: Parameters<typeof resolveServerScopedMachineInventory<T>>[0], resolveScopeId?: ProfileScopeResolver): ReadonlyArray<T> | null {
