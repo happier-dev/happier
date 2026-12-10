@@ -58,7 +58,12 @@ export function answerSourceDeclaredAccountPluginForHome(
     homes.answer(serverId, `POST ${paths['account.plugins.availability.collectionWriters.claim']}`, {
         select: body => {
             const claim = PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(body);
-            if (!('manifest' in claim) || claim.manifest.id !== pluginId) {
+            if (!('manifest' in claim)) {
+                // This boundary starts without a Home-held declaration. The typed
+                // miss lets the real client supply the authored manifest.
+                return { status: 404, body: { error: 'plugin_declaration_not_found' } };
+            }
+            if (claim.manifest.id !== pluginId) {
                 return { status: 404, body: { error: 'not_found' } };
             }
             const { manifest } = claim;
