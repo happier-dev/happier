@@ -622,8 +622,14 @@ or a new turn-settlement authority. Agents without a concrete retry signal do no
 manufacture one. The existing activity/phase presenter owns visible copy.
 
 ACP Agents can supply retry evidence through a Session update or the current
-turn's extension context. The shared ACP host matches extension evidence to
-the active native Session and buffers it until the turn is admitted. Oh My Pi
+turn's extension context. FX reports live recovery through
+`session_info_update`. When its codec recognizes retry evidence on the opened
+native Session while the current prompt is in flight, the ACP host accepts
+that input and publishes the Turn with retry progress even before
+`session/prompt` replies. Recovery clears and replayed updates cannot establish
+prompt custody. The native response or explicit Stop settles the Turn. The ACP
+host matches extension evidence to the active native Session and buffers it
+until the turn is admitted. Oh My Pi
 19.4.10 supplies the attempt through `_omp/retry/start` and clears it with
 `_omp/retry/end`. Its extension adapter reads the native notification fields and
 passes only the normalized retry fact.

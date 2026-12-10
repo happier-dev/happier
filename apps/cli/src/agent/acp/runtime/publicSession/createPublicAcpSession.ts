@@ -2207,7 +2207,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   if (options.definition?.sessionUpdates?.projectOutputDiagnostic || options.definition?.sessionUpdates?.projectTerminalEvidence) {
     backend.setFailedTurnContinuation(decideFailedTurnContinuation);
   }
-  backend.onMessage((message) => {
+  backend.onMessage((message, liveSessionInfo) => {
     catalogs.observe(message);
     let sessionUpdateProjection: ReturnType<typeof projectAcpSessionUpdate> = null;
     if (message.type === 'event' && message.name === 'current_mode_update' && isRecord(message.payload)
@@ -2240,6 +2240,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
       const projection = projectAcpSessionUpdate(options.definition?.sessionUpdates, message.payload);
       sessionUpdateProjection = projection;
+      if (liveSessionInfo && projection?.retry) backend.submitPromptRetryEvidence();
       if (projection?.diagnostic) {
         backendMessageProjectionTail = backendMessageProjectionTail.then(async () => {
           if (!disposed && !runtimeEnded && !dependencies.signal.aborted && dependencies.isCurrent()) {

@@ -1416,6 +1416,14 @@ function writePublicComposerAgent(dir: string): string {
               });
             } else if (scenario === 'cancel-before-ack') {
               delayedPrompt = request.id;
+            } else if (scenario === 'fx-recovery-before-ack') {
+              delayedPrompt = request.id;
+              for (const [updateSessionId, attempt] of [['foreign-session', 99], [sessionId, 1]]) {
+                send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: updateSessionId,
+                  update: { sessionUpdate: 'session_info_update', _meta: { fx: { modelResponseRecovery: {
+                    state: 'waiting', attempt, cause: 'rate_limited',
+                  } } } } } });
+              }
             } else if (scenario === 'vb4') {
               update(sessionId, JSON.stringify({
                 auth: process.env.AUGMENT_SESSION_AUTH || null,
@@ -1941,6 +1949,38 @@ describe('createPublicAcpSession', () => {
           .toBeLessThan(events.findIndex(event => event.kind === 'turn-progress'));
         expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
         expect(events.filter(event => event.kind === 'turn-failed' || event.kind === 'turn-cancelled')).toEqual([]);
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it('starts an FX turn from its first live recovery update and settles it when stopped', async () => {
+    await withTempDir('happier-public-acp-fx-pending-recovery-', async dir => {
+      const fixture = createFixture(dir, 'fx-recovery-before-ack');
+      const diagnostics: unknown[] = [];
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'fx-retry', cwd: dir },
+        { ...fixture.options, definition: { mcp: { policy: 'drop' }, sessionUpdates: FX_SESSION_UPDATES } },
+        { ...fixture.dependencies, transcripts: { async publishSessionEvent(event: unknown) {
+          diagnostics.push(event); return { status: 'custodied' as const };
+        } } });
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(AgentSessionRuntimeEventSchema.parse(event)); });
+      try {
+        await session.send({ inputIds: ['fx-input'], input: { text: 'probe' },
+          delivery: { kind: 'newTurn', turnId: 'fx-turn' } });
+        await waitForCondition(() => diagnostics.some(event => expect.objectContaining({
+          diagnostic: expect.objectContaining({ code: 'provider_retry', details: expect.objectContaining({ attempt: 1 }) }),
+        }).asymmetricMatch(event)), { timeoutMs: 5_000, intervalMs: 10, label: 'native FX recovery diagnostic' });
+        await collectUntil(events, 'turn-progress');
+        expect(events.filter(event => event.kind === 'input-accepted' || event.kind.startsWith('turn-'))).toEqual([
+          expect.objectContaining({ kind: 'input-accepted', inputIds: ['fx-input'] }),
+          expect.objectContaining({ kind: 'turn-start', turnId: 'fx-turn' }),
+          expect.objectContaining({ kind: 'turn-progress', turnId: 'fx-turn', retry: { attempt: 1, reason: 'rate_limited' } }),
+        ]);
+        await expect(session.cancel?.({ turnId: 'fx-turn', reason: 'user' }))
+          .resolves.toEqual({ status: 'requested', turnId: 'fx-turn' });
+        await collectUntil(events, 'turn-cancelled');
+        expect(events.filter(event => event.kind === 'turn-cancelled' || event.kind === 'turn-complete' || event.kind === 'turn-failed'))
+          .toEqual([expect.objectContaining({ kind: 'turn-cancelled', turnId: 'fx-turn', cause: 'user' })]);
       } finally { subscription.dispose(); await session.dispose(); }
     });
   });

@@ -56,7 +56,6 @@ import { join } from 'node:path';
 import { resolveAcpRawIoCapture } from './connection/resolveAcpRawIoCapture';
 import type {
   AgentMessage,
-  AgentMessageHandler,
   SessionId,
   StartSessionResult,
 } from '../core';
@@ -503,11 +502,13 @@ async function resolvePhysicalFolderIdentity(folder: string): Promise<string | n
   }
 }
 
+type AcpMessageHandler = (message: AgentMessage, liveSessionInfo?: true) => void;
+
 /**
  * ACP backend using the official @agentclientprotocol/sdk
  */
 export class AcpBackend implements CatalogAcpBackend {
-  private listeners: AgentMessageHandler[] = [];
+  private listeners: AcpMessageHandler[] = [];
   private dispatchedPromptTurnGeneration: number | null = null;
   private process: ChildProcess | SessionHolderChild | null = null;
   /** The one process supervisor's handle for `process`; Stop goes through it. */
@@ -622,6 +623,22 @@ export class AcpBackend implements CatalogAcpBackend {
     this.pendingPromptSubmissionTurnGeneration = null;
     resolveProviderEffect(evidence);
     return true;
+  }
+
+  private observePromptTurnEffect(): void {
+    const observedTurnGeneration = this.turnGeneration;
+    this.sawPromptTurnEffectSincePrompt = true;
+    // Let a request-scoped response from the same transport batch settle custody first.
+    setImmediate(() => this.settlePendingPromptSubmissionEffect(observedTurnGeneration)).unref?.();
+  }
+
+  /** A codec has recognized live, prompt-correlated retry evidence on the opened Session. */
+  submitPromptRetryEvidence(): void {
+    if (this.waitingForResponse && this.dispatchedPromptTurnGeneration === this.turnGeneration
+      && this.pendingPromptSubmissionTurnGeneration === this.turnGeneration
+      && !this.sawPromptTurnEffectSincePrompt) {
+      this.observePromptTurnEffect();
+    }
   }
 
   private observeAcpTransportMessageWritten(message: unknown): void {
@@ -797,22 +814,22 @@ export class AcpBackend implements CatalogAcpBackend {
     });
   }
 
-  onMessage(handler: AgentMessageHandler): void {
+  onMessage(handler: AcpMessageHandler): void {
     this.listeners.push(handler);
   } 
 
-  offMessage(handler: AgentMessageHandler): void {
+  offMessage(handler: AcpMessageHandler): void {
     const index = this.listeners.indexOf(handler);
     if (index !== -1) {
       this.listeners.splice(index, 1);
     }
   }
 
-  private emit(msg: AgentMessage): void {
+  private emit(msg: AgentMessage, liveSessionInfo?: true): void {
     if (this.disposed) return;
     for (const listener of this.listeners) {
       try {
-        listener(msg);
+        listener(msg, liveSessionInfo);
       } catch (error) {
         logger.warn('[AcpBackend] Error in message handler:', error);
       }
@@ -2319,7 +2336,15 @@ export class AcpBackend implements CatalogAcpBackend {
     this.inFlightSteerHeldTurnGeneration = null;
 
     const replay = getHolderReplayRange(params);
-    const emit = (message: AgentMessage) => this.emit(carryHolderReplayRange(params, message));
+    const emit = (message: AgentMessage) => {
+      if (message.type !== 'event' || message.name !== 'session_info_update') {
+        this.emit(carryHolderReplayRange(params, message));
+        return;
+      }
+      if (this.acpSessionId && params.sessionId !== this.acpSessionId) return;
+      const liveSessionInfo = source === 'live' && !replayCapture && params.sessionId === this.acpSessionId;
+      this.emit(carryHolderReplayRange(params, message), liveSessionInfo ? true : undefined);
+    };
     await handleAcpSessionNotification({
       notification: filteredNotification as SessionNotification,
       agentName: this.options.agentName,
@@ -2329,17 +2354,7 @@ export class AcpBackend implements CatalogAcpBackend {
       waitingForResponse: this.waitingForResponse,
       onResponseTrafficObserved: (observedPromptTurnEffect) => {
         this.sawSessionUpdateSincePrompt = true;
-        const observedTurnGeneration = this.turnGeneration;
-        // Let the ACP peer finish dispatching the current transport batch before
-        // classifying update-only custody. A request-scoped response delivered in
-        // the same batch is stronger evidence: success proves acceptance, while a
-        // rejection after output proves only unknown custody.
-        if (observedPromptTurnEffect) {
-          this.sawPromptTurnEffectSincePrompt = true;
-          setImmediate(() => {
-            this.settlePendingPromptSubmissionEffect(observedTurnGeneration);
-          }).unref?.();
-        }
+        if (observedPromptTurnEffect) this.observePromptTurnEffect();
         if (this.postPromptCompletionIdleTimeout) {
           clearTimeout(this.postPromptCompletionIdleTimeout);
           this.postPromptCompletionIdleTimeout = null;
