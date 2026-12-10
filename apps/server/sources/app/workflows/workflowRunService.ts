@@ -1590,9 +1590,9 @@ export async function getWorkflowRun(params: Readonly<{ accountId: string; runId
             ? await readWorkflowRunProjectionProgressInTx(tx, [row], "held")
             : {
                 attentionIds: new Set<string>(),
-                rootsByRunId: new Map<string, WorkflowRunRootProgressRow>(),
+                rootsByRunId: new Map<string, WorkflowRootProjectionRow>(),
                 heldByRunId: new Map<string, InvocationRow>(),
-                approvalHoldsByRunId: new Map<string, readonly ApprovalHoldSummary[]>(),
+                approvalHoldsByRunId: new Map<string, InvocationRow[]>(),
             };
         const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, [row]);
         const usageSummary = params.includeUsage === true && mode === "plain" && hasInvocations
