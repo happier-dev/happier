@@ -72,7 +72,10 @@ import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { SessionSendUserTextInputFieldsSchema } from '@happier-dev/protocol/actions/specs/session/messages';
+import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ComposerAttachmentDraftV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { ComposerContentClaimRequestV1Schema, ComposerContentHandleV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
@@ -930,7 +933,8 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
         }
         result = { success: true };
       } else if (method === RPC_METHODS.SESSION_PERMISSION_RESPOND) {
-        result = {};
+        // The daemon answers with its typed receipt; an empty object is not an acknowledgement.
+        result = { ok: true };
       } else if (method === SESSION_RPC_METHODS.SESSION_GOAL_SET) {
         if (pendingGoalReceipt) return await pendingGoalReceipt.promise;
         if (goalRpcFailure) return { ok: true, result: goalRpcFailure };
@@ -1169,14 +1173,19 @@ describe('SessionView (direct sessions)', () => {
     return detail.root.findByType(SessionModelPicker);
   }
 
-  async function restorePresentUserComposerHome() {
+  /** The present person's Account on a Home that publishes its identity; reviewed host Actions prove both. */
+  async function restorePresentUserAccount(home: Readonly<{ name: string; serverUrl: string; serverIdentityId: string }>) {
     await accountConnection?.dispose();
     const credentials = { token: createAccountTokenForTests('account-route-1', { currentAccount: true }) };
-    const homeServerId = await homes.addHome({ name: 'Composer Home', serverUrl: 'https://composer-ask.example.test',
-      accountId: 'account-route-1', credentials, serverIdentityId: 'srv_composer_ask_home' });
-    accountConnection = await restoreServerAccountForTest({ serverUrl: 'https://composer-ask.example.test',
+    const homeServerId = await homes.addHome({ ...home, accountId: 'account-route-1', credentials });
+    accountConnection = await restoreServerAccountForTest({ serverUrl: home.serverUrl,
       accountId: 'account-route-1', credentials, request: homes.request });
-    const serverId = accountConnection.serverId;
+    return { homeServerId, serverId: accountConnection.serverId };
+  }
+
+  async function restorePresentUserComposerHome() {
+    const { homeServerId, serverId } = await restorePresentUserAccount({ name: 'Composer Home',
+      serverUrl: 'https://composer-ask.example.test', serverIdentityId: 'srv_composer_ask_home' });
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     setRuntimeFetch(homes.request);
     canonicalDraftScope = { serverId, accountId: 'account-route-1' };
@@ -1214,36 +1223,55 @@ describe('SessionView (direct sessions)', () => {
     };
   }
 
+  // A reviewed host invocation (Agent transition, Send) reaches the person's own Machine through the Home: the Home
+  // attests the Machine's installation, mints the execution authorization and relays over Home HTTP, never as a bare
+  // Socket RPC. It proves a present-user Account credential and the Home's published identity. The canonical Home
+  // boundary answers the custody admission and binding for real; only the receiving daemon's reply is this suite's.
+  async function seatPresentUserHome() {
+    const { serverId } = await restorePresentUserAccount({ name: 'Session Home', serverUrl: 'https://server-route-1',
+      serverIdentityId: 'srv_session_home' });
+    canonicalDraftScope = { serverId, accountId: 'account-route-1' };
+    useCanonicalDraftScope();
+    const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    await getServerFeaturesSnapshot({ serverId: canonicalDraftScope.serverId, force: true });
+  }
+
+  async function answerReviewedHostAction(actionId: ActionId, execute: (input: unknown) => unknown) {
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    await answerExternalActionAccountForHome(homes, 'server-route-1', { machineId: 'machine-1', actionId, tokenEpoch: 0, execute });
+  }
+
+  /** A Send reads the host's Send schema, then delivers over the same custody; the Home acknowledgement stays `syncSubmitMessageSpy`. */
+  async function seatMachineSendRelay() {
+    // The owner's own Session: a shared recipient's ordinary Send is placed by the Home's Pending instead.
+    storageState.sessions.s1 = { ...storageState.sessions.s1, accessLevel: 'owner',
+      access: createSessionAccessFixture('owner', { approveRuntimePermissions: false }) };
+    await seatPresentUserHome();
+    await answerReviewedHostAction('action.spec.get', () => ({ actionSpec: actionSpecToActionDefinitionV1(
+      getActionSpec('session.message.send'), { surface: 'ui', includeOutputSchema: false }) }));
+    await answerReviewedHostAction('session.message.send', async input => {
+      const sent = SessionSendUserTextInputFieldsSchema.parse(input);
+      // The receiving daemon names an input the caller did not.
+      const localId = sent.localId ?? globalThis.crypto.randomUUID();
+      const { messageMeta, structuredInput } = sent;
+      const ack = await syncSubmitMessageSpy({ sid: 's1', localId, message: { t: 'plain', v: { role: 'user',
+        content: { type: 'text', text: sent.message },
+        meta: { ...messageMeta, ...(structuredInput ? { happierStructuredInputV1: structuredInput } : {}) } } } }) as { ok?: boolean };
+      return ack.ok ? { status: 'accepted' as const, localId } : rejectUnavailableSessionInputV1('session.message.send.daemon');
+    });
+  }
+
   describe('persisted Agent continuation custody', () => {
     const currentAgentRow: AgentInputChipPickerOption = {
       id: 'engine:current', label: 'Current Agent', renderDetailContent: () => null,
     };
 
-    // A reviewed host invocation (the armed Agent transition) reaches the person's own Machine through the Home: the
-    // Home attests the Machine's installation, mints the execution authorization and relays over Home HTTP, never as
-    // a bare Socket RPC. The canonical Home boundary answers all three with the real custody admission and binding;
-    // only the receiving daemon's reply is this suite's, and the relayed request is recorded where it reads Agent
-    // transitions (`externalRpcRequests`).
     beforeEach(async () => {
-      // The reviewed Machine action proves a present-user Account credential and the Home's published identity.
-      await accountConnection?.dispose();
-      const credentials = { token: createAccountTokenForTests('account-route-1', { currentAccount: true }) };
-      await homes.addHome({ name: 'Session Home', serverUrl: 'https://server-route-1', accountId: 'account-route-1',
-        serverIdentityId: 'srv_session_home', credentials });
-      accountConnection = await restoreServerAccountForTest({ serverUrl: 'https://server-route-1',
-        accountId: 'account-route-1', credentials, request: homes.request });
-      canonicalDraftScope = { serverId: accountConnection.serverId, accountId: 'account-route-1' };
-      useCanonicalDraftScope();
-      const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
-      await getServerFeaturesSnapshot({ serverId: canonicalDraftScope.serverId, force: true });
-      const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
-      await answerExternalActionAccountForHome(homes, 'server-route-1', {
-        machineId: 'machine-1', actionId: 'session.agent.transition', tokenEpoch: 0,
-        execute: input => {
-          const request = SessionAgentTransitionRequestV1Schema.parse({ v: 1, ...(input as Record<string, unknown>) });
-          externalRpcRequests.push({ targetId: 'machine-1', method: RPC_METHODS.SESSION_AGENT_TRANSITION, payload: request });
-          return agentTransitionReply?.(request) ?? { type: agentTransitionResult, localId: requireTransitionInput(request).localId };
-        },
+      await seatPresentUserHome();
+      await answerReviewedHostAction('session.agent.transition', input => {
+        const request = SessionAgentTransitionRequestV1Schema.parse({ v: 1, ...(input as Record<string, unknown>) });
+        externalRpcRequests.push({ targetId: 'machine-1', method: RPC_METHODS.SESSION_AGENT_TRANSITION, payload: request });
+        return agentTransitionReply?.(request) ?? { type: agentTransitionResult, localId: requireTransitionInput(request).localId };
       });
     });
 
@@ -7806,6 +7834,7 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('keeps composer text until direct-session acceptance, then clears it', async () => {
+    await seatMachineSendRelay();
     installRunnerActiveDirectSubmitStatus();
     useCanonicalDraftScope();
     let resolveSubmit!: () => void;
@@ -7817,7 +7846,7 @@ describe('SessionView (direct sessions)', () => {
         });
       },
     );
-    const screen = await renderSessionView();
+    const screen = await renderSessionView({ routeServerId: 'server-route-1' });
     let agentInput = findAgentInput(screen);
     await act(async () => {
       agentInput.props.onChangeText('continue this session');
