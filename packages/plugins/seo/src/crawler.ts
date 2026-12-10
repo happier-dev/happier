@@ -49,7 +49,8 @@ export async function crawlSite(
 ) {
     let base = new URL(site.baseUrl);
     const statuses = new Map<string, number | null>();
-    const nextRequestAt = new Map<string, number>();
+    const lastScheduledAt = new Map<string, number>();
+    const hostDelayMs = new Map<string, number>();
     const minHostDelayMs = options.minHostDelayMs ?? 150;
     // Keep the default sitemap capacity available after discovery documents.
     const requestLimit = options.maxPages ?? Math.max(MAX_SITEMAP_PAGES, site.noSitemapPageLimit) + MAX_SITEMAP_FILES + ROBOTS_REDIRECTS + 2;
@@ -72,10 +73,14 @@ export async function crawlSite(
                 if (!hasRequest()) return { error: 'request_limit_reached' } as const;
                 requests++;
                 const now = performance.now();
-                const scheduledAt = Math.max(now, nextRequestAt.get(target.hostname) ?? 0);
-                nextRequestAt.set(target.hostname, scheduledAt + minHostDelayMs);
-                const delay = scheduledAt - now;
-                if (delay > 0) await timers.setTimeout(Math.ceil(delay), undefined, { signal });
+                const last = lastScheduledAt.get(target.hostname);
+                const spacing = hostDelayMs.get(target.hostname) ?? minHostDelayMs;
+                const scheduledAt = last === undefined ? now : Math.max(now, last + spacing);
+                lastScheduledAt.set(target.hostname, scheduledAt);
+                // A Node timer accepts at most a signed 32-bit millisecond delay.
+                for (let delay = scheduledAt - now; delay > 0; delay = scheduledAt - performance.now()) {
+                    await timers.setTimeout(Math.min(Math.ceil(delay), 2 ** 31 - 1), undefined, { signal });
+                }
                 signal.throwIfAborted();
                 deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
                 const requestSignal = AbortSignal.any([signal, deadline]);
@@ -127,8 +132,13 @@ export async function crawlSite(
 
     // RFC 9309 §2.3.1.2 requires following at least five robots redirects.
     const readRobots = () => readDocument(new URL('/robots.txt', base), 'text', () => true, { redirects: ROBOTS_REDIRECTS });
+    const applyRobots = (body: string) => {
+        const rules = parseRobots(body);
+        hostDelayMs.set(base.hostname, Math.max(minHostDelayMs, rules.crawlDelayMs(CRAWLER_AGENT)));
+        return rules;
+    };
     let robotDocument = await readRobots();
-    let robots = parseRobots(robotDocument.body);
+    let robots = applyRobots(robotDocument.body);
     const mayFetch = (url: URL) => url.origin === base.origin && robots.allows(CRAWLER_AGENT, url);
     const robotsResult = () => ({ status: robotDocument.status, bots: robotDocument.status === 'inconclusive' ? [] : robots.matrix(base) });
     const llms = { experimental: true as const, status: 'absent' as DocumentStatus, brokenLinks: [] as string[] };
@@ -179,7 +189,7 @@ export async function crawlSite(
         base = next;
         if (changedOrigin) {
             robotDocument = await readRobots();
-            robots = parseRobots(robotDocument.body);
+            robots = applyRobots(robotDocument.body);
         }
     }
 

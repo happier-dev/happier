@@ -13,7 +13,8 @@ const CRAWLER_MATRIX_ENTRIES: readonly Readonly<{ agent: string; agentLower: str
     );
 
 type Rule = { matches(path: string): boolean; length: number; allow: boolean };
-type Group = { agents: string[]; rules: Rule[] };
+type AgentRules = { rules: Rule[]; crawlDelayMs: number };
+type Group = AgentRules & { agents: string[] };
 
 function matchOctets(value: string) {
     return encodeURI(value).replace(/%25([\da-f]{2})/gi, (_, pair: string) => {
@@ -61,11 +62,18 @@ export function parseRobots(body: string) {
         if (field === 'sitemap') sitemaps.push(value);
         if (field === 'user-agent' && /^(?:[a-z0-9_-]+|\*)$/i.test(value)) {
             if (!group || hasRules) {
-                group = { agents: [], rules: [] };
+                group = { agents: [], rules: [], crawlDelayMs: 0 };
                 groups.push(group);
                 hasRules = false;
             }
             group.agents.push(value.toLowerCase());
+        }
+        if (group && field === 'crawl-delay') {
+            hasRules = true;
+            const delayMs = Number(value) * 1000;
+            if (/^\d+(?:\.\d+)?$/.test(value) && delayMs <= Number.MAX_SAFE_INTEGER) {
+                group.crawlDelayMs = Math.max(group.crawlDelayMs, delayMs);
+            }
         }
         if (group && (field === 'allow' || field === 'disallow')) {
             hasRules = true;
@@ -73,23 +81,22 @@ export function parseRobots(body: string) {
             if (rule) group.rules.push(rule);
         }
     }
-    const rulesByAgent = new Map<string, Rule[]>();
+    const rulesByAgent = new Map<string, AgentRules>();
     for (const candidate of groups) {
         for (const agentName of new Set(candidate.agents)) {
-            let list = rulesByAgent.get(agentName);
-            if (!list) {
-                list = [];
-                rulesByAgent.set(agentName, list);
-            }
-            for (const rule of candidate.rules) list.push(rule);
+            const combined = rulesByAgent.get(agentName) ?? { rules: [], crawlDelayMs: 0 };
+            rulesByAgent.set(agentName, combined);
+            for (const rule of candidate.rules) combined.rules.push(rule);
+            combined.crawlDelayMs = Math.max(combined.crawlDelayMs, candidate.crawlDelayMs);
         }
     }
-    for (const rules of rulesByAgent.values()) {
+    for (const { rules } of rulesByAgent.values()) {
         rules.sort((a, b) => (b.length - a.length) || (Number(b.allow) - Number(a.allow)));
     }
-    const wildcardRules = rulesByAgent.get('*') ?? [];
+    const wildcardRules = rulesByAgent.get('*') ?? { rules: [], crawlDelayMs: 0 };
+    const agentRules = (agentLower: string) => rulesByAgent.get(agentLower) ?? wildcardRules;
     function allowsPath(agentLower: string, path: string): boolean {
-        const rules = rulesByAgent.get(agentLower) ?? wildcardRules;
+        const { rules } = agentRules(agentLower);
         for (let i = 0; i < rules.length; i += 1) {
             const rule = rules[i]!;
             if (rule.matches(path)) return rule.allow;
@@ -99,7 +106,7 @@ export function parseRobots(body: string) {
     function allows(agent: string, url: URL) {
         return allowsPath(agent.toLowerCase(), matchOctets(url.pathname + url.search));
     }
-    return { sitemaps, allows, matrix(url: URL) {
+    return { sitemaps, allows, crawlDelayMs: (agent: string) => agentRules(agent.toLowerCase()).crawlDelayMs, matrix(url: URL) {
         const path = matchOctets(url.pathname + url.search);
         return CRAWLER_MATRIX_ENTRIES.map(({ agent, agentLower, purpose }) => ({
             agent, purpose, allowed: allowsPath(agentLower, path),

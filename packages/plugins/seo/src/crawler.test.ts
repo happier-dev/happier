@@ -37,6 +37,20 @@ it('paces each host independently across a robots redirect and the crawl', async
     ]);
 });
 
+it('uses the crawler-specific delay between requests after loading robots.txt', async () => {
+    useSimulatedClock();
+    const calls: Array<[string, number]> = [];
+    const request = vi.fn<HttpService['request']>(async ({ url }) => {
+        const { pathname } = new URL(url);
+        calls.push([pathname, performance.now()]);
+        const robots = 'User-agent: *\nCrawl-delay: 4\nUser-agent: HappierSEO\nCrawl-delay: 2';
+        return pathname === '/robots.txt' ? { ...reply(url), body: Buffer.from(robots) }
+            : reply(url, pathname === '/' ? 200 : 404);
+    });
+    await expect(crawlSite(site, { request }, new AbortController().signal)).resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls).toEqual([['/robots.txt', 0], ['/', 2000], ['/sitemap.xml', 4000], ['/llms.txt', 6000]]);
+});
+
 it.each([200, 429])('honors and caps Retry-After with at most two retries (last status %s)', async (lastStatus) => {
     useSimulatedClock();
     const attempts: number[] = [];
