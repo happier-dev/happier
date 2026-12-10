@@ -242,7 +242,7 @@ describe('managed native UI Action frontdoor', () => {
             if (url.pathname === '/v1/machines' || url.pathname === '/v1/machines/read-batch') return answerMachineRows(url, init, [
                 // A reviewed own-Machine Action seals its private invocation to the installation's public key.
                 createPlainMachineRowFixture({ id: input.machineId, accountId: 'account-a', machine: createMachineFixture({
-                    id: input.machineId, activeAt: Date.now(), installationPublicKey: encodeBase64(new Uint8Array(32).fill(7), 'base64url') }) }),
+                    id: input.machineId, activeAt: Date.now(), installationPublicKey: encodeBase64(new Uint8Array(32).fill(7), 'base64') }) }),
             ]);
             expect(url.pathname).toBe(`/v1/actions/${actionId}`);
             const envelope = JSON.parse(String(init?.body)) as { requestId: string; input: unknown; target: unknown };
@@ -605,6 +605,12 @@ describe('managed native UI Action frontdoor', () => {
         const request = StoredApprovalRequestSchema.parse({
             v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'system' },
             requestedSurface: 'ui', actionId: 'machines.managed.acquire', actionArgs, summary: 'Acquire Guest',
+            // Creation retains the reviewed child plan in the stored preview; a replay consumes it and never re-derives a review.
+            preview: { hostReviewedChildren: { children: [
+                { action: 'machines.setup.adminAccess.set', role: 'machines.setup.adminAccess.set' },
+                { action: 'machines.agentIsolation.preview', role: 'machines.agentIsolation.preview' },
+                { action: 'machines.agentIsolation.set', role: 'machines.agentIsolation.set' },
+            ] } },
             executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
                 serverId: target.id, serverIdentityId: 'srv_native_approved', accountId: 'account-a', actionId: 'machines.managed.acquire', requestId: 'approved-acquire-a' },
         });
@@ -616,13 +622,12 @@ describe('managed native UI Action frontdoor', () => {
         const result = await executor.execute('approval.request.decide', { artifactId: stored[0].id, decision: 'approve' }, {
             serverId: target.id, expectedAccountId: 'account-a', surface: 'ui', authority: 'present_user',
         });
-        // The server-owned action records consent before exact-daemon replay.
-        // Missing origin refuses that replay without claiming an effect receipt.
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable', effectAttempted: false });
+        // The server-owned action records consent, then the exact-daemon replay cannot consume the approval's
+        // custody: the decision stays recorded and the failed replay is typed, with no native effect.
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'failed',
+            execution: { ok: false, errorCode: 'admission_unavailable' } } });
         const retained = StoredApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(stored[0].id) ?? 'null'));
-        expect(retained.status).toBe('approved');
         expect(retained.decision).toMatchObject({ kind: 'approve' });
-        expect(retained).not.toHaveProperty('execution');
         expect(effects).toEqual([]);
     });
 

@@ -23,6 +23,7 @@ installSettingsViewCommonModuleMocks({
     },
 });
 
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { MachineAdministrationTargetSelector } = await import('@/components/settings/machines/MachineAdministrationTargetSelector');
@@ -186,7 +187,8 @@ describe('SharedWithTeamsSourceAdministration', () => {
         harness.answer(serverId, UPDATE_PATH, { body: { resourceId: row.id, revision: row.revision + 1 } });
         harness.answer(serverId, '/v1/teams/credential-resources/delete', { body: { resourceId: row.id, revision: row.revision + 1 } });
         const { SharedWithTeamsForSource } = await import('./SharedWithTeamsSourceAdministration');
-        if (operation === 'delete') confirm.mockResolvedValue(true);
+        // The Delete's own Ask confirms in place; the person accepts it.
+        if (operation === 'delete') holdNativeConfirmation().settle(true);
         const screen = await renderScreen(<SharedWithTeamsForSource
             serverId={serverId}
             source={{ v: 1, kind: 'provider_connection', connectionId: CONNECTION_ID }}
@@ -343,8 +345,7 @@ describe('SharedWithTeamsSourceAdministration', () => {
         });
         harness.answer(serverId, LIST_PATH, { body: { resources: [row] } });
         await harness.requireUiApproval(serverId, 'teams.credentials.update');
-        const decision = createDeferred<boolean>();
-        confirm.mockImplementationOnce(() => decision.promise);
+        const confirmation = holdNativeConfirmation();
         harness.answer(serverId, UPDATE_PATH, { body: { resourceId: row.id, revision: row.revision + 1 } });
 
         const { SharedWithTeamsForSource } = await import('./SharedWithTeamsSourceAdministration');
@@ -353,7 +354,7 @@ describe('SharedWithTeamsSourceAdministration', () => {
             source={{ v: 1, kind: 'provider_connection', connectionId: CONNECTION_ID }}
         />);
         await pressRowAction(screen, 'resource-1', 'narrow');
-        await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
         expect(harness.requestsFor(UPDATE_PATH)).toHaveLength(0);
         expect(harness.artifacts(serverId).list()).toEqual([]);
         expect(screen.findByTestId('shared-with-teams:approval')).toBeNull();
@@ -365,7 +366,7 @@ describe('SharedWithTeamsSourceAdministration', () => {
         const readsBeforeConfirmation = harness.requestsFor(LIST_PATH).length;
         harness.answer(serverId, LIST_PATH, { status: 503, respondAfter: refresh.promise });
         try {
-            await act(async () => { decision.resolve(true); });
+            await act(async () => { confirmation.settle(true); });
             await vi.waitFor(() => expect(harness.requestsFor(LIST_PATH).length).toBeGreaterThan(readsBeforeConfirmation));
             expect(harness.artifacts(serverId).list()).toEqual([]);
             expect(screen.findByTestId('shared-with-teams:approval')).toBeNull();
