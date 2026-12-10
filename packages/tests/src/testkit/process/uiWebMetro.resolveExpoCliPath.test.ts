@@ -1,36 +1,33 @@
 import { describe, expect, it } from 'vitest';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { __testables } from './uiWebMetro';
 
-type ResolveExpoCliPath = (params: Readonly<{ rootDir: string; uiWorkspaceDir: string }>) => string;
-
 describe('uiWebMetro resolveExpoCliPath', () => {
-  it('prefers the repo-root expo cli when it exists', async () => {
-    const rootDir = resolve(join(tmpdir(), `happier-uiwebmetro-root-${Date.now()}`));
-    const uiWorkspaceDir = resolve(join(rootDir, 'apps', 'ui'));
-
+  it('launches Expo from the UI workspace when both installations exist', async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), 'happier-uiwebmetro-'));
+    const uiWorkspaceDir = resolve(rootDir, 'apps', 'ui');
     const rootExpoCli = resolve(rootDir, 'node_modules', 'expo', 'bin', 'cli');
-    await mkdir(resolve(rootExpoCli, '..'), { recursive: true });
-    await writeFile(rootExpoCli, '#!/usr/bin/env node\nconsole.log("ok")\n', 'utf8');
+    const workspaceExpoCli = resolve(uiWorkspaceDir, 'node_modules', 'expo', 'bin', 'cli');
 
-    const fn = (__testables as unknown as { resolveExpoCliPath?: ResolveExpoCliPath }).resolveExpoCliPath;
-    expect(typeof fn).toBe('function');
-    expect(fn?.({ rootDir, uiWorkspaceDir })).toBe(rootExpoCli);
+    for (const cliPath of [rootExpoCli, workspaceExpoCli]) {
+      await mkdir(resolve(cliPath, '..'), { recursive: true });
+      await writeFile(cliPath, '');
+    }
+
+    expect(__testables.resolveExpoCliPath({ rootDir, uiWorkspaceDir })).toBe(workspaceExpoCli);
   });
 
-  it('falls back to the apps/ui workspace expo cli when repo-root expo is not present', async () => {
-    const rootDir = resolve(join(tmpdir(), `happier-uiwebmetro-root-${Date.now()}-${Math.random().toString(16).slice(2)}`));
-    const uiWorkspaceDir = resolve(join(rootDir, 'apps', 'ui'));
+  it('retains the root CLI for installations without a UI-local CLI', async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), 'happier-uiwebmetro-'));
+    const uiWorkspaceDir = resolve(rootDir, 'apps', 'ui');
+    const rootExpoCli = resolve(rootDir, 'node_modules', 'expo', 'bin', 'cli');
 
-    const workspaceExpoCli = resolve(uiWorkspaceDir, 'node_modules', 'expo', 'bin', 'cli');
-    await mkdir(resolve(workspaceExpoCli, '..'), { recursive: true });
-    await writeFile(workspaceExpoCli, '#!/usr/bin/env node\nconsole.log("ok")\n', 'utf8');
+    await mkdir(resolve(rootExpoCli, '..'), { recursive: true });
+    await writeFile(rootExpoCli, '');
 
-    const fn = (__testables as unknown as { resolveExpoCliPath?: ResolveExpoCliPath }).resolveExpoCliPath;
-    expect(typeof fn).toBe('function');
-    expect(fn?.({ rootDir, uiWorkspaceDir })).toBe(workspaceExpoCli);
+    expect(__testables.resolveExpoCliPath({ rootDir, uiWorkspaceDir })).toBe(rootExpoCli);
   });
 });
