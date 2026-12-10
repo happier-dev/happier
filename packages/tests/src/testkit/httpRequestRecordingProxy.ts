@@ -114,7 +114,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
    * Awaited once per request (HTTP and upgrade) while the caller's connection is still open, before
    * forwarding, so a test can attribute `clientPort` to the calling process.
    */
-  onRequestStart?: (request: RecordedHttpProxyRequest) => void | Promise<void>;
+  onRequestStart?: (request: RecordedHttpProxyRequest, clientConnectionId: number) => void | Promise<void>;
   captureRequestBody?: boolean | ((request: RecordedHttpProxyRequest) => boolean);
   /** Opt in to the observed endpoint's body bound when the default capture would truncate it. */
   requestBodyMaxBytes?: number;
@@ -151,6 +151,8 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   }
 
   let nextId = 1;
+  let nextClientConnectionId = 1;
+  const clientConnectionIds = new WeakMap<Socket, number>();
   const entries: MutableRecordedHttpProxyRequest[] = [];
   const sockets = new Set<Socket>();
   const trackSocket = (socket: Socket): Socket => {
@@ -159,6 +161,16 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
       sockets.delete(socket);
     });
     return socket;
+  };
+
+  const notifyRequestStart = (req: IncomingMessage, entry: MutableRecordedHttpProxyRequest) => {
+    if (!params.onRequestStart) return;
+    let connectionId = clientConnectionIds.get(req.socket);
+    if (connectionId === undefined) {
+      connectionId = nextClientConnectionId++;
+      clientConnectionIds.set(req.socket, connectionId);
+    }
+    return params.onRequestStart(snapshot(entry), connectionId);
   };
 
   const begin = (req: IncomingMessage, upgraded: boolean) => {
@@ -349,7 +361,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
     const entry = begin(req, false);
     let captureRequestBody = false;
     try {
-      await params.onRequestStart?.(snapshot(entry));
+      await notifyRequestStart(req, entry);
       const delayMs = normalizeDelayMs(await params.delayRequestMs?.(entry));
       if (delayMs > 0) await sleep(delayMs);
       captureRequestBody = params.captureRequestBody === true
@@ -460,7 +472,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   server.on('upgrade', (req, socket, head) => {
     const entry = begin(req, true);
     // Upgraded connections stay open, so attribution may complete while the tunnel is established.
-    void Promise.resolve(params.onRequestStart?.(snapshot(entry))).catch(() => {});
+    void Promise.resolve(notifyRequestStart(req, entry)).catch(() => {});
     const targetSocket = trackSocket(connect({
       host: target.hostname,
       port: Number(target.port),

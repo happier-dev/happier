@@ -215,7 +215,8 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
     let server: StartedServer | null = null;
     let proxy: HttpRequestRecordingProxy | null = null;
     let daemon: StartedDaemon | null = null;
-    const callerByPort = new Map<number, Caller>();
+    const callerByConnection = new Map<number, Caller>();
+    const callerByRequest = new Map<number, Caller>();
     const unattributed: string[] = [];
     let f2: {
         sessionId: string;
@@ -231,7 +232,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
     let f4ObservedRoles: ReadonlySet<string>;
 
     const counted = (entries: readonly RecordedHttpProxyRequest[]): RecordedCountedRequest[] => entries.map((entry) => ({
-        caller: (entry.clientPort === null ? undefined : callerByPort.get(entry.clientPort)) ?? 'other:unattributed',
+        caller: callerByRequest.get(entry.id) ?? 'other:unattributed',
         method: entry.method,
         route: entry.upgraded ? `UPGRADE ${routeOf(entry.path)}` : routeOf(entry.path),
         recorded: entry,
@@ -292,14 +293,21 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                 && (routeOf(entry.path) === '/v2/sessions/:id/pending'
                     || (routeOf(entry.path) === '/v1/sessions/:id/messages'
                         && new URL(entry.path, 'http://fixture.invalid').searchParams.get('roles') === SESSION_MEMORY_TRANSCRIPT_ROLES.join(','))),
-            onRequestStart: (request) => {
+            onRequestStart: (request, connectionId) => {
+                const previousCaller = callerByConnection.get(connectionId);
+                if (previousCaller !== undefined) {
+                    callerByRequest.set(request.id, previousCaller);
+                    return;
+                }
                 const port = request.clientPort;
-                if (port === null || callerByPort.has(port)) return;
+                if (port === null) return;
                 const table = processTable();
                 const candidates = new Set([...descendantsOf(process.pid, table), ...descendantsOf(daemonPid, table)]);
                 const pid = existsSync('/proc/net/tcp') ? ownerPidFromProc(port, proxyPort, candidates) : ownerPidFromLsof(port, proxyPort);
                 if (pid === null) { unattributed.push(`${request.method} ${routeOf(request.path)}`); return; }
-                callerByPort.set(port, classify(pid, daemonPid, table.get(pid)?.command ?? ''));
+                const caller = classify(pid, daemonPid, table.get(pid)?.command ?? '');
+                callerByConnection.set(connectionId, caller);
+                callerByRequest.set(request.id, caller);
             },
         });
         proxyPort = Number(new URL(proxy.baseUrl).port);

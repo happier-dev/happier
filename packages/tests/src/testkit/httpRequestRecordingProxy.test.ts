@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { Agent, createServer, get } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { connect, type Socket } from 'node:net';
 import { networkInterfaces } from 'node:os';
@@ -239,6 +239,40 @@ describe('startHttpRequestRecordingProxy', () => {
       ]);
     } finally {
       await proxy.stop().catch(() => {});
+      await closeServer(target);
+    }
+  });
+
+  it('reports the same connection identity only for requests on the same client socket', async () => {
+    const target = createServer((_req, res) => res.end('ok'));
+    await listen(target);
+    const targetAddress = target.address();
+    if (!targetAddress || typeof targetAddress !== 'object') throw new Error('target server did not bind');
+    const connections: number[] = [];
+    const proxy = await startHttpRequestRecordingProxy({
+      targetBaseUrl: `http://127.0.0.1:${targetAddress.port}`,
+      onRequestStart: (_request, connection) => { connections.push(connection); },
+    });
+    const first = new Agent({ keepAlive: true, maxSockets: 1 });
+    const second = new Agent({ keepAlive: true, maxSockets: 1 });
+    const read = (agent: Agent) => new Promise<void>((resolve, reject) => {
+      get(proxy.baseUrl, { agent }, response => {
+        response.resume();
+        response.once('end', resolve);
+        response.once('error', reject);
+      }).once('error', reject);
+    });
+    try {
+      await read(first);
+      await read(first);
+      await read(second);
+      expect(connections[0]).toEqual(expect.any(Number));
+      expect(connections[1]).toBe(connections[0]);
+      expect(connections[2]).not.toBe(connections[0]);
+    } finally {
+      first.destroy();
+      second.destroy();
+      await proxy.stop();
       await closeServer(target);
     }
   });
