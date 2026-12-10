@@ -1,12 +1,14 @@
 import * as React from 'react';
 import { storage } from '@/sync/domains/state/storage';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen } from '@/dev/testkit';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { WorkspaceDetailsPanel } from './WorkspaceDetailsPanel';
 
-const openDetailsTabSpy = vi.hoisted(() => vi.fn());
-const closeDetailsSpy = vi.hoisted(() => vi.fn());
 const detailsSplitWorkspaceSpy = vi.hoisted(() => vi.fn((props: {
+    pane: AppPaneScopeApi;
     renderStripActions?: (() => React.ReactNode) | null;
     renderHeaderActions?: (() => React.ReactNode) | null;
 }) => React.createElement(React.Fragment, null, props.renderStripActions?.(), props.renderHeaderActions?.())));
@@ -39,29 +41,6 @@ vi.mock('@expo/vector-icons', async () => {
 
 vi.mock('@/hooks/server/useFeatureDecision', () => ({
     useFeatureDecision: () => ({ state: 'enabled' }),
-}));
-
-vi.mock('@/components/appShell/panes/hooks/useAppPaneScope', () => ({
-    useAppPaneScope: () => ({
-        scopeState: {
-            right: { isOpen: false },
-            details: {
-                isOpen: true,
-                activeTabKey: null,
-                tabs: [],
-                groups: [],
-                root: null,
-                tabState: {},
-            },
-        },
-        closeDetails: closeDetailsSpy,
-        openDetailsTab: openDetailsTabSpy,
-        closeDetailsTab: vi.fn(),
-        pinDetailsTab: vi.fn(),
-        unpinDetailsTab: vi.fn(),
-        openRight: vi.fn(),
-        closeRight: vi.fn(),
-    }),
 }));
 
 const deviceType = vi.hoisted(() => ({ current: 'tablet' as 'tablet' | 'phone' }));
@@ -108,24 +87,25 @@ beforeEach(() => {
     deviceType.current = 'tablet';
 });
 
+afterEach(() => standardCleanup());
+
 describe('WorkspaceDetailsPanel browser product mount', () => {
     it('opens the browser launchpad as a generic browser details surface tab', async () => {
-        const { WorkspaceDetailsPanel } = await import('./WorkspaceDetailsPanel');
-        openDetailsTabSpy.mockClear();
-
         await renderScreen(
-            <WorkspaceDetailsPanel
-                workspaceRef={{
-                    id: 'wr_1',
-                    serverId: 'server-1',
-                    machineId: 'machine-1',
-                    rootPath: '/repo/main',
-                    createdAtMs: 1_700_000_000_000,
-                    label: 'Repo',
-                }}
-                scopeId="project:wr_1"
-                activeRootPath="/repo/worktree-a"
-            />,
+            <AppPaneProvider>
+                <WorkspaceDetailsPanel
+                    workspaceRef={{
+                        id: 'wr_1',
+                        serverId: 'server-1',
+                        machineId: 'machine-1',
+                        rootPath: '/repo/main',
+                        createdAtMs: 1_700_000_000_000,
+                        label: 'Repo',
+                    }}
+                    scopeId="project:wr_1"
+                    activeRootPath="/repo/worktree-a"
+                />
+            </AppPaneProvider>,
         );
 
         // The Browser launcher rides on the strip; the single tab's header keeps only the pane's close.
@@ -135,16 +115,18 @@ describe('WorkspaceDetailsPanel browser product mount', () => {
 
         await headerScreen.pressByTestIdAsync('workspace-details-open-browser');
 
-        expect(openDetailsTabSpy).toHaveBeenCalledWith(
+        const details = detailsSplitWorkspaceSpy.mock.calls.at(-1)?.[0].pane.scopeState?.details;
+        expect(details?.activeTabKey).toBe('browser:launchpad');
+        expect(details?.tabs).toContainEqual(
             expect.objectContaining({
                 key: 'browser:launchpad',
+                isPinned: true,
                 kind: 'browser-view',
                 resource: expect.objectContaining({
                     kind: 'browser-view',
                     mode: 'launchpad',
                 }),
             }),
-            { intent: 'pinned' },
         );
         expect(headerScreen.findAllHostsByTestId('workspace-details-close')).toHaveLength(0);
 
@@ -153,18 +135,19 @@ describe('WorkspaceDetailsPanel browser product mount', () => {
         const paneScreen = await renderScreen(<>{paneControls}</>);
         expect(paneScreen.findAllHostsByTestId('workspace-details-open-browser')).toHaveLength(0);
         await paneScreen.pressByTestIdAsync('workspace-details-close');
-        expect(closeDetailsSpy).toHaveBeenCalledTimes(1);
+        expect(detailsSplitWorkspaceSpy.mock.calls.at(-1)?.[0].pane.scopeState?.details.isOpen).toBe(false);
     });
 
     it('leaves the browser launcher to the phone Project bar, as it does Terminal', async () => {
         deviceType.current = 'phone';
-        const { WorkspaceDetailsPanel } = await import('./WorkspaceDetailsPanel');
         await renderScreen(
-            <WorkspaceDetailsPanel
-                workspaceRef={{ id: 'wr_1', serverId: 'server-1', machineId: 'machine-1', rootPath: '/repo/main', createdAtMs: 1_700_000_000_000, label: 'Repo' }}
-                scopeId="project:wr_1"
-                activeRootPath="/repo/main"
-            />,
+            <AppPaneProvider>
+                <WorkspaceDetailsPanel
+                    workspaceRef={{ id: 'wr_1', serverId: 'server-1', machineId: 'machine-1', rootPath: '/repo/main', createdAtMs: 1_700_000_000_000, label: 'Repo' }}
+                    scopeId="project:wr_1"
+                    activeRootPath="/repo/main"
+                />
+            </AppPaneProvider>,
         );
         const stripActions = detailsSplitWorkspaceSpy.mock.calls.at(-1)?.[0].renderStripActions?.();
         const strip = await renderScreen(React.createElement('StripMock', null, stripActions));
