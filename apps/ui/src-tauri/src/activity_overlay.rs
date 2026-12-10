@@ -382,15 +382,15 @@ fn dispatch_main_window_moved(
 }
 
 #[cfg(desktop)]
-pub fn register<R: Runtime + 'static>(app: &mut App<R>) -> tauri::Result<()> {
+pub fn register_handle<R: Runtime + 'static>(app: &AppHandle<R>) -> tauri::Result<()> {
     let state = app.state::<ActivityOverlayState>();
     if let Ok(mut guard) = state.0.lock() {
         guard.notch_positions = storage::read_notch_positions(app);
     }
-    start_native_display_change_listener(app.handle().clone(), state.inner().clone());
+    start_native_display_change_listener(app.clone(), state.inner().clone());
     if let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        let handle=app.handle().clone();
-        let owner=state.inner().clone();
+        let handle = app.clone();
+        let owner = state.inner().clone();
         main.on_window_event(move |event| {
             if matches!(event, tauri::WindowEvent::Moved(_)) {
                 dispatch_main_window_moved(&owner, |owner| {
@@ -403,14 +403,20 @@ pub fn register<R: Runtime + 'static>(app: &mut App<R>) -> tauri::Result<()> {
                 });
             }
         });
-        #[cfg(target_os="windows")]
+        #[cfg(target_os = "windows")]
         native_display::watch_window(&main).map_err(std::io::Error::other)?;
     }
-    #[cfg(target_os="linux")]
-    if let Err(error)=native_display::watch_linux(app.handle()) {
+    #[cfg(target_os = "linux")]
+    if let Err(error) = native_display::watch_linux(app) {
         log::warn!("Display change subscription unavailable: {error}");
     }
     Ok(())
+}
+
+#[cfg(desktop)]
+#[allow(dead_code)]
+pub fn register<R: Runtime + 'static>(app: &mut App<R>) -> tauri::Result<()> {
+    register_handle(app.handle())
 }
 
 #[cfg(desktop)]

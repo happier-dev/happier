@@ -1548,15 +1548,20 @@ pub async fn desktop_main_window_content_rendered(window: Window, welcome: Optio
     let reveal = window.state::<MainWindowPresentationState>().0.lock()
         .map_err(|error| error.to_string())?.content_rendered();
     let Some(request) = reveal else {
+        crate::desktop_startup::schedule_deferred(window.app_handle());
         return Ok(false);
     };
     let main = window.app_handle().get_webview_window(MAIN_WINDOW_LABEL)
         .ok_or("main window unavailable")?;
-    if crate::first_open::on_main_content(&main, request, welcome) {
-        return Ok(true);
-    }
-    reveal_main_window(window.app_handle(), &main, request).map_err(|error| error.to_string())?;
-    Ok(true)
+    let outcome = if crate::first_open::on_main_content(&main, request, welcome) {
+        Ok(true)
+    } else {
+        reveal_main_window(window.app_handle(), &main, request)
+            .map(|()| true)
+            .map_err(|error| error.to_string())
+    };
+    crate::desktop_startup::schedule_deferred(window.app_handle());
+    outcome
 }
 
 #[cfg(desktop)]
@@ -1723,6 +1728,15 @@ pub async fn desktop_start_window_dragging(window: Window) -> Result<bool, Strin
     }
 }
 
+/// Single startup decision shared between window creation and deferred subsystem planning.
+#[cfg(desktop)]
+pub(crate) fn creates_main_window_at_startup(app: &tauri::AppHandle) -> bool {
+    use crate::capture::triggers::{cold_launch_window_intent, ColdLaunchWindowIntent};
+    use crate::menu_bar::policy::StartupLaunch;
+    crate::menu_bar::startup_launch(app) != StartupLaunch::MenuBar
+        && cold_launch_window_intent(app) != ColdLaunchWindowIntent::CaptureOnly
+}
+
 /// Creates the main window at app start — unless the app was started at login in menu-bar mode,
 /// which has no window until the tray's Open asks for one.
 #[cfg(desktop)]
@@ -1752,11 +1766,11 @@ pub fn register(app: &mut App) -> tauri::Result<()> {
     register_glass_accessibility(app);
     use crate::capture::triggers::{cold_launch_window_intent, ColdLaunchWindowIntent};
     use crate::menu_bar::policy::StartupLaunch;
-    let intent = cold_launch_window_intent(app.handle());
-    let launch = crate::menu_bar::startup_launch(app.handle());
-    if launch == StartupLaunch::MenuBar || intent == ColdLaunchWindowIntent::CaptureOnly {
+    if !creates_main_window_at_startup(app.handle()) {
         return Ok(());
     }
+    let intent = cold_launch_window_intent(app.handle());
+    let launch = crate::menu_bar::startup_launch(app.handle());
     create_main_window_for_startup(
         app.handle(),
         crate::window_sizing::InitialWindowVisibility::Visible,

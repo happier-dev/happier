@@ -350,6 +350,22 @@ impl InnerWebView {
             }
           }
         }
+
+        // HAPPIER FORK: disable WebKit Safe Browsing XPC lookup ONLY on Happier's own top-level
+        // bundled app shell WKWebView (`tauri://localhost/...`). Untrusted child webviews
+        // (embedded user browser, hosted artifacts) and all external origins keep Safe Browsing on.
+        if is_bundled_app_shell_url(is_child, attributes.url.as_deref()) {
+          let responds: Bool = msg_send![
+            &*_preference,
+            respondsToSelector: objc2::sel!(setFraudulentWebsiteWarningEnabled:)
+          ];
+          if responds.as_bool() {
+            let _: () = msg_send![
+              &*_preference,
+              setFraudulentWebsiteWarningEnabled: Bool::NO
+            ];
+          }
+        }
       }
 
       let _yes = NSNumber::numberWithBool(true);
@@ -1548,5 +1564,69 @@ unsafe fn wait_for_blocking_operation<T>(rx: std::sync::mpsc::Receiver<T>) -> Re
     let mode = ns_string!("NSDefaultRunLoopMode");
 
     rl.acceptInputForMode_beforeDate(mode, &limit_date);
+  }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn is_bundled_app_shell_url(is_child: bool, url: Option<&str>) -> bool {
+  if is_child {
+    return false;
+  }
+  let Some(raw) = url else {
+    return false;
+  };
+  let Some(rest) = raw.strip_prefix("tauri://localhost") else {
+    return false;
+  };
+  rest.is_empty() || rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#')
+}
+
+#[cfg(test)]
+mod bundled_shell_safe_browsing_tests {
+  use super::is_bundled_app_shell_url;
+
+  #[test]
+  fn disables_safe_browsing_only_for_top_level_bundled_app_shell_origins() {
+    for url in [
+      "tauri://localhost",
+      "tauri://localhost/",
+      "tauri://localhost/index.html",
+      "tauri://localhost/desktop/opening?mode=1",
+      "tauri://localhost#route",
+    ] {
+      assert!(
+        is_bundled_app_shell_url(false, Some(url)),
+        "expected bundled app shell URL to match: {url}"
+      );
+      assert!(
+        !is_bundled_app_shell_url(true, Some(url)),
+        "child webview must never disable Safe Browsing even for bundled URL: {url}"
+      );
+    }
+  }
+
+  #[test]
+  fn keeps_safe_browsing_enabled_for_untrusted_browser_and_external_origins() {
+    for url in [
+      None,
+      Some(""),
+      Some("about:blank"),
+      Some("https://example.com"),
+      Some("http://localhost:8081/"),
+      Some("https://tauri.localhost/"),
+      Some("tauri://localhost.evil.com/"),
+      Some("tauri://localhost:1234/"),
+      Some("tauri://other/index.html"),
+      Some("file:///etc/passwd"),
+    ] {
+      assert!(
+        !is_bundled_app_shell_url(false, url),
+        "external/non-bundled URL must keep Safe Browsing enabled: {url:?}"
+      );
+      assert!(
+        !is_bundled_app_shell_url(true, url),
+        "child webview must keep Safe Browsing enabled: {url:?}"
+      );
+    }
   }
 }

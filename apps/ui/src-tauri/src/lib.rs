@@ -204,6 +204,7 @@ pub fn run() {
     {
         builder = builder
             .on_menu_event(menu::handle_menu_event)
+            .manage(desktop_startup::DeferredStartupState::default())
             .manage(menu_bar::MenuBarState::default())
             .manage(desktop_lifecycle::DesktopShutdownState::default())
             .manage(app_updates::PendingUpdate::default())
@@ -225,7 +226,10 @@ pub fn run() {
 
     #[cfg(target_os = "macos")]
     {
-        builder = builder.menu(menu::build_app_menu);
+        // Avoid building Tauri's default macOS menu before MainWindow creation;
+        // `desktop_startup::Step::AppMenu` installs the full menu after first paint
+        // (or immediately when no main window is created at startup).
+        builder = builder.menu(tauri::menu::Menu::new);
     }
     builder
         .setup(|app| {
@@ -233,55 +237,33 @@ pub fn run() {
             desktop_lifecycle::install_native_quit(app.handle());
             #[cfg(desktop)]
             {
+                use tauri::Manager;
                 system_tasks::set_desktop_context(app.handle())?;
                 menu_bar::prepare_launch(app.handle());
-                let unavailable = desktop_startup::setup(
-                    tray::model::MenuPlatform::current(),
-                    menu_bar::launched_in_menu_bar_mode(app.handle()),
+                let platform = tray::model::MenuPlatform::current();
+                let menu_bar_launch = menu_bar::launched_in_menu_bar_mode(app.handle());
+                let creates_main_window = window_chrome::creates_main_window_at_startup(app.handle());
+                let startup_plan = desktop_startup::plan(platform, menu_bar_launch, creates_main_window);
+                let unavailable = desktop_startup::run_steps(
+                    platform,
+                    menu_bar_launch,
+                    &startup_plan.immediate,
                     |step| match step {
-                        desktop_startup::Step::Log => app.handle().plugin(
-                            tauri_plugin_log::Builder::default()
-                                .level(if cfg!(debug_assertions) { log::LevelFilter::Info } else { log::LevelFilter::Off })
-                                .level_for("app_lib::first_open::presentation", log::LevelFilter::Info)
-                                .level_for("app_lib::desktop_lifecycle", log::LevelFilter::Info)
-                                .build(),
-                        ),
-                        desktop_startup::Step::Autostart => autostart::register(app),
-                        desktop_startup::Step::Tray => tray::register(app),
                         desktop_startup::Step::MainWindow => {
                             menu_bar::register(app.handle());
                             window_chrome::register(app)?;
-                            capture::shortcuts::install(app.handle());
                             capture::triggers::install_deep_links(app.handle());
                             if !menu_bar::is_active(app.handle()) {
                                 dock_icon::apply();
                             }
                             Ok(())
                         }
-                        desktop_startup::Step::ActivityOverlay => activity_overlay::register(app),
-                        desktop_startup::Step::Updater => app.handle()
-                            .plugin(tauri_plugin_updater::Builder::new().build()),
+                        other => run_handle_startup_step(app.handle(), other),
                     },
                 )?;
-                for failure in &unavailable {
-                    log::warn!("desktop {:?} unavailable: {}", failure.capability, failure.reason);
-                    if failure.capability == desktop_startup::Step::Updater {
-                        use tauri::Manager;
-                        app.state::<app_updates::PendingUpdate>()
-                            .record_setup_failure(failure.reason.clone());
-                    }
-                }
-                if !unavailable.is_empty() {
-                    tray::update_model(app.handle(), |model| {
-                        model.notice = Some(
-                            unavailable.iter()
-                                .map(|failure| failure.reason.clone())
-                                .collect::<Vec<_>>()
-                                .join("; "),
-                        );
-                    });
-                }
-                desktop_notifications::install(app.handle());
+                record_startup_unavailable(app.handle(), &unavailable);
+                app.state::<desktop_startup::DeferredStartupState>()
+                    .set_deferred(startup_plan.deferred);
             }
 
             #[cfg(not(desktop))]
@@ -334,6 +316,9 @@ pub fn run() {
                     capture::refresh_consumed_permissions(app_handle);
                 }
                 tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } => {
+                    if label == desktop_window::MAIN_WINDOW_LABEL {
+                        desktop_startup::schedule_deferred(app_handle);
+                    }
                     capture::remove_permission_window(app_handle, &label);
                     capture::close_recents_for_window(&tauri::Manager::state::<capture::CaptureState>(app_handle), &label);
                 }
@@ -349,6 +334,75 @@ pub fn run() {
                 _ => {}
             }
         });
+}
+
+
+#[cfg(desktop)]
+fn run_handle_startup_step(app: &tauri::AppHandle, step: desktop_startup::Step) -> tauri::Result<()> {
+    match step {
+        desktop_startup::Step::Log => app.plugin(
+            tauri_plugin_log::Builder::default()
+                .level(if cfg!(debug_assertions) { log::LevelFilter::Info } else { log::LevelFilter::Off })
+                .level_for("app_lib::first_open::presentation", log::LevelFilter::Info)
+                .level_for("app_lib::desktop_lifecycle", log::LevelFilter::Info)
+                .build(),
+        ),
+        desktop_startup::Step::MainWindow => Ok(()),
+        desktop_startup::Step::AppMenu => {
+            #[cfg(target_os = "macos")]
+            {
+                let app_menu = menu::build_app_menu(app)?;
+                app.set_menu(app_menu)?;
+            }
+            Ok(())
+        }
+        desktop_startup::Step::Tray => tray::register_handle(app),
+        desktop_startup::Step::Autostart => autostart::register_handle(app),
+        desktop_startup::Step::Shortcuts => {
+            capture::shortcuts::install(app);
+            desktop_notifications::install(app);
+            Ok(())
+        }
+        desktop_startup::Step::ActivityOverlay => activity_overlay::register_handle(app),
+        desktop_startup::Step::Updater => app.plugin(tauri_plugin_updater::Builder::new().build()),
+    }
+}
+
+#[cfg(desktop)]
+fn record_startup_unavailable(app: &tauri::AppHandle, unavailable: &[desktop_startup::Unavailable]) {
+    for failure in unavailable {
+        log::warn!("desktop {:?} unavailable: {}", failure.capability, failure.reason);
+        if failure.capability == desktop_startup::Step::Updater {
+            use tauri::Manager;
+            app.state::<app_updates::PendingUpdate>()
+                .record_setup_failure(failure.reason.clone());
+        }
+    }
+    if !unavailable.is_empty() {
+        tray::update_model(app, |model| {
+            model.notice = Some(
+                unavailable
+                    .iter()
+                    .map(|failure| failure.reason.clone())
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            );
+        });
+    }
+}
+
+#[cfg(desktop)]
+pub(crate) fn run_deferred_startup_steps(app: &tauri::AppHandle, steps: &[desktop_startup::Step]) {
+    let platform = tray::model::MenuPlatform::current();
+    let menu_bar_launch = menu_bar::launched_in_menu_bar_mode(app);
+    match desktop_startup::run_steps(platform, menu_bar_launch, steps, |step| {
+        run_handle_startup_step(app, step)
+    }) {
+        Ok(unavailable) => record_startup_unavailable(app, &unavailable),
+        Err(error) => {
+            log::warn!("deferred desktop startup step failed: {error}");
+        }
+    }
 }
 
 #[cfg(desktop)]
@@ -425,6 +479,7 @@ mod app_updates {
         app: AppHandle,
         pending_update: State<'_, PendingUpdate>,
     ) -> Result<Option<UpdateMetadata>, String> {
+        crate::desktop_startup::ensure_deferred_ready(&app).await;
         // UpdaterExt assumes successful plugin registration and panics on missing state.
         if let Some(reason) = pending_update.0.lock().map_err(|_| poisoned())?.setup_error.clone() {
             return Err(reason);

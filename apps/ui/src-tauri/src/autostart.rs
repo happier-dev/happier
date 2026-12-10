@@ -117,3 +117,14 @@ pub fn follow_login_start_setting(app: &AppHandle, mode: Option<AutostartMode>) 
         });
     }
 }
+
+/// Deferred startup boundary: registers the login-item plugin and state via `&AppHandle`.
+#[cfg(desktop)]
+pub fn register_handle(app: &AppHandle) -> tauri::Result<()> {
+    app.plugin(tauri_plugin_autostart::init(
+        MacosLauncher::LaunchAgent,
+        Some(vec![MENU_BAR_ARG]),
+    ))?;
+    app.manage(AppAutostartState::default());
+    Ok(())
+}

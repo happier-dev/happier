@@ -86,7 +86,7 @@ struct TrayStateInner {
 
 #[cfg(desktop)]
 impl TrayState {
-    fn load(app: &App) -> Self {
+    fn load(app: &AppHandle) -> Self {
         let persisted_path = app
             .path()
             .app_data_dir()
@@ -365,7 +365,13 @@ fn name_rows(services: &mut ServiceList, names: &std::collections::BTreeMap<Stri
 }
 
 #[cfg(desktop)]
+#[allow(dead_code)]
 pub fn register(app: &mut App) -> tauri::Result<()> {
+    register_handle(app.handle())
+}
+
+#[cfg(desktop)]
+pub fn register_handle(app: &AppHandle) -> tauri::Result<()> {
     let state = TrayState::load(app);
     let initial_model = state
         .0
@@ -389,7 +395,7 @@ pub fn register(app: &mut App) -> tauri::Result<()> {
         .icon(icon)
         .icon_as_template(true)
         .tooltip(TRAY_TOOLTIP)
-        .menu(&build_native_menu(app.handle(), &initial_model)?)
+        .menu(&build_native_menu(app, &initial_model)?)
         .show_menu_on_left_click(true)
         .on_tray_icon_event(|tray, event| {
             if matches!(event, TrayIconEvent::Click {
@@ -485,7 +491,7 @@ pub(crate) fn follow_tray_theme_from_window(app: &AppHandle, window: &tauri::Web
 /// GTK main context (no thread, no polling). Uses `Read` rather than `ReadOne` (portal v2) so
 /// older portals answer too; `Read` wraps the value in an extra variant, hence the unwrap loop.
 #[cfg(target_os = "linux")]
-fn follow_tray_theme(app: &mut App) {
+fn follow_tray_theme(app: &AppHandle) {
     use gtk::{gio, glib, glib::ToVariant};
 
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
@@ -501,7 +507,7 @@ fn follow_tray_theme(app: &mut App) {
         value.get::<u32>()
     }
 
-    let handle = app.handle().clone();
+    let handle = app.clone();
     gio::bus_get(gio::BusType::Session, gio::Cancellable::NONE, move |bus| {
         let bus = match bus {
             Ok(bus) => bus,
@@ -604,10 +610,11 @@ pub struct DesktopTrayStatePayload {
 /// recreated (`"updates"` / `"settings"`), exactly once, so the fresh web UI can open it.
 #[cfg(desktop)]
 #[tauri::command]
-pub fn desktop_set_tray_state(
+pub async fn desktop_set_tray_state(
     app: AppHandle,
     state: DesktopTrayStatePayload,
 ) -> Result<Option<crate::menu_bar::PendingDestination>, String> {
+    crate::desktop_startup::ensure_deferred_ready(&app).await;
     apply_web_state(&app, state);
     Ok(crate::menu_bar::take_pending_destination(&app))
 }
