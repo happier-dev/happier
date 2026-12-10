@@ -16,10 +16,11 @@ import type { AgentCloudControllerProps, AgentCloudCredentialReadiness } from '.
 import type { TranslateCloudLabel } from './agentCloudDeclarationPresentation';
 
 /** The Where body resolves Account readiness only while its selected Cloud option is mounted. */
-export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, translate }: Readonly<{
+export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, translate, unavailableLabel }: Readonly<{
     declaration: AgentUiCloudDeclarationV1 | undefined;
     controllerProps: AgentCloudControllerProps;
     payerLabel?: string;
+    unavailableLabel?: string;
     translate: TranslateCloudLabel;
 }>) {
     const { scope, machineId, targetKey, controller, awaitingWake, awaitingPreparation } = controllerProps;
@@ -57,9 +58,9 @@ export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, 
         return () => lifetime.abort();
     }, [accountId, machineId, purpose, serverId, target]);
 
-    if (!readiness) return <View style={styles.section}>
-        <Text variant="meta" style={styles.copy}>{t('newSession.cloudWhere.unavailable')}</Text>
-    </View>;
+    if (!readiness) return unavailableLabel ? <View style={styles.section}>
+        <Text variant="meta" style={styles.copy}>{unavailableLabel}</Text>
+    </View> : null;
     if (readiness.kind === 'native') {
         const scopes = declaration?.payer.scopes;
         return <NativeCloudControllerReadiness {...controllerProps}

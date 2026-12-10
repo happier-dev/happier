@@ -1,3 +1,4 @@
+import type { AgentSessionCloudLaunchV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import type { AgentControllerWorkspaceSupport } from '@/agents/backendCatalog/currentAgentCapabilities';
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { ProjectFilesOptionId } from '@/sync/domains/machines/projectFiles/projectFilesOptions';
@@ -32,6 +33,17 @@ export type CloudWhereChoice = Readonly<{
     onSelectMachine?: () => void;
     content: import('react').ReactNode;
 }>;
+
+export function resolveCloudWhereAuthoring(
+    launch: AgentSessionCloudLaunchV1 | undefined,
+    environmentRequiredLabel: string | undefined,
+) {
+    if (launch?.kind === 'resume') return { ready: true, reason: null };
+    if (environmentRequiredLabel === undefined) {
+        return { ready: false, reason: t('newSession.cloudWhere.unavailable') };
+    }
+    return { ready: launch !== undefined, reason: environmentRequiredLabel };
+}
 
 export type RemoteWorkspaceWherePopoverProps = Readonly<{
     workspaceName: string | null;

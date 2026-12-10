@@ -9270,7 +9270,7 @@ const enNewSession = {
     environment: 'Environment',
     controller: ({ machine }: { machine: string }) => `Controlled by ${machine}`,
     controllerRequired: 'Choose a controller Machine',
-    unavailable: 'Agent Cloud is unavailable for this Agent.',
+    unavailable: 'Starting a new Cloud Session is unavailable for this Agent.',
     vendorControl: 'Manage this turn in the Agent’s Cloud service.',
   },
   codexCloud: {

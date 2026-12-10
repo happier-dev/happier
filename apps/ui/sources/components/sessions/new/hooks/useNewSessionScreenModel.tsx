@@ -400,7 +400,7 @@ import { readCloudEnvironmentFields, readCloudPayerLabel, translateAgentCloudLab
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { AgentCloudEnvironmentFields } from '../placement/AgentCloudEnvironmentFields';
-import type { CloudWhereChoice } from '../placement/remoteWorkspacePlacementPresentation';
+import { resolveCloudWhereAuthoring, type CloudWhereChoice } from '../placement/remoteWorkspacePlacementPresentation';
 import { AgentCloudReadiness } from '@/agents/registry/AgentCloudReadiness';
 import { showAgentSetupSheet } from '@/components/machines/agents/AgentSetupSheet';
 
@@ -3582,6 +3582,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         readCloudEnvironmentFields(cloudUi.environment, cloudEnvironmentId, cloudEnvironmentFields),
         translateCloud,
     ) : null;
+    const cloudAuthoring = resolveCloudWhereAuthoring(cloudSelection,
+        cloudUi ? translateCloud(cloudUi.environment.requiredKey) : undefined);
+    const cloudUnavailableLabel = cloudUi ? undefined : cloudAuthoring.reason ?? undefined;
     const cloudWhere = React.useMemo<CloudWhereChoice | undefined>(() => cloudOffered ? {
         selected: cloudSelected,
         label: cloudUi ? translateCloud(cloudUi.destination.labelKey) : t('newSession.cloudWhere.inCloud'),
@@ -3593,11 +3596,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
         onSelectMachine: () => selectCloudMode(false),
         content: <>
             <AgentCloudReadiness declaration={cloudUi} controllerProps={cloudControllerProps} translate={translateCloud}
-                payerLabel={cloudPayerLabel ?? undefined} />
+                payerLabel={cloudPayerLabel ?? undefined} unavailableLabel={cloudUnavailableLabel} />
             {cloudFieldsInWhere ? cloudEnvironmentField : null}
         </>,
     } : undefined, [cloudOffered, cloudUi, cloudSelected, cloudControllerName, cloudControllerProps, cloudEnvironmentField,
-        cloudFieldsInWhere, cloudPayerLabel, selectCloudMode, selectedBackendEntry?.agentId, translateCloud]);
+        cloudFieldsInWhere, cloudPayerLabel, cloudUnavailableLabel, selectCloudMode, selectedBackendEntry?.agentId, translateCloud]);
     const cloudEnvironment = React.useMemo<Parameters<typeof useNewSessionInputPopovers>[0]['cloudEnvironment']>(() => cloudSelected && cloudEnvironmentField && !cloudFieldsInWhere ? {
         header: { title: t('newSession.cloudWhere.environment'), placement: 'label' },
         renderContent: cloudEnvironmentField,
@@ -4778,8 +4781,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 : null,
             translate: t,
         }),
-        { ready: !cloudSelected || (cloudUi !== undefined && cloudSelection !== undefined),
-            reason: cloudUi ? translateCloud(cloudUi.environment.requiredKey) : t('newSession.cloudWhere.unavailable') },
+        { ready: !cloudSelected || cloudAuthoring.ready, reason: cloudAuthoring.reason },
         { ready: cloudSelected || directoryPreflight.ready,
             reason: directoryPreflight.code === 'invalid_directory' ? t('errors.permissionDenied')
                 : directoryPreflight.code ? t('newSession.requesterFoldersFailed') : t('common.loading') },

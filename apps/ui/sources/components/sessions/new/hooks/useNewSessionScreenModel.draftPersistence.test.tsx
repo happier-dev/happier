@@ -209,6 +209,7 @@ function daemonAgentProjection(input: Readonly<{
     title: string;
     identity?: Readonly<{ pluginId: string; localId: string }>;
     catalogAgentId?: string;
+    cloudSession?: true;
 }>) {
     const identity = input.identity ?? { pluginId: 'happier.agent.codex', localId: 'codex' };
     const id = identity.pluginId === `happier.agent.${identity.localId}`
@@ -220,6 +221,7 @@ function daemonAgentProjection(input: Readonly<{
             [id]: {
                 id, identity, title: input.title, channel: input.identity ? 'plugin' : 'stable',
                 catalogAgentId: input.catalogAgentId ?? (input.identity ? undefined : 'codex'),
+                ...(input.cloudSession ? { cloudSession: input.cloudSession } : {}),
                 capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
             },
         },
@@ -860,6 +862,7 @@ vi.mock('@/components/sessions/agentInput/sessionActions/listAgentInputActionChi
 
 vi.mock('@/utils/sessions/tempDataStore', () => ({
     getTempData: () => tempSessionDataState.value,
+    peekTempData: () => tempSessionDataState.value,
 }));
 
 const network = await installSessionOpsNetworkBoundary();
@@ -1604,6 +1607,41 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             }));
             expect(model?.simpleProps?.agentType).toBe('acme.review/review');
             expect(model?.simpleProps?.agentLabel).toBe('Acme Review Agent');
+        });
+    });
+
+    it('allows retained Cloud continuation for a projected Agent without fresh authoring metadata', async () => {
+        const resume = { kind: 'provider_session.v1', source: 'cloud', providerSessionId: 'review-session-existing' } as const;
+        searchParamsState.value = {
+            dataId: 'review-cloud-continuation',
+            backendTargetKey: 'agent:acme.review/review',
+            backendTarget: JSON.stringify(reviewAgentTarget),
+        };
+        tempSessionDataState.value = {
+            prompt: 'Continue the review',
+            machineId: 'machine-2',
+            agentTarget: reviewAgentTarget,
+            backendNewSessionOptionStateByTargetKey: {
+                'agent:acme.review/review': { cloudSelected: true, providerSessionResume: resume },
+            },
+        };
+        machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
+            supported: true,
+            projection: daemonAgentProjection({ title: 'Acme Review Agent', identity: reviewAgentTarget.identity, cloudSession: true }),
+        });
+
+        const hook = await renderNewSessionScreenModel(() => {});
+        await settleNewSessionScreenModel();
+        await waitForModelAssertion(() => {
+            const model = hook.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+            expect(model.simpleProps.agentType).toBe('acme.review/review');
+            expect(model.simpleProps.resumeSessionId).toBe('review-session-existing');
+            expect(useCreateNewSessionArgsRef.current?.authoringDraft).toMatchObject({
+                agentTarget: reviewAgentTarget,
+                providerSessionResume: resume,
+            });
+            expect(model.simpleProps.canCreate, model.simpleProps.connectionStatus?.text).toBe(true);
         });
     });
 
