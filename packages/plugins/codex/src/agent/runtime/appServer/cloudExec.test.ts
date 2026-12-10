@@ -127,6 +127,32 @@ describe('Codex Cloud Session Exec boundary', () => {
     expect(events.at(-1)).toMatchObject({ kind: 'turn-complete', turnId: 'next-turn' });
   });
 
+  it('refuses cancellation and configuration changes while continuing to observe the Cloud turn', async () => {
+    const fixture = createExecFixture();
+    const { session, events } = await fixture.open({
+      ...fixture.request, kind: 'create', runtimeDescriptorV1: fixture.freshDescriptor,
+    });
+    const turn = session.send(input);
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
+    const [child] = fixture.children;
+    child!.emit(threadStarted, turnStarted);
+    try {
+      expect(await session.cancel?.({ turnId: 'turn', reason: 'user' })).toMatchObject({ status: 'unsupported' });
+      expect(await session.updateConfiguration?.({
+        mode: { value: null, updatedAtMs: 0 },
+        model: { value: 'another-model', updatedAtMs: 1 },
+        permissionIntent: { value: null, updatedAtMs: 0 },
+        options: {},
+      })).toMatchObject({ status: 'unsupported', diagnostic: { code: 'codex_configuration_unsupported' } });
+    } finally {
+      child!.emit(assistantMessage, turnCompleted);
+      child!.exit();
+      await turn;
+    }
+    expect(events.at(-1)).toMatchObject({ kind: 'turn-complete', turnId: 'turn' });
+    expect(fixture.spawn).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['observer loss after allocation', threadStarted, [{ kind: 'provider-session-id', providerSessionId: threadId }, { kind: 'input-custody-unknown' }]],
     ['mismatched retained thread', { ...threadStarted, thread_id: otherThreadId }, [{ kind: 'input-custody-unknown' }]],

@@ -90,6 +90,15 @@ export function createCodexCloudSession(
     dispose() {
       lifetime.abort();
     },
+    async cancel() {
+      return { status: 'unsupported' };
+    },
+    async updateConfiguration() {
+      return {
+        status: 'unsupported',
+        diagnostic: diagnostic('codex_configuration_unsupported', 'Codex Cloud uses the configuration of its original conversation.'),
+      };
+    },
     async send(input, options) {
       const signal = AbortSignal.any([context.signal, lifetime.signal, ...(options?.signal ? [options.signal] : [])]);
       const { turnId } = input.delivery;
