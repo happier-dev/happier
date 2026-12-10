@@ -73,8 +73,11 @@ vi.mock('node:fs', async original => {
 vi.mock('node:fs/promises', async original => {
   const actual = await original<typeof import('node:fs/promises')>();
   const { workspaceCheckoutFilesystemBoundary, workspaceCheckoutNativeBoundary } = await import('@/workspaces/activation/workspaceCheckoutNative.testkit');
+  const { readRequesterWorkspaceSyncAccountFile } = await import('./requesterWorkspaceSyncFilesystem.testkit');
   const filesystem = workspaceCheckoutFilesystemBoundary(actual);
-  return { ...filesystem, rename: (...args: Parameters<typeof actual.rename>) => {
+  return { ...filesystem, readFile: (path: unknown, ...args: unknown[]) =>
+    readRequesterWorkspaceSyncAccountFile(workspaceCheckoutNativeBoundary.accountLookups, path, args[0])
+      ?? filesystem.readFile(path, ...args), rename: (...args: Parameters<typeof actual.rename>) => {
     if (executionBoundary.returnPromotionFailureRoot && workspaceCheckoutNativeBoundary.identity.getStore() === 'member'
       && String(args[1]).startsWith(executionBoundary.returnPromotionFailureRoot + '/')) {
       throw Object.assign(new Error('Native return promotion denied'), { code: 'EACCES' });

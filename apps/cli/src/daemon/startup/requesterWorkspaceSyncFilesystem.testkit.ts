@@ -15,3 +15,12 @@ export function requesterWorkspaceSyncInstallationFilesystemBoundary(actual: typ
       Reflect.apply(actual.statSync, actual, [installationPath(path), ...args])) as typeof actual.statSync,
   };
 }
+
+/** Project native setup can read the local account database before falling back to getent. */
+export function readRequesterWorkspaceSyncAccountFile(accountLookups: ReadonlyMap<string, string>, path: unknown, encoding: unknown) {
+  if ((path !== '/etc/passwd' && path !== '/etc/group') || encoding !== 'utf8' || accountLookups.size === 0) return undefined;
+  const database = path.slice('/etc/'.length);
+  const lookupPrefix = JSON.stringify(['--service=files', database]).slice(0, -1) + ',';
+  const records = [...accountLookups].filter(([key]) => key.startsWith(lookupPrefix)).map(([, record]) => record);
+  return Promise.resolve(records.join(''));
+}
