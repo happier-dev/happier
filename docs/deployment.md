@@ -1749,7 +1749,8 @@ never replayed or treated as pending work. With no check, migration runs under
 the same backup and failure policy. New configurations default to backup before
 migration and Ask after a failure. With `restoreBackupAndRollbackCode`, the failed
 rollout issues the existing rollback Action as a reviewed child, bound to the
-Environment, its recorded snapshot and the retained deployment. The rollback
+Environment, the retained deployment and the failed rollout's request key.
+The controller selects the snapshot recorded by the failed rollout. The rollback
 verifies the restored database before checking the retained application during
 activation. An unavailable
 backup destination or tool returns a typed refusal; it does not silently switch

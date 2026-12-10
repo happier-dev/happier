@@ -815,6 +815,7 @@ describe('own-server target at the Action host boundary', () => {
         let memberEnvironmentReads = 0;
         let memberReceiptReads = 0;
         let recoveryCapture: OwnServerDeploymentReceipt | undefined;
+        let failedRollback: OwnServerDeploymentReceipt | undefined;
         let earlierReceipt: OwnServerDeploymentReceipt | undefined;
         let retainedPrivateExports: string[] = [];
         let firewallElevationAvailable = true;
@@ -955,6 +956,7 @@ describe('own-server target at the Action host boundary', () => {
                 if (scenario === 'review_receipt_scope') throw Object.assign(new Error('Receipt history is not admitted'), { code: 'deployment_access_denied' });
                 return (async function* () {
                     yield structuredClone(receipt);
+                    if (failedRollback) yield structuredClone(failedRollback);
                     if (recoveryCapture) yield structuredClone(recoveryCapture);
                     yield structuredClone(serving);
                     if (earlierReceipt) yield structuredClone(earlierReceipt);
@@ -3536,7 +3538,14 @@ describe('own-server target at the Action host boundary', () => {
                                     environmentId: environment.environment.id, check: 'restore' },
                             } }));
                     }
+                    if (mode === 'nativeFailure') {
+                        failedRollback = structuredClone(receipt);
+                        failedRollback.deployment.state = 'failed';
+                    }
                     if (mode === 'recorded') {
+                        expect(failedRollback?.content.steps).toContainEqual(expect.objectContaining({
+                            id: 'own-server-database-restore', state: 'failed',
+                        }));
                         expect(receipt.content.steps).toContainEqual({ id: 'own-server-database-restore', label: 'Restore recorded database backup', state: 'succeeded' });
                         expect(JSON.parse(await readFile(boundary.stateFile, 'utf8')).names).toContain(database);
                         const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').map(value => JSON.parse(value));

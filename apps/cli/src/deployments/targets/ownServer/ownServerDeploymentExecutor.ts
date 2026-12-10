@@ -3,7 +3,7 @@ import { projectDeploymentFailure, projectDeploymentReceiptFailure } from '@/dep
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 const isDeepStrictEqual = (left: unknown, right: unknown): boolean => sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { hasDeploymentReceiptContentV1, type DeploymentRestoreActivationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentRestoreActivationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { resolveDeploymentRestoreCaptureV1, type DeploymentRestoreResolvedCaptureV1 } from '@happier-dev/deployments';
 import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1, usesOwnTelemetryCollectorV1 } from '@happier-dev/deployments/telemetry';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -1579,13 +1579,14 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     deploymentId: captureDeploymentId, context: request.context });
                             } else {
                                 if (!host.readBuildHistory) refuse('deployment_executor_unavailable');
-                                // An explicit rollback selects the Environment's latest attempt before this operation.
+                                // Retries still select the requested capture after later rollback attempts.
                                 for await (const value of host.readBuildHistory({ environmentId: receipt.deployment.environmentId,
                                     targetLinkId: snapshot.link.id, environment: snapshot.environment, context: request.context,
-                                    skip: header => header.id === receipt.deployment.id,
-                                    stopAfter: header => header.id !== receipt.deployment.id && hasDeploymentReceiptContentV1(header) })) {
-                                    if (value.deployment.id === receipt.deployment.id) continue;
-                                    current = value; break;
+                                    skip: header => header.id === receipt.deployment.id })) {
+                                    if (value.deployment.id === receipt.deployment.id
+                                        || value.content.ownServer?.preMigrationBackup?.source.snapshot.snapshotId !== restoreBackupId) continue;
+                                    current = value;
+                                    break;
                                 }
                             }
                             const backup = current?.content.ownServer?.preMigrationBackup;
