@@ -820,6 +820,23 @@ const PRC_QUIET = `<div class="aui wfc" role="img" aria-label="Nightly dependenc
   </div>
 </div>`;
 
+/* ── What a Run used (#run-used): one finished Run with the frozen Agent, Machine, inputs and the result fields the
+   Workflow requires. Shared .aui run header + ItemGroup rows. ── */
+const runUsedHTML = `<div class="aui aui--sheet" role="img" aria-label="Run 218 of Weekly dependency bump, finished: it used Codex with high reasoning on build-01 at revision 14, with its two inputs, and returned both required result fields.">
+  ${auiRun({ m: 'm:codex', title: 'Weekly dependency bump · Run 218', sub: 'Schedule · Mon 06:00 · rev 14', st: auiState({ fixed: 'done', done: 'Finished in 12 min' }) })}
+  <div class="aui-body">
+    ${auiGroup({ title: 'Used', rows: [
+      auiRow({ g: 'm:codex', title: 'Codex', sub: 'High reasoning' }),
+      auiRow({ g: 'monitor', title: 'build-01', sub: 'Fresh worktree' }),
+      auiRow({ g: 'list', title: 'Inputs', sub: 'repo storefront · scope minor', meta: '2' }),
+    ] })}
+    ${auiGroup({ title: 'Required result', rows: [
+      auiRow({ g: 'check', title: 'Pull request', sub: '#2290 · checks passed' }),
+      auiRow({ g: 'check', title: 'Packages updated', meta: '7' }),
+    ] })}
+  </div>
+</div>`;
+
 export default {
   docs: 'https://docs.happier.dev/extras/automations',
 
@@ -924,14 +941,33 @@ export default {
       type: 'custom',
       id: 'public-map',
       label: 'Share a Workflow map',
-      html: `<div class="ed-spot wfm-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">SHARE A WORKFLOW</p><h3 id="public-map-h">Share a readable Workflow map without granting run access</h3><p>Share an unlisted read-only link so a partner, client, or auditor can inspect steps and branches in their browser, with a list view on phones—and leave comments and reactions when enabled.</p><ul class="ed-spot__pts"><li>Visitors open a read-only map showing triggers, branches, and approval gates without signing up, without permission to run the Workflow, and without seeing your machine credentials. Run history has its own authorization.</li><li>When enabled on the link, reviewers can leave comments and reactions without signing up. Review their notes inside Happier, revise the Workflow in the editor or Side Chat, and revoke or expire the link when done.</li></ul>${more('/features/artifacts#public-link', 'See how Artifact public links work')}</div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage wfm-stage" data-palette="glacier" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${publicMapHTML()}</div></figure></div>`,
+      html: `<div class="ed-spot wfm-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">SHARE A WORKFLOW</p><h3 id="public-map-h">Share a Workflow as a read&#8209;only map</h3><p>Send an unlisted link. Clients and partners inspect its steps and branches in a browser and comment when you allow it. Nobody can run it from the link, the same as <a class="ed-inline-link" href="/features/artifacts#public-link">Artifact links</a>.</p><ul class="ed-spot__pts"><li>Visitors open a read-only map showing triggers, branches, and approval gates without signing up, without permission to run the Workflow, and without seeing your machine credentials. Run history has its own authorization.</li><li>When enabled on the link, reviewers can leave comments and reactions without signing up. Review their notes inside Happier, revise the Workflow in the editor or Side Chat, and revoke or expire the link when done.</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage wfm-stage" data-palette="glacier" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${publicMapHTML()}</div></figure></div>`,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'run-used',
+      label: 'What a Run used',
+      items: [
+        {
+          flip: true,
+          eyebrow: 'RUN RECORD',
+          title: 'See what a Run actually&nbsp;used',
+          text: 'Each Run keeps the Agent, Machine, inputs and Workflow revision it started with, and the result fields the Workflow requires. Edits you make later apply to the next Run, never to this record.',
+          points: [
+            '<b>Required fields, checked.</b> A Run that misses one is marked Flawed instead of Finished.',
+            '<b>Compare two Runs.</b> See which input, revision or Machine changed between them.',
+          ],
+          pic: { html: runUsedHTML, ar: 1, w: 460 },
+        },
+      ],
     },
 
     {
       type: 'tabs',
       id: 'runs',
       eyebrow: 'RUNS',
-      title: 'See what a Run actually used: what needs you, what’s running, what&nbsp;finished.',
+      title: 'Every Run in one place: what needs you, what’s running, what&nbsp;finished.',
       lede: 'Runs gathers every automated and manual Run across your Machines and sandboxes. Questions and reviews come first, then live work on each Machine, then the history of every Workflow.',
       railLabel: 'Runs',
       items: [
@@ -941,7 +977,7 @@ export default {
         { id: 'slots', label: 'Live on every Machine', icon: 'machines', title: 'See what runs on each Machine and sandbox.', text: 'Automation slots show each laptop, server and cloud sandbox with the Runs it holds and its free slots. Pause all stops new starts while active Runs finish.',
           points: ['Slots per Machine come from its Run settings', 'Offline Machines queue Runs until they are back', 'Pause all skips new triggers; it never replays them later'],
           pic: { ...RUNS_NOW, crop: [740, 880, 1520, 490], alt: 'Automation slots: build-1 with one parked run, build-2 full with two runs, a Daytona sandbox with one run, and build-3 offline.' } },
-        { id: 'history', label: 'Every Run of a Workflow', icon: 'clock', title: 'See what a Run actually used.', text: 'Each Workflow keeps its own Runs with the frozen Agent, Machine, inputs, and required result fields: who or what started each one, when, how long it took, and where it is now. Filter to Working, Waiting, Finished or Flawed.',
+        { id: 'history', label: 'Every Run of a Workflow', icon: 'clock', title: 'Every Run of a Workflow, filtered by state.', text: 'Each Workflow keeps its own Runs: who or what started each one, when, how long it took, and where it is now. Filter to Working, Waiting, Finished or Flawed. <a class="ed-inline-link" href="#run-used">See what a Run used ↑</a>',
           points: ['Started by a label, a schedule, a person or CI', 'Step 2 of 3 tells you where a Run is without opening it', 'Keep history forever, or clear it'],
           pic: { ...RUNS_LIST, crop: [760, 830, 1990, 660], alt: 'Work the agent-ok queue, All runs filtered to the last 7 days: Working runs started by Issue labelled and Task ready, at Step 2 of 3 making the change and Step 3 of 3 watching CI.' } },
         { id: 'run', label: 'One Run, step by step', icon: 'workflow', title: 'Open any Run to see each step and its agent.', text: 'A Run shows its steps in Map, Steps or Activity, with the agent behind each one and its own conversation. A Run keeps the version it started with; your edits apply to the next one.',

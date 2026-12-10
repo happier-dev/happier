@@ -9,7 +9,7 @@ import { workerPoolHTML, mountWorkerPool } from '../engines/worker-pool.js';
 import { pickerOrbitHTML, pickerFigure, providerOrbitHTML } from '../engines/machine-picker.js';
 import { PROVIDERS, PROVIDER_COUNT, providerNames, listNames } from '../engines/machine-providers.js';
 import { RUNNER_HTML } from '../shared/happierRunner.js';
-import { head, you, say, tools, composer, mark, icon, spin, seg, state } from '../engines/aui.js';
+import { head, you, say, tools, composer, mark, icon, spin, seg, state, row as auiRow, group as auiGroup, toggle as auiToggle, choices as auiChoices, meter as auiMeter, notice as auiNotice, event as auiEvent, digest as auiDigest } from '../engines/aui.js';
 import { reserveHTML } from '../engines/reserve.js';
 
 // Verified 2x lab assets already in r11/assets/lab/
@@ -725,6 +725,48 @@ function mountSecurity(sec) {
   });
 }
 
+/* ── Machine Pools (#pools), Dev Container start (#dev-container) and re-pair (tab beside Vitals and Guard), drawn on the
+   shared .aui sheet: rows grouped by the pool's priority tiers, live load as the shared meter, choice rows for the
+   environment, and an event line for the ready result. Pool anatomy follows design-lab machine-pools-1206 (C1, C3). ── */
+const poolHTML = `<div class="aui aui--sheet" role="img" aria-label="The team-builds pool: Least busy placement; build-01 at 41% CPU and vps-1 at 22% are used first; then a Happier Cloud preset with one machine kept ready, and cloud-7f2 running three of four sessions.">
+  <div class="aui-body">
+    <div class="aui-sheet__h"><b>team-builds</b><small>Pool · 2 machines · 1 Happier Cloud preset</small></div>
+    ${auiGroup({ rows: [auiRow({ title: 'Choose a machine', right: seg(['Least busy', 'Fill one first'], 0) })] })}
+    ${auiGroup({ title: 'First', rows: [
+      auiRow({ g: 'server', title: 'build-01', sub: '3 of 6 sessions', right: auiMeter(0.41, '41% CPU') }),
+      auiRow({ g: 'server', title: 'vps-1', sub: '1 of 3 sessions', right: auiMeter(0.22, '22% CPU') }),
+    ] })}
+    ${auiGroup({ title: 'Then', rows: [
+      auiRow({ g: 'box', title: 'Standard preset', sub: 'Happier Cloud · keep 1 ready', meta: '2 of 3' }),
+      auiRow({ g: 'box', title: 'cloud-7f2', sub: '3 of 4 sessions', right: auiMeter(0.38, '38% CPU') }),
+    ] })}
+  </div>
+</div>`;
+
+const devContainerHTML = `<div class="aui aui--sheet" role="img" aria-label="New session for storefront on build-01: the repository's Dev Container is found and chosen, Docker on build-01 runs it, and the session starts once the container is ready.">
+  <div class="aui-body">
+    <div class="aui-sheet__h"><b>Where it runs</b><small>storefront · build-01</small></div>
+    ${auiChoices([
+      { label: 'Dev Container', sub: '.devcontainer · Node 22, Postgres 16', on: true },
+      { label: 'Directly on build-01' },
+    ])}
+    ${auiGroup({ rows: [auiRow({ g: 'box', title: 'Docker 27 on build-01', sub: 'Compatible runtime', meta: 'Ready' })] })}
+    ${auiEvent({ text: 'Container ready · session started', detail: 'Ports 3000 and 5432 forwarded · 48 s' })}
+  </div>
+</div>`;
+
+const rePairHTML = `<div class="aui aui--sheet" role="img" aria-label="Mac Studio re-paired to the same account with its machine identity kept: its sessions, vitals history and Guard settings are still there.">
+  <div class="aui-body">
+    <div class="aui-sheet__h"><b>Mac Studio</b><small>macOS · re-paired 2 min ago</small></div>
+    ${auiDigest('On the machine', ['happier auth login --force --keep-machine-id'])}
+    ${auiGroup({ rows: [
+      auiRow({ g: 'terminal', title: 'Sessions', meta: '4 kept' }),
+      auiRow({ g: 'activity', title: 'Vitals history', meta: '7 days kept' }),
+      auiRow({ g: 'shield', title: 'Guard', meta: 'On' }),
+    ] })}
+  </div>
+</div>`;
+
 export default {
   docs: 'https://docs.happier.dev/machines/sandboxes',
 
@@ -867,6 +909,42 @@ export default {
           },
           cap: 'Bring changes back: review each file before it reaches your folder.',
         },
+        {
+          id: 'dev-container',
+          flip: true,
+          eyebrow: 'DEV CONTAINERS',
+          title: 'Start from your repository’s Dev&nbsp;Container',
+          text: 'When a repository has a <code>.devcontainer</code>, New Session offers it as the place to run. Happier checks the machine has a compatible runtime, builds the container and starts the session once it is ready.',
+          points: [
+            '<b>Your configuration, as written.</b> Image, features and forwarded ports come from the repository.',
+            '<b>Any machine with Docker.</b> Your laptop, a server or a pool member; the picker says which can run it.',
+          ],
+          link: { href: '/features/cli-sdk', label: 'Dev Containers from the CLI →' },
+          pic: { html: devContainerHTML, ar: 1.12, w: 460 },
+          cap: 'The repository’s Dev Container, picked as the place to run.',
+        },
+      ],
+    },
+
+    {
+      type: 'spotlights',
+      id: 'pools',
+      label: 'Machine Pools',
+      items: [
+        {
+          id: 'machine-pools',
+          flip: false,
+          eyebrow: 'MACHINE POOLS',
+          title: 'A pool picks the machine with&nbsp;room',
+          text: 'Mix enrolled machines with presets from Happier Cloud, a Team or your own cloud key. Each new session goes to the first group with room; when all are full, the pool starts one.',
+          points: [
+            '<b>Least busy or Fill one first.</b> Spread work out, or fill one machine so machines the pool started go quiet and stop.',
+            '<b>Live load.</b> Busy machines are skipped for new sessions; you can still pick them yourself.',
+            '<b>Keep ready.</b> Hold machines running with the code cloned, so a session starts at once. It starts at 0 and uses machine hours when raised.',
+          ],
+          pic: { html: poolHTML, ar: 1.05, w: 480 },
+          cap: 'One pool: two enrolled machines first, then a Happier Cloud preset.',
+        },
       ],
     },
 
@@ -1000,7 +1078,7 @@ export default {
           label: 'Team access & pools',
           icon: 'team',
           title: 'Share machines and accounts without handing out keys',
-          text: 'On a shared machine, teammates see where their work will run, and only the owner and people who can manage it change that. Accounts the sandboxes use, like a private Docker Hub login, stay the owner’s: they pull images on that machine and can’t be seen or used anywhere else. Group enrolled or shared machines with eligible local, personal-key, Team, or Cloud presets into Machine Pools using Least busy or Fill one first placement based on live load and Session headroom. Reuse a running Cloud Machine with room or start fresh capacity when needed; Keep ready starts at zero and consumes Machine hours when raised.',
+          text: 'On a shared machine, teammates see where their work will run, and only the owner and people who can manage it change that. Accounts the sandboxes use, like a private Docker Hub login, stay the owner’s: they pull images on that machine and can’t be seen or used anywhere else. Group shared machines and presets into <a class="ed-inline-link" href="#pools">Machine Pools</a>.',
           pic: {
             ...TEAMS_MEMBER,
             alt: 'A teammate’s view of devbox Isolation: only Mara (owner) and people who can manage devbox can change where work runs; sessions you start get a fresh Node 22 sandbox, sessions started by messages share a kept Python 3.12 sandbox, and workflows run directly on devbox.',
@@ -1018,6 +1096,14 @@ export default {
             alt: 'The Machines page: Mac Studio and MacBook Pro with work, CPU, memory and disk, and the Machine health card with vitals and Guard.',
           },
           cap: 'The Machines page in the 0.3 app: every machine at a glance, then health for the one you pick.',
+        },
+        {
+          id: 're-pair',
+          label: 'Re-pair',
+          icon: 'key',
+          title: 'Re-pair a machine and keep its identity',
+          text: 'Signed out or reinstalled? Run one command on the machine and approve the pairing for the same account. It comes back as itself, with its sessions, vitals history and Guard settings.',
+          pic: { html: rePairHTML, ar: 1.3, w: 460 },
         },
       ],
     },

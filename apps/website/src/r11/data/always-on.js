@@ -7,7 +7,7 @@
 // (direction A's two equal tiles, "Where it listens", the Fathom fixtures vps-ams, build-box and @fathom_ops_bot).
 // Owner framing (R19-FEATURES-CONTEXT, last section): a Happier feature page, the self-hosted way beside the cloud as an
 // equal option, and no price anywhere. Every demo draws one fictional team (Fathom) so the page reads as one night of work.
-import { icon, mark } from '../engines/aui.js';
+import { icon, mark, run as auiRun, event as auiEvent, group as auiGroup, row as auiRow, state as auiState } from '../engines/aui.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
 import { reserveHTML } from '../engines/reserve.js';
 
@@ -484,6 +484,23 @@ function mountWhere(sec) {
   });
 }
 
+/* ── Fresh sandbox per Run (#fresh-sandbox): a webhook reaches a Run on a machine started for it, with who pays and how
+   it stops. Drawn with the shared .aui run header, transcript event lines and one ItemGroup. ── */
+const FRESH_HTML = `<div class="aui aui--sheet" role="img" aria-label="Triage new issue, a Run started by a GitHub webhook at 02:14: no machine was ready, so Happier started a Node 22 sandbox on Happier Cloud, the daemon connected, the Run finished, and the sandbox stops 5 minutes after it. Paid from the Team's Happier Cloud hours.">
+  ${auiRun({ m: 'workflow', title: 'Triage new issue', sub: 'GitHub webhook · 02:14', st: auiState({ fixed: 'done', done: 'Finished in 3 min' }) })}
+  <div class="aui-body">
+    <div class="ao-fresh">
+      ${auiEvent({ g: 'circleCheck', text: 'No machine ready', detail: 'build-box is busy' })}
+      ${auiEvent({ g: 'circleCheck', text: 'Started a Node 22 sandbox', detail: 'Happier Cloud · 38 s' })}
+      ${auiEvent({ g: 'circleCheck', text: 'Run finished', detail: 'Labelled bug · reply drafted' })}
+    </div>
+    ${auiGroup({ rows: [
+      auiRow({ g: 'user', title: 'Paid by', sub: 'Team Cloud hours', meta: '0.1 h' }),
+      auiRow({ g: 'clock', title: 'Stops', sub: 'When the Run ends', meta: 'In 5 min' }),
+    ] })}
+  </div>
+</div>`;
+
 export default {
   hero: {
     layout: 'center',
@@ -508,8 +525,28 @@ export default {
       type: 'custom',
       id: 'wake',
       label: 'Wake a machine or start a sandbox',
-      html: `<div class="ed-spot ao-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">YOUR OWN COMPUTE</p><h3 id="wake-h">Wake a machine or start a fresh sandbox for incoming work</h3><p>When a message, webhook, or schedule targets a stopped cloud machine or fresh sandbox preset, Happier wakes the retained target or acquires a fresh sandbox, waits for its authenticated daemon to connect, runs the job, and reports the result and stop/retention lifecycle. You see who pays at admission, whether Happier Cloud, a Team provider, or your own cloud account.</p><ul class="ed-spot__pts"><li>Each channel or trigger names its target: an enrolled machine, a pool, or a sandbox preset</li><li>SSH remote hosts join Machines with power control following their real capabilities, separate from cloud compute provisioning</li><li>A closed personal laptop is never woken; a trigger aimed at it says it is offline</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage ao-stage" data-palette="indigo" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${PLACE_HTML}</div></figure></div>`,
+      html: `<div class="ed-spot ao-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">YOUR OWN COMPUTE</p><h3 id="wake-h">Wake an enrolled machine for incoming work</h3><p>When a message, webhook or schedule targets a stopped machine you enrolled, Happier starts it on your cloud account, waits for its daemon to connect, runs the job and reports the result. The same binding can point to a sandbox preset instead; see <a class="ed-inline-link" href="#fresh-sandbox">a fresh sandbox per Run</a>.</p><ul class="ed-spot__pts"><li>Each channel or trigger names its target: an enrolled machine, a pool, or a sandbox preset</li><li>SSH remote hosts join Machines with power control following their real capabilities, separate from cloud compute provisioning</li><li>A closed personal laptop is never woken; a trigger aimed at it says it is offline</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage ao-stage" data-palette="indigo" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${PLACE_HTML}</div></figure></div>`,
       mount: mountPlace,
+    },
+    {
+      type: 'spotlights',
+      id: 'fresh-sandbox',
+      label: 'A fresh sandbox per Run',
+      items: [
+        {
+          flip: true,
+          eyebrow: 'FRESH SANDBOXES',
+          title: 'Start a fresh sandbox when nothing is&nbsp;ready',
+          text: 'Point a webhook or schedule at a sandbox preset. When no machine is ready, Happier starts one, runs the job and stops it after the Run.',
+          points: [
+            '<b>Who pays is set before it starts.</b> Happier Cloud hours, a Team provider or your own cloud account, shown on the binding.',
+            '<b>Every Run says how its machine stops.</b> After the Run, after a quiet period, or kept for the next one.',
+          ],
+          link: { href: '/features/machines#pools', label: 'Send work to a Machine Pool →' },
+          pic: { html: FRESH_HTML, ar: 1.05, w: 460 },
+          cap: 'A webhook at 02:14, a sandbox started for it, stopped after the Run.',
+        },
+      ],
     },
     {
       type: 'custom',

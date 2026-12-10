@@ -1230,3 +1230,6 @@ html.light .ed--always-on {
   .ed--always-on .ao-flow .ao-stage { padding-block: 10px; }
   .ed--always-on .ao-flow .ao-say { min-height: 3lh; margin-top: 10px; }
 }
+
+/* Fresh sandbox per Run (#fresh-sandbox): the Run's event lines stacked at one rhythm. */
+.ao-fresh { display: grid; gap: 12px; }

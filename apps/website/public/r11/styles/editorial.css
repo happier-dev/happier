@@ -1009,6 +1009,15 @@ canvas[data-size="58"]:is([data-mark], [data-dot-icon]):not([style]) { width: 58
 .aui-row__meta { flex: none; font-size: 12px; color: var(--fg-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .aui-row__chev { flex: none; color: var(--fg-3); }
 .aui-row[data-on] { background: var(--aui-fill-2); }
+/* A row that is present but switched off or left out (a context entry off for one session, an asleep pool member). */
+.aui-row[data-off] .aui-row__t, .aui-row[data-off] .aui-row__g { opacity: .5; }
+/* Usage meter accessory (aui.js meter): a short track and its tabular reading; amber only when it needs a person. */
+.aui-meter { display: inline-flex; flex: none; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.aui-meter__track { position: relative; width: 44px; height: 4px; border-radius: 999px; background: var(--aui-fill-2); overflow: hidden; }
+.aui-meter__track i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--fg-2); }
+.aui-meter[data-tone="needs"] { color: var(--attention); }
+.aui-meter[data-tone="needs"] .aui-meter__track i { background: var(--sun); }
+.aui-meter__v { min-width: 4.5ch; text-align: right; }
 .aui-switch { position: relative; flex: none; width: 34px; height: 20px; border-radius: 999px; background: var(--aui-fill-2); }
 .aui-switch i { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .3); }
 .aui-switch[data-on] { background: #3478f6; }

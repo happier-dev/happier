@@ -481,9 +481,9 @@ canvas { display: block; }
 .bsec__faces { display: grid; grid-template-columns: repeat(8, minmax(0, 60px)); gap: clamp(6px, 1.4vw, 18px); margin: 0 0 clamp(16px, 2vw, 28px); }
 .bsec__face { aspect-ratio: 1; }
 .bsec__face img { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
-.bsec__face .t-light { display: none; }
-:root[data-theme="light"] .bsec__face .t-light { display: block; } :root[data-theme="light"] .bsec__face .t-dark { display: none; }
-@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .bsec__face .t-light { display: block; } :root:not([data-theme="dark"]) .bsec__face .t-dark { display: none; } }
+.bsec__face .t-light, .room__shot .t-light { display: none; }
+:root[data-theme="light"] :is(.bsec__face, .room__shot) .t-light { display: block; } :root[data-theme="light"] :is(.bsec__face, .room__shot) .t-dark { display: none; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) :is(.bsec__face, .room__shot) .t-light { display: block; } :root:not([data-theme="dark"]) :is(.bsec__face, .room__shot) .t-dark { display: none; } }
 .bsec__facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px clamp(24px, 3vw, 48px); margin: clamp(28px, 3vw, 44px) 0 0; padding-top: 20px; border-top: 1px solid var(--line); }
 .bsec__facts dt { font-size: 15px; font-weight: 500; color: var(--fg); }
 .bsec__facts dd { margin: 6px 0 0; font-size: 15px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }

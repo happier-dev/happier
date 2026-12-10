@@ -387,6 +387,30 @@ const CONTROLS = [
 
 /** #governance deep dives, after the map and the controls: how people sign in (with the directory), and how model keys are
  *  shared without handing them out. */
+/** Home Activity: who did what to which resource, and how it ended, for Team, Home and Machine events. */
+const ACTIVITY_SPOTS = {
+    id: 'home-activity',
+    label: 'Home Activity',
+    items: [
+        {
+            id: 'activity',
+            eyebrow: 'HOME ACTIVITY',
+            title: 'See who changed what across the Home.',
+            text: 'Activity records Team membership, Home administration and confirmed Machine events. Each entry names the person, the resource, the action and how it ended, including refusals.',
+            points: [
+                'Filter by Teams, Home or Machines',
+                'Policy changes show beside the requests they allowed or refused',
+                'The opt-in Approval reviewer is separate: it answers routine tool prompts, never Action requests',
+            ],
+            link: { href: '/features/actions#approvals', label: 'Set Action policies' },
+            palette: 'indigo',
+            disc: '0.3,0.3,0.9',
+            pic: { html: ENTERPRISE_DEMOS.HOME_ACTIVITY, ar: 1.15, w: 480, alt: 'Activity for the Northstar Home: an invitation, public links turned off, a machine enrolled, and a refused Action policy change.' },
+            cap: 'Four events today, each with its person, resource and outcome.',
+        },
+    ],
+};
+
 const GOV_SPOTS = {
     id: 'governance-spots',
     label: 'Sign-in and model credentials',
@@ -1103,6 +1127,7 @@ export function R11EnterprisePage() {
                 </section>
 
                 <div dangerouslySetInnerHTML={{ __html: spotlightsHTML(GOV_SPOTS, PAGE) }} />
+                <div dangerouslySetInnerHTML={{ __html: spotlightsHTML(ACTIVITY_SPOTS, PAGE) }} />
 
                 <section className="ed-sec" id="more" aria-labelledby="more-h">
                     <div className="wrap">

@@ -6,6 +6,7 @@ import { workerPoolHTML, mountWorkerPool } from '../engines/worker-pool.js';
 import { pickerFigure } from '../engines/machine-picker.js';
 import { PROVIDERS } from '../engines/machine-providers.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
+import { btn as auiBtn, choices as auiChoices, notice as auiNotice } from '../engines/aui.js';
 
 // Verified 2x WebP lab assets already in r11/assets/lab/
 const PROJECT_OK = { lab: 'remote-workspaces/project-ok', size: [2880, 1880] };
@@ -217,6 +218,21 @@ const needsHTML = () => `<div class="rw-nd">
   <ul class="rw-nd__cases">${NEEDS_CASES.map((c) => `<li class="ed-glass"><span class="ed-chip${c.chip ? ` ed-chip--${c.chip}` : ''}"><i></i>${esc(c.label)}</span><b>${esc(c.title)}</b><span>${esc(c.text)}</span></li>`).join('')}</ul>
 </div>`;
 
+/* ── Sync modes (#sync-modes): add a matching target to a folder and choose Replica, Exact replica or Editable copy,
+   with conflict review and the running operation's Pause and Stop. Shared .aui sheet (choice rows, notice, meter). ── */
+const SYNC_MODES_HTML = `<div class="aui aui--sheet" role="img" aria-label="Sync api-server from dev-box-2 to this Mac: Editable copy is chosen over Replica and Exact replica, the sync is 62% done, two files changed on both sides wait for review, and the sync can be paused or stopped.">
+  <div class="aui-body">
+    <div class="aui-sheet__h"><b>api-server on this Mac</b><small>From dev-box-2 · syncing, 62%</small></div>
+    ${auiChoices([
+      { label: 'Replica', sub: 'Follows dev-box-2' },
+      { label: 'Exact replica', sub: 'Replaces this folder to match' },
+      { label: 'Editable copy', sub: 'Edits on both sides sync', on: true },
+    ])}
+    ${auiNotice({ tone: 'needs', title: '2 files changed on both sides', acts: auiBtn('Review') })}
+    <div class="aui-acts">${auiBtn('Pause')}${auiBtn('Stop', 'danger')}</div>
+  </div>
+</div>`;
+
 export default {
   docs: 'https://docs.happier.dev/machines/remote-workspaces',
 
@@ -404,6 +420,26 @@ export default {
     },
 
     {
+      type: 'spotlights',
+      id: 'sync-modes',
+      label: 'Replica, Exact replica and Editable copy',
+      items: [
+        {
+          flip: true,
+          eyebrow: 'SYNC A FOLDER',
+          title: 'Choose how a folder follows&nbsp;you',
+          text: 'Add a machine with the same repository, then pick how it syncs: a Replica follows the source, an Exact replica replaces the destination to match, an Editable copy keeps both sides’ edits.',
+          points: [
+            '<b>Conflicts wait for you.</b> When a file changed on both sides, you see both versions and choose.',
+            '<b>Pause or Stop any time.</b> A paused sync resumes where it left off; Stop leaves both folders as they are.',
+          ],
+          pic: { html: SYNC_MODES_HTML, ar: 1, w: 460 },
+          cap: 'An Editable copy on this Mac, two conflicts to review, sync running.',
+        },
+      ],
+    },
+
+    {
       type: 'tabs',
       id: 'workspace-tabs',
       eyebrow: 'SYNC, RECOVERY & SAVED HOSTS',
@@ -429,7 +465,7 @@ export default {
           label: 'Linked workspaces',
           icon: 'devices',
           title: 'Keep one repo synced across your laptop, desktop, and VPS',
-          text: "From a folder's Available on list, add a matching target machine and pick Replica (Keep updated), Exact replica (Mirror exactly—confirms destination replacement first), or Editable copy (Keep both in sync). Pause or Stop sync any time; your .gitignore and patterns decide what moves over Happier's encrypted connection, and when a file changed on both sides you see both versions and choose.",
+          text: "Add a matching machine from a folder's Available on list and <a class=\"ed-inline-link\" href=\"#sync-modes\">choose how it syncs</a>. Your .gitignore and patterns decide what moves over Happier's encrypted connection, and when a file changed on both sides you see both versions and choose.",
           pic: {
             ...BACK_CONFLICT,
             alt: 'Conflict review diff comparing local and remote versions side by side with one-press resolution.',

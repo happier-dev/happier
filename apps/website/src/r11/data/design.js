@@ -7,7 +7,7 @@
 // Studio, Open in Details, Implement, sources/figmaImport.ts diagnostic codes) and the approved labs under
 // .happier/design-lab/design-{canvas-studio,session-flow,systems-soul,teams-collab}-1130/. Copy: R19 copy deck § 1.
 // Every demo draws one fictional project (Northwind, a coffee roaster's site) so the page reads as one piece of work.
-import { icon, mark, you, say, tools } from '../engines/aui.js';
+import { icon, mark, you, say, tools, row as auiRow, group as auiGroup, btn as auiBtn, seg as auiSeg } from '../engines/aui.js';
 import { storeKindHref } from '../storeKinds.ts';
 import { reserveHTML } from '../engines/reserve.js';
 
@@ -1386,6 +1386,22 @@ const CTA = (href, label) =>
 
 /* ── Page ─────────────────────────────────────────────────────────────────────────────────────────────────────────── */
 
+/* ── Insert from an asset pack (#insert-assets): Design's Insert panel on the Asset packs tab, one installed Store pack
+   with an item chosen and its source and licence, the other import paths one press away, and Insert on canvas.
+   Shared .aui sheet (segmented tabs, ItemGroup rows, actions); pack glyphs reuse the campaign demo's DZM_ICONS. ── */
+const packIcon = (id) => dzmIcon(DZM_ICONS.find((x) => x.id === id), 18);
+const INSERT_HTML = `<div class="aui aui--sheet" role="img" aria-label="Design's Insert panel on Asset packs: the installed Roastery icons pack from the Store, the Coffee bean icon chosen with its CC BY 4.0 licence, and Insert on canvas.">
+  <div class="aui-body">
+    <div class="aui-sheet__h"><b>Insert</b><small>Spring launch · frame 1080 × 1080</small></div>
+    ${auiSeg(['Asset packs', 'Device', 'Repository'], 0)}
+    ${auiGroup({ title: 'Roastery icons', desc: 'Installed from the Store · CC BY 4.0', rows: [
+      auiRow({ title: 'Coffee bean', sub: 'Icon · SVG', right: packIcon('bean'), attrs: 'data-on' }),
+      auiRow({ title: 'Leaf', sub: 'Icon · SVG', right: packIcon('leaf') }),
+    ] })}
+    <div class="aui-acts">${auiBtn('Cancel')}${auiBtn('Insert on canvas', 'primary')}</div>
+  </div>
+</div>`;
+
 export default {
   hero: {
     layout: 'center',
@@ -1452,6 +1468,26 @@ export default {
       label: 'Export code and images',
       html: `<div class="ed-spot dz-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">EXPORT</p><h3 id="export-h">Export code with your design system</h3><p>Export the selected layer or the whole frame at the mode and width you see. Keep your CSS variables in the code, or download a frame from a social preset sized for a link preview, portrait, square slide, story or thumbnail.</p><ul class="ed-spot__pts"><li>Download PNG, JPEG, transparent PNG or a ZIP of viewport images from an open Studio.</li><li>Run Preflight to check the frame for contrast, clipping and missing image alt text. Save a PNG to your Home as an Artifact, or use a connected Machine with managed Chromium for PDF.</li><li>Send a frame to Social to open a draft with the saved image attached.</li><li>Copy React, HTML and CSS, Vue, Svelte or SVG code, or export the design system values.</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage dz-stage" data-palette="sand" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${EXPORT_HTML}</div></figure></div>`,
       mount: mountExport,
+    },
+    {
+      type: 'spotlights',
+      id: 'insert-assets',
+      label: 'Insert images and icons',
+      items: [
+        {
+          flip: false,
+          eyebrow: 'INSERT',
+          title: 'Insert from your Store asset&nbsp;packs',
+          text: 'Open Insert on the canvas and pick icons and illustrations from the packs you installed, each with its licence attached. Device photos, repository images and SVG files come in the same way.',
+          points: [
+            '<b>SVGs are cleaned first.</b> Scripts and external references are removed before the file reaches the canvas.',
+            '<b>Finished frame, straight to Social.</b> Send it to Social and a draft opens with the image attached, ready for review.',
+          ],
+          link: { href: '/features/growth#social-approval', label: 'Review the draft in Social →' },
+          pic: { html: INSERT_HTML, ar: 1.05, w: 460 },
+          cap: 'An installed Store pack in Insert, with the licence beside each item.',
+        },
+      ],
     },
     {
       type: 'custom',
