@@ -19,8 +19,7 @@ import {
 import {
     DaemonVoiceInferenceModelsListResponseSchema, DaemonVoiceInferenceModelsStatusResponseSchema, type DaemonVoiceInferenceModelStatus,
 } from '@happier-dev/protocol/daemon/voiceInference';
-import {
-    getDefaultModelPackId, getModelPackCatalogEntry, listModelPackCatalogEntries} from '@happier-dev/protocol/modelPacks/catalog';
+import { getDefaultModelPackId, getModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
 import {
     tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -137,12 +136,9 @@ function catalogRequests() {
         .some(method => request.method.endsWith(`:${method}`)));
 }
 function expectCatalogFor(machineId: string) {
-    expect(catalogRequests()).toEqual(expect.arrayContaining([
-        { method: `${machineId}:${RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST}`, params: {} },
-        { method: `${machineId}:${RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS}`, params: { packIds: listModelPackCatalogEntries()
-            .filter(entry => entry.kind === 'tts_sherpa' || entry.kind === 'stt_sherpa').map(entry => entry.packId) } },
-    ]));
-    expect(catalogRequests().every(request => request.method.startsWith(`${machineId}:`))).toBe(true);
+    expect(catalogRequests()).toEqual([
+        { method: `${machineId}:${RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS}`, params: {} },
+    ]);
 }
 /** A ready Dictation engine (lab v12): its row's end says Ready and its row opens no readiness facts. */
 function expectDictationEngineReady(view: Awaited<ReturnType<typeof render>>) {
