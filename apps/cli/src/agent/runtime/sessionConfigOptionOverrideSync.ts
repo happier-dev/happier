@@ -10,6 +10,7 @@ import {
 } from '@happier-dev/agents/session/state/bindings/metadataKeys';
 import { readAcpConfigOptionIntentFromMetadata, readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { readSessionModelSelectionIntentSourceV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import {
   readMetadataAliasValue,
@@ -59,9 +60,12 @@ function resolveUnavailableModelOptionIds(
   models?: AgentSessionModelsSnapshot,
 ): ReadonlySet<string> {
   const unavailable = new Set<string>();
+  const agentId = resolveAgentIdFromSessionMetadata(metadata);
   const catalog = readSessionModelsMetadata<Metadata['sessionModelsV1']>(metadata);
   const availableModels = models?.models ?? (
-    catalog?.agentId === resolveAgentIdFromSessionMetadata(metadata) ? catalog?.availableModels : undefined
+    agentId && typeof catalog?.agentId === 'string' && areSameAgentRoutingIdentity(catalog.agentId, agentId)
+      ? catalog.availableModels
+      : undefined
   );
   if (!availableModels || (!models?.models && !Array.isArray(availableModels))) return unavailable;
   const source = readSessionModelSelectionIntentSourceV1({
@@ -91,7 +95,7 @@ function resolveUnavailableModelOptionIds(
   for (const option of selected.modelOptions ?? []) unavailable.delete(option.id);
   const sessionOptions = readMetadataAliasValue<Metadata['sessionConfigOptionsV1']>(metadata,
     SESSION_CONFIG_OPTIONS_STATE_KEY, LEGACY_ACP_CONFIG_OPTIONS_STATE_KEY);
-  if (sessionOptions?.agentId === resolveAgentIdFromSessionMetadata(metadata)) {
+  if (agentId && typeof sessionOptions?.agentId === 'string' && areSameAgentRoutingIdentity(sessionOptions.agentId, agentId)) {
     for (const option of sessionOptions.configOptions) unavailable.delete(option.id);
   }
   return unavailable;

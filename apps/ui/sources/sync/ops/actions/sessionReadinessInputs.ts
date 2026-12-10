@@ -1,4 +1,5 @@
 import { AGENT_IDS, getAgentResumeConfig } from '@happier-dev/agents';
+import { getMetadataKeysForAlias, SESSION_MODELS_STATE_KEY } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { subscribeStoragePaths } from '@/sync/domains/state/storageSubscriptions';
@@ -11,7 +12,7 @@ const metadataPaths: readonly (readonly string[])[] = [
     ['sessionCreationCorrespondenceV1', 'recipe', 'agentTarget'],
     ['acpConfiguredBackendV1', 'backendId'], ['connectedServices'],
     ['modelSelectionIntentV1'], ['modelSelectionIntentV2'], ['modelOverrideV1'], ['providerBindingV1'],
-    ...['sessionModelsV1', 'acpSessionModelsV1'].flatMap(key => [
+    ...getMetadataKeysForAlias(SESSION_MODELS_STATE_KEY).flatMap(key => [
         [key, 'v'], [key, 'agentId'], [key, 'currentModelId'], [key, 'activeSelectionV1'],
     ]),
     ...AGENT_IDS.flatMap(agentId => {

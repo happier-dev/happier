@@ -59,6 +59,16 @@ const providerBinding = {
 };
 
 describe('resolveForkInheritedOverridesFromMetadata', () => {
+  it('does not inherit a legacy model catalog when the canonical catalog is explicitly undefined', () => {
+    const legacy = { v: 1 as const, agentId: 'codex', updatedAt: 1,
+      currentModelId: 'gpt-test', availableModels: [{ id: 'gpt-test', name: 'Test' }] };
+    expect(resolveForkInheritedOverridesFromMetadata({ acpSessionModelsV1: legacy }, codexTarget).metadata.sessionModelsV1)
+      .toEqual(legacy);
+    expect(resolveForkInheritedOverridesFromMetadata({
+      sessionModelsV1: undefined, acpSessionModelsV1: legacy,
+    }, codexTarget).metadata).not.toHaveProperty('sessionModelsV1');
+  });
+
   it('retains connected account selection despite retired persisted binding fields', () => {
     const connectedServices = { v: 2 as const, bindingsByServiceId: {
       'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'profile-1' },

@@ -4,6 +4,7 @@ import { AgentModelOptionOverrideRuleReadSchema } from '@happier-dev/protocol/mo
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionModelSelectionResolutionError, sessionModelSelectionIntentRequiresAgentTargetV1 } from '@happier-dev/protocol/providers/model-selection';
+import { readSessionModelsMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import { readSessionModesMetadata, projectSessionModesV1Compatibility } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { backendTargetKeysMatch, buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV2, ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1, SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
@@ -408,7 +409,7 @@ export function resolveForkInheritedOverridesFromMetadata(
     metadataOverrides.sessionModesV1 = sessionModes;
   }
 
-  const sessionModels = cloneSessionModelsState(metadata?.sessionModelsV1 ?? metadata?.acpSessionModelsV1);
+  const sessionModels = cloneSessionModelsState(readSessionModelsMetadata(metadata));
   if (sessionModels) {
     metadataOverrides.sessionModelsV1 = sessionModels;
   }

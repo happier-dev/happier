@@ -55,6 +55,20 @@ describe('API-token Action transport', () => {
         expect(await executeApiTokenAction({ request }, 'session.stop', { sessionId: 'session-1' }))
             .toMatchObject({ ok: false, errorCode: 'action_outcome_unknown', details: { diagnostic } });
     });
+    it('uses the bounded snapshot when the canonical model catalog is explicitly undefined', () => {
+        const legacyCatalog = { v: 1 as const, agentId: 'codex', updatedAt: 1,
+            currentModelId: 'legacy-model', availableModels: [] };
+        const session = createSessionFixture({ metadataLayoutVersion: 1, ownerMetadataView: null,
+            composerOptionsInput: { acpSessionModelsV1: legacyCatalog } });
+        const snapshot = { agentId: 'codex', permissionMode: 'default' as const,
+            modelId: 'snapshot-model', profileId: null, directory: '/' };
+
+        expect(resolveSessionComposerState({ session, snapshot }).modelMode).toBe('legacy-model');
+        expect(resolveSessionComposerState({ snapshot, session: {
+            ...session, composerOptionsInput: { sessionModelsV1: undefined, acpSessionModelsV1: legacyCatalog },
+        } }).modelMode).toBe('snapshot-model');
+    });
+
     it('keeps the owner composer model precedence unchanged outside the frame', () => {
         const metadata = { path: '/', host: '', flavor: 'codex' as const };
         const session = createSessionFixture({ metadataLayoutVersion: 1, metadata, ownerMetadataView: metadata,

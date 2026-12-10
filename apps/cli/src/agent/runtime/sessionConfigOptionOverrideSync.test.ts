@@ -71,6 +71,31 @@ describe('createSessionConfigOptionOverrideSynchronizer', () => {
     } })).toEqual([{ configId: 'telemetry', valueId: true, updatedAt: 3 }]);
   });
 
+  it.each([
+    { catalogAgent: 'happier.agent.claude/claude', sessionOptionsAgent: undefined, appliesEffort: false },
+    { catalogAgent: 'claude', sessionOptionsAgent: 'happier.agent.claude/claude', appliesEffort: true },
+    { catalogAgent: 'claude', sessionOptionsAgent: 'foreign.plugin/claude', appliesEffort: false },
+  ])('uses Agent routing identity for a $catalogAgent model catalog and $sessionOptionsAgent session options', async ({
+    catalogAgent, sessionOptionsAgent, appliesEffort,
+  }) => {
+    const catalogPath = '../../../../../packages/plugins/claude/src/agent/models.ts';
+    const { CLAUDE_STATIC_MODELS } = await import(catalogPath);
+    const metadata = createTestMetadata({
+      flavor: 'claude',
+      sessionModelsV1: { v: 1, agentId: catalogAgent, updatedAt: 1,
+        currentModelId: 'claude-haiku-4-5', availableModels: CLAUDE_STATIC_MODELS },
+      ...(sessionOptionsAgent ? { sessionConfigOptionsV1: { v: 1, agentId: sessionOptionsAgent, updatedAt: 2,
+        configOptions: [{ id: 'reasoning_effort', name: 'Session effort', type: 'select', currentValue: 'low' }] } } : {}),
+      sessionConfigOptionOverridesV1: { v: 1, updatedAt: 3, overrides: {
+        reasoning_effort: { updatedAt: 3, value: 'low' },
+      } },
+    });
+
+    expect(resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot({ metadata })).toEqual(
+      appliesEffort ? [{ configId: 'reasoning_effort', valueId: 'low', updatedAt: 3 }] : [],
+    );
+  });
+
   it('withdraws an inapplicable queued model control when the startup catalog arrives, then applies it on a supported model', async () => {
     const catalogPath = '../../../../../packages/plugins/claude/src/agent/models.ts';
     const { CLAUDE_STATIC_MODELS } = await import(catalogPath);

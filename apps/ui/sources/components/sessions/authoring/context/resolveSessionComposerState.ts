@@ -2,6 +2,7 @@ import { getAgentCore } from '@/agents/catalog/catalog';
 import type { ExistingSessionAuthoringSnapshotSession } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import type { ModelMode, PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import type { SessionAuthoringSnapshot } from '@/sync/domains/sessionAuthoring/sessionAuthoringSnapshot';
+import { readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 export type SessionComposerState = Readonly<{
@@ -34,7 +35,7 @@ export function resolveSessionComposerState(params: Readonly<{
     const bounded = metadata === null ? params.session.composerOptionsInput : undefined;
     const boundedModelId = bounded?.modelSelectionIntentV2?.ref.modelId ?? (bounded?.modelSelectionIntentV1
         ? bounded.modelSelectionIntentV1.selection?.modelId ?? 'default'
-        : bounded?.modelOverrideV1?.modelId ?? bounded?.sessionModelsV1?.currentModelId ?? bounded?.acpSessionModelsV1?.currentModelId);
+        : bounded?.modelOverrideV1?.modelId ?? readSessionModelsState(bounded)?.currentModelId);
     const modelMode = params.modelModeOverride
         ?? boundedModelId
         ?? params.snapshot.modelId
