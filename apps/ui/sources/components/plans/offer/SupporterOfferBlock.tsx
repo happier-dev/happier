@@ -8,6 +8,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t, type TranslationKeyNoParams } from '@/text';
 
+import { passMetrics } from '../pass/passFace';
 import { SupporterPass } from '../pass/SupporterPass';
 
 /** The Supporter pack's Wave 1 deliverables, in the pack's own words (owner, 2026-11-26). */
@@ -63,14 +64,18 @@ export const SupporterOfferBlock = React.memo(function SupporterOfferBlock(props
             <View style={[styles.passColumn, props.compact ? styles.passCompact : null]}>
                 {/* The caption sits tight under the card, so the pass reads as a preview, not as theirs. */}
                 <View style={styles.previewPass}>
-                    <SupporterPass editionLabel={t('planSurface.passSupporterEdition')} identity={null} previewNumber={props.previewNumber} width={passWidth} />
+                    <View testID="supporter-offer-pass">
+                        <SupporterPass editionLabel={t('planSurface.passSupporterEdition')} identity={null} previewNumber={props.previewNumber} width={passWidth} />
+                    </View>
                     <Text style={[styles.previewCaption, { maxWidth: passWidth }]} testID="supporter-pass-preview-caption">{t('planSurface.passPreviewCaption')}</Text>
                 </View>
             </View>
-            <View style={styles.content}>
+            {/* Wide, the content spans the card's height so the call to action sits on the card's bottom edge; the caption hangs below both. */}
+            <View style={[styles.content, props.compact ? null : [styles.contentBesidePass, { minHeight: passMetrics(passWidth).height }]]}>
                 <Text style={styles.headline}>{t('planSurface.packHeadline')}</Text>
                 <Text style={styles.body}>{t('planSurface.packBody')}</Text>
                 <SupporterPackPerkGrid stacked={props.compact} />
+                {props.compact ? null : <View style={styles.grow} />}
                 <View style={[styles.ctaRow, styles.ctaGap, props.compact ? styles.ctaRowCompact : null]}>
                     {props.onSupport ? (
                         <RoundButton
@@ -121,6 +126,12 @@ const styles = StyleSheet.create((theme) => ({
     content: {
         flex: 1,
         gap: 12,
+    },
+    contentBesidePass: {
+        alignSelf: 'flex-start',
+    },
+    grow: {
+        flex: 1,
     },
     headline: {
         ...Typography.variant('title', 'semiBold'),
