@@ -1,7 +1,19 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { describe, expect, it } from 'vitest';
+import nacl from 'tweetnacl';
+import {
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  type ExternalActionExecutionAuthorizationV1,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import {
+  decodeExternalActionHttpBodyV1,
+  verifyExternalActionMachineRequestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+
+import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 
 import { postSessionCreationRequest } from './sessionCreation';
 
@@ -12,27 +24,65 @@ const binding = {
 
 describe('installed Restricted Session birth', () => {
   it('signs and sends the admitted spawn tag in place of the ordinary creation tag', async () => {
-    const received: unknown[] = [];
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const authorization = {
+      v: 1,
+      token: 'fixture-action',
+      binding: {
+        ...binding,
+        authentication: { kind: 'account', tokenEpoch: 1 },
+        accountEncryptionMode: 'plain',
+        target: { kind: 'machine', machineId: binding.machineId },
+      },
+    } satisfies ExternalActionExecutionAuthorizationV1;
+    const received: Array<Readonly<{ body: unknown; method: string | undefined; path: string | undefined }>> = [];
     const server = createServer(async (req, res) => {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      received.push(JSON.parse(Buffer.concat(chunks).toString()));
+      received.push({ body: JSON.parse(Buffer.concat(chunks).toString()), method: req.method, path: req.url });
       res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
     }).listen(0, '127.0.0.1');
     try {
       await once(server, 'listening');
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Missing fixture address');
-      const signed: unknown[] = [];
       const request = {
         serverUrl: `http://127.0.0.1:${address.port}`, token: 'fixture-installed',
         body: { tag: 'ordinary-tag', metadataLayoutVersion: 1 }, restrictedSpawn: binding,
-        authorizeRequest: ({ body }: { body?: unknown }) => { signed.push(body); return {}; },
-      };
+        authorizeRequest: request => ({
+          Authorization: 'Bearer fixture-installed',
+          ...createExternalActionAuthorizedRequestHeaders({
+            ...request,
+            authorization,
+            effectActionId: binding.actionId,
+            target: authorization.binding.target,
+            installationId: binding.installationId,
+            privateKey: installation.secretKey,
+          }),
+        }),
+      } satisfies Parameters<typeof postSessionCreationRequest>[0];
       await postSessionCreationRequest(request);
+      expect(received).toHaveLength(1);
+      const observed = received[0];
+      if (!observed?.method || !observed.path) throw new Error('Missing fixture request');
+      const frame = decodeExternalActionHttpBodyV1(observed.body);
+      if (!frame) throw new Error('Expected the signed Action HTTP frame');
       const expected = { tag: deriveRestrictedSpawnSessionCreationTagV1(binding), metadataLayoutVersion: 1 };
-      expect(received).toEqual([expected]);
-      expect(signed).toEqual([expected]);
+      expect(frame.body).toEqual(expected);
+      expect(frame.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
+      const signature = frame.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+      expect(typeof signature === 'string' && verifyExternalActionMachineRequestV1({
+        authorizationToken: authorization.token,
+        effectActionId: binding.actionId,
+        target: authorization.binding.target,
+        installationId: binding.installationId,
+        requestId: binding.requestId,
+        method: observed.method,
+        path: observed.path,
+        body: frame.body,
+        publicKey: installation.publicKey,
+        signature,
+      })).toBe(true);
     } finally {
       server.close();
       server.closeAllConnections();
