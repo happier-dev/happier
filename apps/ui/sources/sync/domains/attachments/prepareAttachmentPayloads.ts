@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { StoredAttachmentPayloadV1Schema,
     type StoredAttachmentPayloadV1 } from '@happier-dev/protocol/transfers/attachments/attachmentPayloadV1';
 import { AttachmentNameV1Schema, normalizeAttachmentRelativePathV1 } from '@happier-dev/protocol/transfers/attachments/attachmentPathV1';
@@ -119,7 +120,7 @@ export async function prepareAttachmentPayloads(input: Readonly<{
             sizeBytes: bytes.byteLength,
             sha256: hashBinaryContent(bytes),
         };
-        if (task.retained && JSON.stringify(reference) !== JSON.stringify(task.retained)) {
+        if (task.retained && !sameStrictJsonValue(reference, task.retained, { omitUndefinedObjectMembers: true })) {
             throw new HappyError('Attachment source changed', false, { code: 'attachment_source_changed' });
         }
         return { reference, source: task.file };
@@ -147,7 +148,7 @@ export async function prepareAttachmentPayloads(input: Readonly<{
                 file: preparedFiles[plan.taskOffset]!.reference,
             });
         }
-        if (plan.previous && JSON.stringify(attachment) !== JSON.stringify(plan.previous)) {
+        if (plan.previous && !sameStrictJsonValue(attachment, plan.previous, { omitUndefinedObjectMembers: true })) {
             throw new HappyError('Attachment source changed', false, { code: 'attachment_source_changed' });
         }
         attachments.push(attachment);

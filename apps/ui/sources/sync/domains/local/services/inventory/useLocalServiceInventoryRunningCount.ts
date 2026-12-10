@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { storage } from '@/sync/domains/state/storageStore';
 import {
@@ -39,7 +40,15 @@ function useInventorySummarySelection<T>(input: LocalServiceInventoryRunningCoun
             if (next === received) return;
             received = next;
             publishLocalServiceInventoryMachineSummary(key, received);
-        }, { machines: true, machineListByServerId: true, machineListStatusByServerId: true });
+        }, (() => {
+            const homeKeys = resolveSessionListHomeSubscriptionKeys(key.serverId);
+            return {
+                machines: [key.machineId],
+                machineListByServerId: homeKeys,
+                machineRecordsByServerId: homeKeys,
+                machineListStatusByServerId: homeKeys,
+            };
+        })());
         const retirement = binding.onRetire(() => { releaseSummary(); releaseMachine(); listener(); });
         return () => { retirement.dispose(); releaseSummary(); releaseMachine(); };
     }, [binding, key]);

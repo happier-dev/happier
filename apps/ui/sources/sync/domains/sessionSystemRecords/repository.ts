@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionSystemRecordStored, SessionSystemRecordStoredPageResponse } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -77,7 +78,7 @@ function retainRecord(previous: SessionSystemRecordStored | undefined, next: Ses
     return previous?.id === next.id && previous.revision === next.revision ? previous : next;
 }
 function retainValue(previous: RecordValue | null, next: RecordValue): RecordValue {
-    if ('source' in next) return previous && 'source' in previous && JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
+    if ('source' in next) return previous && 'source' in previous && (previous === next || sameStrictJsonValue(previous, next, { omitUndefinedObjectMembers: true })) ? previous : next;
     if (!('records' in next)) return retainRecord(previous && !('records' in previous) && !('source' in previous) ? previous : undefined, next);
     if (!previous || !('records' in previous)) return next;
     const byId = new Map(previous.records.map((record) => [record.id, record]));

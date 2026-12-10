@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
     EmbedFrameToHostEnvelopeV1Schema,
     EmbedHostToFrameEnvelopeV1Schema,
@@ -59,7 +60,9 @@ export function isEmbedPreviewReadyEnvelope(data: unknown, identity: FrameBridge
 }
 
 function sameJson(left: unknown, right: unknown): boolean {
-    return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+    const normalizedLeft = left ?? null;
+    const normalizedRight = right ?? null;
+    return normalizedLeft === normalizedRight || sameStrictJsonValue(normalizedLeft, normalizedRight, { omitUndefinedObjectMembers: true });
 }
 
 /**

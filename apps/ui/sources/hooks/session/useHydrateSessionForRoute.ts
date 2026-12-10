@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import type {
@@ -108,8 +109,9 @@ export function useHydrateSession(
         subscribe: destinationVisibility.subscribe,
     }), [destinationVisibility, includeTurnsProjection]);
     const subscribeHydration = React.useCallback((listener: () => void) => storage.subscribe(listener, {
-        sessions: [normalizedSessionId], sessionListRowsByServerId: true,
-    }), [normalizedSessionId]);
+        sessions: normalizedSessionId ? [normalizedSessionId] : [],
+        sessionListRowsByServerId: routeServerId ? resolveSessionListHomeSubscriptionKeys(routeServerId) : true,
+    }), [normalizedSessionId, routeServerId]);
     // Metadata can stay authoritative while content becomes readable or its turn part is withdrawn.
     // Follow that existing turn demand in the same scoped subscription, not just metadata readiness.
     const readHydrationSnapshot = () => {

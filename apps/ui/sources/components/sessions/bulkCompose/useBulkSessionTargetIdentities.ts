@@ -6,16 +6,18 @@ import { selectSessionDisplayNameSource } from '@/sync/store/hooks';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { buildBackendTargetKeyV2, BackendTargetRefV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { normalizeAgentCatalogId } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useAgentCatalogIdentities } from '@/agents/registry/useSessionAgentCatalogIdentity';
 
-const BULK_MACHINE_LABELS_SCOPE = Object.freeze({
-  machines: true as const,
-  machineListByServerId: true as const,
-  profileScope: true as const,
+const EMPTY_BULK_MACHINE_LABELS_SCOPE = Object.freeze({
+  machines: Object.freeze([] as readonly string[]),
+  machineListByServerId: Object.freeze([] as readonly string[]),
+  machineRecordsByServerId: Object.freeze([] as readonly string[]),
+  machineListStatusByServerId: Object.freeze([] as readonly string[]),
 });
 
 /**
@@ -62,7 +64,25 @@ export function useBulkSessionMachineLabels(
       return previous;
     };
   }, [store, machines]);
-  return useStorage(selector, BULK_MACHINE_LABELS_SCOPE);
+  const scope = React.useMemo(() => {
+    const machineIds = new Set<string>();
+    const homeKeys = new Set<string>();
+    for (const entry of machines) {
+      if (!entry.machineId) continue;
+      machineIds.add(entry.machineId);
+      for (const key of resolveSessionListHomeSubscriptionKeys(entry.serverId)) homeKeys.add(key);
+    }
+    if (machineIds.size === 0) return EMPTY_BULK_MACHINE_LABELS_SCOPE;
+    const resolvedHomeKeys = [...homeKeys];
+    return {
+      machines: [...machineIds],
+      machineListByServerId: resolvedHomeKeys,
+      machineRecordsByServerId: resolvedHomeKeys,
+      machineListStatusByServerId: resolvedHomeKeys,
+      profileScope: true as const,
+    };
+  }, [machines]);
+  return useStorage(selector, scope);
 }
 
 /** The id the Machine-scoped Agent catalog knows a target's Agent by (bundled, installed or contributed). */

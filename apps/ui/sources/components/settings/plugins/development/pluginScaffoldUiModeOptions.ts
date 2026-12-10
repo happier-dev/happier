@@ -2,7 +2,7 @@ import {
     DEFAULT_PLUGIN_SCAFFOLD_UI_MODE,
     PluginScaffoldUiModeSchema,
     type PluginScaffoldUiMode,
-} from '@happier-dev/protocol/actions/actionSpecs';
+} from '@happier-dev/protocol/actions/specs/pluginDevelopment';
 
 import { t } from '@/text';
 

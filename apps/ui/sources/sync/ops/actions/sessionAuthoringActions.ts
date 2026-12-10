@@ -2,7 +2,6 @@ import { SessionAuthoringOpenResultV1Schema, type SessionAuthoringOpenResultV1, 
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecutor';
 
 /** A mounted caller supplies the existing approval/result-custody owner. */
 export type MountedAuthoringActionExecute = (actionId: ActionId, input: unknown,
@@ -29,10 +28,13 @@ export async function openSessionAuthoringAction(input: SessionAuthoringOpenV1,
     if (!current()) return { kind: 'stale', reason: 'host_retired' };
     const execute: MountedAuthoringActionExecute = options?.executeAction
         // This module dispatches only session.authoring.open, so the default port names it literally.
-        ?? ((_actionId, actionInput, invocation) => createFrontDoorActionExecute()('session.authoring.open', actionInput, {
-            surface: 'ui', authority: 'present_user', serverId: lifetime.scope.serverId,
-            expectedAccountId: lifetime.scope.accountId, ...(invocation?.signal ? { signal: invocation.signal } : {}),
-        }));
+        ?? (async (_actionId, actionInput, invocation) => {
+            const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+            return createFrontDoorActionExecute()('session.authoring.open', actionInput, {
+                surface: 'ui', authority: 'present_user', serverId: lifetime.scope.serverId,
+                expectedAccountId: lifetime.scope.accountId, ...(invocation?.signal ? { signal: invocation.signal } : {}),
+            });
+        });
     let result: ActionExecuteResult;
     try {
         result = await execute('session.authoring.open', input, { signal: options?.signal });

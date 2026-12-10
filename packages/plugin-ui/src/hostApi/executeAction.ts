@@ -42,8 +42,8 @@ type PluginUiActionExecutionWithOptionalInput = (
 
 function actionIdentityKey(action: PluginUiActionReference): string {
   return typeof action === 'string'
-    ? JSON.stringify(['local', action])
-    : JSON.stringify(['qualified', action.pluginId, action.localId]);
+    ? `local:${action}`
+    : `qualified:${action.pluginId.length}:${action.pluginId}:${action.localId}`;
 }
 
 function settledFromResult<Result>(result: Result): PluginActionExecution<Result> {

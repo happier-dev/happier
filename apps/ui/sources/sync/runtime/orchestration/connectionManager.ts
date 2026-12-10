@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { retireLocalAccountPresentation } from '@/sync/domains/scope/activeServerAccountScope';
 import { TokenStorage, areCredentialsEqual, homeAccountCredentialScope, subscribeHomeCredentialMutations, type AuthCredentials, type HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -786,7 +787,7 @@ async function restoreTransportToActiveServer(
                 const selected = getServerProfileById(current.serverId)?.homeConnectionDescriptor;
                 if (admission.retired() || !nextDescriptorGeneration(current) || !observed
                     || observed.homeServerIdentityId !== descriptor.homeServerIdentityId
-                    || JSON.stringify(observed) !== JSON.stringify(selected)
+                    || (observed !== selected && !sameStrictJsonValue(observed, selected, { omitUndefinedObjectMembers: true }))
                     || coldRestore?.admission !== admission
                     || coldRestore.carrierEligibility !== readHomeApplicationCarrierEligibility()) {
                     throw new ServerScopedTransportUnavailableError();
@@ -799,7 +800,7 @@ async function restoreTransportToActiveServer(
                 coldRestore.admission = admission;
                 // A revision-only update can keep this attempt's already admitted
                 // HTTPS origin. Carrier leases and changed routing require fresh admission.
-                const sameDescriptor = JSON.stringify({ ...descriptor, revision: observed.revision }) === JSON.stringify(selected);
+                const sameDescriptor = sameStrictJsonValue({ ...descriptor, revision: observed.revision }, selected, { omitUndefinedObjectMembers: true });
                 const verifiedHttpsOrigin = sameDescriptor ? initialTarget.runtimeOrigin : undefined;
                 await ensureIrohHomeTunnelForActiveSwitch(snapshot, credentials, publicationTarget,
                     admission.onCarrier, captureHandoffLease, verifiedHttpsOrigin);

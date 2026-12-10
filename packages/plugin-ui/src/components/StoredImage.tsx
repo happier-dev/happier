@@ -25,7 +25,7 @@ export function StoredImage({ image, accessibilityLabel, testID, expandable = tr
   const theme = usePluginTheme();
   const { mediaId, width, height, sizeBytes } = image;
   const { sessionId, storage, path, sha256, mimeType } = image.file;
-  const identity = JSON.stringify([mediaId, width, height, sizeBytes, sessionId, storage, path, sha256, mimeType]);
+  const identity = `v1:${mediaId.length}:${mediaId}|${width ?? ''}|${height ?? ''}|${sizeBytes ?? ''}|${sessionId.length}:${sessionId}|${storage.length}:${storage}|${path.length}:${path}|${sha256.length}:${sha256}|${mimeType.length}:${mimeType}`;
   const [preview, setPreview] = useState<Readonly<{
     identity: string;
     status: 'loading' | 'loaded' | 'error';

@@ -80,8 +80,15 @@ export function useSessionStates<T>(
   const methods = host.version().methods;
   const canRead = methods.includes('readSession');
   const canWatch = methods.includes('watchSession');
-  const ids = Array.from(new Set(sessionIds)).sort();
-  const sessionKey = JSON.stringify(ids);
+  const nextIds = Array.from(new Set(sessionIds)).sort();
+  const stableIdsRef = React.useRef<readonly string[]>(nextIds);
+  if (
+    stableIdsRef.current.length !== nextIds.length
+    || stableIdsRef.current.some((id, index) => id !== nextIds[index])
+  ) {
+    stableIdsRef.current = nextIds;
+  }
+  const ids = stableIdsRef.current;
   const select = options?.select;
   const includeActivity = options?.includeActivity;
   type Read = SessionStateReadV1<T | SessionStateV1>;
@@ -182,11 +189,11 @@ export function useSessionStates<T>(
 
     // The key encodes the deduplicated set, so equivalent input arrays do not
     // retire and recreate the host subscriptions.
-  }, [active, canRead, canWatch, demand, host, includeActivity, select, sessionKey]);
+  }, [active, canRead, canWatch, demand, host, ids, includeActivity, select]);
 
   const sessions = React.useMemo(() => new Map(ids.map((id) => [
     id, reads.get(id) ?? (canRead ? LOADING : UNSUPPORTED),
-  ])), [canRead, reads, sessionKey]);
+  ])), [canRead, ids, reads]);
   return React.useMemo(() => ({ sessions, refresh }), [refresh, sessions]);
 }
 

@@ -11,6 +11,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionCapabilityAgentFactsV1, readCapabilityLaunchRestartFromMetadataV1, resolveCapabilityApplyTimingV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
@@ -67,8 +68,10 @@ export function useSessionSkillApplicationFacts(sessionId: string, skillId: stri
         return session ? readSessionStatusNextRefreshAtMs(session, nowMs) : null;
     }, [sessionId, serverId]);
     const subscribeDeadlines = React.useCallback((listener: () => void) => subscribeRegisteredStorageState(listener, {
-        sessions: [sessionId], sessionListRowsByServerId: true, sessionLocalStateScope: true,
-    }) ?? (() => {}), [sessionId]);
+        sessions: sessionId ? [sessionId] : [],
+        sessionListRowsByServerId: serverId ? resolveSessionListHomeSubscriptionKeys(serverId) : [],
+        sessionLocalStateScope: true,
+    }) ?? (() => {}), [serverId, sessionId]);
     const nowMs = useSessionListRuntimeDeadlineNowMs(nextRefresh, sessionId.length > 0, undefined, subscribeDeadlines);
     const facts = useSessionSelector(sessionId, serverId, useShallow((session: Session | null) => {
         const metadata = session ? readSessionOwnerMetadataView(session) : null;
@@ -92,10 +95,13 @@ export function useSessionSkillApplicationFacts(sessionId: string, skillId: stri
 function useSessionCapabilityReader(sessionId: string, serverId?: string | null, suppliedMetadata?: unknown) {
     const active = useActiveServerSnapshot(!serverId);
     const { binding } = useServerCredentialAccountScopeBinding(serverId ?? active.serverId);
+    const subscriptionServerId = binding?.scope.serverId ?? serverId ?? active.serverId;
     const subscribe = React.useCallback((listener: () => void) => suppliedMetadata !== undefined
         ? () => {} : subscribeRegisteredStorageState(listener, {
-            sessions: [sessionId], sessionListRowsByServerId: true, sessionLocalStateScope: true,
-        }) ?? (() => {}), [suppliedMetadata, sessionId]);
+            sessions: sessionId ? [sessionId] : [],
+            sessionListRowsByServerId: subscriptionServerId ? resolveSessionListHomeSubscriptionKeys(subscriptionServerId) : [],
+            sessionLocalStateScope: true,
+        }) ?? (() => {}), [suppliedMetadata, sessionId, subscriptionServerId]);
     const readSession = React.useCallback(() => {
         const registered = readRegisteredStorageState();
         return registered && binding && areServerAccountScopesEqual(registered.sessionLocalStateScope, binding.scope)

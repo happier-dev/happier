@@ -41,7 +41,7 @@ import {
   createActionApprovalContinuation,
   type ActionApprovalRegistration,
 } from '@/components/approvals/actionApprovalContinuation';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { randomUUID } from '@/platform/randomUUID';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -79,7 +79,23 @@ export function createProjectManifestActionClient(
     onApprovalPending?: (approval: ActionApprovalRegistration) => void;
   }>,
 ) {
-  const execute = input.execute ?? createFrontDoorActionExecute();
+  let defaultExecutePromise: Promise<ReturnType<typeof createFrontDoorActionExecute>> | null = null;
+  const resolveExecute = async (): Promise<Execute> => {
+    if (input.execute) return input.execute;
+    defaultExecutePromise ??= import('@/sync/ops/actions/frontDoorRuntimeActionExecutor').then(
+      ({ createFrontDoorActionExecute }) => createFrontDoorActionExecute(),
+    );
+    return defaultExecutePromise;
+  };
+  const execute: Execute = input.execute ?? Object.assign(
+    async (...args: Parameters<Execute>) => (await resolveExecute())(...args),
+    {
+      confirmed: async (...args: Parameters<Execute>) => {
+        const target = await resolveExecute();
+        return (target.confirmed ?? target)(...args);
+      },
+    },
+  );
   const context = {
     surface: 'ui' as const,
     authority: 'present_user' as const,

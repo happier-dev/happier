@@ -19,7 +19,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { WorkflowTriggerWriteResultV1Schema, type WorkflowTriggerAddRequestV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 
 type CoachActionId =
@@ -109,7 +109,13 @@ export function createUsageCoachController(
   let snapshot: UsageCoachSnapshot = EMPTY;
   const listeners = new Set<() => void>();
   const operations = new Map<AbortController, UsageCoachOperation>();
-  const execute = createFrontDoorActionExecute(options.executor);
+  let executePromise: Promise<ReturnType<typeof createFrontDoorActionExecute>> | null = null;
+  const resolveExecute = () => {
+    executePromise ??= import('@/sync/ops/actions/frontDoorRuntimeActionExecutor').then(
+      ({ createFrontDoorActionExecute }) => createFrontDoorActionExecute(options.executor),
+    );
+    return executePromise;
+  };
   const publish = (next: UsageCoachSnapshot) => {
     snapshot = next;
     for (const listener of listeners) listener();
@@ -177,6 +183,15 @@ export function createUsageCoachController(
       return true;
     };
     try {
+      const execute = await resolveExecute();
+      if (!current()) {
+        operations.delete(controller);
+        return failure('action_account_scope_changed');
+      }
+      if (controller.signal.aborted) {
+        operations.delete(controller);
+        return failure('action_cancelled');
+      }
       const result = await execute(operation.actionId, input, {
         ...(callerContext ?? { surface: 'ui' as const }),
         serverId: options.lifetime.scope.serverId,

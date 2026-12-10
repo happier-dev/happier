@@ -4,7 +4,6 @@ import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSch
     readCapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import type { MachineCapabilitiesInvokeResult } from '@/sync/ops/capabilities';
-import { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecutor';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 /** Existing inventory Actions are the only public preflight transport front door. */
@@ -21,6 +20,8 @@ export async function invokeAgentInventoryProbeAction(params: Readonly<{
     try {
         const target = params.backendTarget ? readBackendTargetRefV2(params.backendTarget) : null;
         const configured = target?.configuredBackendId || target?.sourceKind === 'configured';
+        const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+        params.signal?.throwIfAborted();
         const result = await createFrontDoorActionExecute()(method === 'probeModels' ? 'agents.models.list'
             : method === 'probeModes' ? 'agents.session_modes.list' : 'agents.config_options.list', {
             ...(!configured ? { agentId: params.agentId } : {}),

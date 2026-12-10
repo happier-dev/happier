@@ -5,7 +5,7 @@ import type { TeamGroupNameProjectionV1 } from '@happier-dev/protocol/teams';
 
 import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListRowForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { buildSessionContextFacts, type SessionAudiencePresentation } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -71,23 +71,45 @@ function createAudienceSelector(addresses: readonly (readonly [string, SessionAd
 
 /** One surface binding to existing exact-Home credentials and Team projections, never per card. */
 export function useSessionAudienceContext(addresses: readonly SessionAddress[]) {
-    const addressesKey = React.useMemo(() => JSON.stringify(
-        [...new Map(addresses.map((address) => [sessionAddressKey(address), address])).entries()]
-            .sort(([leftKey], [rightKey]) => compareCodeUnits(leftKey, rightKey)),
-    ), [addresses]);
-    const stableAddresses = React.useMemo(() => JSON.parse(addressesKey) as [string, SessionAddress][], [addressesKey]);
+    const stableAddressesRef = React.useRef<[string, SessionAddress][]>([]);
+    const stableAddresses = React.useMemo(() => {
+        const deduped = new Map<string, SessionAddress>();
+        for (const address of addresses) {
+            deduped.set(sessionAddressKey(address), address);
+        }
+        const next = [...deduped.entries()].sort(([leftKey], [rightKey]) => compareCodeUnits(leftKey, rightKey));
+        const prev = stableAddressesRef.current;
+        if (
+            prev.length === next.length
+            && prev.every(([prevKey, prevAddress], index) => {
+                const [nextKey, nextAddress] = next[index]!;
+                return prevKey === nextKey
+                    && prevAddress.serverId === nextAddress.serverId
+                    && prevAddress.sessionId === nextAddress.sessionId;
+            })
+        ) {
+            return prev;
+        }
+        stableAddressesRef.current = next;
+        return next;
+    }, [addresses]);
     const profileGeneration = useServerProfilesGeneration(stableAddresses.length > 0);
     const serverIds = React.useMemo(() => [...new Set(stableAddresses.map(([, address]) => address.serverId))], [stableAddresses]);
     const audienceStorageScope = React.useMemo(() => {
         if (stableAddresses.length === 0) return {};
         const sessionIds = [...new Set(stableAddresses.map(([, address]) => address.sessionId))];
+        const homeKeys = new Set<string>();
+        for (const serverId of serverIds) {
+            for (const key of resolveSessionListHomeSubscriptionKeys(serverId)) homeKeys.add(key);
+        }
         return {
             sessions: sessionIds,
-            sessionListRowsByServerId: true as const,
+            sessionListRowsByServerId: [...homeKeys],
             // Delta is only read as an incremental hint when sessions or sessionListRowsByServerId change.
             sessionListRenderableDelta: [] as const,
         };
-    }, [stableAddresses]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- profileGeneration refreshes Home alias keys.
+    }, [profileGeneration, serverIds, stableAddresses]);
     const selectTargets = React.useMemo(() => createAudienceSelector(stableAddresses),
         // A profile publication can change which canonical row bucket an address reads.
         // eslint-disable-next-line react-hooks/exhaustive-deps

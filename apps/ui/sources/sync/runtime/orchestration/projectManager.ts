@@ -3,6 +3,7 @@
  * Groups sessions by machine ID and path to create project entities
  */
 
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
     Session,
     MachineMetadata,
@@ -571,7 +572,7 @@ class ProjectManager {
             && previous.failure?.errorCode === error.failure?.errorCode
             && previous.failure?.requestId === error.failure?.requestId
             && previous.failure?.effectAttempted === error.failure?.effectAttempted
-            && JSON.stringify(previous.failure?.failureCause) === JSON.stringify(error.failure?.failureCause)) return false;
+            && (previous.failure?.failureCause === error.failure?.failureCause || sameStrictJsonValue(previous.failure?.failureCause, error.failure?.failureCause, { omitUndefinedObjectMembers: true }))) return false;
         project.scmSnapshotError = error;
         project.updatedAt = Date.now();
         this.publishScmSnapshotChange(project.key);

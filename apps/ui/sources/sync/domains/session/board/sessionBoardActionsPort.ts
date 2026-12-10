@@ -16,7 +16,6 @@ import type { ActionExecuteResult} from '@happier-dev/protocol/actions/actionExe
 import type { ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
 /**
@@ -124,7 +123,14 @@ type SessionBoardActionExecute = (
 function createSessionBoardActionRun(input: Readonly<{ serverId: string; sessionId: string; execute?: SessionBoardActionExecute }>) {
     const serverId = input.serverId.trim();
     const sessionId = input.sessionId.trim();
-    const execute = input.execute ?? createFrontDoorActionExecute();
+    let defaultExecutePromise: Promise<SessionBoardActionExecute> | null = null;
+    const resolveExecute = async (): Promise<SessionBoardActionExecute> => {
+        if (input.execute) return input.execute;
+        defaultExecutePromise ??= import('@/sync/ops/actions/frontDoorRuntimeActionExecutor').then(
+            ({ createFrontDoorActionExecute }) => createFrontDoorActionExecute(),
+        );
+        return defaultExecutePromise;
+    };
 
     const run = async (
         actionId: 'session.board.item.upsert' | 'session.board.item.remove' | 'session.board.layout.update',
@@ -135,6 +141,7 @@ function createSessionBoardActionRun(input: Readonly<{ serverId: string; session
         }
         let result: ActionExecuteResult;
         try {
+            const execute = await resolveExecute();
             result = await execute(actionId, actionInput, {
                 serverId,
                 defaultSessionId: sessionId,

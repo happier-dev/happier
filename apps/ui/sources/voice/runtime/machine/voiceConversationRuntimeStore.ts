@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { create } from 'zustand';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
@@ -60,7 +61,7 @@ function areVoiceConversationRuntimeSnapshotsEqual(
             && a.inUseVoice.providerContributionId === b.inUseVoice.providerContributionId
             && a.inUseVoice.settingFieldPath === b.inUseVoice.settingFieldPath
             && a.inUseVoice.displayName === b.inUseVoice.displayName
-            && JSON.stringify(a.inUseVoice.value) === JSON.stringify(b.inUseVoice.value)))
+            && (a.inUseVoice.value === b.inUseVoice.value || sameStrictJsonValue(a.inUseVoice.value, b.inUseVoice.value, { omitUndefinedObjectMembers: true }))))
         && areVoiceMachineErrorsEqual(a.error, b.error)
     );
 }

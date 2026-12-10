@@ -2,7 +2,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, createActionExecuteFailureError, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
-import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { randomUUID } from '@/platform/randomUUID';
 import { safeParse, type core } from 'zod/mini';
 import { SCM_OPERATION_ERROR_CODES, ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
@@ -91,7 +91,7 @@ export async function invokeUiScmAction<T>(params: Readonly<{
     const effectReceipt = effectClass === 'write' || effectClass === 'external' || effectClass === 'danger';
     if (!current()) return retired();
     try {
-        const executor = params.executor ?? createFrontDoorActionExecute(undefined,
+        const executor = params.executor ?? (await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')).createFrontDoorActionExecute(undefined,
             params.onDispatched ? { onScmDispatched: params.onDispatched } : undefined);
         // `execute` is the run-now entry: it alone offers a present person the in-place
         // confirmation. Withdrawal before dispatch is the context signal; `shouldContinue`

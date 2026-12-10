@@ -4,7 +4,7 @@ import {
 } from '@/sync/domains/scope/serverAccountScope';
 
 import type { createDefaultActionExecutor } from './defaultActionExecutor';
-import { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecutor';
+import type { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecutor';
 
 /**
  * One Action front door for one exact Home and Account.
@@ -29,29 +29,44 @@ export function scopedHomeActionExecutor(
     const existing = executorsByScope.get(key);
     if (existing && !options) return existing;
 
-    const ordinary = createFrontDoorActionExecute(undefined, options);
-    const forInvocation = (actionId: Parameters<typeof ordinary>[0], context: Parameters<typeof ordinary>[2]) => {
+    type ScopedExecute = ReturnType<typeof createFrontDoorActionExecute>;
+    let ordinaryPromise: Promise<ScopedExecute> | null = null;
+    const getOrdinary = (): Promise<ScopedExecute> => {
+        ordinaryPromise ??= import('./frontDoorRuntimeActionExecutor').then(
+            ({ createFrontDoorActionExecute }) => createFrontDoorActionExecute(undefined, options),
+        );
+        return ordinaryPromise;
+    };
+    const forInvocation = async (actionId: Parameters<ScopedExecute>[0], context: Parameters<ScopedExecute>[2]): Promise<ScopedExecute> => {
         // Only host-owned page controls lend their ephemeral page-follow values
         // and mount signal. Settings Ask must retain that exact invocation,
         // including when a native surface supplies this shared scoped executor.
         if (context?.surface === 'ui' && context.authority === 'present_user'
             && context.actionCaller?.kind === 'host' && context.widgetAreaContext && context.signal) {
+            const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
             return createFrontDoorActionExecute(undefined, { ...options,
                 hostActionApprovalLifetime: { actionId, signal: context.signal, surface: 'ui' },
             });
         }
-        return ordinary;
+        return getOrdinary();
     };
-    const forAccount = (context: Parameters<typeof ordinary>[2]) => ({
+    const forAccount = (context: Parameters<ScopedExecute>[2]) => ({
         ...context,
         serverId: scope.serverId,
         expectedAccountId: scope.accountId,
     });
-    const execute: typeof ordinary = Object.assign((...args: Parameters<typeof ordinary>) =>
-        forInvocation(args[0], args[2])(args[0], args[1], forAccount(args[2])), {
-        confirmed: (...args: Parameters<typeof ordinary>) =>
-            forInvocation(args[0], args[2]).confirmed(args[0], args[1], forAccount(args[2])),
-        prepare: (...args: Parameters<typeof ordinary.prepare>) => ordinary.prepare(args[0], args[1], forAccount(args[2]), args[3]),
+    const execute: ScopedExecute = Object.assign(async (...args: Parameters<ScopedExecute>) => {
+        const target = await forInvocation(args[0], args[2]);
+        return target(args[0], args[1], forAccount(args[2]));
+    }, {
+        confirmed: async (...args: Parameters<ScopedExecute>) => {
+            const target = await forInvocation(args[0], args[2]);
+            return target.confirmed(args[0], args[1], forAccount(args[2]));
+        },
+        prepare: async (...args: Parameters<ScopedExecute['prepare']>) => {
+            const target = await getOrdinary();
+            return target.prepare(args[0], args[1], forAccount(args[2]), args[3]);
+        },
     });
     if (!options) executorsByScope.set(key, execute);
     return execute;

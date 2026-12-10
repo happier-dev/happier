@@ -8,15 +8,14 @@ import {
 import type { ExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 
 import type { ExternalSessionBrowseActionOptions } from './externalSessionBrowseAction';
-import { createFrontDoorActionExecute, requireActionSuccess } from './frontDoorRuntimeActionExecutor';
-
-const execute = createFrontDoorActionExecute();
+import { requireActionSuccess } from './actionResult';
 
 export async function startConfirmedUiExternalSessionTakeover(
     input: ExternalSessionTakeoverActionInputV1,
     intent: NonNullable<ExternalSessionBrowseActionOptions['takeoverIntent']>,
     options: Readonly<{ serverId: string | null; signal?: AbortSignal }>,
 ) {
+    const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
     const dispatch = createFrontDoorActionExecute(undefined, { externalSessionTakeoverIntent: intent });
     const result = await dispatch.confirmed(EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID, input, {
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
@@ -36,6 +35,8 @@ export async function executeUiExternalSessionOperationControl(
     reference: ExternalSessionOperationReferenceV1,
     options: Readonly<{ serverId: string | null; signal: AbortSignal; confirmed?: true }>,
 ) {
+    const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+    const execute = createFrontDoorActionExecute();
     const result = await (options.confirmed ? execute.confirmed : execute)(actionId, reference, {
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
         serverId: options.serverId ?? undefined, signal: options.signal,
@@ -51,9 +52,10 @@ export async function startUiExternalSessionMaterialization(params: Readonly<{
     idempotencyKey: string;
     captureProgress?: (progress: ExternalSessionOperationProgressV1) => void;
 }>) {
+    const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
     const dispatch = params.captureProgress ? createFrontDoorActionExecute(undefined, {
         captureExternalSessionMaterializeProgress: params.captureProgress,
-    }) : execute;
+    }) : createFrontDoorActionExecute();
     const result = await dispatch('sessions.external.materialize.start', {
         request: {
             v: 1,

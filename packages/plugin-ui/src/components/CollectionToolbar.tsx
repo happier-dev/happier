@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
   createContext,
   useContext,
@@ -459,13 +460,71 @@ function useWideToolbar(props: CollectionToolbarProps, active: boolean): (search
   const viewOptions = props.views?.options;
   const canDropViewLabels = freshness != null && !quietable && viewOptions !== undefined
     && viewOptions.length > 0 && viewOptions.every((option) => option.icon !== undefined);
-  const viewsKey = canDropViewLabels ? JSON.stringify([textScale, props.views?.value, viewOptions.map(({ label, icon }) => [label, icon])]) : null;
-  const [viewLabelFit, setViewLabelFit] = useState<{ key: string; savings: number } | null>(null);
+  const viewsSnapshotRef = useRef<{
+    rev: number;
+    textScale: number;
+    value: string | undefined;
+    options: readonly { label: string; icon?: unknown }[];
+  } | null>(null);
+  let viewsKey: number | null = null;
+  if (canDropViewLabels) {
+    const prev = viewsSnapshotRef.current;
+    const nextValue = props.views?.value;
+    const sameViews = prev !== null
+      && prev.textScale === textScale
+      && prev.value === nextValue
+      && prev.options.length === viewOptions.length
+      && prev.options.every((opt, index) => opt.label === viewOptions[index]?.label && opt.icon === viewOptions[index]?.icon);
+    if (sameViews) {
+      viewsKey = prev.rev;
+    } else {
+      const nextRev = (prev?.rev ?? 0) + 1;
+      viewsSnapshotRef.current = {
+        rev: nextRev,
+        textScale,
+        value: nextValue,
+        options: viewOptions.map(({ label, icon }) => ({ label, icon })),
+      };
+      viewsKey = nextRev;
+    }
+  }
+  const [viewLabelFit, setViewLabelFit] = useState<{ key: number; savings: number } | null>(null);
   const viewLabelSavings = viewsKey !== null && viewLabelFit?.key === viewsKey ? viewLabelFit.savings : 0;
   const hasFreshnessAction = freshness != null && freshness.action != null;
   const attentionCount = hasFreshnessAction && freshness.attentionCount !== undefined ? String(freshness.attentionCount) : null;
-  const freshnessKey = hasFreshnessAction ? JSON.stringify([freshness.label, freshness.indicator, attentionCount, textScale, freshnessType]) : null;
-  const [freshnessFit, setFreshnessFit] = useState<{ key: string; naturalWidth: number; width: number; countOnly: boolean } | null>(null);
+  const freshnessSnapshotRef = useRef<{
+    rev: number;
+    label: string;
+    indicator: boolean | undefined;
+    attentionCount: string | null;
+    textScale: number;
+    freshnessType: unknown;
+  } | null>(null);
+  let freshnessKey: number | null = null;
+  if (hasFreshnessAction) {
+    const prev = freshnessSnapshotRef.current;
+    const sameFreshness = prev !== null
+      && prev.label === freshness.label
+      && prev.indicator === freshness.indicator
+      && prev.attentionCount === attentionCount
+      && prev.textScale === textScale
+      && (prev.freshnessType === freshnessType || sameStrictJsonValue(prev.freshnessType, freshnessType, { omitUndefinedObjectMembers: true }));
+    if (sameFreshness) {
+      freshnessKey = prev.rev;
+    } else {
+      const nextRev = (prev?.rev ?? 0) + 1;
+      freshnessSnapshotRef.current = {
+        rev: nextRev,
+        label: freshness.label,
+        indicator: freshness.indicator,
+        attentionCount,
+        textScale,
+        freshnessType,
+      };
+      freshnessKey = nextRev;
+    }
+  }
+  const [freshnessFit, setFreshnessFit] = useState<{ key: number; naturalWidth: number; width: number; countOnly: boolean } | null>(null);
   const constrainedFreshness = freshnessKey !== null && freshnessFit?.key === freshnessKey ? freshnessFit : null;
   const naturalRow = canDropViewLabels || hasFreshnessAction;
   const [quietBelowPx, setQuietBelowPx] = useState<number | null>(null);

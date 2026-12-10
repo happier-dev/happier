@@ -10,7 +10,7 @@ import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGen
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListRowForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readSessionWorkerQuestionHandlingProjection } from '@/sync/domains/session/listing/sessionListRenderable';
 import { useKnownAccountActor } from '@/components/account/useKnownAccountActor';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -52,11 +52,12 @@ export function useAskUserQuestionHandler(
   const resolveScopeId = captureServerProfileScopeResolver();
   const activeServerId = useActiveServerSnapshot(active).serverId;
   const storageScope = React.useMemo(() => {
-    if (!active) return { sessions: EMPTY_IDS, sessionListRowsByServerId: EMPTY_IDS };
+    if (!active || !serverId) return { sessions: EMPTY_IDS, sessionListRowsByServerId: EMPTY_IDS };
+    const homeKeys = resolveSessionListHomeSubscriptionKeys(serverId);
     return handlerSessionIdProp
-      ? { sessions: [handlerSessionIdProp], sessionListRowsByServerId: true as const }
-      : { sessions: true as const, sessionListRowsByServerId: true as const };
-  }, [active, handlerSessionIdProp]);
+      ? { sessions: [handlerSessionIdProp], sessionListRowsByServerId: homeKeys }
+      : { sessions: true as const, sessionListRowsByServerId: homeKeys };
+  }, [active, handlerSessionIdProp, serverId]);
   const manager = useStorage(useShallow((state) => {
     if (!active || !serverId) return null;
     const sourceRow = explainUnavailableManager

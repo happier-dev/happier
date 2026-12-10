@@ -384,7 +384,10 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
       resolve: async (query, signal) => ({
         options: query.trim()
           ? principals(await resolvePeople(query, signal)).flatMap(toOption)
-          : [...chosenPeople, ...principals(browsePeople).filter(principal => !people.chosen.some(chosen => chosen.key === principal.key))].flatMap(toOption),
+          : (() => {
+            const chosenKeys = new Set(people.chosen.map(chosen => chosen.key));
+            return [...chosenPeople, ...principals(browsePeople).filter(principal => !chosenKeys.has(principal.key))].flatMap(toOption);
+          })(),
       }),
     };
   }, [browsePeople, busy, candidates.people.resolverKey, chosenPeople, input.enabled, people, rememberChosen, resolvePeople, viewerAccountId]);

@@ -3,7 +3,7 @@ import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/s
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { hasAuthoritativeSessionRouteData, isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListRowForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readSessionFullPublicationUpdatedAt } from '@/sync/domains/session/sessionRuntimeObservation';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { CREATED_SESSION_NOT_AVAILABLE_LOCALLY_ERROR } from '@/sync/runtime/sessionMessageDeliveryErrors';
@@ -108,7 +108,7 @@ async function waitForSpawnedSessionPublication(params: Readonly<{
                     resolve(true);
                 }
             };
-            unsubscribe = subscribeRegisteredStorageState(observe, { sessions: [params.sessionId], sessionListRowsByServerId: true });
+            unsubscribe = subscribeRegisteredStorageState(observe, { sessions: [params.sessionId], sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(params.serverId) });
             retirement = params.scope.onRetire(() => resolve(false));
             timer = setTimeout(() => resolve(params.retryAfterDelay), params.waitMs);
             // The exact row can arrive while the shared read is finishing.

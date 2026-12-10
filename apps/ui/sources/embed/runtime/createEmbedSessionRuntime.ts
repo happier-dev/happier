@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
     type AccountApiTokenSelfV1} from '@happier-dev/protocol/auth/accountApiTokens';
 import { type ProviderBoundModelRef,
@@ -191,7 +192,7 @@ export function createEmbedSessionRuntime(input: Readonly<{
                 detachConfiguration = watchEmbedConfiguration({ request, parentOrigin, ancestorOrigins: ancestors,
                     isCurrent: () => current(target) && scope === activeScope && !controller.signal.aborted,
                     onConfiguration: embedConfig => {
-                        if (JSON.stringify(activeScope.self.embedConfig) === JSON.stringify(embedConfig)) return;
+                        if (activeScope.self.embedConfig === embedConfig || sameStrictJsonValue(activeScope.self.embedConfig, embedConfig, { omitUndefinedObjectMembers: true })) return;
                         activeScope.self = { ...activeScope.self, embedConfig };
                         if (snapshot.self !== null) publish({ ...snapshot, self: activeScope.self });
                     },

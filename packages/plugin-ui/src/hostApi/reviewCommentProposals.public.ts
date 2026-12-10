@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type {
   ReviewCommentSnapshotV1,
   ReviewCommentV1,
@@ -15,6 +16,7 @@ const proposalWindowProjection: PluginUiResourceProjection<HappierReviewFindingW
 };
 const selectSnapshot = <T,>(snapshot: T): T => snapshot;
 const EMPTY_PROPOSALS: readonly ReviewCommentProposalWithBodyV1[] = Object.freeze([]);
+const EMPTY_LINKED_SESSION_IDS: readonly string[] = Object.freeze([]);
 const EMPTY_READY_READ: ReviewCommentProposalReadV1 = Object.freeze({ status: 'ready', proposals: EMPTY_PROPOSALS });
 
 export type ReviewCommentProposalWithBodyV1 = Omit<ReviewCommentV1, 'body' | 'snapshot'> & Readonly<{
@@ -74,15 +76,29 @@ export function useReviewCommentProposalsForEntry(
     proposals: [],
   });
   const reviewId = query.reviewId;
-  const linkedSessionIdsKey = JSON.stringify(reviewId === undefined ? query.linkedSessionIds : []);
-  const entryKey = JSON.stringify(query.entry);
+  const rawLinkedSessionIds = reviewId === undefined ? query.linkedSessionIds : EMPTY_LINKED_SESSION_IDS;
+  const linkedSessionIdsRef = React.useRef<readonly string[]>(EMPTY_LINKED_SESSION_IDS);
+  if (
+    linkedSessionIdsRef.current !== rawLinkedSessionIds
+    && (linkedSessionIdsRef.current.length !== rawLinkedSessionIds.length
+      || linkedSessionIdsRef.current.some((id, index) => id !== rawLinkedSessionIds[index]))
+  ) {
+    linkedSessionIdsRef.current = rawLinkedSessionIds.length === 0 ? EMPTY_LINKED_SESSION_IDS : [...rawLinkedSessionIds];
+  }
+  const stableLinkedSessionIds = linkedSessionIdsRef.current;
+
+  const entryRef = React.useRef<ReviewCommentProposalQueryV1['entry']>(query.entry);
+  if (entryRef.current !== query.entry && !sameStrictJsonValue(entryRef.current, query.entry, { omitUndefinedObjectMembers: true })) {
+    entryRef.current = query.entry;
+  }
+  const stableEntry = entryRef.current;
 
   React.useEffect(() => {
     if (reviewId !== undefined) return;
     let current = true;
     const cancellation = new AbortController();
-    const linkedSessionIds = JSON.parse(linkedSessionIdsKey) as string[];
-    const entry = JSON.parse(entryKey) as ReviewCommentProposalQueryV1['entry'];
+    const linkedSessionIds = stableLinkedSessionIds;
+    const entry = stableEntry;
 
     const byId = new Map<string, ReviewCommentProposalWithBodyV1>();
     const cursors = new Map(linkedSessionIds.map(scopeId => [scopeId, undefined as string | undefined]));
@@ -160,7 +176,7 @@ export function useReviewCommentProposalsForEntry(
       current = false;
       cancellation.abort();
     };
-  }, [entryKey, host, linkedSessionIdsKey, reviewId]);
+  }, [host, reviewId, stableEntry, stableLinkedSessionIds]);
 
   const window = resource.value.value;
   const resourceError = resource.value.error;
@@ -171,13 +187,13 @@ export function useReviewCommentProposalsForEntry(
     if (reviewId === undefined || !exactEntry || !windowComments || windowComments.length === 0) {
       return EMPTY_PROPOSALS;
     }
-    const entry = JSON.parse(entryKey) as ReviewCommentProposalQueryV1['entry'];
+    const entry = stableEntry;
     const filtered = windowComments.filter((proposal): proposal is ReviewCommentProposalWithBodyV1 =>
       proposal.state === 'proposed' && hasPublishableContent(proposal) && Boolean(proposal.linkedRefs?.some(ref =>
         entry.kind === 'pullRequest' ? ref.kind === 'pullRequest' && ref.url === entry.url
           : ref.kind === 'issue' && ref.id === entry.id)));
     return filtered.length === 0 ? EMPTY_PROPOSALS : Object.freeze(filtered);
-  }, [entryKey, exactEntry, reviewId, windowComments]);
+  }, [exactEntry, reviewId, stableEntry, windowComments]);
   const resourceLoadMore = React.useCallback(() => {
     void resourceRefresh({ continuation: hasCursor }).catch(() => {});
   }, [hasCursor, resourceRefresh]);

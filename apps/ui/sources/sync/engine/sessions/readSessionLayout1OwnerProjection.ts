@@ -1,5 +1,6 @@
 import { projectSessionLayout1OwnerMetadata, type SessionLayout1OwnerMetadataRead, type SessionLayout1OwnerProjection } from '@/sync/domains/session/projectSessionLayout1OwnerMetadata';
 export { buildSessionOwnerMetadataUnavailableShell, projectSessionLayout1OwnerMetadata, type SessionLayout1OwnerMetadataRead, type SessionLayout1OwnerProjection } from '@/sync/domains/session/projectSessionLayout1OwnerMetadata';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { openAdmittedSessionOwnerMetadataEnvelopeV1, openSessionOwnerMetadataEnvelopeV1, openSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
     StoredSessionSharedMetadataV1Schema,
@@ -151,7 +152,7 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
     // Reuse equal plain owner facts only under the same captured Account authority.
     if (validated.envelope.t === 'plain' && params.previousProjection?.ownerMetadataEnvelope.t === 'plain'
         && params.previousProjection.isCurrentAuthority?.(params)
-        && JSON.stringify(params.previousProjection.ownerMetadata) === JSON.stringify(ownerMetadata)) return params.previousProjection;
+        && (params.previousProjection.ownerMetadata === ownerMetadata || sameStrictJsonValue(params.previousProjection.ownerMetadata, ownerMetadata, { omitUndefinedObjectMembers: true }))) return params.previousProjection;
     const { credentials, accountMode } = params;
     const ciphertext = validated.envelope.t === 'encrypted' ? validated.envelope.c : null;
     const token = credentials.token;

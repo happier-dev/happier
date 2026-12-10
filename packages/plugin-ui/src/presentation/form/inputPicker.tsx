@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import { Platform, View } from 'react-native';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { actionInputOptionValueKey, readActionInputOptionValue } from '@happier-dev/plugin-sdk/actions/input-hints';
 
 import { useOptionalHappierUiAccessibility } from '../../environment/context.js';
@@ -124,17 +125,29 @@ export function useHappierInputPicker(input: Readonly<{
   const currentValue = readActionInputOptionValue(input.value);
   // Authors may replace Form hints without replacing the host port. Compare the
   // bounded public values, not fresh field/option objects created during rendering.
-  const contextKey = JSON.stringify([
-    input.field.path, input.field.inputType && ('hostType' in input.field.inputType
+  const contextSnapshot = [
+    input.field.path,
+    input.field.inputType && ('hostType' in input.field.inputType
       ? ['host', input.field.inputType.hostType, input.field.inputType.hostType === 'usageQuery' ? input.field.inputType.field : undefined]
       : ['plugin', input.field.inputType.pluginId, input.field.inputType.localId]),
     currentValue === undefined ? null : actionInputOptionValueKey(currentValue),
-    input.field.options, input.field.optionsSourceId, input.field.connectedAccountOptions, input.field.allowCustomValue,
+    input.field.options,
+    input.field.optionsSourceId,
+    input.field.connectedAccountOptions,
+    input.field.allowCustomValue,
     input.options?.flatMap(option => {
       const value = readActionInputOptionValue(option.value);
       return value === undefined ? [] : [[actionInputOptionValueKey(value), option.label, option.description, option.disabled === true]];
     }),
-  ]);
+  ];
+  const contextSnapshotRef = useRef<{ rev: number; snapshot: unknown } | null>(null);
+  if (
+    contextSnapshotRef.current === null
+    || !sameStrictJsonValue(contextSnapshotRef.current.snapshot, contextSnapshot, { omitUndefinedObjectMembers: true })
+  ) {
+    contextSnapshotRef.current = { rev: (contextSnapshotRef.current?.rev ?? 0) + 1, snapshot: contextSnapshot };
+  }
+  const contextKey = contextSnapshotRef.current.rev;
   const controlNode = useRef<HappierFocusable | null>(null);
   const attempt = useRef<AbortController | null>(null);
   const mounted = useRef(false);

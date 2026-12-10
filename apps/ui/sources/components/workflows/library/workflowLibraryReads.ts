@@ -174,18 +174,21 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
                 if (lifetime === null || !areServerProfileIdentifiersEquivalent(event.serverId, lifetime.scope.serverId)) return;
                 // The Home producer classifies saved/source/access changes once;
                 // unrelated content never queues an inventory recheck.
-                const deletedDefinitionId = event.deletedWorkflowDefinitionIds?.find(id => definitionIds === undefined || definitionIds.includes(id));
+                const definitionIdSet = definitionIds === undefined ? null : new Set(definitionIds);
+                const deletedDefinitionIds = event.deletedWorkflowDefinitionIds;
+                const deletedDefinitionId = deletedDefinitionIds?.find(id => definitionIdSet === null || definitionIdSet.has(id));
                 if (deletedDefinitionId !== undefined) {
                     if (definitionsInFlight?.lifetime === lifetime) definitionsInFlight.deletionInvalidated = true;
                     const scopeKey = serverAccountScopeKeySuffix(lifetime.scope);
                     const cached = definitionsCell.get();
                     const current = cached.scopeKey === scopeKey ? cached : { ...INITIAL_DEFINITIONS, scopeKey };
+                    const deletedIdSet = deletedDefinitionIds ? new Set(deletedDefinitionIds) : null;
                     disposeDeletionReceipt();
                     definitionsCell.set({ ...current, deletedDefinitionId,
                         deletedDefinitionTitle: event.deletedArtifactTitles?.[deletedDefinitionId]
                             ?? current.definitions.find(row => row.definitionId === deletedDefinitionId)?.metadata?.title
                             ?? (current.deletedDefinitionId === deletedDefinitionId ? current.deletedDefinitionTitle : null),
-                        definitions: current.definitions.filter(row => !event.deletedWorkflowDefinitionIds?.includes(row.definitionId)) });
+                        definitions: deletedIdSet === null ? current.definitions : current.definitions.filter(row => !deletedIdSet.has(row.definitionId)) });
                     deletionRetirement = lifetime.onRetire(() => dismissDeletion(deletedDefinitionId));
                     deletionExpiry = setTimeout(() => dismissDeletion(deletedDefinitionId), DELETION_RECEIPT_VISIBLE_MS);
                 }
@@ -201,8 +204,8 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
                 }
                 const changedIds = (event.workflowDefinitionAutomationIds === undefined ? undefined
                     : definitionIdsShowingAutomations(event.workflowDefinitionAutomationIds, scopeKeyOf(lifetime)))
-                    ?? (definitionIds === undefined ? event.changedWorkflowDefinitionIds
-                        : event.changedWorkflowDefinitionIds?.filter(id => definitionIds.includes(id)));
+                    ?? (definitionIdSet === null ? event.changedWorkflowDefinitionIds
+                        : event.changedWorkflowDefinitionIds?.filter(id => definitionIdSet.has(id)));
                 if (changedIds?.length === 0) return;
                 // The producer pairs exact Artifact ids. The list owner opens only
                 // those records to decide membership; source/recovery facts stay broad.

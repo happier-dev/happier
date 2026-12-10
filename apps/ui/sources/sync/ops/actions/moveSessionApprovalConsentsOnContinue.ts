@@ -1,5 +1,4 @@
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecutor';
 
 /**
  * Continue after a failed resume makes a new Session that is the same Session to the person, so
@@ -10,6 +9,7 @@ export async function moveSessionApprovalConsentsOnContinue(input: Readonly<{
     scope: ServerAccountScope; fromSessionId: string; toSessionId: string;
 }>): Promise<void> {
     if (input.fromSessionId === input.toSessionId) return;
+    const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
     const execute = createFrontDoorActionExecute();
     await execute('actions.policy.set', { sessionConsentsMove: { fromSessionId: input.fromSessionId, toSessionId: input.toSessionId } }, {
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },

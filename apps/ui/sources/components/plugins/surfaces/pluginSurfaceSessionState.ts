@@ -53,7 +53,7 @@ import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatu
 import { sessionWorkStatusFactsFromStatus } from '@/components/work/status/sessionWorkStatusFacts';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { getSessionName, getSessionStatus } from '@/utils/sessions/sessionUtils';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListRowForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { deriveSessionListRenderableHasUnreadMessagesFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionLatestExternalShareableActivity } from '@/sync/api/session/sessionLatestExternalShareableActivity';
@@ -434,7 +434,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             const projected = projectSession(nextInputs.session, input.accountScope, includeActivity, terminalRunsBySession.get(sessionId)).state;
             bindCatalog(projected);
             publishProjected(projected, transcriptChanged);
-        }, { sessions: [sessionId], ...(includeActivity ? { sessionMessages: [sessionId] } : {}), sessionListRowsByServerId: true,
+        }, { sessions: [sessionId], ...(includeActivity ? { sessionMessages: [sessionId] } : {}), sessionListRowsByServerId: input.accountScope ? resolveSessionListHomeSubscriptionKeys(input.accountScope.serverId) : [],
             settings: ['preferredLanguage'], projectAccountRows: true, profileScope: true });
         watches.set(subscriptionId, { release: () => {
             unsubscribe(); unsubscribeCatalog(); unsubscribeRuns();

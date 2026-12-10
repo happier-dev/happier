@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AccountPlanQuotaV1, AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { log } from '@/log';
@@ -51,7 +52,7 @@ function publish(serverId: string, next: AccountPlanEntry): void {
 
 /** The response is plain JSON parsed through one schema, so field order is stable. */
 function samePlan(left: AccountPlanResponseV1 | null, right: AccountPlanResponseV1): boolean {
-    return left !== null && JSON.stringify(left) === JSON.stringify(right);
+    return left !== null && (left === right || sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true }));
 }
 
 function load(serverId: string, rerunIfStarted = false): Promise<void> {
