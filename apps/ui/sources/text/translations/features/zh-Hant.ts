@@ -21887,9 +21887,17 @@ const zhHant: WorkflowTriggersCopy = {
         test: "測試此觸發條件",
         matched: "此事件相符",
         noMatch: "此事件不相符",
+        filterRejected: "已篩選排除",
         sourceMismatch: "此事件來自其他來源",
         tooOld: "此事件已超出觀察時限",
         invalid: "請先設定事件再進行測試",
+        filters: {
+            all: "全部",
+            ran: "已執行",
+            skipped: "已略過",
+            failed: "失敗",
+            gaps: "缺口",
+        },
     },
     pullRequest: {
         label: "提取要求",

@@ -103,8 +103,11 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
             } });
         },
     });
+    const structuredInput = options.metaOverrides?.happierStructuredInputV1;
     const execution = await execute('session.message.send', {
-        sessionId: options.sessionId, message: options.text,
+        sessionId: options.sessionId,
+        message: options.text,
+        ...(structuredInput !== undefined ? { structuredInput } : {}),
     }, { ...options.actionContext, surface, defaultSessionId: options.sessionId, ...(options.serverId ? { serverId: options.serverId } : {}) });
     // An admitted local effect retains the submit owner's failure/custody result.
     // Admission refusals still throw below because no local effect ran.

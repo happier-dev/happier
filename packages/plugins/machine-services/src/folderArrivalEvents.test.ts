@@ -790,4 +790,79 @@ describe('settled machine-local folder file-arrival observer', () => {
             sub.dispose();
         }
     });
+
+    it('retires removed and reconfigured folder watchers via the SDK retire hook while keeping shared active watchers open', async () => {
+        const dirA = await makeTempWatchDir();
+        const dirB = await makeTempWatchDir();
+        const listeners = new Map<string, (eventType: string, filename: string | null) => void>();
+        const closedPaths: string[] = [];
+        const fakeWatch = ((path: string, listener: (eventType: string, filename: string | null) => void) => {
+            listeners.set(path, listener);
+            return {
+                on() { return this; },
+                unref() { return this; },
+                close() { closedPaths.push(path); listeners.delete(path); },
+            } as unknown as FSWatcher;
+        }) as unknown as typeof watch;
+
+        const { context } = createMemoryStorageContext();
+        const defA1 = makeDefinition(dirA, 40);
+        const defA2 = { ...makeDefinition(dirA, 40), automationId: '33333333-3333-4333-8333-333333333333', triggerId: 'folder-trig-2' };
+        const defB = makeDefinition(dirB, 40);
+        const wakeSpy = vi.fn(async () => {});
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, fakeWatch);
+        expect(typeof adapter.retire).toBe('function');
+
+        const sub = adapter.subscribeWake!(wakeSpy);
+        try {
+            await adapter.observe({
+                context,
+                definition: defA1,
+                definitions: [defA1, defA2],
+                source: adapter.decode(defA1)!,
+                isCurrent: async () => true,
+            });
+            await adapter.observe({
+                context,
+                definition: defB,
+                definitions: [defA1, defA2, defB],
+                source: adapter.decode(defB)!,
+                isCurrent: async () => true,
+            });
+            expect(listeners.has(dirA)).toBe(true);
+            expect(listeners.has(dirB)).toBe(true);
+
+            // Schedule a settle timer on dirB right before retiring dirB (reconfigured away / removed).
+            await writeFile(join(dirB, 'late.pdf'), 'late');
+            listeners.get(dirB)?.('rename', 'late.pdf');
+
+            // Remove defA1 (defA2 still watches dirA!) and remove defB completely.
+            const retired = await adapter.retire!({
+                context,
+                definitions: [defA2],
+                revision: 'rev-2',
+                isCurrent: async () => true,
+            });
+            expect(retired).toEqual({ complete: true });
+            expect(closedPaths).toEqual([dirB]);
+            expect(listeners.has(dirA)).toBe(true);
+            expect(listeners.has(dirB)).toBe(false);
+
+            // Wait past settleMs: retired dirB must not wake the observer.
+            await new Promise((resolve) => setTimeout(resolve, 90));
+            expect(wakeSpy).not.toHaveBeenCalled();
+
+            // Retiring the last remaining definition closes dirA too.
+            const retiredAll = await adapter.retire!({
+                context,
+                definitions: [],
+                revision: 'rev-3',
+                isCurrent: async () => true,
+            });
+            expect(retiredAll).toEqual({ complete: true });
+            expect(closedPaths).toEqual([dirB, dirA]);
+        } finally {
+            sub.dispose();
+        }
+    });
 });

@@ -30,6 +30,7 @@ import { PendingNavigationSettledNotice } from "@/components/sessions/pendingNav
 import { normalizeSessionAddress, type SessionAddress } from "@/sync/domains/session/sessionAddress";
 import { resolveWorkspaceTargetForSession } from "@/sync/domains/session/resolveWorkspaceTargetForSession";
 import type { AgentInputSendOptions } from "@/components/sessions/agentInput";
+import type { ExpressionAttachmentHandler } from "@/components/expressions/ExpressionComposerControl";
 import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind, resolveSessionPermissionChoices, selectSessionPermissionChoiceForDecision } from '@/sync/ops/sessionPermissionChoices';
 import { resolveSessionPermissionBehavior } from '@/sync/ops/sessionPermissionAnswers';
 import { isPermissionAnswerUnconfirmed, markPermissionAnswerUnconfirmed, permissionAnswerRequestKey, readPermissionActionDisposition } from '@/components/tools/shell/permissions/permissionActionFailure';
@@ -5571,6 +5572,53 @@ export function useSessionComposerController({
             },
             [sessionAccountLifetime, sessionId],
         );
+        const canAttachExpression = !isReadOnly
+            && !externalSessionOperationShell.blocksNewOperation
+            && composerInputEffects.composerInputLock?.mode !== 'editAndSubmit'
+            && isComposerMutationEditable(composerInputEffects.composerInputLock);
+        const handleExpressionAttachment = React.useCallback<ExpressionAttachmentHandler>(
+            (attachment, delivery) => {
+                if (!canAttachExpression || !sessionAccountLifetime?.isCurrent()) return;
+                const ref = activeComposerRefRef.current;
+                if (delivery === 'send' && ref.kind === 'session') {
+                    handleAgentInputSend({
+                        inputTextOverride: '',
+                        preserveDraft: true,
+                        composerAttachmentsOverride: [attachment],
+                    });
+                    return;
+                }
+                const owner = ref.kind === 'pendingMessage'
+                    ? pendingComposerDocumentOwnerRef.current
+                    : existingSessionComposerOwner;
+                if (!owner) return;
+                const snapshot = owner.read();
+                const nextAttachments = [...snapshot.document.composerAttachments, attachment].map((item) =>
+                    composerAttachmentDraftToView(item, {
+                        entriesById: composerAttachmentAvailabilityEntriesById,
+                    }),
+                );
+                commitSessionComposerDocument({
+                    expectedRevision: snapshot.revision,
+                    mutation: {
+                        text: snapshot.document.text,
+                        references: composerReferencesFromStructuredMentions({
+                            text: snapshot.document.text,
+                            mentions: snapshot.document.structuredInputMentions,
+                        }),
+                        attachments: nextAttachments,
+                    },
+                }, ref);
+            },
+            [
+                canAttachExpression,
+                commitSessionComposerDocument,
+                composerAttachmentAvailabilityEntriesById,
+                existingSessionComposerOwner,
+                handleAgentInputSend,
+                sessionAccountLifetime,
+            ],
+        );
         const currentModelAskFailure = modelAskFailure && modelAskFailure.sessionId === sessionId
             && modelAskFailure.scopeKey === sessionAccountScopeKey
             && modelAskFailure.intentSignature === JSON.stringify(recipientState.sessionMessage) ? modelAskFailure : null;
@@ -7089,6 +7137,7 @@ export function useSessionComposerController({
                 onAgentPickerVisibilityChange={onAgentPickerVisibilityChange}
                 agentPickerSelectedOptionId={inSessionAgentPicker.agentPickerSelectedOptionId}
                 onAttachmentsAdded={attachmentsUploadsAvailable && !pendingComposerDocument ? addAttachments : undefined}
+                onExpressionAttachment={canAttachExpression ? handleExpressionAttachment : null}
                 hasSendableAttachments={
                     (!pendingComposerDocument && hasIncludedReviewCommentDrafts)
                     || (!pendingComposerDocument && sendableAttachmentDrafts(attachmentDrafts).length > 0)
@@ -7403,11 +7452,15 @@ export function useSessionComposerController({
                         const clearSubmittedDraft = (options?: Parameters<typeof clearSemanticDraftValuesAfterOutboundHandoff>[1]): ComposerSemanticDraftClearResult =>
                             sendIntent?.preserveDraft ? { clearedFieldIds: [], textCleared: false }
                                 : clearSemanticDraftValuesAfterOutboundHandoff(semanticDraftSnapshot, options);
-                        const submittedAttachmentDrafts = await attachmentDraftManager.prepareDraftsForSubmit();
+                        const submittedAttachmentDrafts = sendIntent?.preserveDraft
+                            ? []
+                            : await attachmentDraftManager.prepareDraftsForSubmit();
                         if (submittedAttachmentDrafts.length > 0 && !attachmentsUploadsAvailable) {
-                            Modal.alert(t('common.error'), describeUploadFailure(
-                                classifyTransferFailure({ errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE }), t('common.machine'),
-                            ));
+                            if (!redirectTargets) {
+                                Modal.alert(t('common.error'), describeUploadFailure(
+                                    classifyTransferFailure({ errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE }), t('common.machine'),
+                                ));
+                            }
                             return;
                         }
                         const sourceComposerSubmissionSnapshot = readSessionComposerSubmissionSnapshot(composerTextBeforeSend);
@@ -7417,7 +7470,9 @@ export function useSessionComposerController({
                         if (messageToSend === sourceComposerSubmissionSnapshot.text) messageToSend = composerSubmissionSnapshot.text;
                         const additionalMessage = messageToSend;
                         const trimmedText = messageToSend.trim();
-                        const composerAttachmentsForSubmit = semanticDraftSnapshot.values['structuredInput.composerAttachments'] ?? [];
+                        const overrideComposerAttachments = sendIntent?.composerAttachmentsOverride;
+                        const composerAttachmentsForSubmit = overrideComposerAttachments
+                            ?? (sendIntent?.preserveDraft ? [] : (semanticDraftSnapshot.values['structuredInput.composerAttachments'] ?? []));
                         const hasComposerAttachments = composerAttachmentsForSubmit.length > 0;
                         const scmDiscussion = recipientState.scmDiffSummaryDiscussion;
                         if (scmDiscussion) {
@@ -7460,7 +7515,7 @@ export function useSessionComposerController({
                             }
                             return;
                         }
-                        const shouldUseComposerSubmissionCoordinator = (
+                        const shouldUseComposerSubmissionCoordinator = !sendIntent?.preserveDraft && !overrideComposerAttachments && (
                             composerSubmissionSnapshot.text.trim().length > 0
                             || composerSubmissionSnapshot.references.length > 0
                             || composerSubmissionSnapshot.attachments.length > 0
@@ -7509,7 +7564,7 @@ export function useSessionComposerController({
                                     : undefined,
                             );
 
-                        const shouldSendReviewComments = hasIncludedReviewCommentDrafts;
+                        const shouldSendReviewComments = !sendIntent?.preserveDraft && hasIncludedReviewCommentDrafts;
                         const hasAttachments = submittedAttachmentDrafts.length > 0;
                         const participantRecipient = recipientState.recipient;
                         const sessionMessaging = readSessionComposerMessageIntent(composerSubmissionSnapshot,
@@ -8761,7 +8816,7 @@ export function useSessionComposerController({
                         getAttachmentDraftsSnapshot().map(draft => draft.id),
                     );
                     const messageForResolution = composerForResolution.text;
-                    if (sendOptions?.resetStart || redirectTargets) {
+                    if (sendOptions?.resetStart || redirectTargets || (sendOptions?.composerAttachmentsOverride?.length ?? 0) > 0) {
                         await sendComposerText(messageForResolution, composerMessage, sendOptions);
                         return;
                     }

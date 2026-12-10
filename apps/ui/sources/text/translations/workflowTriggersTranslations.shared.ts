@@ -31,9 +31,17 @@ export const en = {
         test: 'Test this trigger',
         matched: 'This event matches',
         noMatch: 'This event does not match',
+        filterRejected: 'Filtered out',
         sourceMismatch: 'This event came from a different source',
         tooOld: 'This event is outside the observation age',
         invalid: 'Set up the event before testing',
+        filters: {
+            all: 'All',
+            ran: 'Ran',
+            skipped: 'Skipped',
+            failed: 'Failed',
+            gaps: 'Gaps',
+        },
     },
     pullRequest: {
         label: "Pull request",

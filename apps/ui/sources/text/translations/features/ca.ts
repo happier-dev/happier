@@ -22009,9 +22009,17 @@ const ca: WorkflowTriggersCopy = {
         test: "Prova aquest activador",
         matched: "Aquest esdeveniment coincideix",
         noMatch: "Aquest esdeveniment no coincideix",
+        filterRejected: "Filtrat",
         sourceMismatch: "Aquest esdeveniment prové d’una altra font",
         tooOld: "Aquest esdeveniment és massa antic per a l’observació",
         invalid: "Configura l’esdeveniment abans de provar-lo",
+        filters: {
+            all: "Tots",
+            ran: "Executat",
+            skipped: "Omès",
+            failed: "Error",
+            gaps: "Buits",
+        },
     },
     pullRequest: {
         label: "Pull request",

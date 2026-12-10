@@ -21931,9 +21931,17 @@ const es: WorkflowTriggersCopy = {
         test: "Probar este activador",
         matched: "Este evento coincide",
         noMatch: "Este evento no coincide",
+        filterRejected: "Filtrado",
         sourceMismatch: "Este evento proviene de otra fuente",
         tooOld: "Este evento es demasiado antiguo para la observación",
         invalid: "Configura el evento antes de probarlo",
+        filters: {
+            all: "Todo",
+            ran: "Ejecutado",
+            skipped: "Omitido",
+            failed: "Con error",
+            gaps: "Huecos",
+        },
     },
     pullRequest: {
         label: "Pull request",

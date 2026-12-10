@@ -43,7 +43,7 @@ function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV
         case 'source_unavailable':
             return t('workflows.problem.preExecution.selectionUnavailable');
         case 'filter_rejected':
-            return t('workflows.triggers.activity.noMatch');
+            return t('workflows.triggers.activity.filterRejected');
         case 'no_matching_event':
             if (entry.reasonCode === 'outsideFreshness') {
                 return t('workflows.triggers.activity.tooOld');
@@ -123,13 +123,13 @@ function formatObservedTime(observedAt: number): string | null {
     return `${hours}:${minutes}`;
 }
 
-const DISPOSITION_FILTERS: readonly Readonly<{ key: DispositionFilterKey; label: string }>[] = [
-    { key: 'all', label: 'All' },
-    { key: 'ran', label: 'Ran' },
-    { key: 'skipped', label: 'Skipped' },
-    { key: 'failed', label: 'Failed' },
-    { key: 'gaps', label: 'Gaps' },
-];
+const DISPOSITION_FILTERS = [
+    { key: 'all', labelKey: 'workflows.triggers.activity.filters.all' },
+    { key: 'ran', labelKey: 'workflows.triggers.activity.filters.ran' },
+    { key: 'skipped', labelKey: 'workflows.triggers.activity.filters.skipped' },
+    { key: 'failed', labelKey: 'workflows.triggers.activity.filters.failed' },
+    { key: 'gaps', labelKey: 'workflows.triggers.activity.filters.gaps' },
+] as const;
 
 const dispositionStyles = StyleSheet.create((theme) => ({
     section: {
@@ -374,7 +374,7 @@ export const WorkflowTriggerRunHistory = React.memo(function WorkflowTriggerRunH
                                         active ? dispositionStyles.chipLabelActive : null,
                                     ]}
                                 >
-                                    {filter.label}
+                                    {t(filter.labelKey)}
                                 </Text>
                                 <Text
                                     style={[

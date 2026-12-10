@@ -21493,9 +21493,17 @@ const de: WorkflowTriggersCopy = {
         test: "Diesen Auslöser testen",
         matched: "Dieses Ereignis passt",
         noMatch: "Dieses Ereignis passt nicht",
+        filterRejected: "Herausgefiltert",
         sourceMismatch: "Dieses Ereignis stammt aus einer anderen Quelle",
         tooOld: "Dieses Ereignis ist für die Beobachtung zu alt",
         invalid: "Richte das Ereignis vor dem Test ein",
+        filters: {
+            all: "Alle",
+            ran: "Ausgeführt",
+            skipped: "Übersprungen",
+            failed: "Fehlgeschlagen",
+            gaps: "Lücken",
+        },
     },
     pullRequest: {
         label: "Pull Request",

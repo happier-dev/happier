@@ -130,7 +130,6 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
         const baseLog = await command([
             'log',
             '--no-merges',
-            '--max-count=500',
             '-p',
             '--no-color',
             '--no-ext-diff',

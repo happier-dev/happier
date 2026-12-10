@@ -328,7 +328,7 @@ describe('git patch-id squash/rebase-merged detection', () => {
         expect(retention?.losses?.unpushedBranches).toHaveLength(2);
     });
 
-    it('bounds git log patch-id scan with --max-count=500', async () => {
+    it('does not impose an arbitrary --max-count=500 cap on git log patch-id scan', async () => {
         const { repo, root } = await createRepoWithRemoteFixture();
         const worktree = join(root, 'wt-bounded-log');
         git(repo, 'worktree', 'add', '-b', 'feat-bounded-log', worktree, 'main');
@@ -363,7 +363,67 @@ describe('git patch-id squash/rebase-merged detection', () => {
         });
         const logArgs = invokedArgs.find((args) => args[0] === 'log');
         expect(logArgs).toBeDefined();
-        expect(logArgs).toContain('--max-count=500');
+        expect(logArgs).not.toContain('--max-count=500');
+    });
+
+    it('still detects a squash-merged branch after more than 500 subsequent commits on base', async () => {
+        const { repo, root } = await createRepoWithRemoteFixture();
+        const worktree = join(root, 'wt-squash-old');
+        git(repo, 'worktree', 'add', '-b', 'feat-squash-old', worktree, 'main');
+
+        await writeFile(join(worktree, 'feature-old.txt'), 'part-1\npart-2\n');
+        git(worktree, 'add', 'feature-old.txt');
+        git(worktree, 'commit', '-m', 'feat old');
+
+        git(repo, 'merge', '--squash', 'feat-squash-old');
+        git(repo, 'commit', '-m', 'feat: squash merged old');
+
+        // Add 505 later commits on main via git fast-import so the squash commit sits beyond the former 500-commit cap.
+        const treeSha = git(repo, 'rev-parse', 'HEAD^{tree}');
+        let parentSha = git(repo, 'rev-parse', 'HEAD');
+        const fastImportLines: string[] = [];
+        for (let index = 0; index < 505; index += 1) {
+            const stamp = 1_700_000_000 + index;
+            fastImportLines.push(
+                'commit refs/heads/main',
+                `mark :${index + 1}`,
+                `committer Fixture <fixture@example.invalid> ${stamp} +0000`,
+                `data ${`later-${index}\n`.length}`,
+                `later-${index}`,
+                `from ${index === 0 ? parentSha : `:${index}`}`,
+                `M 040000 ${treeSha} ""`,
+                '',
+            );
+        }
+        execFileSync('git', ['fast-import', '--quiet'], {
+            cwd: repo,
+            input: fastImportLines.join('\n'),
+            encoding: 'utf8',
+        });
+        git(repo, 'reset', '--hard', 'refs/heads/main');
+        git(repo, 'push', 'origin', 'main');
+
+        const result = await runWithRealGitScmRuntime(() =>
+            detectPatchIdMergedInBase({ cwd: worktree, baseRef: 'origin/main' }),
+        );
+        expect(result).toEqual({
+            mergedByPatchId: true,
+            mergeStatus: 'merged_patch_id',
+        });
+
+        // Unmerged control branch sharing the same distant base remains unmerged.
+        const unmergedWorktree = join(root, 'wt-unmerged-old');
+        git(repo, 'worktree', 'add', '-b', 'feat-unmerged-old', unmergedWorktree, 'feat-squash-old~1');
+        await writeFile(join(unmergedWorktree, 'unmerged.txt'), 'never landed\n');
+        git(unmergedWorktree, 'add', 'unmerged.txt');
+        git(unmergedWorktree, 'commit', '-m', 'unmerged work');
+        const unmergedResult = await runWithRealGitScmRuntime(() =>
+            detectPatchIdMergedInBase({ cwd: unmergedWorktree, baseRef: 'origin/main' }),
+        );
+        expect(unmergedResult).toEqual({
+            mergedByPatchId: false,
+            mergeStatus: 'unmerged',
+        });
     });
 
     it('reuses cached base patch-ids across multiple unpushed branches sharing a merge-base in readGitRetentionFacts', async () => {

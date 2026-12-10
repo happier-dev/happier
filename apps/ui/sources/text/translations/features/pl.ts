@@ -22019,9 +22019,17 @@ const pl: WorkflowTriggersCopy = {
         test: "Przetestuj ten wyzwalacz",
         matched: "To zdarzenie pasuje",
         noMatch: "To zdarzenie nie pasuje",
+        filterRejected: "Odfiltrowano",
         sourceMismatch: "To zdarzenie pochodzi z innego źródła",
         tooOld: "To zdarzenie jest zbyt stare do obserwacji",
         invalid: "Skonfiguruj zdarzenie przed testem",
+        filters: {
+            all: "Wszystkie",
+            ran: "Uruchomione",
+            skipped: "Pominięte",
+            failed: "Niepowodzenia",
+            gaps: "Luki",
+        },
     },
     pullRequest: {
         label: "Pull request",

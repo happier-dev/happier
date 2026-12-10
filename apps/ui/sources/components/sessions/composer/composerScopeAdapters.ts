@@ -1,5 +1,11 @@
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { ComposerAttachmentDraftV1Schema, type ComposerAttachmentDraftV1, type ComposerAttachmentViewV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import {
+    COMPOSER_EXPRESSION_ATTACHMENT_V1,
+    ComposerAttachmentDraftV1Schema,
+    readComposerExpressionV1,
+    type ComposerAttachmentDraftV1,
+    type ComposerAttachmentViewV1,
+} from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
 import type { ComposerSnapshotV1 } from '@happier-dev/protocol/plugins/ui/composer';
@@ -57,10 +63,18 @@ export function resolveCurrentComposerAttachmentCatalogEntry<
     return entry;
 }
 
+function isCoreExpressionAttachmentDraft(draft: ComposerAttachmentDraftV1): boolean {
+    return draft.attachment.pluginId === COMPOSER_EXPRESSION_ATTACHMENT_V1.pluginId
+        && draft.attachment.localId === COMPOSER_EXPRESSION_ATTACHMENT_V1.localId;
+}
+
 function resolveComposerAttachmentAvailability(
     draft: ComposerAttachmentDraftV1,
     catalog: ComposerAttachmentAvailabilityCatalog,
 ): ComposerAttachmentViewV1['availability'] {
+    if (isCoreExpressionAttachmentDraft(draft)) {
+        return readComposerExpressionV1(draft) ? { status: 'ready' } : { status: 'invalid' };
+    }
     const entry = resolveCurrentComposerAttachmentCatalogEntry(draft, catalog?.entriesById);
     if (!entry) return { status: 'unavailable' };
     try {
@@ -110,7 +124,7 @@ export function summarizeComposerAttachmentDraftAvailability(input: Readonly<{
             continue;
         }
         const draft = parsed.data;
-        if (!input.installedPluginIds.has(draft.attachment.pluginId)) {
+        if (!isCoreExpressionAttachmentDraft(draft) && !input.installedPluginIds.has(draft.attachment.pluginId)) {
             pluginUnavailable = true;
             continue;
         }

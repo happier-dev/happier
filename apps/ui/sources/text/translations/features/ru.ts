@@ -22030,9 +22030,17 @@ const ru: WorkflowTriggersCopy = {
         test: "Проверить этот триггер",
         matched: "Это событие соответствует условиям",
         noMatch: "Это событие не соответствует условиям",
+        filterRejected: "Отфильтровано",
         sourceMismatch: "Это событие пришло из другого источника",
         tooOld: "Это событие старше допустимого срока наблюдения",
         invalid: "Настройте событие перед проверкой",
+        filters: {
+            all: "Все",
+            ran: "Запущено",
+            skipped: "Пропущено",
+            failed: "Ошибки",
+            gaps: "Пробелы",
+        },
     },
     pullRequest: {
         label: "Pull request",

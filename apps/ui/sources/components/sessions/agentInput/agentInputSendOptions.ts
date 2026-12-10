@@ -1,4 +1,5 @@
 import type { PendingResetStartBindingV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { SessionComposerMessageIntent } from '@/components/sessions/composer/sessionComposerMessaging';
 import type { PermissionRedirectTarget } from '@/components/sessions/composer/sessionPermissionComposer';
 
@@ -13,6 +14,7 @@ export type AgentInputSendOptions = Readonly<{
     /** New-session composer: what follows this Send, overriding the "After sending" setting. */
     afterSend?: NewSessionAfterSendMode;
     structuredInputMetaOverrides?: Record<string, unknown>;
+    composerAttachmentsOverride?: readonly PortableComposerAttachmentV1[];
     inputTextOverride?: string;
     /** Recovery submits historical text without consuming the current composer document. */
     preserveDraft?: boolean;

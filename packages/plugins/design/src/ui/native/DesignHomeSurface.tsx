@@ -411,7 +411,7 @@ function HomeFolderCards(props: Readonly<{
               >
                 <Row gap="small">
                   <Icon name="folder" />
-                  <Stack gap="none">
+                  <Stack grow gap="none">
                     <Text emphasis="semiBold" value={folder.name} numberOfLines={1} />
                     <Text variant="meta" tone="secondary" value={count} />
                   </Stack>

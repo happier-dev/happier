@@ -22071,9 +22071,17 @@ const fr: WorkflowTriggersCopy = {
         test: "Tester ce déclencheur",
         matched: "Cet événement correspond",
         noMatch: "Cet événement ne correspond pas",
+        filterRejected: "Filtré",
         sourceMismatch: "Cet événement provient d’une autre source",
         tooOld: "Cet événement est trop ancien pour l’observation",
         invalid: "Configure l’événement avant de le tester",
+        filters: {
+            all: "Tout",
+            ran: "Exécuté",
+            skipped: "Ignoré",
+            failed: "Échoué",
+            gaps: "Lacunes",
+        },
     },
     pullRequest: {
         label: "Pull request",

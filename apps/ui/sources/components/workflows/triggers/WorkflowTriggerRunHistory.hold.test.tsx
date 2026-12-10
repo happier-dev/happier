@@ -315,6 +315,34 @@ it('renders compact trigger disposition rows when present and omits them when em
         },
         {
           v: 1,
+          id: 'd3',
+          triggerId,
+          automationId: 'hourly',
+          disposition: 'no_matching_event',
+          observedAt: 8_500,
+          reasonCode: 'observed',
+          contentLocked: false,
+        },
+        {
+          v: 1,
+          id: 'd4',
+          triggerId,
+          automationId: 'hourly',
+          disposition: 'failed',
+          observedAt: 8_200,
+          contentLocked: false,
+        },
+        {
+          v: 1,
+          id: 'd5',
+          triggerId,
+          automationId: 'hourly',
+          disposition: 'source_unavailable',
+          observedAt: 8_100,
+          contentLocked: false,
+        },
+        {
+          v: 1,
           id: 'd-other',
           triggerId: AutomationTriggerIdSchema.parse('other-trigger'),
           automationId: 'hourly',
@@ -329,17 +357,38 @@ it('renders compact trigger disposition rows when present and omits them when em
     expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d1')).not.toBeNull(),
   );
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d2')).not.toBeNull();
+  expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d3')).not.toBeNull();
   // Dispositions for other triggers on the same automation are filtered out
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d-other')).toBeNull();
   // Empty-state card does not appear when disposition rows are present
   expect(screen.getTextContent()).not.toContain(t('workflows.empty.runsTitle'));
   expect(screen.getTextContent()).toContain(t('workflows.run.occurrenceTechnical.admitted'));
-  expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.noMatch'));
+  // Distinct localized labels for filter_rejected vs observed no_matching_event
+  const filterRejectedLabel = t('workflows.triggers.activity.filterRejected');
+  const observedNoMatchLabel = t('workflows.triggers.activity.noMatch');
+  expect(filterRejectedLabel).not.toBe(observedNoMatchLabel);
+  expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d2')?.findAll(
+    (node) => typeof node.type === 'string' && node.props.children === filterRejectedLabel,
+  ).length).toBeGreaterThan(0);
+  expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d3')?.findAll(
+    (node) => typeof node.type === 'string' && node.props.children === observedNoMatchLabel,
+  ).length).toBeGreaterThan(0);
 
-  // Filter chips filter visible disposition rows by category
-  const skippedChip = screen.findByTestId('session-work-trigger-history:hourly-disposition-filter:skipped');
-  expect(skippedChip).not.toBeNull();
+  // Filter chips use localized labels and filter visible disposition rows by category
+  const expectedChips = [
+    ['all', 'workflows.triggers.activity.filters.all'],
+    ['ran', 'workflows.triggers.activity.filters.ran'],
+    ['skipped', 'workflows.triggers.activity.filters.skipped'],
+    ['failed', 'workflows.triggers.activity.filters.failed'],
+    ['gaps', 'workflows.triggers.activity.filters.gaps'],
+  ] as const;
+  for (const [chipKey, translationKey] of expectedChips) {
+    const chip = screen.findByTestId(`session-work-trigger-history:hourly-disposition-filter:${chipKey}`);
+    expect(chip).not.toBeNull();
+    expect(chip!.findAll((node) => typeof node.type === 'string' && node.props.children === t(translationKey)).length).toBeGreaterThan(0);
+  }
   await screen.pressByTestIdAsync('session-work-trigger-history:hourly-disposition-filter:skipped');
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d1')).toBeNull();
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d2')).not.toBeNull();
+  expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d3')).not.toBeNull();
 });

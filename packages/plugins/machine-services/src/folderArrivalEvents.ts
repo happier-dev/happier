@@ -2,6 +2,7 @@ import { watch, type FSWatcher } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { join, posix, win32 } from 'node:path';
 import {
+    arePluginMachineMaterializationRefsEqual,
     computeCanonicalDomainSeparatedDigest,
     createCanonicalJsonSigningInput,
     type PluginInvocationContext,
@@ -292,8 +293,10 @@ export function createFolderArrivalEventSourceAdapter(
         const timer = setTimeout(() => {
             void (async () => {
                 state.settleTimers.delete(filename);
+                if (liveWatchers.get(state.basis) !== state) return;
                 try {
                     const firstStat = await stat(fullPath);
+                    if (liveWatchers.get(state.basis) !== state) return;
                     if (!firstStat.isFile()) {
                         state.settledQueue.delete(filename);
                         await wakeCallback?.(sourceInstanceId);
@@ -309,6 +312,7 @@ export function createFolderArrivalEventSourceAdapter(
                     });
                     await wakeCallback?.(sourceInstanceId);
                 } catch {
+                    if (liveWatchers.get(state.basis) !== state) return;
                     // File was removed or renamed before settling; wake observer so steady-state
                     // observation prunes deleted files from checkpoint.value.files.
                     state.settledQueue.delete(filename);
@@ -375,17 +379,39 @@ export function createFolderArrivalEventSourceAdapter(
         return { state, newlyAttached: attached, watcherDegraded: !attached };
     }
 
+    function decodeDefinition(definition: PluginCheckpointedEventSourceDefinitionV1): FolderArrivalSourceConfigV1 | null {
+        if (definition.eventRef.localId !== FOLDER_FILE_ARRIVED_EVENT) return null;
+        const parsed = FolderArrivalSourceConfigV1Schema.safeParse(definition.sourceConfig);
+        if (!parsed.success) return null;
+        const validated = validateFolderWatchPathV1(parsed.data.directoryPath);
+        if (!validated.ok) return null;
+        return {
+            ...parsed.data,
+            directoryPath: validated.canonicalPath,
+        };
+    }
+
     return {
-        decode(definition: PluginCheckpointedEventSourceDefinitionV1): FolderArrivalSourceConfigV1 | null {
-            if (definition.eventRef.localId !== FOLDER_FILE_ARRIVED_EVENT) return null;
-            const parsed = FolderArrivalSourceConfigV1Schema.safeParse(definition.sourceConfig);
-            if (!parsed.success) return null;
-            const validated = validateFolderWatchPathV1(parsed.data.directoryPath);
-            if (!validated.ok) return null;
-            return {
-                ...parsed.data,
-                directoryPath: validated.canonicalPath,
-            };
+        decode: decodeDefinition,
+
+        async retire({ context, definitions }) {
+            const own = context.materialization;
+            const activeKeys = new Set<string>();
+            if (own !== undefined) {
+                for (const definition of definitions) {
+                    if (definition.observationTransport.kind !== 'checkpointedPull') continue;
+                    if (!arePluginMachineMaterializationRefsEqual(own, definition.observationTransport.watcherMaterializationRef)) continue;
+                    const decoded = decodeDefinition(definition);
+                    if (decoded) activeKeys.add(watchStateKey(definition.sourceInstanceId, decoded));
+                }
+            }
+            for (const [key, state] of liveWatchers.entries()) {
+                if (!activeKeys.has(key)) {
+                    disposeWatchState(state);
+                    liveWatchers.delete(key);
+                }
+            }
+            return { complete: true };
         },
 
         subscribeWake(wake) {

@@ -21867,9 +21867,17 @@ const zhHans: WorkflowTriggersCopy = {
         test: "测试此触发器",
         matched: "此事件匹配",
         noMatch: "此事件不匹配",
+        filterRejected: "已过滤",
         sourceMismatch: "此事件来自其他来源",
         tooOld: "此事件已超出观察时限",
         invalid: "请先设置事件再进行测试",
+        filters: {
+            all: "全部",
+            ran: "已运行",
+            skipped: "已跳过",
+            failed: "失败",
+            gaps: "缺口",
+        },
     },
     pullRequest: {
         label: "拉取请求",

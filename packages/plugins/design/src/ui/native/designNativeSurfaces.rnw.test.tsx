@@ -558,6 +558,16 @@ describe('Design Home (native)', () => {
       const card = document.querySelector('[data-testid="design.home.folder.marketing"]')!;
       const design = document.querySelector('[data-testid="design.home.work.scratch"]')!;
       expect(card.compareDocumentPosition(design) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      // VN2: the folder card's title stack must apply the canonical grow/shrink contract (`flex: 1, minWidth: 0`)
+      // so long folder names ellipsize cleanly inside 390px phone cards instead of overflowing with `flexShrink: 0`.
+      const titleLeaf = [...card.querySelectorAll<HTMLElement>('*')].find(
+        (node) => node.childElementCount === 0 && node.textContent === 'Marketing',
+      );
+      expect(titleLeaf).toBeDefined();
+      const titleStack = titleLeaf!.parentElement as HTMLElement;
+      const titleStackStyle = window.getComputedStyle(titleStack);
+      expect(titleStackStyle.flexShrink).toBe('1');
+      expect(titleStackStyle.minWidth).toBe('0px');
       for (const title of ['Pricing', 'Scratch', 'Northstar']) expect(await shown(view, title)).toBe(true);
 
       // A folder card opens the folder: its path, its own folders as cards, and only the designs filed directly in it.

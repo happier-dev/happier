@@ -69,7 +69,14 @@ describe('createDesignExpressionHost', () => {
             throw new Error(`Unexpected action ${actionId}`);
         });
 
-        const host = createDesignExpressionHost({ executeAction, signal: new AbortController().signal });
+        const host = createDesignExpressionHost({
+            executeAction,
+            signal: new AbortController().signal,
+            askBeforeLoadingExternalGifs: false,
+            resolveMediaSource: (providerId) => (
+                providerId === 'happier.klipy:klipy' ? { acquireActionId: 'happier.klipy/acquire' } : null
+            ),
+        });
         // Creating the host performs zero mount-time RPCs.
         expect(executeAction).not.toHaveBeenCalled();
 
@@ -145,6 +152,174 @@ describe('createDesignExpressionHost', () => {
                 label: 'confetti',
             }],
         });
+        await act(async () => { root.unmount(); });
+    });
+
+    it('enforces exact pack version matching, never falls back to latest on non-decimal versions, and routes published packs through readPublicPackAsset', async () => {
+        const executeAction = vi.fn(async (actionId: string) => {
+            if (actionId === 'artifact.get') {
+                return {
+                    artifact: {
+                        artifactId: 'pack-1',
+                        header: { kind: 'asset_pack.v1', title: 'Party' },
+                        ownerAccountId: 'owner',
+                        access: 'owner',
+                        body: JSON.stringify({
+                            kind: 'asset',
+                            version: '2',
+                            itemType: 'sticker',
+                            items: [{ id: 'confetti', label: 'confetti', mediaType: 'image/png', contentBase64: PNG_BASE64 }],
+                        }),
+                        revision: { headerVersion: 1, bodyVersion: 2 },
+                        seq: 1,
+                        createdAt: 1,
+                        updatedAt: 1,
+                    },
+                };
+            }
+            throw new Error(`Unexpected action ${actionId}`);
+        });
+        const readPublicPackAsset = vi.fn(async (ref: { packId: string; assetId: string; version: string }) => (
+            ref.packId === 'community/party-pack' && ref.version === '1.0.0' && ref.assetId === 'confetti'
+                ? { mediaType: 'image/png', dataUrl: `data:image/png;base64,${PNG_BASE64}` }
+                : null
+        ));
+
+        const host = createDesignExpressionHost({
+            executeAction,
+            readPublicPackAsset,
+            signal: new AbortController().signal,
+        });
+
+        // Payload version mismatch ('1' requested, '2' returned) must fail closed.
+        expect(await host.resolvePackAsset!({
+            kind: 'pack_asset',
+            packId: 'pack-1',
+            assetId: 'confetti',
+            version: '1',
+            label: 'confetti',
+        })).toBeNull();
+
+        // Semver published reference must NOT call artifact.get without revision; uses readPublicPackAsset.
+        executeAction.mockClear();
+        expect(await host.resolvePackAsset!({
+            kind: 'pack_asset',
+            packId: 'community/party-pack',
+            assetId: 'confetti',
+            version: '1.0.0',
+            label: 'confetti',
+        })).toEqual({
+            mediaType: 'image/png',
+            dataUrl: `data:image/png;base64,${PNG_BASE64}`,
+        });
+        expect(executeAction).not.toHaveBeenCalled();
+
+        // Without a public reader, a non-decimal version must still fail closed with 0 artifact.get calls.
+        const privateOnlyHost = createDesignExpressionHost({
+            executeAction,
+            signal: new AbortController().signal,
+        });
+        expect(await privateOnlyHost.resolvePackAsset!({
+            kind: 'pack_asset',
+            packId: 'community/party-pack',
+            assetId: 'confetti',
+            version: '1.0.0',
+            label: 'confetti',
+        })).toBeNull();
+        expect(executeAction).not.toHaveBeenCalled();
+    });
+
+    it('gates linked GIFs on canonical external-media consent and declared mediaSource acquire action (zero guessed acquire)', async () => {
+        const executeAction = vi.fn(async (actionId: string, input: unknown) => {
+            if (actionId === 'happier.klipy/fetchGif') {
+                const { itemRef } = input as { itemRef: string };
+                return {
+                    kind: 'link',
+                    url: `https://media.klipy.test/${itemRef}.gif`,
+                    rights: { label: 'KLIPY API Terms', termsUrl: 'https://klipy.com/support/api-terms' },
+                    credit: { text: 'KLIPY' },
+                };
+            }
+            throw new Error(`Unexpected action ${actionId}`);
+        });
+
+        const gifRef = {
+            kind: 'linked_gif' as const,
+            providerId: 'happier.klipy:klipy',
+            vendorId: 'gif-99',
+            label: 'Celebrate',
+            attribution: 'KLIPY',
+        };
+
+        // 1. Default askBeforeLoadingExternalGifs=true: returns consentRequired with 0 acquire RPCs.
+        const consentHost = createDesignExpressionHost({
+            executeAction,
+            signal: new AbortController().signal,
+            resolveMediaSource: (providerId) => (
+                providerId === 'happier.klipy:klipy' ? { acquireActionId: 'happier.klipy/fetchGif' } : null
+            ),
+        });
+        expect(await consentHost.resolveLinkedGif!(gifRef)).toEqual({ consentRequired: true });
+        expect(executeAction).not.toHaveBeenCalled();
+
+        // Once consent is granted, uses the declared acquireActionId (not guessed `${pluginId}/acquire`).
+        expect(await consentHost.resolveLinkedGif!(gifRef, { consent: true })).toEqual({
+            url: 'https://media.klipy.test/gif-99.gif',
+            alt: 'Celebrate',
+            attribution: 'KLIPY',
+        });
+        expect(executeAction).toHaveBeenCalledWith(
+            'happier.klipy/fetchGif',
+            { itemRef: 'gif-99' },
+            expect.anything(),
+        );
+
+        // 2. When source is unavailable (Home disabled / plugin uninstalled), returns unavailable with 0 acquire RPCs.
+        executeAction.mockClear();
+        const unavailableHost = createDesignExpressionHost({
+            executeAction,
+            signal: new AbortController().signal,
+            askBeforeLoadingExternalGifs: false,
+            resolveMediaSource: () => null,
+        });
+        expect(await unavailableHost.resolveLinkedGif!(gifRef, { consent: true })).toEqual({ unavailable: true });
+        expect(executeAction).not.toHaveBeenCalled();
+
+        // 3. Mounted DesignCommentPopover waits for user tap before calling acquire when consent is required.
+        executeAction.mockClear();
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        await act(async () => {
+            root.render(
+                <DesignCommentPopover
+                    thread={{
+                        id: 'thread-1',
+                        messages: [{
+                            id: 'msg-1',
+                            author: { name: 'Ada', initials: 'A', color: '#444', agent: false },
+                            createdAt: 'now',
+                            parts: [{ text: 'Celebrate', expression: gifRef }],
+                        }],
+                    }}
+                    where="Hero"
+                    placement="anchored"
+                    style={{}}
+                    canAskAgent={false}
+                    expressionHost={consentHost}
+                    onReply={() => {}}
+                    onAskAgent={() => {}}
+                    onClose={() => {}}
+                />,
+            );
+        });
+        expect(executeAction).not.toHaveBeenCalled();
+        expect(container.querySelector('img.dce-expr-gif')).toBeNull();
+        const loadBtn = container.querySelector<HTMLButtonElement>('button[data-action="load-gif"]');
+        expect(loadBtn).not.toBeNull();
+        await act(async () => { loadBtn!.click(); });
+        expect(executeAction).toHaveBeenCalledWith('happier.klipy/fetchGif', { itemRef: 'gif-99' }, expect.anything());
+        expect(container.querySelector<HTMLImageElement>('img.dce-expr-gif')?.src).toBe('https://media.klipy.test/gif-99.gif');
         await act(async () => { root.unmount(); });
     });
 });

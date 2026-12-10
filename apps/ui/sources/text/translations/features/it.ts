@@ -21991,9 +21991,17 @@ const it: WorkflowTriggersCopy = {
         test: "Prova questo trigger",
         matched: "Questo evento corrisponde",
         noMatch: "Questo evento non corrisponde",
+        filterRejected: "Filtrato",
         sourceMismatch: "Questo evento proviene da un’altra fonte",
         tooOld: "Questo evento è troppo vecchio per l’osservazione",
         invalid: "Configura l’evento prima di provarlo",
+        filters: {
+            all: "Tutto",
+            ran: "Eseguito",
+            skipped: "Saltato",
+            failed: "Non riuscito",
+            gaps: "Lacune",
+        },
     },
     pullRequest: {
         label: "Pull request",

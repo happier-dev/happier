@@ -21927,9 +21927,17 @@ const ja: WorkflowTriggersCopy = {
         test: "このトリガーをテスト",
         matched: "このイベントは一致します",
         noMatch: "このイベントは一致しません",
+        filterRejected: "フィルターで除外",
         sourceMismatch: "このイベントは別のソースから発生しました",
         tooOld: "このイベントは観測対象の期間外です",
         invalid: "テストする前にイベントを設定してください",
+        filters: {
+            all: "すべて",
+            ran: "実行済み",
+            skipped: "スキップ",
+            failed: "失敗",
+            gaps: "欠損",
+        },
     },
     pullRequest: {
         label: "プルリクエスト",

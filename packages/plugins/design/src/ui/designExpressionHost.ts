@@ -36,12 +36,14 @@ function parseAssetPackPayload(raw: unknown): ParsedAssetPack | null {
     if (typeof raw.itemType !== 'string' || !raw.itemType.trim()) return null;
     if (!Array.isArray(raw.items) || raw.items.length === 0) return null;
     const items: ParsedAssetPackMember[] = [];
+    const seenIds = new Set<string>();
     for (const item of raw.items) {
         if (!isRecord(item)) return null;
-        if (typeof item.id !== 'string' || !item.id.trim()) return null;
+        if (typeof item.id !== 'string' || !item.id.trim() || seenIds.has(item.id)) return null;
         if (typeof item.label !== 'string' || !item.label.trim()) return null;
         if (typeof item.mediaType !== 'string' || !ALLOWED_ASSET_MEDIA_TYPES.has(item.mediaType)) return null;
         if (typeof item.contentBase64 !== 'string' || !item.contentBase64.trim()) return null;
+        seenIds.add(item.id);
         items.push({
             id: item.id,
             label: item.label.trim(),
@@ -56,26 +58,59 @@ function memberDataUrl(member: ParsedAssetPackMember): string {
     return `data:${member.mediaType};base64,${member.contentBase64}`;
 }
 
+export type DesignPublicPackAssetReader = (
+    ref: Readonly<{ packId: string; assetId: string; version: string; label: string }>,
+    options: Readonly<{ signal: AbortSignal }>,
+) => Promise<Readonly<{ mediaType: string; dataUrl: string }> | null>;
+
+export type DesignMediaSourceResolver = (
+    providerId: string,
+) => Readonly<{ acquireActionId: string }> | null;
+
 /**
- * Production expression host for the hosted Design page: resolves pack assets through the canonical
- * `artifact.get` / hosted binary carrier, resolves linked GIFs through the contributing plugin's
- * `acquire` action, and loads installed `asset_pack.v1` picker options on demand (zero mount-time RPCs).
+ * Production expression host for the hosted Design page:
+ * - Resolves pinned pack assets strictly by exact Artifact `bodyVersion` + payload `version` match,
+ *   or via the canonical `readPublicPackAsset` seam for published semver packs (never falling back to latest).
+ * - Resolves linked GIFs strictly through the canonical consent decision (`askBeforeLoadingExternalGifs`,
+ *   defaulting to fail-closed `true`) and declared `mediaSource` acquire action (never guessing `${pluginId}/acquire`).
+ * - Loads installed `asset_pack.v1` picker options lazily on demand (zero mount-time RPCs).
  */
 export function createDesignExpressionHost(input: Readonly<{
     executeAction: DesignArtifactExecute;
     binary?: DesignArtifactBinary;
     signal: AbortSignal;
+    readPublicPackAsset?: DesignPublicPackAssetReader;
+    resolveMediaSource?: DesignMediaSourceResolver;
+    resolveLinkedGif?: DesignCommentExpressionHost['resolveLinkedGif'];
+    askBeforeLoadingExternalGifs?: boolean | (() => boolean);
 }>): DesignCommentExpressionHost {
-    const { executeAction, binary, signal } = input;
+    const {
+        executeAction,
+        binary,
+        signal,
+        readPublicPackAsset,
+        resolveMediaSource,
+        resolveLinkedGif: canonicalResolveLinkedGif,
+        askBeforeLoadingExternalGifs = true,
+    } = input;
     const packCache = new Map<string, Promise<ParsedAssetPack | null>>();
 
+    function shouldAskBeforeLoadingExternalGifs(): boolean {
+        return typeof askBeforeLoadingExternalGifs === 'function'
+            ? askBeforeLoadingExternalGifs()
+            : askBeforeLoadingExternalGifs;
+    }
+
     async function readAssetPack(packId: string, version?: string): Promise<ParsedAssetPack | null> {
-        const bodyVersion = version ? parseArtifactBodyVersion(version) : null;
+        const exactBodyVersion = version !== undefined ? parseArtifactBodyVersion(version) : null;
+        if (version !== undefined && exactBodyVersion === null) {
+            return null;
+        }
         const result = await executeAction(
             'artifact.get',
             {
                 artifactId: packId,
-                ...(bodyVersion !== null ? { revision: { bodyVersion } } : {}),
+                ...(exactBodyVersion !== null ? { revision: { bodyVersion: exactBodyVersion } } : {}),
             } as JsonValue,
             { signal },
         );
@@ -84,6 +119,7 @@ export function createDesignExpressionHost(input: Readonly<{
         if (!parsedArtifact.success) return null;
         const artifact = parsedArtifact.data;
         if (artifact.header.kind !== ASSET_PACK_ARTIFACT_KIND) return null;
+        if (exactBodyVersion !== null && artifact.revision.bodyVersion !== exactBodyVersion) return null;
         let text: string | null = null;
         if (typeof artifact.body === 'string') {
             text = artifact.body;
@@ -94,7 +130,10 @@ export function createDesignExpressionHost(input: Readonly<{
         }
         if (!text) return null;
         try {
-            return parseAssetPackPayload(JSON.parse(text));
+            const parsed = parseAssetPackPayload(JSON.parse(text));
+            if (!parsed) return null;
+            if (version !== undefined && parsed.version !== version) return null;
+            return parsed;
         } catch {
             return null;
         }
@@ -113,18 +152,35 @@ export function createDesignExpressionHost(input: Readonly<{
     return {
         async resolvePackAsset(ref) {
             if (signal.aborted) return null;
+            const exactBodyVersion = parseArtifactBodyVersion(ref.version);
+            if (exactBodyVersion === null) {
+                if (!readPublicPackAsset) return null;
+                try {
+                    const resolved = await readPublicPackAsset(ref, { signal });
+                    return signal.aborted ? null : resolved;
+                } catch {
+                    return null;
+                }
+            }
             const pack = await readCachedAssetPack(ref.packId, ref.version);
             if (!pack || signal.aborted) return null;
             const member = pack.items.find((item) => item.id === ref.assetId);
             if (!member) return null;
             return { mediaType: member.mediaType, dataUrl: memberDataUrl(member) };
         },
-        async resolveLinkedGif(ref) {
+        async resolveLinkedGif(ref, options) {
             if (signal.aborted) return { unavailable: true };
-            const pluginId = ref.providerId.split(':', 1)[0] || ref.providerId;
+            if (canonicalResolveLinkedGif) {
+                return canonicalResolveLinkedGif(ref, options);
+            }
+            const source = resolveMediaSource?.(ref.providerId) ?? null;
+            if (!source) return { unavailable: true };
+            if (shouldAskBeforeLoadingExternalGifs() && options?.consent !== true) {
+                return { consentRequired: true };
+            }
             try {
                 const raw = await executeAction(
-                    `${pluginId}/acquire`,
+                    source.acquireActionId,
                     { itemRef: ref.vendorId } as JsonValue,
                     { signal },
                 );

@@ -92,13 +92,19 @@ export type DesignCommentExpressionOption = Readonly<{
     previewUrl?: string;
 }>;
 
+export type DesignCommentLinkedGifResolution =
+    | Readonly<{ url: string; alt: string; attribution?: string }>
+    | Readonly<{ consentRequired: true }>
+    | Readonly<{ unavailable: true }>;
+
 export type DesignCommentExpressionHost = Readonly<{
     resolvePackAsset?: (
         ref: Extract<DesignCommentExpression, { kind: 'pack_asset' }>,
     ) => Promise<Readonly<{ mediaType: string; dataUrl: string }> | null>;
     resolveLinkedGif?: (
         ref: Extract<DesignCommentExpression, { kind: 'linked_gif' }>,
-    ) => Promise<Readonly<{ url: string; alt: string; attribution?: string }> | Readonly<{ unavailable: true }>>;
+        options?: Readonly<{ consent?: boolean }>,
+    ) => Promise<DesignCommentLinkedGifResolution>;
     availableExpressions?: readonly DesignCommentExpressionOption[];
     loadAvailableExpressions?: () => Promise<readonly DesignCommentExpressionOption[]>;
     openExpressionPicker?: () => Promise<DesignCommentExpression | null>;
@@ -228,9 +234,8 @@ function DesignCommentPartView({
     expressionHost?: DesignCommentExpressionHost;
 }) {
     const [packMedia, setPackMedia] = useState<Readonly<{ mediaType: string; dataUrl: string }> | null | undefined>(undefined);
-    const [gifMedia, setGifMedia] = useState<
-        Readonly<{ url: string; alt: string; attribution?: string }> | Readonly<{ unavailable: true }> | undefined
-    >(undefined);
+    const [gifConsent, setGifConsent] = useState(false);
+    const [gifMedia, setGifMedia] = useState<DesignCommentLinkedGifResolution | undefined>(undefined);
     const expression = part.expression;
     useEffect(() => {
         let cancelled = false;
@@ -240,13 +245,13 @@ function DesignCommentPartView({
                 () => { if (!cancelled) setPackMedia(null); },
             );
         } else if (expression?.kind === 'linked_gif' && expressionHost?.resolveLinkedGif) {
-            void expressionHost.resolveLinkedGif(expression).then(
+            void expressionHost.resolveLinkedGif(expression, { consent: gifConsent }).then(
                 (resolved) => { if (!cancelled) setGifMedia(resolved); },
                 () => { if (!cancelled) setGifMedia({ unavailable: true }); },
             );
         }
         return () => { cancelled = true; };
-    }, [expression, expressionHost]);
+    }, [expression, expressionHost, gifConsent]);
 
     if (expression?.kind === 'pack_asset') {
         if (packMedia?.dataUrl) {
