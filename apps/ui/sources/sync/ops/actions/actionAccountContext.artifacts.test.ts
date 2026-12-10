@@ -29,7 +29,7 @@ import { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecutor';
 import { storage } from '@/sync/domains/state/storage';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createSettingsDeclarationAction } from './settingsDeclarationAction';
 import { readSettingsPageGate } from '@/components/settings/catalog/pageCatalog';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
@@ -581,13 +581,13 @@ describe('scoped Account workflow Artifact operations', () => {
             if (secondContent.status !== 'ready' || secondTitle.status !== 'ready') throw new Error('Expected canonical second Discussion content');
             const secondMessage = DiscussionMessageV1Schema.parse({ ...message, id: 'second-root', discussionId: 'second-review',
                 localId: 'second-local', content: secondContent.content });
-            countThreads = [DiscussionSummaryV1Schema.parse({ ...thread, firstMessage: message }),
-                DiscussionSummaryV1Schema.parse({ ...thread, id: 'second-review', firstMessage: secondMessage,
+            countThreads = [DiscussionSummaryV1Schema.parse({ ...thread, firstMessage: message, openCommentCount: 1 }),
+                DiscussionSummaryV1Schema.parse({ ...thread, id: 'second-review', firstMessage: secondMessage, openCommentCount: 1,
                     titleContent: secondTitle.content, dataEncryptionKey: secondKey.dataEncryptionKey,
                     latestMessage: { ...thread.latestMessage, id: 'second-root', localId: 'second-local' } })];
             const artifactAction = createUiArtifactAction(account);
-            const execute = createFrontDoorActionExecute(createActionExecutor(createActionExecutorBoundaryFixture({ artifactAction,
-                discussionAction: args => executeDiscussionActionInAccountContext(account, 'available', args) })));
+            const execute = createFrontDoorActionExecute(createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({ artifactAction,
+                discussionAction: args => executeDiscussionActionInAccountContext(account, 'available', args) }), 'artifact-account'));
             const caller = { surface: 'ui' as const, serverId: home.id, expectedAccountId: 'artifact-account',
                 authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
             countingDoc = true;
@@ -598,7 +598,7 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(countQueries.map(query => query.searchParams.get('anchorDocArtifactId'))).toEqual([created.artifactId, created.artifactId]);
             expect(countQueries.map(query => query.searchParams.get('cursor'))).toEqual([null, 'doc-second']);
             expect(countWrites).toEqual([]);
-            const accepted = await execute('doc.edit.accept', { proposalRef, expectedRevision: created.revision }, caller);
+            const accepted = await execute.confirmed('doc.edit.accept', { proposalRef, expectedRevision: created.revision }, caller);
             expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { proposalRef,
                 docEditProposalDispositionV1: { state: 'accepted', acceptedRevision: { headerVersion: 1, bodyVersion: 2 } } } });
             if (!stored) throw new Error('Expected committed Doc');
@@ -608,27 +608,29 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(recipientRequests).toEqual([]);
             if (mode === 'e2ee') expect(JSON.stringify(decisionBodies)).not.toContain('reviewed replacement');
             const client = createArtifactActionsClient({ serverId: home.id, accountId: 'artifact-account' }, execute);
-            expect(await client.acceptEdit({ proposalRef, expectedRevision: created.revision })).toEqual({ ok: true, value: accepted.ok ? accepted.result : null });
-            expect(await client.declineEdit({ proposalRef })).toEqual({ ok: true, value: accepted.ok ? accepted.result : null });
+            const confirmed = { confirmed: true } as const;
+            expect(await client.acceptEdit({ proposalRef, expectedRevision: created.revision }, confirmed)).toEqual({ ok: true, value: accepted.ok ? accepted.result : null });
+            expect(await client.declineEdit({ proposalRef }, confirmed)).toEqual({ ok: true, value: accepted.ok ? accepted.result : null });
             expect(stored.bodyVersion).toBe(2);
             expect(decisionBodies).toHaveLength(3);
             expect(decisionBodies[1]).not.toHaveProperty('preparation');
             proposalRef = { ...proposalRef, messageId: 'decline-proposal' };
             message = { ...message, id: proposalRef.messageId, docEditProposalDispositionV1: { state: 'open' } };
-            const declined = await client.declineEdit({ proposalRef });
+            const declined = await client.declineEdit({ proposalRef }, confirmed);
             expect(declined).toMatchObject({ ok: true, value: { proposalRef, docEditProposalDispositionV1: { state: 'declined' } } });
-            expect(await client.declineEdit({ proposalRef })).toEqual(declined);
-            expect(await client.acceptEdit({ proposalRef, expectedRevision: created.revision })).toEqual(declined);
+            expect(await client.declineEdit({ proposalRef }, confirmed)).toEqual(declined);
+            expect(await client.acceptEdit({ proposalRef, expectedRevision: created.revision }, confirmed)).toEqual(declined);
             expect(stored.bodyVersion).toBe(2);
             expect(decisionBodies).toHaveLength(6);
             expect(decisionBodies[5]).not.toHaveProperty('preparation');
+            proposalRef = { ...proposalRef, messageId: 'unreviewed-proposal' };
+            message = { ...message, id: proposalRef.messageId, docEditProposalDispositionV1: { state: 'open' } };
             expect(await execute('doc.edit.accept', { proposalRef, expectedRevision: created.revision }, {
                 ...caller, surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'session', sessionId: 'agent', starterDepth: 0, turnDepth: 0 },
-                bypassApprovals: true, actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'doc.edit.accept': ['agent'] } }),
-            } satisfies ActionExecutorContext)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+            } satisfies ActionExecutorContext)).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
             expect(decisionBodies).toHaveLength(6);
+            expect(message.docEditProposalDispositionV1).toEqual({ state: 'open' });
             if (mode === 'e2ee') {
-                message = { ...message, docEditProposalDispositionV1: { state: 'open' } };
                 expect(await artifactAction({ actionId: 'doc.edit.accept', input: { proposalRef, expectedRevision: created.revision },
                     context: caller })).toMatchObject({ ok: false, errorCode: 'doc_edit_proposal_preparation_required' });
                 expect(decisionBodies.at(-1)).toEqual({ proposalRef, expectedRevision: created.revision });
