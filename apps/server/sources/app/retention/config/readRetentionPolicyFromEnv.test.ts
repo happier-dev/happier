@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { isSessionRetentionEnforcing } from '../retentionNotice';
+
 import { readRetentionPolicyFromEnv } from './readRetentionPolicyFromEnv';
 import { RETENTION_DOMAIN_SERVER_CONFIG } from './retentionServerConfig';
 import { retentionPolicyToPublicPolicy } from './retentionPolicyToPublicPolicy';
@@ -25,6 +27,24 @@ describe('retention/readRetentionPolicyFromEnv', () => {
         const selfHosted = readRetentionPolicyFromEnv({ HAPPIER_CANONICAL_SERVER_URL: 'https://example.test' });
         expect(selfHosted.dryRun).toBe(true);
         expect(resolveEffectiveRetentionDomains(selfHosted).homeAdministrationEvents).toEqual({ mode: 'keep_forever' });
+    });
+
+    it('defaults the Cloud catalog to enforcement once the announced start arrives, with operator overrides', () => {
+        const env = { HAPPIER_PLANS__CONFIG: 'cloud' };
+        const beforeAnnouncement = readRetentionPolicyFromEnv(env);
+        expect(beforeAnnouncement).toMatchObject({ enabled: true, dryRun: false });
+        expect(isSessionRetentionEnforcing(beforeAnnouncement, new Date())).toBe(false);
+
+        const startsAt = '2027-01-15T00:00:00Z';
+        const now = new Date(startsAt);
+        const scheduledEnv = { ...env, HAPPIER_SERVER_RETENTION__STARTS_AT: startsAt };
+        expect(isSessionRetentionEnforcing(readRetentionPolicyFromEnv(scheduledEnv), now)).toBe(true);
+        expect(isSessionRetentionEnforcing(readRetentionPolicyFromEnv({
+            ...scheduledEnv, HAPPIER_SERVER_RETENTION__ENABLED: 'false',
+        }), now)).toBe(false);
+        expect(isSessionRetentionEnforcing(readRetentionPolicyFromEnv({
+            ...scheduledEnv, HAPPIER_SERVER_RETENTION__DRY_RUN: 'true',
+        }), now)).toBe(false);
     });
 
     it('defaults to previewing session retention without a scheduled start', () => {

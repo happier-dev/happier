@@ -4,6 +4,7 @@ import { type ServerConfigEntry, type ServerConfigValue } from '@happier-dev/pro
 import { resolveDefaultAuthOffboardingEnabled } from '@/app/auth/authPolicy';
 import { resolveAuthEmailSmtpPort } from '@/app/auth/email/authEmailSmtpConfig';
 import { resolveGitHubAuthRestrictionsFromEnv, shouldStoreGithubAccessToken } from '@/app/auth/providers/github/restrictions';
+import { readRetentionSwitches } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { resolveSentryEnvironment } from '@/app/monitoring/sentryEnvironment';
 import { resolveLightDataDir, resolveLightDatabaseDir, resolveLightFilesDir, resolveLightPublicUrl } from '@/flavors/light/env';
 import { getFilesBackendFromEnv, getSocketAdapterFromEnv, resolveDefaultFilesBackend, resolveDefaultSocketAdapter, resolveServerFlavorFromEnv, shouldApplyLightDefaultEnv } from './backends';
@@ -59,6 +60,10 @@ export function readServerConfigRuntimeValue(entry: ServerConfigEntry, env: Serv
             return shouldStoreGithubAccessToken({ env });
         case 'AUTH_OFFBOARDING_ENABLED':
             return readServerConfig(env, entry) ?? resolveDefaultAuthOffboardingEnabled(env);
+        case 'HAPPIER_SERVER_RETENTION__ENABLED':
+            return readRetentionSwitches(env).enabled;
+        case 'HAPPIER_SERVER_RETENTION__DRY_RUN':
+            return readRetentionSwitches(env).dryRun;
         case 'SENTRY_ENVIRONMENT':
             return resolveSentryEnvironment(env);
         case 'HAPPIER_SERVER_LIGHT_DATA_DIR':

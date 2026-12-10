@@ -4,6 +4,7 @@ import type { AccountStatusV1, HomeRoleV1 } from "@happier-dev/protocol";
 import { listHomeAdministrationEventsInTx } from "@/app/home/audit/homeAdministrationEvents";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { resolveFeaturesFromEnv } from "@/app/features/registry";
 import { OAUTH_CALLBACK_ROUTE } from "@/app/oauth/oauthCallbackUrl";
@@ -71,6 +72,20 @@ describe("Home settings owner", () => {
         expect((stored.values as Record<string, unknown>).HAPPIER_SERVER_RETENTION__SESSIONS__MODE).toBe("delete_inactive");
         expect((stored.values as Record<string, unknown>).__retentionPolicyContractVersion).toBe(1);
         expect((await inTx(tx => readHomeSettingsInTx(tx))).values.HAPPIER_SERVER_RETENTION__SESSIONS__MODE).toBe("delete_inactive");
+    });
+
+    it("honors Home retention switches over Cloud catalog defaults", async () => {
+        const owner = await createAccount("owner");
+        const saved = await setHomeSettings({
+            actorAccountId: owner,
+            write: { expectedRevision: 0, values: {
+                HAPPIER_SERVER_RETENTION__ENABLED: false,
+                HAPPIER_SERVER_RETENTION__DRY_RUN: true,
+            } },
+        });
+        expect(saved.status).toBe("applied");
+        const effectiveEnv = await readHomeConfigEnv({ HAPPIER_PLANS__CONFIG: "cloud" });
+        expect(readRetentionPolicyFromEnv(effectiveEnv)).toMatchObject({ enabled: false, dryRun: true });
     });
 
     it("refuses a retention start saved before the full notice window", async () => {

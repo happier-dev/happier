@@ -120,7 +120,17 @@ export function withCloudAdministrationRetentionPolicy(env: NodeJS.ProcessEnv): 
         ...env,
         HAPPIER_SERVER_RETENTION__HOME_ADMINISTRATION_EVENTS__MODE: 'delete_older_than',
         HAPPIER_SERVER_RETENTION__HOME_ADMINISTRATION_EVENTS__DAYS: '365',
-        HAPPIER_SERVER_RETENTION__DRY_RUN: env.HAPPIER_SERVER_RETENTION__DRY_RUN ?? 'false',
+    };
+}
+
+export function readRetentionSwitches(env: NodeJS.ProcessEnv): Pick<RetentionPolicy, 'enabled' | 'dryRun'> {
+    const cloudCatalog = isCloudPlansCatalog(env);
+    const cloudAudit = isHappierCloudServerUrl(resolveConfiguredCanonicalServerUrl(env) ?? '');
+    const enabled = CONFIG.HAPPIER_SERVER_RETENTION__ENABLED;
+    const dryRun = CONFIG.HAPPIER_SERVER_RETENTION__DRY_RUN;
+    return {
+        enabled: readServerConfig(env, { ...enabled, default: cloudCatalog || enabled.default }),
+        dryRun: readServerConfig(env, { ...dryRun, default: !cloudCatalog && !cloudAudit && dryRun.default }),
     };
 }
 
@@ -133,11 +143,10 @@ export function readRetentionPolicyFromEnv(env: NodeJS.ProcessEnv): RetentionPol
     return Object.freeze({
         ...(startsAt === undefined ? {} : { startsAt }),
         noticeDays,
-        enabled: readServerConfig(safeEnv, CONFIG.HAPPIER_SERVER_RETENTION__ENABLED),
+        ...readRetentionSwitches(safeEnv),
         ...(cloud ? { cloudAdministrationAuditRetention: true as const } : {}),
         intervalMs: readPositiveIntConfig(safeEnv, CONFIG.HAPPIER_SERVER_RETENTION__INTERVAL_MS),
         batchSize: readPositiveIntConfig(safeEnv, CONFIG.HAPPIER_SERVER_RETENTION__BATCH_SIZE),
-        dryRun: readServerConfig(safeEnv, CONFIG.HAPPIER_SERVER_RETENTION__DRY_RUN),
         maxDeletesPerRulePerRun: readPositiveIntConfig(safeEnv, CONFIG.HAPPIER_SERVER_RETENTION__MAX_DELETES_PER_RULE_PER_RUN),
         sweepTimeBudgetMs: readPositiveIntConfig(safeEnv, CONFIG.HAPPIER_SERVER_RETENTION__SWEEP_TIME_BUDGET_MS),
         maxCandidatesPerRulePerRun: readPositiveIntConfig(
