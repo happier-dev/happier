@@ -992,7 +992,7 @@ describe('neutral series dataset', () => {
     const mount = mountThroughReactNativeWeb(<Profiler id="bars" onRender={commit}>
       <StackedSeriesChart theme={theme} label="Orders" width={200} viewportHeight={100}
         series={[{ id: 'orders', label: 'Orders', points: [{ id: 'a', x: 'A', y: 10 }, { id: 'b', x: 'B', y: 20 }] }]}
-        variant="bar" barMotion={{ change: { stiffness: 180, damping: 22, mass: 1 } }} reducedMotion={false} testID="orders" />
+        variant="bar" size="full" barMotion={{ change: { stiffness: 180, damping: 22, mass: 1 } }} reducedMotion={false} testID="orders" />
     </Profiler>);
     try {
       expect(find(mount.container, 'orders-bar-0-0').style.height).toBe('50px');

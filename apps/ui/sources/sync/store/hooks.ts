@@ -2880,7 +2880,7 @@ export function useActiveMachineFacts(enabled = true, presented = true): Machine
 export function useActiveMachineNameInventory(enabled = true): readonly Machine[] {
   const owner = machineInventoryPresentation(getStorage());
   const select = React.useCallback((state: StorageState) => enabled
-    ? owner.active(state, 'name') : emptyArray, [enabled, owner]);
+    ? owner.active(state, 'name') : emptyArray as readonly Machine[], [enabled, owner]);
   return useStorage(select, enabled ? MACHINE_INVENTORY_SCOPE : EMPTY_STORAGE_SCOPE);
 }
 
