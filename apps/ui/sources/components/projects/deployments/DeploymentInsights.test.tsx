@@ -140,4 +140,21 @@ describe('DeploymentInsights empty states and auto-selection', () => {
       await screen.unmount();
     }
   });
+
+  it('lets Hosted Analytics copy a Node example with its events-only key', async () => {
+    const { ProductEventsSnippet } = await import('./productAnalytics/ProductEventsSnippet');
+    const endpoint = {
+      origin: 'https://api.happier.dev', publicKey: 'pub_hosted', serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN', hosted: true,
+    };
+    const screen = await renderScreen(<ProductEventsSnippet endpoint={endpoint} testID="product-events" />);
+    try {
+      await screen.pressByTestIdAsync('product-events.kind:node');
+      const { code } = screen.findByType(CodeBlockView).props;
+      expect(code).toContain('https://api.happier.dev/v1/hosted/analytics/events');
+      expect(code).toContain('pub_hosted');
+      expect(code).not.toContain(endpoint.serverTokenVariable);
+    } finally {
+      await screen.unmount();
+    }
+  });
 });

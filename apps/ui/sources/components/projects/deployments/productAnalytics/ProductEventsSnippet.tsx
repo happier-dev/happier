@@ -11,8 +11,8 @@ import { t } from '@/text';
 export type ProductSnippetKind = 'html' | 'next' | 'vite' | 'node' | 'react-native';
 
 /**
- * Where the app sends product events. The browser and native snippets carry the events-only public write key. The
- * Node snippet reads the collector credential from the Environment's variables and never the browser key.
+ * Where the app sends product events. Hosted snippets and Machine browser/native snippets use the events-only
+ * public write key. The Machine Node snippet reads its collector credential from the Environment's variables.
  */
 export type ProductEventsEndpoint = Readonly<{
   /** Canonical HTTPS origin of the configured public collector or Hosted Analytics server. */
@@ -83,17 +83,19 @@ export function buildProductEventsSnippet(
           "addEventListener('popstate', () => analytics.pageview());",
         ].join('\n'),
       };
-    case 'node':
+    case 'node': {
+      const credential = endpoint.hosted ? JSON.stringify(key) : `process.env.${endpoint.serverTokenVariable} ?? ''`;
       return {
         language: 'ts',
         code: [
           "import { createAnalyticsClient } from '@happier-dev/analytics';",
           '',
-          `const analytics = createAnalyticsClient({ url: '${url}', key: process.env.${endpoint.serverTokenVariable} ?? '' });`,
+          `const analytics = createAnalyticsClient({ url: '${url}', key: ${credential} });`,
           '',
           "analytics.capture('signup_completed', { actorId: user.id });",
         ].join('\n'),
       };
+    }
     case 'react-native':
       return {
         language: 'ts',
@@ -127,7 +129,7 @@ export function ProductEventsSnippet(
 ) {
   const [kind, setKind] = React.useState<ProductSnippetKind>('html');
   const { endpoint } = props;
-  const snippet = endpoint.origin && (kind === 'node' || endpoint.publicKey)
+  const snippet = endpoint.origin && (endpoint.publicKey || (kind === 'node' && !endpoint.hosted))
     ? buildProductEventsSnippet(kind, { ...endpoint, origin: endpoint.origin })
     : null;
   return (
