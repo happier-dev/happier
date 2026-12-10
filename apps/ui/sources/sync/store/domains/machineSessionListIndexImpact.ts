@@ -53,81 +53,73 @@ export function resolveMachineSessionListIndexImpact(params: Readonly<{
         };
     }
 
-    const machineIds = new Set([
-        ...Object.keys(params.previousMachineDisplays),
-        ...Object.keys(params.nextMachineDisplays),
-    ]);
-    const hasGroupingRelevantMachineChange = [...machineIds].some((machineId) => {
+    const changedMachineIds = new Set<string>();
+    const prevKeys = Object.keys(params.previousMachineDisplays);
+    for (let i = 0; i < prevKeys.length; i += 1) {
+        const machineId = prevKeys[i]!;
         const previousMachine = params.previousMachineDisplays[machineId];
         const nextMachine = params.nextMachineDisplays[machineId];
-        return !areMachineReplacementFieldsEqual(previousMachine, nextMachine)
-            || !areMachineProjectLabelsEqual(previousMachine, nextMachine);
-    });
-    if (!hasGroupingRelevantMachineChange) {
+        if (previousMachine === nextMachine) continue;
+        if (!areMachineReplacementFieldsEqual(previousMachine, nextMachine)
+            || !areMachineProjectLabelsEqual(previousMachine, nextMachine)) {
+            changedMachineIds.add(machineId);
+        }
+    }
+    const nextKeys = Object.keys(params.nextMachineDisplays);
+    for (let i = 0; i < nextKeys.length; i += 1) {
+        const machineId = nextKeys[i]!;
+        if (changedMachineIds.has(machineId)) continue;
+        const previousMachine = params.previousMachineDisplays[machineId];
+        const nextMachine = params.nextMachineDisplays[machineId];
+        if (previousMachine === nextMachine) continue;
+        if (!areMachineReplacementFieldsEqual(previousMachine, nextMachine)
+            || !areMachineProjectLabelsEqual(previousMachine, nextMachine)) {
+            changedMachineIds.add(machineId);
+        }
+    }
+    if (changedMachineIds.size === 0) {
         return {
             needsSessionListIndexRebuild: false,
             needsProjectManagerUpdate: false,
         };
     }
 
-    const referencedGroupIds = new Set<string>();
-
-    for (const session of params.sessions) {
+    let needsRebuildWithoutProjectManager = false;
+    for (let i = 0; i < params.sessions.length; i += 1) {
+        const session = params.sessions[i]!;
+        const rawMachineId = session.metadata?.machineId;
+        if (typeof rawMachineId !== 'string' || rawMachineId.length === 0) continue;
+        const candidateId = rawMachineId.trim();
+        if (!changedMachineIds.has(candidateId)) continue;
         const parts = resolveSessionProjectGroupingKeyParts(session.metadata ?? null);
-        if (!parts.pathKey) continue;
+        if (!parts.pathKey || !parts.machineId) continue;
 
-        const previousGroupId = parts.machineId ? `id:${parts.machineId}` : 'unknown';
-        const nextGroupId = previousGroupId;
-        referencedGroupIds.add(previousGroupId);
-        referencedGroupIds.add(nextGroupId);
-        if (parts.machineId) {
-            referencedGroupIds.add(`id:${parts.machineId}`);
-        }
-        if (previousGroupId !== nextGroupId) {
+        const previousMachine = params.previousMachineDisplays[parts.machineId];
+        const nextMachine = params.nextMachineDisplays[parts.machineId];
+        if (!areMachineReplacementFieldsEqual(previousMachine, nextMachine)) {
             return {
                 needsSessionListIndexRebuild: true,
                 needsProjectManagerUpdate: true,
             };
+        }
+        if (
+            getMachineDisplaySubtitle(previousMachine, parts.machineId)
+            !== getMachineDisplaySubtitle(nextMachine, parts.machineId)
+        ) {
+            return {
+                needsSessionListIndexRebuild: true,
+                needsProjectManagerUpdate: true,
+            };
+        }
+        if (!areMachineProjectLabelsEqual(previousMachine, nextMachine)) {
+            needsRebuildWithoutProjectManager = true;
         }
     }
-
-    for (const groupId of referencedGroupIds) {
-        if (groupId.startsWith('id:')) {
-            const machineId = groupId.slice('id:'.length);
-            const previousMachine = params.previousMachineDisplays[machineId];
-            const nextMachine = params.nextMachineDisplays[machineId];
-            if (!areMachineReplacementFieldsEqual(previousMachine, nextMachine)) {
-                return {
-                    needsSessionListIndexRebuild: true,
-                    needsProjectManagerUpdate: true,
-                };
-            }
-            if (!areMachineProjectLabelsEqual(previousMachine, nextMachine)) {
-                return {
-                    needsSessionListIndexRebuild: true,
-                    needsProjectManagerUpdate: false,
-                };
-            }
-        }
-
-        const prevSubtitle = groupId.startsWith('id:')
-            ? getMachineDisplaySubtitle(
-                params.previousMachineDisplays[groupId.slice('id:'.length)],
-                groupId.slice('id:'.length),
-            )
-            : 'unknown';
-        const nextSubtitle = groupId.startsWith('id:')
-            ? getMachineDisplaySubtitle(
-                params.nextMachineDisplays[groupId.slice('id:'.length)],
-                groupId.slice('id:'.length),
-            )
-            : 'unknown';
-        if (prevSubtitle !== nextSubtitle) {
-            return {
-                needsSessionListIndexRebuild: true,
-                needsProjectManagerUpdate: true,
-            };
-        }
+    if (needsRebuildWithoutProjectManager) {
+        return {
+            needsSessionListIndexRebuild: true,
+            needsProjectManagerUpdate: false,
+        };
     }
 
     return {

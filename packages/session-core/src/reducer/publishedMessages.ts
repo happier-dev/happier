@@ -2,25 +2,60 @@ import type { Message } from '../messages/messageTypes.js';
 import type { TranscriptObservationMetadata } from '../messages/transcriptObservationProvenance.js';
 import type { ReducerMessage, ReducerState } from './reducer.js';
 
+type PublishedEntry = {
+    message: Message;
+    hasCycleSuppression: boolean;
+    parentAncestorId: string | null;
+    ancestorIds: readonly string[] | null;
+};
+
 // Published snapshots follow the reducer lifetime. Without a caller-supplied `changedIds` set,
 // conversion always observes mutable rows and ancestor-dependent cycle suppression before retaining.
-const publishedByState = new WeakMap<ReducerState, WeakMap<ReducerMessage, Message>>();
+const publishedByState = new WeakMap<ReducerState, WeakMap<ReducerMessage, PublishedEntry>>();
 
 function retainFields<T extends object>(previous: T | undefined, next: T): T {
     if (!previous) return next;
+    const prevRecord = previous as Record<string, unknown>;
+    const nextRecord = next as Record<string, unknown>;
     let previousKeyCount = 0;
-    for (const key in previous) {
-        if (Object.hasOwn(previous, key)) previousKeyCount += 1;
+    for (const key in prevRecord) {
+        if (Object.hasOwn(prevRecord, key)) previousKeyCount += 1;
     }
     let nextKeyCount = 0;
-    for (const key in next) {
-        if (!Object.hasOwn(next, key)) continue;
+    for (const key in nextRecord) {
+        if (!Object.hasOwn(nextRecord, key)) continue;
         nextKeyCount += 1;
-        if (!Object.hasOwn(previous, key) || !Object.is(Reflect.get(previous, key), Reflect.get(next, key))) {
+        if (!Object.hasOwn(prevRecord, key) || !Object.is(prevRecord[key], nextRecord[key])) {
             return next;
         }
     }
     return previousKeyCount === nextKeyCount ? previous : next;
+}
+
+function sameAncestors(entry: PublishedEntry, ancestors?: ReadonlySet<string>): boolean {
+    const size = ancestors?.size ?? 0;
+    if (size === 0) {
+        return entry.parentAncestorId === null && entry.ancestorIds === null;
+    }
+    if (size === 1) {
+        return entry.ancestorIds === null
+            && entry.parentAncestorId !== null
+            && ancestors!.has(entry.parentAncestorId);
+    }
+    if (!entry.ancestorIds || entry.ancestorIds.length !== size) return false;
+    for (let i = 0; i < entry.ancestorIds.length; i += 1) {
+        if (!ancestors!.has(entry.ancestorIds[i]!)) return false;
+    }
+    return true;
+}
+
+function captureAncestors(ancestors?: ReadonlySet<string>): Pick<PublishedEntry, 'parentAncestorId' | 'ancestorIds'> {
+    const size = ancestors?.size ?? 0;
+    if (size === 0) return { parentAncestorId: null, ancestorIds: null };
+    if (size === 1) {
+        return { parentAncestorId: ancestors!.values().next().value ?? null, ancestorIds: null };
+    }
+    return { parentAncestorId: null, ancestorIds: Array.from(ancestors!) };
 }
 
 export function convertReducerMessageToMessage(
@@ -30,23 +65,26 @@ export function convertReducerMessageToMessage(
     changedIds?: ReadonlySet<string>,
 ): Message | null {
     let published = publishedByState.get(state);
-    const previous = published?.get(row);
+    const previousEntry = published?.get(row);
+    const previous = previousEntry?.message;
     // During an incremental reducer pass, any row outside `changedIds` was not mutated.
-    // Non-tool-call projections (text/user/event) and childless tool-calls have no ancestor
-    // cycle dependence, so reusing their published snapshot avoids O(K) sidechain re-projection.
-    if (changedIds && previous && !changedIds.has(row.id)) {
+    // Non-tool-call projections (text/user/event), childless tool-calls, and nested tool-calls
+    // without cycle suppression under identical ancestors reuse their published snapshot in O(1),
+    // because reducer.ts transitively adds every ancestor of every changed sidechain child to `changedIds`.
+    if (changedIds && previousEntry && previous && !changedIds.has(row.id)) {
         if (previous.kind !== 'tool-call') {
             return previous;
         }
         if (ancestors?.has(row.id)) {
             return null;
         }
-        if (previous.children.length === 0) {
+        if (previous.children.length === 0 || (!previousEntry.hasCycleSuppression && sameAncestors(previousEntry, ancestors))) {
             return previous;
         }
     }
 
-    const next = projectReducerMessage(row, state, ancestors, changedIds);
+    const cycleTracker = { suppressed: false };
+    const next = projectReducerMessage(row, state, ancestors, changedIds, cycleTracker);
     if (!next) return null;
     published ??= publishedByState.get(state);
     if (!published) {
@@ -61,7 +99,13 @@ export function convertReducerMessageToMessage(
         next.tool = retainFields(previous.tool, next.tool);
     }
     const retained = retainFields(previous, next);
-    published.set(row, retained);
+    const ancestorMeta = captureAncestors(ancestors);
+    published.set(row, {
+        message: retained,
+        hasCycleSuppression: cycleTracker.suppressed,
+        parentAncestorId: ancestorMeta.parentAncestorId,
+        ancestorIds: ancestorMeta.ancestorIds,
+    });
     return retained;
 }
 
@@ -70,6 +114,7 @@ function projectReducerMessage(
     state: ReducerState,
     ancestorMessageIds?: ReadonlySet<string>,
     changedIds?: ReadonlySet<string>,
+    cycleTracker?: { suppressed: boolean },
 ): Message | null {
     const hasObservationMetadata =
         reducerMsg.sourceCreatedAt !== undefined
@@ -132,7 +177,10 @@ function projectReducerMessage(
             ...(observationMetadata ?? {}),
         };
     } else if (reducerMsg.role === 'agent' && reducerMsg.tool !== null) {
-        if (ancestorMessageIds?.has(reducerMsg.id)) return null;
+        if (ancestorMessageIds?.has(reducerMsg.id)) {
+            if (cycleTracker) cycleTracker.suppressed = true;
+            return null;
+        }
 
         // Convert children recursively
         let childMessages: Message[] = [];
@@ -141,12 +189,50 @@ function projectReducerMessage(
             toolId.length > 0
                 ? (!state.sidechains.has(toolId) && reducerMsg.realID ? reducerMsg.realID : toolId)
                 : reducerMsg.realID ?? null;
-        let children = sidechainKey ? state.sidechains.get(sidechainKey) || [] : [];
-        if (children.length > 0) {
-            const childAncestorMessageIds = new Set(ancestorMessageIds);
-            childAncestorMessageIds.add(reducerMsg.id);
-            for (let child of children) {
-                let childMessage = convertReducerMessageToMessage(child, state, childAncestorMessageIds, changedIds);
+        let children = sidechainKey ? state.sidechains.get(sidechainKey) : undefined;
+        if (children && children.length > 0) {
+            const published = publishedByState.get(state);
+            let childAncestorMessageIds: Set<string> | undefined;
+            for (let i = 0; i < children.length; i += 1) {
+                const child = children[i]!;
+                // Check WeakMap cache before reading any field other than `.id` on unchanged children.
+                const cachedChild = changedIds ? published?.get(child) : undefined;
+                if (changedIds && cachedChild && !changedIds.has(child.id)) {
+                    const cachedMsg = cachedChild.message;
+                    if (cachedMsg.kind !== 'tool-call') {
+                        childMessages.push(cachedMsg);
+                        continue;
+                    }
+                    if (!childAncestorMessageIds) {
+                        childAncestorMessageIds = new Set(ancestorMessageIds);
+                        childAncestorMessageIds.add(reducerMsg.id);
+                    }
+                    if (childAncestorMessageIds.has(child.id)) {
+                        if (cycleTracker) cycleTracker.suppressed = true;
+                        continue;
+                    }
+                    if (cachedMsg.children.length === 0 || (!cachedChild.hasCycleSuppression && sameAncestors(cachedChild, childAncestorMessageIds))) {
+                        childMessages.push(cachedMsg);
+                        continue;
+                    }
+                }
+                let childMessage: Message | null;
+                if (child.tool !== null) {
+                    if (!childAncestorMessageIds) {
+                        childAncestorMessageIds = new Set(ancestorMessageIds);
+                        childAncestorMessageIds.add(reducerMsg.id);
+                    }
+                    if (childAncestorMessageIds.has(child.id)) {
+                        if (cycleTracker) cycleTracker.suppressed = true;
+                        continue;
+                    }
+                    childMessage = convertReducerMessageToMessage(child, state, childAncestorMessageIds, changedIds);
+                    if (cycleTracker && !cycleTracker.suppressed && published?.get(child)?.hasCycleSuppression) {
+                        cycleTracker.suppressed = true;
+                    }
+                } else {
+                    childMessage = convertReducerMessageToMessage(child, state, undefined, changedIds);
+                }
                 if (childMessage) {
                     childMessages.push(childMessage);
                 }

@@ -9,6 +9,7 @@ export type TranscriptMetadataIndex = {
     /** Sidechain tool-call owners keyed by `tool.id -> (messageId -> sidechainId)` for O(1) lookup. */
     sidechainToolsByToolId: Map<string, Map<string, string>>;
     rows: Map<string, IndexedRow>;
+    clearableMetadataRowIds: Set<string>;
     lastMainMessageId: string | null;
     completedRequestHistoryStartAt: number | null;
 };
@@ -45,6 +46,14 @@ function addSidechainTool(index: TranscriptMetadataIndex, toolId: string | null,
     owners.set(messageId, sidechainId);
 }
 
+export function syncClearableTranscriptMetadataRow(index: TranscriptMetadataIndex, message: ReducerMessage): void {
+    if (message.followDeliveryProjection !== undefined || message.messageActionReference !== undefined) {
+        index.clearableMetadataRowIds.add(message.id);
+    } else {
+        index.clearableMetadataRowIds.delete(message.id);
+    }
+}
+
 /** Register a sidechain child immediately on insertion so same-batch tool results resolve in O(1). */
 export function indexSidechainRow(index: TranscriptMetadataIndex, message: ReducerMessage, sidechainId: string): void {
     index.sidechainByMessageId.set(message.id, sidechainId);
@@ -78,6 +87,7 @@ export function indexTranscriptRow(index: TranscriptMetadataIndex, message: Redu
         index.rows.set(message.id, {message, realID: message.realID, localId: message.localId, toolId: nextToolId,
             ordinal: previous?.ordinal ?? index.rows.size});
     }
+    syncClearableTranscriptMetadataRow(index, message);
     if (sidechainId !== undefined) return;
     const seq = normalizeTranscriptSeq(message.seq);
     if ((seq !== null || message.realID !== null) && Number.isFinite(message.createdAt)) {
@@ -96,7 +106,7 @@ export function indexTranscriptRow(index: TranscriptMetadataIndex, message: Redu
 export function readTranscriptIndex(state: ReducerState): TranscriptMetadataIndex {
     if (state.transcriptMetadataIndex) return state.transcriptMetadataIndex;
     const index: TranscriptMetadataIndex = {byId: new Map(), byLocalId: new Map(), sidechainByMessageId: new Map(),
-        sidechainToolsByToolId: new Map(), rows: new Map(), lastMainMessageId: null, completedRequestHistoryStartAt: null};
+        sidechainToolsByToolId: new Map(), rows: new Map(), clearableMetadataRowIds: new Set(), lastMainMessageId: null, completedRequestHistoryStartAt: null};
     for (const [sidechainId, chain] of state.sidechains) {
         for (const row of chain) indexSidechainRow(index, row, sidechainId);
     }

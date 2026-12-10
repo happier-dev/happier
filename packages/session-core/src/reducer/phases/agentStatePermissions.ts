@@ -19,6 +19,26 @@ import {
     type ReducerStoredPermission,
 } from "../helpers/toolCallProjection.js";
 
+type CompletedRequestsSettledCheckpoint = {
+    completedRequestsRef: NonNullable<AgentState['completedRequests']>;
+    requestsRef: AgentState['requests'] | undefined;
+    requestCoverage: AgentStateRequestCoverageOptions | undefined;
+    completedRequestHistoryStartAt: number | null | undefined;
+    mainHistoryStartLoaded: boolean | undefined;
+    toolIdCount: number;
+    sidechainToolIdCount: number;
+};
+
+const completedRequestsCheckpointByState = new WeakMap<ReducerState, CompletedRequestsSettledCheckpoint>();
+
+function hasOwnEntries(record: Record<string, unknown> | null | undefined): boolean {
+    if (!record) return false;
+    for (const key in record) {
+        if (Object.hasOwn(record, key)) return true;
+    }
+    return false;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     return value as Record<string, unknown>;
@@ -105,7 +125,9 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
 
         // Process pending permission requests
         if (agentState.requests) {
-            for (const [permId, request] of Object.entries(agentState.requests)) {
+            for (const permId in agentState.requests) {
+                if (!Object.hasOwn(agentState.requests, permId)) continue;
+                const request = agentState.requests[permId]!;
                 // If this permission is also in completedRequests, use the shared coverage rule to decide
                 // whether that terminal/equivalent completion really covers this exact pending request.
                 // Some agents can re-prompt with the same permission id (same toolCallId) even after
@@ -303,7 +325,31 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
 
         // Process completed permission requests
         if (agentState.completedRequests) {
-            for (const [permId, completed] of Object.entries(agentState.completedRequests)) {
+            const checkpoint = completedRequestsCheckpointByState.get(state);
+            const canSkipSettledCompletedRequests =
+                checkpoint !== undefined
+                && checkpoint.completedRequestsRef === agentState.completedRequests
+                && pendingOverridesCompleted.size === 0
+                && incomingToolIds.size === 0
+                && (params.incomingToolResultIds?.size ?? 0) === 0
+                && state.orphanToolResults.size === 0
+                && state.toolIdToMessageId.size === checkpoint.toolIdCount
+                && state.sidechainToolIdToMessageId.size === checkpoint.sidechainToolIdCount
+                && checkpoint.requestCoverage === params.requestCoverage
+                && !(params.mainHistoryStartLoaded === true && checkpoint.mainHistoryStartLoaded !== true)
+                && !(typeof params.completedRequestHistoryStartAt === 'number'
+                    && (typeof checkpoint.completedRequestHistoryStartAt !== 'number'
+                        || params.completedRequestHistoryStartAt < checkpoint.completedRequestHistoryStartAt))
+                && (checkpoint.requestsRef === agentState.requests
+                    || (!hasOwnEntries(checkpoint.requestsRef) && !hasOwnEntries(agentState.requests)));
+
+            if (!canSkipSettledCompletedRequests) {
+                const changedSizeBeforeCompleted = changed.size;
+                const permissionsSizeBeforeCompleted = state.permissions.size;
+                const completedRequests = agentState.completedRequests;
+                for (const permId in completedRequests) {
+                    if (!Object.hasOwn(completedRequests, permId)) continue;
+                    const completed = completedRequests[permId]!;
                 // If we have a newer pending request for this id, do not let the older completed entry win.
                 if (pendingOverridesCompleted.has(permId)) {
                     continue;
@@ -554,7 +600,30 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                         changed,
                     });
                 }
+                }
+                if (
+                    changed.size === changedSizeBeforeCompleted
+                    && state.permissions.size === permissionsSizeBeforeCompleted
+                    && pendingOverridesCompleted.size === 0
+                    && incomingToolIds.size === 0
+                    && (params.incomingToolResultIds?.size ?? 0) === 0
+                    && state.orphanToolResults.size === 0
+                ) {
+                    completedRequestsCheckpointByState.set(state, {
+                        completedRequestsRef: completedRequests,
+                        requestsRef: agentState.requests,
+                        requestCoverage: params.requestCoverage,
+                        completedRequestHistoryStartAt: params.completedRequestHistoryStartAt,
+                        mainHistoryStartLoaded: params.mainHistoryStartLoaded,
+                        toolIdCount: state.toolIdToMessageId.size,
+                        sidechainToolIdCount: state.sidechainToolIdToMessageId.size,
+                    });
+                } else {
+                    completedRequestsCheckpointByState.delete(state);
+                }
             }
+        } else {
+            completedRequestsCheckpointByState.delete(state);
         }
     }
 }

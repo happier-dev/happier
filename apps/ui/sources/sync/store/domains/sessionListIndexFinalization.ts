@@ -85,10 +85,28 @@ export function pickOrdinarySessionListRows(
     rows: Readonly<Record<string, SessionListRenderableSession>>,
     membership: readonly string[],
 ): Record<string, SessionListRenderableSession> {
-    return Object.fromEntries(membership.flatMap((sessionId) => {
+    const picked: Record<string, SessionListRenderableSession> = {};
+    for (let i = 0; i < membership.length; i += 1) {
+        const sessionId = membership[i]!;
         const row = rows[sessionId];
-        return row ? [[sessionId, row] as const] : [];
-    }));
+        if (row) picked[sessionId] = row;
+    }
+    return picked;
+}
+
+export function listOrdinarySessionListRowsForServer(
+    state: OrdinaryRowsState,
+    serverId: string,
+): SessionListRenderableSession[] {
+    const rows = state.sessionListRowsByServerId?.[serverId];
+    const membership = state.ordinarySessionListMembershipByServerId?.[serverId];
+    if (!rows || !membership || membership.length === 0) return [];
+    const list: SessionListRenderableSession[] = [];
+    for (let i = 0; i < membership.length; i += 1) {
+        const row = rows[membership[i]!];
+        if (row) list.push(row);
+    }
+    return list;
 }
 
 export function readOrdinarySessionListRowsForServer(

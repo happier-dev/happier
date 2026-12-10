@@ -120,12 +120,11 @@ export function retainDeep<T>(previous: T | undefined, next: T, options?: Readon
     }
     if (!isPlainRecord(previous) || !isPlainRecord(next)) return next;
     const keys = Object.keys(next);
-    let previousKeyCount = 0;
+    const prevKeys = Object.keys(previous);
+    const previousKeyCount = prevKeys.length;
     let definedPrevious = 0;
-    for (const key in previous) {
-        if (!Object.hasOwn(previous, key)) continue;
-        previousKeyCount += 1;
-        if (previous[key] !== undefined) definedPrevious += 1;
+    for (let i = 0; i < previousKeyCount; i += 1) {
+        if (previous[prevKeys[i]!] !== undefined) definedPrevious += 1;
     }
     let definedNext = 0;
     for (let i = 0; i < keys.length; i += 1) {
@@ -206,15 +205,47 @@ export function retainKeyedRows<TRow>(
     keyOf: (row: TRow) => string,
     options?: Readonly<{ freeze: false }>,
 ): readonly TRow[] {
-    const publish = (rows: readonly TRow[]): readonly TRow[] => (options?.freeze === false ? rows : Object.freeze([...rows]));
-    if (!previous) return publish(incoming);
-    const previousByKey = new Map(previous.map(row => [keyOf(row), row]));
-    let changed = previous.length !== incoming.length;
-    const rows = incoming.map((row, index) => {
-        const existing = previousByKey.get(keyOf(row));
+    const shouldFreeze = options?.freeze !== false;
+    if (!previous) return shouldFreeze ? Object.freeze([...incoming]) : incoming;
+    const prevLen = previous.length;
+    const incLen = incoming.length;
+    let changed = prevLen !== incLen;
+    let previousByKey: Map<string, TRow> | null = null;
+    let rows: TRow[] | null = null;
+    for (let index = 0; index < incLen; index += 1) {
+        const row = incoming[index]!;
+        const rowKey = keyOf(row);
+        let existing: TRow | undefined;
+        if (previousByKey === null) {
+            const prevAtIndex = index < prevLen ? previous[index] : undefined;
+            if (prevAtIndex !== undefined && keyOf(prevAtIndex) === rowKey) {
+                existing = prevAtIndex;
+            } else {
+                previousByKey = new Map<string, TRow>();
+                for (let j = 0; j < prevLen; j += 1) {
+                    const prevRow = previous[j]!;
+                    previousByKey.set(keyOf(prevRow), prevRow);
+                }
+                existing = previousByKey.get(rowKey);
+            }
+        } else {
+            existing = previousByKey.get(rowKey);
+        }
         const retained = existing === undefined ? row : retainDeep(existing, row);
-        if (retained !== previous[index]) changed = true;
-        return retained;
-    });
-    return changed ? publish(rows) : previous;
+        if (retained !== previous[index]) {
+            changed = true;
+            if (rows === null) {
+                rows = new Array<TRow>(incLen);
+                for (let k = 0; k < index; k += 1) rows[k] = previous[k]!;
+            }
+            rows[index] = retained;
+        } else if (rows !== null) {
+            rows[index] = retained;
+        }
+    }
+    if (!changed) return previous;
+    if (rows === null) {
+        rows = previous.slice(0, incLen);
+    }
+    return shouldFreeze ? Object.freeze(rows) : rows;
 }

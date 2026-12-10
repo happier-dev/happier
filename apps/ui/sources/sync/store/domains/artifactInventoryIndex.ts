@@ -10,11 +10,20 @@ import { doesArtifactInventorySelectionMatchHeader, isApprovalSessionInventorySe
 /** Header-query membership, not body admission or authority. Only Artifact ingress writes it. */
 export type ArtifactInventoryIndex = ReadonlyMap<string, ReadonlySet<string>>;
 
-const key = (dimension: 'kind' | 'state' | 'session' | 'subject', value: string) => JSON.stringify([dimension, value]);
+const key = (dimension: 'kind' | 'state' | 'session' | 'subject', value: string) => `${dimension}\0${value}`;
 const browserKey = 'browser';
+const EMPTY_MEMBERSHIPS: readonly string[] = Object.freeze([]);
+
+function sameMemberships(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
 
 function memberships(artifact: DecryptedArtifact | undefined): readonly string[] {
-  if (!artifact) return [];
+  if (!artifact) return EMPTY_MEMBERSHIPS;
   const header = artifact.rawHeader ?? artifact.header;
   const keys: string[] = [];
   if (header) {
@@ -64,6 +73,7 @@ export function projectArtifactInventoryIndex(index: ArtifactInventoryIndex,
   for (const id of changedIds) {
     const previous = memberships(before[id]);
     const current = memberships(after[id]);
+    if (sameMemberships(previous, current)) continue;
     for (const membership of new Set([...previous, ...current])) {
       const present = current.includes(membership);
       const bucket = next.get(membership);

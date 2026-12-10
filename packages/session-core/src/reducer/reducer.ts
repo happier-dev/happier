@@ -146,7 +146,7 @@ import {
     type TranscriptMessageMetadataUpdate,
 } from "../messages/transcriptObservationProvenance.js";
 import { applyTranscriptAccountActorMetadata, type TranscriptAccountActorMetadata } from "../messages/transcriptAccountActor.js";
-import {indexSidechainRow, indexTranscriptRow, readTranscriptIndex, type TranscriptMetadataIndex} from './helpers/transcriptIndex.js';
+import {indexSidechainRow, indexTranscriptRow, readTranscriptIndex, syncClearableTranscriptMetadataRow, type TranscriptMetadataIndex} from './helpers/transcriptIndex.js';
 import {ReducerMessageIdMap} from './helpers/messageIdMap.js';
 import { readAuthoritativeTranscriptTarget, applyAuthoritativeTranscriptUpdate, areTranscriptSemanticValuesEqual,
     readTranscriptObservationMetadata, areTranscriptObservationMetadataEqual, type AuthoritativeTranscriptTarget } from './authoritativeTranscriptUpdates.js';
@@ -362,6 +362,7 @@ function hasMetadataUpdateFields(source: TranscriptMessageMetadataUpdate): boole
 }
 
 function applySingleTranscriptMetadataSource(
+    index: TranscriptMetadataIndex,
     target: ReducerMessage,
     source: TranscriptMessageMetadataUpdate,
     changed: Set<string>,
@@ -373,6 +374,7 @@ function applySingleTranscriptMetadataSource(
     }
     const before = readTranscriptObservationMetadata(target);
     applyTranscriptObservationMetadata(target, source);
+    syncClearableTranscriptMetadataRow(index, target);
     const actorChanged = applyTranscriptAccountActorMetadata(target, source);
     if (actorChanged || !areTranscriptObservationMetadataEqual(before, target)) changed.add(target.id);
 }
@@ -386,17 +388,55 @@ function reconcileTranscriptMetadata(
     const totalLength = primarySources.length + secondarySources.length;
     if (totalLength === 0) return;
     const index = readTranscriptIndex(state);
+    const hasClearableRows = index.clearableMetadataRowIds.size > 0;
+    if (!hasClearableRows) {
+        let singleSource: TranscriptMessageMetadataUpdate | null = null;
+        let activeCount = 0;
+        for (let i = 0; i < primarySources.length; i += 1) {
+            const source = primarySources[i]!;
+            if (hasMetadataUpdateFields(source)) {
+                singleSource = source;
+                activeCount += 1;
+                if (activeCount > 1) break;
+            }
+        }
+        if (activeCount <= 1) {
+            for (let i = 0; i < secondarySources.length; i += 1) {
+                const source = secondarySources[i]!;
+                if (hasMetadataUpdateFields(source)) {
+                    singleSource = source;
+                    activeCount += 1;
+                    if (activeCount > 1) break;
+                }
+            }
+        }
+        if (activeCount === 0) return;
+        if (activeCount === 1 && singleSource !== null) {
+            const idTargets = index.byId.get(singleSource.id);
+            const localTargets = singleSource.localId ? index.byLocalId.get(singleSource.localId) : undefined;
+            if (idTargets) {
+                for (const target of idTargets) applySingleTranscriptMetadataSource(index, target, singleSource, changed);
+            }
+            if (localTargets) {
+                for (const target of localTargets) {
+                    if (idTargets?.has(target)) continue;
+                    applySingleTranscriptMetadataSource(index, target, singleSource, changed);
+                }
+            }
+            return;
+        }
+    }
     if (totalLength === 1) {
         const source = primarySources.length === 1 ? primarySources[0]! : secondarySources[0]!;
         const idTargets = index.byId.get(source.id);
         const localTargets = source.localId ? index.byLocalId.get(source.localId) : undefined;
         if (idTargets) {
-            for (const target of idTargets) applySingleTranscriptMetadataSource(target, source, changed);
+            for (const target of idTargets) applySingleTranscriptMetadataSource(index, target, source, changed);
         }
         if (localTargets) {
             for (const target of localTargets) {
                 if (idTargets?.has(target)) continue;
-                applySingleTranscriptMetadataSource(target, source, changed);
+                applySingleTranscriptMetadataSource(index, target, source, changed);
             }
         }
         return;
@@ -406,6 +446,7 @@ function reconcileTranscriptMetadata(
     const targets = new Set<ReducerMessage>();
     const collect = (sources: readonly TranscriptMessageMetadataUpdate[]) => {
         for (const source of sources) {
+            if (!hasClearableRows && !hasMetadataUpdateFields(source)) continue;
             byId.set(source.id, source);
             if (source.localId !== null) byLocalId.set(source.localId, source);
             const idTargets = index.byId.get(source.id);
@@ -422,7 +463,7 @@ function reconcileTranscriptMetadata(
         const source = (target.realID ? byId.get(target.realID) : undefined)
             ?? (target.localId ? byLocalId.get(target.localId) : undefined);
         if (!source) continue;
-        applySingleTranscriptMetadataSource(target, source, changed);
+        applySingleTranscriptMetadataSource(index, target, source, changed);
     }
 }
 
@@ -535,7 +576,7 @@ export function reducer(
     // Normalize ordering upfront so all phases (sidechain tracing, streaming merge, tool updates)
     // see a coherent timeline.
     const orderedIncomingMessages = (() => {
-        if (messages.length <= 1) return messages;
+        if (messages.length <= 1 || isIncomingMessagesAlreadyOrdered(messages)) return messages;
 
         const indexed = messages.map((msg, index) => ({
             msg,
@@ -583,23 +624,32 @@ export function reducer(
     // Read acknowledgement follows activity actually applied by this owner, including
     // worker rows omitted from the main timeline and terminal markers without ready.
     let latestNonRenderableMessageSeq: number | undefined;
-    for (const message of tracedMessages) {
-        if (isRecoveredHistoryTranscriptObservation(message)) continue;
-        if (!message.sidechainId && !message.isSidechain
-            && !(message.role === 'event' && message.content.type === 'task-lifecycle'
-                && message.content.event !== 'task_started')) continue;
-        const seq = normalizeTranscriptSeq(message.seq);
-        if (seq !== null) latestNonRenderableMessageSeq = Math.max(latestNonRenderableMessageSeq ?? 0, seq);
-    }
-
-    // Separate sidechain and non-sidechain messages.
+    // Separate sidechain and non-sidechain messages in a single pass.
     // Important: sidechain messages must never appear in the main transcript, even if sidechainId
     // isn't resolved yet (otherwise subagent tool execution leaks into the main timeline).
-    let nonSidechainMessages = tracedMessages.filter(msg => !msg.sidechainId && !msg.isSidechain);
-    const sidechainMessages = tracedMessages.filter(msg => msg.sidechainId);
-    for (const message of nonSidechainMessages) {
-        if (Number.isFinite(message.createdAt)) {
-            completedRequestHistoryStartAt = Math.min(completedRequestHistoryStartAt ?? message.createdAt, message.createdAt);
+    let nonSidechainMessages: typeof tracedMessages = [];
+    const sidechainMessages: typeof tracedMessages = [];
+    for (let i = 0; i < tracedMessages.length; i += 1) {
+        const message = tracedMessages[i]!;
+        if (
+            !isRecoveredHistoryTranscriptObservation(message)
+            && (
+                message.sidechainId
+                || message.isSidechain
+                || (message.role === 'event' && message.content.type === 'task-lifecycle'
+                    && message.content.event !== 'task_started')
+            )
+        ) {
+            const seq = normalizeTranscriptSeq(message.seq);
+            if (seq !== null) latestNonRenderableMessageSeq = Math.max(latestNonRenderableMessageSeq ?? 0, seq);
+        }
+        if (message.sidechainId) {
+            sidechainMessages.push(message);
+        } else if (!message.isSidechain) {
+            nonSidechainMessages.push(message);
+            if (Number.isFinite(message.createdAt)) {
+                completedRequestHistoryStartAt = Math.min(completedRequestHistoryStartAt ?? message.createdAt, message.createdAt);
+            }
         }
     }
 
@@ -806,11 +856,44 @@ function readContextUsedTokensFromUsage(usage: UsageData): number | null {
     return readContextUsageTelemetryNumber(usage, 'context_used_tokens');
 }
 
+function isIncomingMessagesAlreadyOrdered(messages: readonly NormalizedMessage[]): boolean {
+    const first = messages[0]!;
+    let prevSeq = normalizeTranscriptSeq(first.seq);
+    let prevCreatedAt = typeof first.createdAt === 'number' && Number.isFinite(first.createdAt) ? first.createdAt : null;
+    for (let i = 1; i < messages.length; i += 1) {
+        const curr = messages[i]!;
+        const currSeq = normalizeTranscriptSeq(curr.seq);
+        const currCreatedAt = typeof curr.createdAt === 'number' && Number.isFinite(curr.createdAt) ? curr.createdAt : null;
+        if (prevSeq !== null && currSeq !== null) {
+            if (prevSeq > currSeq) return false;
+            if (prevSeq < currSeq) {
+                prevSeq = currSeq;
+                prevCreatedAt = currCreatedAt;
+                continue;
+            }
+        } else if (prevSeq === null && currSeq !== null) {
+            return false;
+        } else if (prevSeq !== null && currSeq === null) {
+            prevSeq = currSeq;
+            prevCreatedAt = currCreatedAt;
+            continue;
+        }
+        if (prevCreatedAt !== null && currCreatedAt !== null) {
+            if (prevCreatedAt > currCreatedAt) return false;
+        } else if (prevCreatedAt === null && currCreatedAt !== null) {
+            return false;
+        }
+        prevSeq = currSeq;
+        prevCreatedAt = currCreatedAt;
+    }
+    return true;
+}
+
 function readContextSnapshotFromUsage(usage: UsageData): SessionContextUsageSnapshotV1 | null {
     const usageRecord = asRecord(usage);
-    const result = SessionContextUsageSnapshotV1Schema.safeParse(
-        usageRecord?.contextSnapshot ?? usageRecord?.context_snapshot,
-    );
+    const rawSnapshot = usageRecord?.contextSnapshot ?? usageRecord?.context_snapshot;
+    if (!rawSnapshot || typeof rawSnapshot !== 'object') return null;
+    const result = SessionContextUsageSnapshotV1Schema.safeParse(rawSnapshot);
     return result.success ? result.data : null;
 }
 

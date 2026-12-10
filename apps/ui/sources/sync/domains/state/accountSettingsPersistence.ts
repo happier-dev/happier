@@ -1,7 +1,9 @@
 import { applySettings, settingsDefaults, settingsParse, type Settings } from '@/sync/domains/settings/settings';
+import { readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { REMOTE_ALERT_ATTENTION_DELIVERY_EVENT_IDS } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 import { resolveAttentionDeliveryPreviewBehavior } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
+import { areSnapshotProjectionsEquivalent } from './structuralSharing';
 import { stripMigratedSessionOrganizationSettings } from '@/sync/domains/settings/parse/accountSettingsLegacyCleanup';
 import {
     pickLocalOnlyAccountSettings,
@@ -208,6 +210,13 @@ function splitLocalOnlySettings(settings: Partial<Settings>): {
     return { localOnlySettings, serverBackedSettings };
 }
 
+function hasLegacyNewSessionUiStateKey(raw: string): boolean {
+    return raw.includes('lastUsedBackendTarget')
+        || raw.includes('lastUsedAgent')
+        || raw.includes('lastNewSessionAgentPickerViewV1')
+        || raw.includes('newSessionOrdinaryEntryDraftId');
+}
+
 function saveAccountSettingsEnvelope(
     scope: AccountSettingsScope,
     settings: Settings,
@@ -218,13 +227,17 @@ function saveAccountSettingsEnvelope(
     const key = accountSettingsKey(scope);
     const previous = storage.getString(key);
     let previousEnvelope: unknown;
-    try { previousEnvelope = previous ? JSON.parse(previous) : undefined; } catch {
-        // A malformed cache has no admitted history to import.
-    }
-    if (isPlainRecord(previousEnvelope)) {
-        // A refused import must leave its source intact, including when an
-        // unrelated preference save arrives before the next startup/read.
-        migrateNewSessionUiState(scope, previousEnvelope.settings);
+    let parsedPrevious = false;
+    if (previous && hasLegacyNewSessionUiStateKey(previous)) {
+        parsedPrevious = true;
+        try { previousEnvelope = JSON.parse(previous); } catch {
+            // A malformed cache has no admitted history to import.
+        }
+        if (isPlainRecord(previousEnvelope)) {
+            // A refused import must leave its source intact, including when an
+            // unrelated preference save arrives before the next startup/read.
+            migrateNewSessionUiState(scope, previousEnvelope.settings);
+        }
     }
     const sanitizedSettings = stripMigratedSessionOrganizationSettings(
         migrateNewSessionUiState(scope, settings) as Record<string, unknown>,
@@ -235,7 +248,7 @@ function saveAccountSettingsEnvelope(
     // Native notification extensions cannot run the application Settings parser.
     // Keep this derived presentation in the same atomic record as its sole source:
     // local edits also pass here before their Home settings-version CAS succeeds.
-    const policy = settingsParse(persistedSettings).attentionDeliveryPolicyV1;
+    const policy = readAccountAttentionDeliveryPolicy(persistedSettings);
     const nativeNotificationPreviews = {
         v: 1,
         events: Object.fromEntries(
@@ -249,11 +262,12 @@ function saveAccountSettingsEnvelope(
     const serialized = JSON.stringify(envelope);
     if (previous === serialized) return;
     if (previous) {
-        try {
-            if (areAccountSettingsJsonValuesEqual(previousEnvelope, JSON.parse(serialized) as unknown)) return;
-        } catch {
-            // A malformed prior cache must be replaced by the current complete envelope.
+        if (!parsedPrevious) {
+            try { previousEnvelope = JSON.parse(previous); } catch {
+                // A malformed prior cache must be replaced by the current complete envelope.
+            }
         }
+        if (previousEnvelope !== undefined && areSnapshotProjectionsEquivalent(previousEnvelope, envelope)) return;
     }
     storage.set(key, serialized);
     // Exact-Home consumers also observe admission of synchronized policy, even

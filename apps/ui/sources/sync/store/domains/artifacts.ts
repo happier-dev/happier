@@ -56,34 +56,51 @@ function patchApprovalArtifactGroups(
   return groups;
 }
 
-function retainArtifactSlices(previous: DecryptedArtifact | undefined, incoming: DecryptedArtifact): DecryptedArtifact {
+const ARTIFACT_RETAINED_SLICE_KEYS = ['header', 'rawHeader', 'sessions', 'body', 'provenance', 'storageIdentity'] as const;
+
+function retainArtifactSlices(
+  previous: DecryptedArtifact | undefined,
+  incoming: DecryptedArtifact,
+  knownSameRawHeader = false,
+): DecryptedArtifact {
   if (!previous?.isDecrypted || !incoming.isDecrypted) return incoming;
-  const before = previous;
   let retained = incoming;
-  function retainField<Key extends 'header' | 'rawHeader' | 'sessions' | 'body' | 'provenance' | 'storageIdentity'>(key: Key): void {
-    const value = before[key];
-    if (value === incoming[key] || value === null || typeof value !== 'object'
-      || !sameStrictJsonValue(value, incoming[key])) return;
+  for (let i = 0; i < ARTIFACT_RETAINED_SLICE_KEYS.length; i += 1) {
+    const key = ARTIFACT_RETAINED_SLICE_KEYS[i]!;
+    const value = previous[key];
+    const incomingValue = incoming[key];
+    if (value === incomingValue || value === null || typeof value !== 'object') continue;
+    if (key === 'rawHeader' && knownSameRawHeader) {
+      if (retained === incoming) retained = { ...incoming };
+      (retained as unknown as Record<string, unknown>)[key] = value;
+      continue;
+    }
+    if (!sameStrictJsonValue(value, incomingValue)) continue;
     if (retained === incoming) retained = { ...incoming };
-    retained[key] = value;
+    (retained as unknown as Record<string, unknown>)[key] = value;
   }
-  for (const key of ['header', 'rawHeader', 'sessions', 'body', 'provenance', 'storageIdentity'] as const) retainField(key);
   return retained;
 }
 
-function retainOpenedContent(previous: DecryptedArtifact | undefined, incoming: DecryptedArtifact): DecryptedArtifact {
+function retainOpenedContent(
+  previous: DecryptedArtifact | undefined,
+  incoming: DecryptedArtifact,
+): Readonly<{ artifact: DecryptedArtifact; sameRawHeader: boolean }> {
   if (!previous?.isDecrypted || !incoming.isDecrypted
     || incoming.bodyVersion === undefined || incoming.bodyVersion !== previous.bodyVersion
     || incoming.headerVersion !== previous.headerVersion || incoming.storageMode !== previous.storageMode
     || incoming.access === undefined || (previous.access !== undefined && incoming.access !== previous.access)
-    || !incoming.ownerAccountId || (previous.ownerAccountId !== undefined && incoming.ownerAccountId !== previous.ownerAccountId)
-    || !sameStrictJsonValue(incoming.rawHeader, previous.rawHeader)) return incoming;
+    || !incoming.ownerAccountId || (previous.ownerAccountId !== undefined && incoming.ownerAccountId !== previous.ownerAccountId)) {
+    return { artifact: incoming, sameRawHeader: false };
+  }
+  const sameRawHeader = sameStrictJsonValue(incoming.rawHeader, previous.rawHeader);
+  if (!sameRawHeader) return { artifact: incoming, sameRawHeader: false };
 
   const sameCustody = incoming.storageMode === 'plain' || (incoming.storageMode === 'e2ee'
     && incoming.storageIdentity !== undefined && previous.storageIdentity !== undefined
     && incoming.storageIdentity.contentKeyEnvelope === previous.storageIdentity.contentKeyEnvelope
     && incoming.storageIdentity.provenanceKeyEnvelope === previous.storageIdentity.provenanceKeyEnvelope);
-  if (!sameCustody) return incoming;
+  if (!sameCustody) return { artifact: incoming, sameRawHeader: true };
   // Omitted attribution was not demanded by this background index. An explicit
   // undefined from a reader that opened it still clears removed private metadata.
   const retainBody = incoming.body === undefined && previous.body !== undefined;
@@ -92,10 +109,13 @@ function retainOpenedContent(previous: DecryptedArtifact | undefined, incoming: 
   const retainProvenance = incoming.access === previous.access && incoming.ownerAccountId === previous.ownerAccountId
     && !Object.hasOwn(incoming, 'provenance') && Object.hasOwn(previous, 'provenance');
   const retainAdmission = incoming.body === undefined && previous.evictedOpenApprovalAdmission !== undefined;
-  if (!retainBody && !retainProvenance && !retainAdmission) return incoming;
-  return { ...incoming, ...(retainBody ? { body: previous.body } : {}),
-    ...(retainProvenance ? { provenance: previous.provenance } : {}),
-    ...(retainAdmission ? { evictedOpenApprovalAdmission: previous.evictedOpenApprovalAdmission } : {}) };
+  if (!retainBody && !retainProvenance && !retainAdmission) return { artifact: incoming, sameRawHeader: true };
+  return {
+    artifact: { ...incoming, ...(retainBody ? { body: previous.body } : {}),
+      ...(retainProvenance ? { provenance: previous.provenance } : {}),
+      ...(retainAdmission ? { evictedOpenApprovalAdmission: previous.evictedOpenApprovalAdmission } : {}) },
+    sameRawHeader: true,
+  };
 }
 
 function reconcileArtifacts(
@@ -129,8 +149,9 @@ function reconcileArtifacts(
     const retainSize = before?.storedSizeBytes !== undefined && withKnownAccess.storedSizeBytes === undefined
       && withKnownAccess.headerVersion === before.headerVersion && withKnownAccess.bodyVersion === before.bodyVersion
       && withKnownAccess.ownerAccountId === before.ownerAccountId && withKnownAccess.storageMode === before.storageMode;
-    const artifact = retainArtifactSlices(before, retainOpenedContent(before, retainSize
-      ? { ...withKnownAccess, storedSizeBytes: before.storedSizeBytes } : withKnownAccess));
+    const opened = retainOpenedContent(before, retainSize
+      ? { ...withKnownAccess, storedSizeBytes: before.storedSizeBytes } : withKnownAccess);
+    const artifact = retainArtifactSlices(before, opened.artifact, opened.sameRawHeader);
     if (sameStrictJsonValue(before, artifact)) continue;
     if (before ? before.headerVersion !== artifact.headerVersion || before.bodyVersion !== artifact.bodyVersion
       || before.storageMode !== artifact.storageMode : newArtifactsChangeStorage) storageChanged = true;

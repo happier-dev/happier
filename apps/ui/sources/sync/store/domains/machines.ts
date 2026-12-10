@@ -36,7 +36,7 @@ import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscription
 import type { StoreGet, StoreSet } from './_shared';
 import { indexMachineInventory, mergeMachineInventory } from './machines/machineInventory';
 import { isMachineVisibleForLaunchSelection, isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import { readOrdinarySessionListRowsForServer } from './sessionListIndexFinalization';
+import { listOrdinarySessionListRowsForServer, readOrdinarySessionListRowsForServer } from './sessionListIndexFinalization';
 
 export { resolveMachineSessionListIndexImpact } from './machineSessionListIndexImpact';
 
@@ -190,9 +190,10 @@ function retainMachinePresence(
 function retainMachineDisplay(
     previous: MachineDisplayRenderable | undefined,
     next: MachineDisplayRenderable,
+    semanticsEqual?: boolean,
 ): MachineDisplayRenderable {
     if (!previous) return { ...next, activity: undefined };
-    if (areMachineDisplaySemanticsEqual(previous, next)) return previous;
+    if (semanticsEqual ?? areMachineDisplaySemanticsEqual(previous, next)) return previous;
     const retained = {
         ...next,
         activity: previous.activity,
@@ -286,14 +287,21 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
             if (update.activeAt === newestActiveAt && update.active && !activity.active) continue;
             // Known rows retain immutable content snapshots. Reapplying their
             // raw active field would retain the same row and recurse forever.
-            const projections = [activeMachine, display, presence, activePresence];
-            if ([machine, ...projections].every(projection => {
-                const current = projection ? readMachineActivity(projection) : null;
-                return !current || (current.active === update.active && current.activeAt === update.activeAt);
-            })) continue;
+            const isProjectionCurrent = (projection: MachinePresence | Machine | MachineDisplayRenderable | undefined): boolean => {
+                if (!projection) return true;
+                const current = readMachineActivity(projection);
+                return current.active === update.active && current.activeAt === update.activeAt;
+            };
+            if (
+                activity.active === update.active && activity.activeAt === update.activeAt
+                && isProjectionCurrent(activeMachine)
+                && isProjectionCurrent(display)
+                && isProjectionCurrent(presence)
+                && isProjectionCurrent(activePresence)
+            ) continue;
             // The bulk publisher commits each yield before requesting the next,
             // so repeated ids reconcile against the preceding admitted clock.
-            yield { machine, activity: update, projections };
+            yield { machine, activity: update, projections: [activeMachine, display, presence, activePresence] };
             changedMachineIds.push(update.id);
         }
     }
@@ -377,8 +385,8 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                         shouldUpdateActiveProjection ? state.machineDisplayById[machine.id] : null,
                     ]);
                 });
-                if (replace) {
-                    const retainedIds = new Set(normalizedMachines.map(machine => machine.id));
+                const retainedIds = replace ? new Set(normalizedMachines.map(machine => machine.id)) : null;
+                if (retainedIds) {
                     for (const id of Object.keys(currentMachineById)) if (!retainedIds.has(id)) changedMachineIds.add(id);
                 }
                 // Retain once, then publish that exact record to both projections.
@@ -405,8 +413,7 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                     const previousPresence = state.machinePresenceByServerId[sourceServerId] ?? {};
                     let nextPresence = previousPresence;
                     const changedScopedPresenceIds: string[] = [];
-                    if (replace) {
-                        const retainedIds = new Set(normalizedMachines.map((machine) => machine.id));
+                    if (retainedIds) {
                         for (const id of Object.keys(previousPresence)) {
                             if (retainedIds.has(id)) continue;
                             if (nextPresence === previousPresence) nextPresence = { ...previousPresence };
@@ -547,8 +554,7 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                 }
 
                 const changedActivePresenceIds: string[] = [];
-                if (replace) {
-                    const retainedIds = new Set(normalizedMachines.map((machine) => machine.id));
+                if (retainedIds) {
                     for (const id of Object.keys(state.machinePresenceById)) {
                         if (retainedIds.has(id)) continue;
                         if (machinePresenceById === state.machinePresenceById) machinePresenceById = { ...state.machinePresenceById };
@@ -576,8 +582,7 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                 let hasDisplaySemanticChanges = false;
                 const machinesWithAdvancedDaemonState = new Set<string>();
 
-                if (replace) {
-                    const retainedIds = new Set(normalizedMachines.map((machine) => machine.id));
+                if (retainedIds) {
                     for (const id of Object.keys(mergedMachines)) {
                         if (retainedIds.has(id)) continue;
                         if (mergedMachines === state.machines) mergedMachines = { ...state.machines };
@@ -612,8 +617,9 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                     const nextDisplay = buildMachineDisplayRenderableFromMachine(machine,
                         warmDisplay?.metadataVersion === machine.metadataVersion ? warmDisplay : undefined);
                     const previousDisplay = state.machineDisplayById[machine.id];
-                    if (!areMachineDisplaySemanticsEqual(previousDisplay, nextDisplay)) hasDisplaySemanticChanges = true;
-                    const retainedDisplay = retainMachineDisplay(previousDisplay, nextDisplay);
+                    const displaySemanticsEqual = areMachineDisplaySemanticsEqual(previousDisplay, nextDisplay);
+                    if (!displaySemanticsEqual) hasDisplaySemanticChanges = true;
+                    const retainedDisplay = retainMachineDisplay(previousDisplay, nextDisplay, displaySemanticsEqual);
                     if (retainedDisplay !== previousDisplay) {
                         if (mergedMachineDisplays === state.machineDisplayById) {
                             mergedMachineDisplays = { ...state.machineDisplayById };
@@ -643,31 +649,32 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
 
                 const previousIndexByServerId = state.sessionListIndexByServerId ?? {};
                 const previousActiveIndex = activeServerId ? (previousIndexByServerId[activeServerId] ?? null) : null;
-                const activeSessionListRows = activeServerId && (hasDisplaySemanticChanges || previousActiveIndex == null)
-                    ? readOrdinarySessionListRowsForServer(state, activeServerId) : {};
                 let needsSessionListIndexRebuild = Boolean(activeServerId) && previousActiveIndex == null;
                 let needsProjectManagerUpdate = false;
 
-                if (!needsSessionListIndexRebuild && hasDisplaySemanticChanges) {
-                    const machineImpact = resolveMachineSessionListIndexImpact({
-                        sessions: Object.values(activeSessionListRows),
-                        previousMachineDisplays: state.machineDisplayById ?? {},
-                        nextMachineDisplays: mergedMachineDisplays,
-                        usesProjectGrouping: usesProjectGroupingInSessionList({
-                            layoutV1: state.settings.sessionListLayoutV1,
-                        }),
+                if (!needsSessionListIndexRebuild && activeServerId && hasDisplaySemanticChanges) {
+                    const usesProjectGrouping = usesProjectGroupingInSessionList({
+                        layoutV1: state.settings.sessionListLayoutV1,
                     });
-                    if (machineImpact.needsSessionListIndexRebuild) {
-                        needsSessionListIndexRebuild = true;
-                    }
-                    if (machineImpact.needsProjectManagerUpdate) {
-                        needsProjectManagerUpdate = true;
+                    if (usesProjectGrouping) {
+                        const machineImpact = resolveMachineSessionListIndexImpact({
+                            sessions: listOrdinarySessionListRowsForServer(state, activeServerId),
+                            previousMachineDisplays: state.machineDisplayById ?? {},
+                            nextMachineDisplays: mergedMachineDisplays,
+                            usesProjectGrouping: true,
+                        });
+                        if (machineImpact.needsSessionListIndexRebuild) {
+                            needsSessionListIndexRebuild = true;
+                        }
+                        if (machineImpact.needsProjectManagerUpdate) {
+                            needsProjectManagerUpdate = true;
+                        }
                     }
                 }
 
                 const nextSessionListIndex = needsSessionListIndexRebuild && activeServerId
                     ? buildActiveServerSessionListIndex({
-                        sessions: activeSessionListRows,
+                        sessions: readOrdinarySessionListRowsForServer(state, activeServerId),
                         sessionRecords: state.sessions,
                         machines: mergedMachineDisplays,
                         machineRecords: mergedMachines,
@@ -770,8 +777,9 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                         state.machines[machine.id],
                     ]);
                     const previousDisplay = state.machineDisplayById[machine.id];
-                    if (!areMachineDisplaySemanticsEqual(previousDisplay, nextDisplay)) hasDisplaySemanticChanges = true;
-                    const retained = retainMachineDisplay(previousDisplay, nextDisplay);
+                    const displaySemanticsEqual = areMachineDisplaySemanticsEqual(previousDisplay, nextDisplay);
+                    if (!displaySemanticsEqual) hasDisplaySemanticChanges = true;
+                    const retained = retainMachineDisplay(previousDisplay, nextDisplay, displaySemanticsEqual);
                     // The incoming fields are this arrival; a copied projection can still hold an older activity state.
                     const activity = nextDisplay;
                     const previousActivity = previousDisplay ? readMachineActivity(previousDisplay) : null;
@@ -788,10 +796,26 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                 }
                 const previousIndexByServerId = state.sessionListIndexByServerId ?? {};
                 const previousActiveIndex = activeServerId ? (previousIndexByServerId[activeServerId] ?? null) : null;
-                const activeSessionListRows = activeServerId ? readOrdinarySessionListRowsForServer(state, activeServerId) : {};
-                const nextSessionListIndex = activeServerId
+                let needsSessionListIndexRebuild = Boolean(activeServerId) && previousActiveIndex == null;
+                if (!needsSessionListIndexRebuild && activeServerId && hasDisplaySemanticChanges) {
+                    const usesProjectGrouping = usesProjectGroupingInSessionList({
+                        layoutV1: state.settings.sessionListLayoutV1,
+                    });
+                    if (usesProjectGrouping) {
+                        const machineImpact = resolveMachineSessionListIndexImpact({
+                            sessions: listOrdinarySessionListRowsForServer(state, activeServerId),
+                            previousMachineDisplays: state.machineDisplayById ?? {},
+                            nextMachineDisplays,
+                            usesProjectGrouping: true,
+                        });
+                        if (machineImpact.needsSessionListIndexRebuild) {
+                            needsSessionListIndexRebuild = true;
+                        }
+                    }
+                }
+                const nextSessionListIndex = needsSessionListIndexRebuild && activeServerId
                     ? buildActiveServerSessionListIndex({
-                        sessions: activeSessionListRows,
+                        sessions: readOrdinarySessionListRowsForServer(state, activeServerId),
                         sessionRecords: state.sessions,
                         machines: nextMachineDisplays,
                         machineRecords: state.machines,

@@ -167,29 +167,34 @@ function normalizeDisplayState(
     return displayState;
 }
 
+function normalizeDisplayItems<T extends { display: UiSessionOrganizationFolder['display']; displayState?: SessionOrganizationDisplayState | ProtocolSessionOrganizationDisplayState }>(
+    items: readonly T[],
+): Array<Omit<T, 'displayState'> & { displayState: SessionOrganizationDisplayState }> {
+    let copied: Array<Omit<T, 'displayState'> & { displayState: SessionOrganizationDisplayState }> | null = null;
+    for (let i = 0; i < items.length; i += 1) {
+        const item = items[i]!;
+        const normalized = normalizeDisplayState(item.display, item.displayState);
+        if (normalized !== item.displayState) {
+            if (copied === null) copied = items.slice(0, i) as unknown as Array<Omit<T, 'displayState'> & { displayState: SessionOrganizationDisplayState }>;
+            copied.push({ ...item, displayState: normalized });
+        } else if (copied !== null) {
+            copied.push(item as unknown as Omit<T, 'displayState'> & { displayState: SessionOrganizationDisplayState });
+        }
+    }
+    return copied ?? (items as unknown as Array<Omit<T, 'displayState'> & { displayState: SessionOrganizationDisplayState }>);
+}
+
 function normalizeUiSessionOrganizationSnapshot(
     snapshot: SessionOrganizationSnapshot | UiSessionOrganizationSnapshot,
 ): UiSessionOrganizationSnapshot {
     const { sessionAppearances, ...rest } = snapshot;
     return {
         ...rest,
-        folders: snapshot.folders.map((folder) => ({
-            ...folder,
-            displayState: normalizeDisplayState(folder.display, folder.displayState),
-        })),
-        tags: snapshot.tags.map((tag) => ({
-            ...tag,
-            displayState: normalizeDisplayState(tag.display, tag.displayState),
-        })),
-        labels: snapshot.labels.map((label) => ({
-            ...label,
-            displayState: normalizeDisplayState(label.display, label.displayState),
-        })),
+        folders: normalizeDisplayItems<SessionOrganizationSnapshot['folders'][number] | UiSessionOrganizationFolder>(snapshot.folders) as UiSessionOrganizationFolder[],
+        tags: normalizeDisplayItems<SessionOrganizationSnapshot['tags'][number] | UiSessionOrganizationTag>(snapshot.tags) as UiSessionOrganizationTag[],
+        labels: normalizeDisplayItems<SessionOrganizationSnapshot['labels'][number] | UiSessionOrganizationLabel>(snapshot.labels) as UiSessionOrganizationLabel[],
         ...(sessionAppearances === undefined ? {} : {
-            sessionAppearances: sessionAppearances.map((appearance) => ({
-                ...appearance,
-                displayState: normalizeDisplayState(appearance.display, appearance.displayState),
-            })),
+            sessionAppearances: normalizeDisplayItems<NonNullable<SessionOrganizationSnapshot['sessionAppearances']>[number] | UiSessionOrganizationSessionAppearance>(sessionAppearances) as UiSessionOrganizationSessionAppearance[],
         }),
     };
 }
@@ -229,17 +234,31 @@ function replaceLabelsForServer(
     serverId: string,
     labels: readonly UiSessionOrganizationLabel[],
 ): Record<string, UiSessionOrganizationLabel> {
-    const next: Record<string, UiSessionOrganizationLabel> = {};
-    for (const [key, value] of Object.entries(current)) {
-        if (!sessionOrganizationTupleKeyBelongsToServer(key, serverId)) {
-            next[key] = value;
+    const incomingByKey = new Map<string, UiSessionOrganizationLabel>();
+    for (let i = 0; i < labels.length; i += 1) {
+        const label = labels[i]!;
+        const key = buildSessionOrganizationLabelKey({ serverId, labelKind: label.labelKind, scopeKey: label.scopeKey });
+        incomingByKey.set(key, label);
+    }
+    let next: Record<string, UiSessionOrganizationLabel> | null = null;
+    const changedKeys: string[] = [];
+    for (const [key, label] of incomingByKey) {
+        if (hasOwn(current as Record<string, unknown>, key) && sameStrictJsonValue(current[key], label)) continue;
+        next ??= { ...current };
+        next[key] = label;
+        changedKeys.push(key);
+    }
+    const currentKeys = Object.keys(current);
+    for (let i = 0; i < currentKeys.length; i += 1) {
+        const key = currentKeys[i]!;
+        if (incomingByKey.has(key)) continue;
+        if (sessionOrganizationTupleKeyBelongsToServer(key, serverId)) {
+            next ??= { ...current };
+            delete next[key];
+            changedKeys.push(key);
         }
     }
-    for (const label of labels) {
-        const key = buildSessionOrganizationLabelKey({ serverId, labelKind: label.labelKind, scopeKey: label.scopeKey });
-        next[key] = sameStrictJsonValue(current[key], label) ? current[key]! : label;
-    }
-    return finalizeReplacedRecord(current, next);
+    return next ? markChangedStorageKeys(next, current, changedKeys) : current;
 }
 
 function replaceEntityRecord<T>(
@@ -248,15 +267,29 @@ function replaceEntityRecord<T>(
     entries: Iterable<readonly [string, T]>,
     readId: (value: T) => string,
 ): Record<string, T> {
-    const next: Record<string, T> = {};
-    for (const [key, value] of Object.entries(current)) {
-        if (key !== buildSessionOrganizationServerKey(serverId, readId(value))) next[key] = value;
-    }
+    const incomingByKey = new Map<string, T>();
     for (const [id, value] of entries) {
-        const key = buildSessionOrganizationServerKey(serverId, id);
-        next[key] = sameStrictJsonValue(current[key], value) ? current[key]! : value;
+        incomingByKey.set(buildSessionOrganizationServerKey(serverId, id), value);
     }
-    return finalizeReplacedRecord(current, next);
+    let next: Record<string, T> | null = null;
+    const changedKeys: string[] = [];
+    for (const [key, value] of incomingByKey) {
+        if (hasOwn(current as Record<string, unknown>, key) && sameStrictJsonValue(current[key], value)) continue;
+        next ??= { ...current };
+        next[key] = value;
+        changedKeys.push(key);
+    }
+    const currentKeys = Object.keys(current);
+    for (let i = 0; i < currentKeys.length; i += 1) {
+        const key = currentKeys[i]!;
+        if (incomingByKey.has(key)) continue;
+        if (key === buildSessionOrganizationServerKey(serverId, readId(current[key]!))) {
+            next ??= { ...current };
+            delete next[key];
+            changedKeys.push(key);
+        }
+    }
+    return next ? markChangedStorageKeys(next, current, changedKeys) : current;
 }
 
 function replaceSessionRecord<T>(
@@ -265,25 +298,39 @@ function replaceSessionRecord<T>(
     entries: Iterable<readonly [string, T]>,
     readSessionId: (value: T) => string,
 ): Record<string, T> {
-    const next: Record<string, T> = {};
-    for (const [key, value] of Object.entries(current)) {
-        if (key !== buildSessionOrganizationSessionKey(serverId, readSessionId(value))) {
-            next[key] = value;
+    const incomingByKey = new Map<string, T>();
+    for (const [sessionId, value] of entries) {
+        incomingByKey.set(buildSessionOrganizationSessionKey(serverId, sessionId), value);
+    }
+    let next: Record<string, T> | null = null;
+    const changedKeys: string[] = [];
+    for (const [key, value] of incomingByKey) {
+        if (hasOwn(current as Record<string, unknown>, key) && sameStrictJsonValue(current[key], value)) continue;
+        next ??= { ...current };
+        next[key] = value;
+        changedKeys.push(key);
+    }
+    const currentKeys = Object.keys(current);
+    for (let i = 0; i < currentKeys.length; i += 1) {
+        const key = currentKeys[i]!;
+        if (incomingByKey.has(key)) continue;
+        if (key === buildSessionOrganizationSessionKey(serverId, readSessionId(current[key]!))) {
+            next ??= { ...current };
+            delete next[key];
+            changedKeys.push(key);
         }
     }
-    for (const [sessionId, value] of entries) {
-        const key = buildSessionOrganizationSessionKey(serverId, sessionId);
-        next[key] = sameStrictJsonValue(current[key], value) ? current[key]! : value;
-    }
-    return finalizeReplacedRecord(current, next);
+    return next ? markChangedStorageKeys(next, current, changedKeys) : current;
 }
 
 function normalizeRequestedRecordIds(ids: readonly string[] | undefined): Set<string> {
-    return new Set(
-        (ids ?? [])
-            .map((id) => String(id ?? '').trim())
-            .filter(Boolean),
-    );
+    const set = new Set<string>();
+    if (!ids) return set;
+    for (let i = 0; i < ids.length; i += 1) {
+        const trimmed = String(ids[i] ?? '').trim();
+        if (trimmed) set.add(trimmed);
+    }
+    return set;
 }
 
 function replaceRequestedServerRecord<T>(
@@ -298,17 +345,37 @@ function replaceRequestedServerRecord<T>(
         return replaceEntityRecord(current, serverId, entries, readId);
     }
 
-    const next: Record<string, T> = { ...current };
-    for (const id of requestedIdsSet) {
-        delete next[buildSessionOrganizationServerKey(serverId, id)];
-    }
+    const incomingByKey = new Map<string, T>();
     for (const [id, value] of entries) {
         if (!requestedIdsSet.has(String(id ?? '').trim())) continue;
-        const key = buildSessionOrganizationServerKey(serverId, id);
-        next[key] = sameStrictJsonValue(current[key], value) ? current[key]! : value;
+        incomingByKey.set(buildSessionOrganizationServerKey(serverId, id), value);
     }
 
-    return finalizeReplacedRecord(current, next);
+    let next: Record<string, T> | null = null;
+    const changedKeys: string[] = [];
+    for (const id of requestedIdsSet) {
+        const key = buildSessionOrganizationServerKey(serverId, id);
+        if (incomingByKey.has(key)) {
+            const value = incomingByKey.get(key)!;
+            if (hasOwn(current as Record<string, unknown>, key) && sameStrictJsonValue(current[key], value)) continue;
+            next ??= { ...current };
+            next[key] = value;
+            changedKeys.push(key);
+        } else if (hasOwn(current as Record<string, unknown>, key)) {
+            next ??= { ...current };
+            delete next[key];
+            changedKeys.push(key);
+        }
+    }
+    for (const [key, value] of incomingByKey) {
+        if (hasOwn(current as Record<string, unknown>, key) && sameStrictJsonValue(current[key], value)) continue;
+        if (next && hasOwn(next as Record<string, unknown>, key) && next[key] === value) continue;
+        next ??= { ...current };
+        next[key] = value;
+        changedKeys.push(key);
+    }
+
+    return next ? markChangedStorageKeys(next, current, changedKeys) : current;
 }
 
 function mergeRecordEntries<T>(
@@ -409,16 +476,31 @@ function replaceRequestedAssignments(
         // no row server-side. Pruning this server's other known keys would erase the negative
         // cache `filterMissingAssignmentSessionIds` reads, so every full snapshot would re-arm
         // an O(sessions) single-id refetch. Re-value the known keys instead of dropping them.
-        const entries = new Map<string, SessionOrganizationFolderAssignmentEntry>();
-        for (const [key, assignment] of Object.entries(current)) {
-            if (key === buildSessionOrganizationSessionKey(serverId, assignment.sessionId)) {
-                entries.set(key, { sessionId: assignment.sessionId, folderId: null });
+        const incomingByKey = new Map<string, SessionOrganizationFolderAssignmentEntry>();
+        for (let i = 0; i < assignments.length; i += 1) {
+            const assignment = assignments[i]!;
+            incomingByKey.set(buildSessionOrganizationSessionKey(serverId, assignment.sessionId), assignment);
+        }
+        let next: Record<string, SessionOrganizationFolderAssignmentEntry> | null = null;
+        const changedKeys: string[] = [];
+        for (const [key, assignment] of incomingByKey) {
+            const existing = current[key];
+            if (existing && existing.sessionId === assignment.sessionId && existing.folderId === assignment.folderId) continue;
+            next ??= { ...current };
+            next[key] = assignment;
+            changedKeys.push(key);
+        }
+        for (const key in current) {
+            if (!hasOwn(current as Record<string, unknown>, key)) continue;
+            if (incomingByKey.has(key)) continue;
+            const assignment = current[key]!;
+            if (assignment.folderId !== null && key === buildSessionOrganizationSessionKey(serverId, assignment.sessionId)) {
+                next ??= { ...current };
+                next[key] = { sessionId: assignment.sessionId, folderId: null };
+                changedKeys.push(key);
             }
         }
-        for (const assignment of assignments) {
-            entries.set(buildSessionOrganizationSessionKey(serverId, assignment.sessionId), assignment);
-        }
-        return mergeRecordEntries(current, entries.entries());
+        return next ? markChangedStorageKeys(next, current, changedKeys) : current;
     }
     const entries = new Map<string, SessionOrganizationFolderAssignmentEntry>();
     for (const sessionId of requestedSessionIds ?? []) {
@@ -516,16 +598,25 @@ function replaceOrderEntries(
         }
         return next ? markChangedStorageKeys(next, current, changedKeys) : current;
     }
-    const next: Record<string, readonly SessionOrganizationOrderEntry[]> = {};
-    for (const [key, value] of Object.entries(current)) {
-        if (!sessionOrganizationTupleKeyBelongsToServer(key, serverId)) {
-            next[key] = value;
+    let next: Record<string, readonly SessionOrganizationOrderEntry[]> | null = null;
+    const changedKeys: string[] = [];
+    for (const [key, value] of grouped) {
+        if (entriesEqual(current[key], value)) continue;
+        next ??= { ...current };
+        next[key] = value;
+        changedKeys.push(key);
+    }
+    const currentKeys = Object.keys(current);
+    for (let i = 0; i < currentKeys.length; i += 1) {
+        const key = currentKeys[i]!;
+        if (grouped.has(key)) continue;
+        if (sessionOrganizationTupleKeyBelongsToServer(key, serverId)) {
+            next ??= { ...current };
+            delete next[key];
+            changedKeys.push(key);
         }
     }
-    for (const [key, value] of grouped.entries()) {
-        next[key] = entriesEqual(current[key], value) ? current[key]! : value;
-    }
-    return finalizeReplacedRecord(current, next);
+    return next ? markChangedStorageKeys(next, current, changedKeys) : current;
 }
 
 function createOptimisticRecord(params: Readonly<{
