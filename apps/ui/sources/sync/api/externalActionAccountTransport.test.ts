@@ -44,6 +44,8 @@ import { keepHyphenatedNameTogether } from '@/utils/sessions/machineDisplayNames
 import { readPresentationNotice, retirePresentationNotice, subscribePresentationNotices } from '@/components/sessions/presentation/presentationNotices';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 import { t } from '@/text';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { storage } from '@/sync/domains/state/storageStore';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
@@ -919,14 +921,26 @@ describe('captured Account Action response decoding', () => {
         retirePresentationNotice();
         const notices: string[] = [];
         const stopNotices = subscribePresentationNotices(() => { const notice = readPresentationNotice(); if (notice) notices.push(notice.key); });
+        if (recipient === 'shared-unclassified') {
+            const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            deleteServerFeaturesSnapshot({ serverId });
+            const features = createRootLayoutFeaturesResponse({
+                features: { machines: { enabled: true, accessClassRead: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: binding.serverIdentityId } },
+            });
+            homes.answer(serverId, '/v1/features', { body: features });
+            homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        }
         let controllerReads = 0;
-        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
-            body: await createMachineReadBatchResponseFixture(body, id => {
+        const machineAccessClassHeaders: Array<string | null> = [];
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async (body, { init }) => {
+            machineAccessClassHeaders.push(new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1));
+            return { body: await createMachineReadBatchResponseFixture(body, id => {
                 if (id === row.id && recipient !== 'preset') return row;
                 controllerReads++;
                 return null; // Can use on the guest grants no access to its controller.
-            }).json(),
-        }) });
+            }).json() };
+        } });
         const spawn = guest || recipient === 'owned-spawn' || recipient === 'preset';
         const actionId = spawn ? 'session.spawn_new' : 'projects.script.run';
         const actionPath = `/v1/actions/${actionId}`;
@@ -1013,8 +1027,18 @@ describe('captured Account Action response decoding', () => {
         try {
             const result = await run();
             if (recipient === 'shared-unclassified') {
-                expect(result).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
-                expect(homes.requestsFor(actionPath)).toHaveLength(0);
+                expect(machineAccessClassHeaders).toEqual([null, '1']);
+                expect(result).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false });
+                const { resolveActionExecutionFailureMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+                const { resolveSessionSpawnNewActionFailureMessage } = await import('@/sync/ops/actions/sessionSpawnFailurePresentation');
+                expect(resolveActionExecutionFailureMessage(result, 'fallback')).toBe(t('machines.sharing.upgradeRequired', {
+                    machine: t('machines.sharing.accessClass.thisMachine'),
+                }));
+                if (!result || result.ok) throw new Error('Expected the foreign spawn to refuse');
+                expect(resolveSessionSpawnNewActionFailureMessage(result, 'details', { displayName: 'Devbox' }))
+                    .toBe(t('machines.sharing.upgradeRequired', { machine: 'Devbox' }));
+                expect(homes.requestsFor(`${actionPath}/execution-authorization`)).toEqual([]);
+                expect(homes.requestsFor(actionPath)).toEqual([]);
                 expect(notices).toEqual([]);
                 return;
             }

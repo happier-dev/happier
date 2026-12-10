@@ -1163,7 +1163,11 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     if (!custody && !telemetryRead && !deploymentCarrierDispatch) return { ...failure('admission_unavailable'), effectAttempted: false };
     const foreignCustody = custody !== null && custody.custodian.accountId !== account.accountId;
     if (directSpawn && foreignCustody && custody.accessClass === undefined) {
-        return failure('requester_account_material_unavailable');
+        const errorCode = 'requester_account_material_unavailable';
+        return { ...failure(errorCode), effectAttempted: false, failureCause: {
+            phase: 'execution_authorization', errorClass: 'Error', errorCode, httpStatus: null,
+            nativeErrorReason: 'effective_machine_access_class_unavailable',
+        } };
     }
     const needsCustody = Boolean(telemetryRead || deploymentCarrierDispatch || workflowPlacement) || foreignCustody || finite
         || custody?.managed && (runtimeDemand || readRequesterProviderMachineActionRoleV1(params.actionId))

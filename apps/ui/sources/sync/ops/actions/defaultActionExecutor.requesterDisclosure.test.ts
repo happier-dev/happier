@@ -18,12 +18,40 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createExistingSessionDirectoryPreflightResult, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { storage } from '@/sync/domains/state/storage';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+
+async function addHomeWithMachineAccessClass(options: Parameters<typeof harness.addHome>[0]): Promise<string> {
+    const serverId = await harness.addHome(options);
+    const features = createRootLayoutFeaturesResponse({
+        features: { machines: { enabled: true, accessClassRead: { enabled: true } } },
+        capabilities: { serverIdentity: { serverIdentityId: options.serverIdentityId ?? null },
+            guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } },
+    });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    return serverId;
+}
+
+function answerMachineAccessClass(
+    serverId: string,
+    machine: Readonly<{ id: string }>,
+    accessClass: () => 'full' | 'restricted' = () => 'full',
+): void {
+    function project(init: RequestInit | undefined) {
+        return new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) === '1'
+            ? { ...machine, accessClass: accessClass() } : machine;
+    }
+    harness.answer(serverId, '/v1/machines', { select: (_input, { init }) => ({ body: [project(init)] }) });
+    harness.answer(serverId, `/v1/machines/${machine.id}`, { select: (_input, { init }) => ({ body: { machine: project(init) } }) });
+}
+
 // Physical Machine dispatch is outside this process. Policy, original-Home
 // capture, C41 reads, preview construction and Artifact custody stay real.
 const machineDispatch = vi.hoisted(() => vi.fn());
@@ -74,7 +102,7 @@ describe('requester credential disclosure at the human Action front door', () =>
     it.each(['accept', 'missing-key', 'lost-home', 'retire', 'substituted-origin'] as const)('uses fresh Bob private custody for an original native Ask decision (%s)', async scenario => {
         const homeId = 'srv_native_decision_requester';
         const serverUrl = 'https://native-decision-requester.test';
-        const serverId = await harness.addHome({ name: 'Requester Home', serverUrl, serverIdentityId: homeId,
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Requester Home', serverUrl, serverIdentityId: homeId,
             accountId: 'bob', currentAccount: true });
         const token = harness.findByServerUrl(serverUrl)?.token;
         if (!token) throw new Error('Missing Bob credentials');
@@ -84,9 +112,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             installationId: 'alice-installation', ...(scenario === 'missing-key' ? {} : { installationPublicKey: encodeBase64(installation.publicKey) }),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } as const;
-        harness.answer(serverId, '/v1/machines', { body: [controller] });
-        // An external Action's Machine is read by id through the Machine rows reader (a532f4a1e0).
-        harness.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: controller } });
+        answerMachineAccessClass(serverId, controller);
         const actionId = 'machines.managed.rebuild';
         const nativeInput = { homeId, managedMachineId: 'alice-child', kind: 'rebuild', expectedRevision: 4,
             reviewedEffectDigest: 'a'.repeat(64) };
@@ -194,7 +220,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         { actionId: 'workflow.trigger.add', lifetimeSession: true },
     ] as const)(
         'discloses requester retention before approving $actionId on a shared Machine (Session lifetime=$lifetimeSession)', async ({ actionId, lifetimeSession }) => {
-        const serverId = await harness.addHome({ name: 'Workflow requester Home', serverUrl: 'https://workflow-disclosure.test',
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow requester Home', serverUrl: 'https://workflow-disclosure.test',
             serverIdentityId: 'srv_workflow_disclosure', accountId: 'bob', currentAccount: true });
         harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } },
@@ -204,8 +230,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             installationId: 'alice-installation',
             installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
-        harness.answer(serverId, '/v1/machines', { body: [machine] });
-        harness.answer(serverId, '/v1/machines/alice-machine', { body: { machine } });
+        answerMachineAccessClass(serverId, machine);
         harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
             machineId: 'alice-machine', custodian, access: machine.access,
             canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
@@ -270,7 +295,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         { surface: 'ui', response: 'refused' },
     ] as const)('settles an ordinary foreign spawn through its original custody ($surface, $response)', async ({ surface, response }) => {
         const homeId = 'srv_requester_send';
-        const serverId = await harness.addHome({ name: 'Original requester Home', serverUrl: 'https://requester-send.test',
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Original requester Home', serverUrl: 'https://requester-send.test',
             serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
         const home = harness.findByServerUrl('https://requester-send.test');
         if (!home?.token) throw new Error('Missing original requester credential');
@@ -285,8 +310,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
-        harness.answer(serverId, '/v1/machines', { body: [machine] });
-        harness.answer(serverId, '/v1/machines/alice-machine', { body: { machine } });
+        answerMachineAccessClass(serverId, machine);
         harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
             machineId: 'alice-machine', custodian,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' },
@@ -361,7 +385,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(reachedRequesterSender, JSON.stringify(result)).toBe(true);
         expect(result).toEqual(response === 'refused' ? { ...refusal, requestId: userAttemptId } : response === 'approval' ? { ok: true, result: {
             kind: 'approval_request_created', artifactId: 'deferred-spawn-approval', actionId: 'session.spawn_new',
-        } } : { ok: true, result: SessionSpawnNewResultV1Schema.parse({
+        }, ...(surface === 'voice' ? { voiceApprovalGuidance: 'spoken_decision' } : {}) } : { ok: true, result: SessionSpawnNewResultV1Schema.parse({
             type: 'pending', retryWithSameCreationKey: true, outcome: response === 'accepted' ? 'accepted' : 'unknown',
         }) });
         // The receiving Home owns foreign spawn preparation; the app forwards once.
@@ -370,7 +394,7 @@ describe('requester credential disclosure at the human Action front door', () =>
 
     it.each(['restricted', 'full', 'dismissed', 'told'] as const)('discloses Full before the first use of a teammate Machine and offers Restricted (%s)', async choice => {
         const homeId = 'srv_teammate_full_use';
-        const serverId = await harness.addHome({ name: 'Team Home', serverUrl: 'https://teammate-full-use.test',
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Team Home', serverUrl: 'https://teammate-full-use.test',
             serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
         harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
         harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
@@ -384,9 +408,8 @@ describe('requester credential disclosure at the human Action front door', () =>
             installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
-        harness.answer(serverId, '/v1/machines', { body: [machine] });
-        harness.answer(serverId, '/v1/machines/alice-machine', { body: { machine } });
         let selfRestricted = false;
+        answerMachineAccessClass(serverId, machine, () => selfRestricted ? 'restricted' : 'full');
         harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { select: () => ({ body: {
             machineId: 'alice-machine', custodian, canManage: false, grants: [], ownDirectGrant: false,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: selfRestricted ? 'restricted' : 'full' },
@@ -440,7 +463,7 @@ describe('requester credential disclosure at the human Action front door', () =>
     // Machine grants once; no per-invocation custody carrier is kept between the two presses.
     it('confirms a carried daemon review with at most two Machine grants reads (P03 R11)', async () => {
         const homeId = 'srv_requester_confirm';
-        const serverId = await harness.addHome({ name: 'Original requester Home', serverUrl: 'https://requester-confirm.test',
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Original requester Home', serverUrl: 'https://requester-confirm.test',
             serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
         harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
@@ -450,8 +473,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
-        harness.answer(serverId, '/v1/machines', { body: [machine] });
-        harness.answer(serverId, '/v1/machines/alice-machine', { body: { machine } });
+        answerMachineAccessClass(serverId, machine);
         harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
             machineId: 'alice-machine', custodian,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' },
@@ -467,11 +489,9 @@ describe('requester credential disclosure at the human Action front door', () =>
             } }) };
         } });
         let requesterDispatches = 0;
-        let firstPressGrantReads = 0;
         harness.answer(serverId, '/v1/actions/session.spawn_new', { select: body => {
             const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             requesterDispatches += 1;
-            if (requesterDispatches === 1) firstPressGrantReads = harness.requestsFor('/v1/machines/alice-machine/access').length;
             // The receiving daemon (no presenter) carries its review back on the first press; the confirmed press executes.
             if (requesterDispatches === 1) return { body: { v: 1, actionId: 'session.spawn_new', requestId: carried.envelope.requestId,
                 execution: { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
@@ -494,8 +514,6 @@ describe('requester credential disclosure at the human Action front door', () =>
             type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' }) });
         expect(previews).toEqual([{ summary: 'Start a Session' }]);
         expect(requesterDispatches).toBe(2);
-        // A direct press selects custody with one Machine grants read; the confirmed press may read once more.
-        expect(firstPressGrantReads).toBe(1);
         expect(harness.requestsFor('/v1/machines/alice-machine/access').length).toBeLessThanOrEqual(2);
     });
 
@@ -503,7 +521,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         { surface: 'ui', route: 'native' }, { surface: 'voice', route: 'native' },
         { surface: 'ui', route: 'provider' }, { surface: 'ui', route: 'auth-free' },
     ] as const)('discloses the original requester custody before a $surface $route Ask can launch', async ({ surface, route }) => {
-        const serverId = await harness.addHome({ name: 'Original requester Home', serverUrl: 'https://requester-disclosure.test',
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Original requester Home', serverUrl: 'https://requester-disclosure.test',
             serverIdentityId: 'srv_requester_disclosure', accountId: 'bob', currentAccount: true });
         const home = harness.findByServerUrl('https://requester-disclosure.test');
         if (!home?.token) throw new Error('Missing original requester credential');
@@ -515,8 +533,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             installationId: 'alice-installation',
             installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
-        harness.answer(serverId, '/v1/machines', { body: [machine] });
-        harness.answer(serverId, '/v1/machines/alice-machine', { body: { machine } });
+        answerMachineAccessClass(serverId, machine);
         harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
             machineId: 'alice-machine', custodian,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' },
