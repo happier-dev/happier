@@ -1041,6 +1041,18 @@ function writePublicComposerAgent(dir: string): string {
                 }
                 if (!parentFinishesFirst) finishParent();
               }, 10);
+            } else if (scenario === 'sidechain-droid-task-result') {
+              const callId = 'factory-task-one';
+              const task = { sessionUpdate: 'tool_call_update', toolCallId: callId, name: 'Task' };
+              updateRaw(sessionId, { ...task, sessionUpdate: 'tool_call', title: 'Run marker child', kind: 'other',
+                status: 'pending', rawInput: { description: 'Report marker', prompt: 'Report FACTORY_CHILD_RESULT', subagent_type: 'qa-marker' } });
+              updateRaw(sessionId, { ...task, _meta: { subagent_session_info: { session_id: 'factory-native-child', message_start_index: 0 } } });
+              updateRaw(sessionId, { ...task, status: 'in_progress', rawOutput: { text: 'Child running' } });
+              updateRaw(sessionId, { ...task, status: 'completed', content: [] });
+              updateRaw(sessionId, { ...task, status: 'completed', rawOutput: { text: 'FACTORY_CHILD_RESULT' },
+                content: [{ type: 'content', content: { type: 'text', text: 'FACTORY_CHILD_RESULT' } }] });
+              update(sessionId, 'Factory parent finished');
+              ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'sidechain-structured-child-observations') {
               const callId = 'delegation-batch';
               updateRaw(sessionId, { sessionUpdate: 'tool_call', toolCallId: callId, title: 'Delegate work', kind: 'other', status: 'pending', rawInput: { delegate: true } });
@@ -6842,6 +6854,44 @@ describe('createPublicAcpSession', () => {
         expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'Devin parent done' }));
         expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
         expect(await session.controlNativeSubagent?.({ toolId: first, command: stop })).toEqual({ status: 'not_running' });
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it('retains the Factory Task answer on its correlated native child sidechain', async () => {
+    await withTempDir('happier-public-acp-factory-child-', async dir => {
+      const fixture = createFixture(dir, 'sidechain-droid-task-result');
+      const { signal } = fixture.dependencies;
+      const pluginId = DROID_PLUGIN_MANIFEST.id;
+      const agent = PluginAgentContributionV2Schema.parse(DROID_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'droid'));
+      const sessionId = 'factory-parent';
+      const factory = await createDroidAgentRuntime({ plugin: { id: pluginId, version: DROID_PLUGIN_MANIFEST.version },
+        agent: { id: agent.id }, signal });
+      const services = createUnavailablePluginServices();
+      const { context } = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId, directory: dir, signal,
+        services: { ...services, connectedAccounts: { ...services.connectedAccounts, async getBinding() { return null; } } },
+        protocols: { acp: {
+          open: (request, options) => createPublicAcpSession(request, { ...options, transport: fixture.options.transport }, fixture.dependencies),
+          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, fixture.dependencies),
+        } },
+      });
+      if (!factory.sessions) throw new Error('Droid Session factory missing');
+      const session = await factory.sessions.open({ kind: 'create', sessionId, cwd: dir }, context);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+      try {
+        await expect(session.send({ inputIds: ['factory-input'], delivery: { kind: 'newTurn', turnId: 'factory-turn' },
+          input: { text: 'Delegate to the marker child' } })).resolves.toEqual({ status: 'admitted' });
+        await collectUntil(events, 'turn-complete');
+        const answer = events.find(event => event.kind === 'transcript-message-committed' && event.text === 'FACTORY_CHILD_RESULT');
+        expect(answer).toMatchObject({ role: 'assistant', sidechainId: expect.any(String) });
+        if (answer?.kind !== 'transcript-message-committed') throw new Error('Factory child answer missing');
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call', toolName: 'SubAgent', toolCallId: answer.sidechainId,
+          input: expect.objectContaining({ providerSessionId: 'factory-native-child' }) }));
+        expect(events.filter(event => event.kind === 'tool-result' && event.toolCallId === answer.sidechainId)).toEqual([
+          expect.objectContaining({ output: { status: 'completed' } }),
+        ]);
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'Factory parent finished' }));
       } finally { subscription.dispose(); await session.dispose(); }
     });
   });

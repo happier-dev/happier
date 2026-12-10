@@ -2,6 +2,7 @@ import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agen
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { createDroidChildTaskUpdates } from '../acp/childTasks.js';
 import { DROID_ACP_COMMAND } from '../preflight.js';
 import { droidProviderModelDisplayName } from '../providerBinding/settings.js';
 import { DROID_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
@@ -12,7 +13,13 @@ export { droidExternalSessionsContribution } from '../externalSessions/contribut
 
 function launch<TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest>(request: TRequest, customModel?: DroidConnectedAccountLaunch<TRequest>['customModel']) {
   const args: string[] = [...DROID_ACP_COMMAND.args];
-  const definition: NonNullable<AgentAcpRuntimeOptions['definition']> = { modelConfigOptionId: 'model', mcp: { policy: 'pass_through' } };
+  const definition: NonNullable<AgentAcpRuntimeOptions['definition']> = {
+    modelConfigOptionId: 'model',
+    mcp: { policy: 'pass_through' },
+    sessionUpdates: {
+      ...createDroidChildTaskUpdates(),
+    },
+  };
   if (!customModel) return { request, options: { transport: { kind: 'stdio' as const, executable: { kind: 'systemTool' as const, id: DROID_ACP_COMMAND.toolId }, args }, definition } };
   const { model } = customModel;
   if (!request.configuration) throw new Error('Droid requires the host-projected Agent session configuration');
