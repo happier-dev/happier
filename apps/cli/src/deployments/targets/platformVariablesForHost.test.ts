@@ -169,3 +169,88 @@ describe('createPlatformVariablesForHost ownCollector sampler preservation', () 
         expect(keepTheirs).not.toContain('OTEL_TRACES_SAMPLER_ARG');
     });
 });
+
+describe('createPlatformVariablesForHost prepareRead telemetry destinations', () => {
+    it('forwards ownedTelemetryDestinations on variables.read and returns live telemetryDestinations when present', async () => {
+        const fixture = createDeploymentTargetRoleAdmissionFixture('variables.read');
+        const detail = fixture.state.environment;
+        detail.environment = JSON.parse(JSON.stringify(detail.environment));
+        const targetLink = detail.targetLinks[0]!.targetLink;
+        targetLink.targetKind = 'cloudflare-workers';
+        const ownedDestinations = [
+            { type: 'traces' as const, slug: 'trace-owned' },
+            { type: 'logs' as const, slug: 'logs-owned' },
+        ];
+        detail.targetLinks[0]!.content!.ownedTelemetryDestinations = ownedDestinations;
+
+        let admittedInput: Record<string, unknown> | undefined;
+        let invokedInput: Record<string, unknown> | undefined;
+        const platformVariables = createPlatformVariablesForHost({
+            withTargetRole: async (_selector, _env, _role, run) => run({
+                action: { pluginId: fixture.request.pluginId, localId: fixture.request.localId },
+                common: fixture.input,
+                admit: async (input: Record<string, unknown>) => { admittedInput = input; },
+            } as never),
+            readEnvironment: async () => detail,
+        });
+
+        const prepared = await platformVariables.prepareRead({
+            input: { serverId: 'home', environmentId: detail.environment.id, targetLinkId: targetLink.id, variables: true },
+            context: fixture.request.context,
+        });
+        expect(prepared).not.toBeNull();
+        expect(admittedInput?.ownedTelemetryDestinations).toEqual(ownedDestinations);
+
+        const configured = [
+            { type: 'traces' as const, slug: 'trace-owned', name: 'happier-link-traces-11111111-1111-4111-8111-111111111111' },
+            { type: 'logs' as const, slug: 'logs-owned', name: 'happier-link-logs-22222222-2222-4222-8222-222222222222' },
+        ];
+        const execution = await prepared!.executeAdmittedAction({
+            context: {
+                hostReviewedChild: {
+                    invoke: async (request: { input: Record<string, unknown> }) => {
+                        invokedInput = request.input;
+                        return { ok: true, result: { v: 1, variables: [], telemetryDestinations: configured } };
+                    },
+                },
+            } as unknown as ActionExecutorContext,
+        });
+        expect(invokedInput?.ownedTelemetryDestinations).toEqual(ownedDestinations);
+        expect(execution).toMatchObject({
+            ok: true,
+            result: {
+                ok: true,
+                providerVariables: {
+                    v: 1,
+                    variables: [],
+                    telemetryDestinations: configured,
+                },
+            },
+        });
+    });
+
+    it('omits ownedTelemetryDestinations from variables.read when the target link has none', async () => {
+        const fixture = createDeploymentTargetRoleAdmissionFixture('variables.read');
+        const detail = fixture.state.environment;
+        detail.environment = JSON.parse(JSON.stringify(detail.environment));
+        const targetLink = detail.targetLinks[0]!.targetLink;
+        delete detail.targetLinks[0]!.content!.ownedTelemetryDestinations;
+
+        let admittedInput: Record<string, unknown> | undefined;
+        const platformVariables = createPlatformVariablesForHost({
+            withTargetRole: async (_selector, _env, _role, run) => run({
+                action: { pluginId: fixture.request.pluginId, localId: fixture.request.localId },
+                common: fixture.input,
+                admit: async (input: Record<string, unknown>) => { admittedInput = input; },
+            } as never),
+            readEnvironment: async () => detail,
+        });
+
+        const prepared = await platformVariables.prepareRead({
+            input: { serverId: 'home', environmentId: detail.environment.id, targetLinkId: targetLink.id, variables: true },
+            context: fixture.request.context,
+        });
+        expect(prepared).not.toBeNull();
+        expect('ownedTelemetryDestinations' in (admittedInput ?? {})).toBe(false);
+    });
+});

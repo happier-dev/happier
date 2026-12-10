@@ -120,8 +120,10 @@ export function createPlatformVariablesForHost(host: Host) {
         if (row.targetLink.source.kind !== 'plugin') return refuse('unsupported_action');
         return host.withTargetRole({ environmentId: environment.environment.id, targetLinkId: row.targetLink.id,
             context: request.context }, environment, 'variables.read', async scope => {
+                const ownedTelemetryDestinations = row.content?.ownedTelemetryDestinations;
                 const input = DeploymentTargetRoleInputSchemasV1['variables.read'].parse({ ...scope.common,
-                    owned: row.content?.ownedVariables ?? [] });
+                    owned: row.content?.ownedVariables ?? [],
+                    ...(ownedTelemetryDestinations?.length ? { ownedTelemetryDestinations } : {}) });
                 await scope.admit(input, 'execution');
                 return { children: [{ action: scope.action, role: 'variables.read', input: normalizeStrictJsonValue(input) }],
                     executeAdmittedAction: async ({ context }: Readonly<{ context: ActionExecutorContext }>) => {

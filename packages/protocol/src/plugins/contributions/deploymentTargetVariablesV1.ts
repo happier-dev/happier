@@ -32,6 +32,7 @@ export const DeploymentTargetVariableMetadataV1Schema = lazyZodSchema(() => z.st
 export type DeploymentTargetVariableMetadataV1 = z.infer<typeof DeploymentTargetVariableMetadataV1Schema>;
 export const DeploymentTargetVariablesReadResultV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1), variables: z.array(DeploymentTargetVariableMetadataV1Schema),
+    telemetryDestinations: z.optional(DeploymentConfiguredTelemetryDestinationsV1Schema),
 }));
 export type DeploymentTargetVariablesReadResultV1 = z.infer<typeof DeploymentTargetVariablesReadResultV1Schema>;
 export const DeploymentTargetVariablesSyncResultV1Schema = lazyZodSchema(() => z.strictObject({

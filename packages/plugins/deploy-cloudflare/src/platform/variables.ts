@@ -480,8 +480,26 @@ function action(product: Product, operation: 'read' | 'sync') {
     async run(raw: JsonValue, context: VariablesContext): Promise<JsonValue> {
       if (operation === 'sync') return sync(product, raw as unknown as Sync, context);
       const input = raw as unknown as Read;
-      const observed = await snapshot(product, input, context);
-      return { v: 1, variables: projectDeploymentTargetVariablesV1([...observed.variables.values()], input.owned) };
+      const ownedDestinations = product === 'workers' && input.ownedTelemetryDestinations?.length
+        ? input.ownedTelemetryDestinations : undefined;
+      if (ownedDestinations) scope(product, input);
+      const [observed, destinationNames] = await Promise.all([
+        snapshot(product, input, context),
+        ownedDestinations
+          ? readOwnedDestinationNames(pagesIo(context), input.providerIdentity.providerAccountId, input.targetLinkId, ownedDestinations)
+          : undefined,
+      ]);
+      const telemetryDestinations = ownedDestinations && destinationNames
+        ? ownedDestinations.flatMap(destination => {
+          const name = destinationNames.get(destination);
+          return typeof name === 'string' ? [{ ...destination, name }] : [];
+        })
+        : undefined;
+      return {
+        v: 1,
+        variables: projectDeploymentTargetVariablesV1([...observed.variables.values()], input.owned),
+        ...(telemetryDestinations !== undefined ? { telemetryDestinations } : {}),
+      };
     } };
 }
 export const variableActions = {

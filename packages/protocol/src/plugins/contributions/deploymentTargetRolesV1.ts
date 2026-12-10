@@ -240,6 +240,7 @@ export const DeploymentTargetBranchesListInputV1ProtocolSchema = projectZodProto
 /** These are exact private-link operands supplied by the canonical bindings owner. */
 export const DeploymentTargetVariablesReadInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetDataInputV1Schema, {
     owned: z.array(DeploymentTargetOwnedVariableV1Schema),
+    ownedTelemetryDestinations: z.optional(DeploymentOwnedTelemetryDestinationsV1Schema),
 }));
 export type DeploymentTargetVariablesReadInputV1 = z.infer<typeof DeploymentTargetVariablesReadInputV1Schema>;
 export const DeploymentTargetVariablesSyncInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetVariablesReadInputV1Schema, {
@@ -313,7 +314,26 @@ export type DeploymentTargetDomainResultV1 = z.infer<typeof DeploymentTargetDoma
 export const DeploymentTargetDomainResultV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetDomainResultV1Schema);
 
 /** One role map is consumed by both routed execution and direct qualified-Action admission. */
-export const DeploymentTargetRuntimeRoleInputSchemasV1 = {
+export const DeploymentTargetRuntimeRoleInputSchemasV1: {
+    readonly create: typeof DeploymentTargetCreateInputV1Schema;
+    readonly inspect: typeof DeploymentTargetInspectInputV1Schema;
+    readonly link: typeof DeploymentTargetLinkRoleInputV1Schema;
+    readonly deploy: typeof DeploymentTargetDeployInputV1Schema;
+    readonly uploadDeploy: typeof DeploymentTargetUploadDeployInputV1Schema;
+    readonly observe: typeof DeploymentTargetObserveInputV1Schema;
+    readonly cancel: typeof DeploymentTargetCancelInputV1Schema;
+    readonly rollback: typeof DeploymentTargetRollbackInputV1Schema;
+    readonly promote: typeof DeploymentTargetPromoteInputV1Schema;
+    readonly teardown: typeof DeploymentTargetTeardownInputV1Schema;
+    readonly 'logs.build': typeof logsInput;
+    readonly 'logs.runtime': typeof runtimeLogsInput;
+    readonly 'domains.read': typeof DeploymentTargetDomainInputV1Schema;
+    readonly 'domains.add': typeof deploymentTargetDomainAddInput;
+    readonly 'domains.verify': typeof DeploymentTargetDomainInputV1Schema;
+    readonly 'domains.remove': typeof DeploymentTargetDomainInputV1Schema;
+    readonly 'variables.read': typeof DeploymentTargetVariablesReadInputV1Schema;
+    readonly 'variables.sync': typeof DeploymentTargetVariablesSyncInputV1Schema;
+} = {
     create: DeploymentTargetCreateInputV1Schema, inspect: DeploymentTargetInspectInputV1Schema, link: DeploymentTargetLinkRoleInputV1Schema,
     deploy: DeploymentTargetDeployInputV1Schema, uploadDeploy: DeploymentTargetUploadDeployInputV1Schema,
     observe: DeploymentTargetObserveInputV1Schema, cancel: DeploymentTargetCancelInputV1Schema,
@@ -331,7 +351,20 @@ export function isDeploymentTargetRuntimeRoleV1(role: string): role is Deploymen
 }
 // Keep the schema maps independent of eager initialization of the Action scope table.
 const dataProjectTeardownPreviewRole = 'projects.teardownPreview' satisfies typeof DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1;
-export const DeploymentTargetRoleInputSchemasV1 = {
+export const DeploymentTargetRoleInputSchemasV1: typeof DeploymentTargetRuntimeRoleInputSchemasV1 & {
+    readonly 'projects.list': typeof preparationInput;
+    readonly 'projects.provisionOptions': typeof preparationInput;
+    readonly 'projects.provision': typeof preparationInput;
+    readonly 'projects.link': typeof preparationInput;
+    readonly 'projects.delete': typeof DeploymentTargetDataInputV1Schema;
+    readonly 'projects.observe': typeof DeploymentTargetDataInputV1Schema;
+    readonly [dataProjectTeardownPreviewRole]: typeof DeploymentTargetDataInputV1Schema;
+    readonly 'branches.list': typeof DeploymentTargetBranchesListInputV1Schema;
+    readonly 'branches.create': typeof DeploymentTargetDataInputV1Schema;
+    readonly 'branches.delete': typeof DeploymentTargetDataInputV1Schema;
+    readonly 'connectionSecret.save': typeof DeploymentTargetDataInputV1Schema;
+    readonly 'connectionSecret.reference': typeof DeploymentTargetPreparationBaseV1Schema;
+} = {
     ...DeploymentTargetRuntimeRoleInputSchemasV1,
     'projects.list': preparationInput, 'projects.provisionOptions': preparationInput,
     'projects.provision': preparationInput, 'projects.link': preparationInput,

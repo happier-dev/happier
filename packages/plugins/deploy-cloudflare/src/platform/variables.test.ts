@@ -777,3 +777,73 @@ it('batches Workers plain_text bindings into 1 settings PATCH and runs secret PU
     });
   } finally { await kit.dispose(); }
 });
+
+it('reads live public Wrangler telemetry destination names on workers-variables-read when ownedTelemetryDestinations is present and omits them when absent', async () => {
+  const requests: string[] = [];
+  const tracesName = 'happier-link-traces-11111111-1111-4111-8111-111111111111';
+  const logsName = 'happier-link-logs-22222222-2222-4222-8222-222222222222';
+  const http = createPluginHttpFixture({ async request(request) {
+    const url = new URL(request.url);
+    requests.push(`${request.method} ${url.pathname}${url.search}`);
+    if (url.pathname.endsWith('/workers/observability/destinations')) {
+      return response([
+        { slug: 'trace-owned', name: tracesName },
+        { slug: 'logs-owned', name: logsName },
+        { slug: 'foreign-slug', name: 'other-team-destination' },
+      ]);
+    }
+    return response({ bindings: [{ name: 'APP_ENV', type: 'plain_text', text: 'prod' }] });
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  const workerEnv = { kind: 'native', selection: { kind: 'script', scriptName: 'worker-exact' } };
+  try {
+    const withDestinations = await kit.invokeAction('workers-variables-read', {
+      ...common,
+      owned: [owned('APP_ENV')],
+      providerEnvironment: workerEnv,
+      ownedTelemetryDestinations: [
+        { type: 'traces', slug: 'trace-owned' },
+        { type: 'logs', slug: 'logs-owned' },
+      ],
+    });
+    expect(withDestinations).toEqual({
+      v: 1,
+      variables: [{ key: 'APP_ENV', providerId: 'APP_ENV', secret: false, present: true, owned: true, drift: 'unknown' }],
+      telemetryDestinations: [
+        { type: 'traces', slug: 'trace-owned', name: tracesName },
+        { type: 'logs', slug: 'logs-owned', name: logsName },
+      ],
+    });
+    expect(requests.some(req => req.includes('/workers/observability/destinations?page=1&perPage=50'))).toBe(true);
+
+    // Foreign-named or absent slugs are never leaked as owned telemetryDestinations.
+    const withForeignAndMissing = await kit.invokeAction('workers-variables-read', {
+      ...common,
+      owned: [],
+      providerEnvironment: workerEnv,
+      ownedTelemetryDestinations: [
+        { type: 'traces', slug: 'foreign-slug' },
+        { type: 'logs', slug: 'deleted-slug' },
+      ],
+    });
+    expect(withForeignAndMissing).toEqual({
+      v: 1,
+      variables: [{ key: 'APP_ENV', providerId: 'APP_ENV', secret: false, present: true, owned: false, drift: 'unknown' }],
+      telemetryDestinations: [],
+    });
+
+    // Absent or empty ownedTelemetryDestinations omits telemetryDestinations and skips the destinations API call.
+    requests.length = 0;
+    const withoutDestinations = await kit.invokeAction('workers-variables-read', {
+      ...common,
+      owned: [],
+      providerEnvironment: workerEnv,
+    });
+    expect(withoutDestinations).toEqual({
+      v: 1,
+      variables: [{ key: 'APP_ENV', providerId: 'APP_ENV', secret: false, present: true, owned: false, drift: 'unknown' }],
+    });
+    expect('telemetryDestinations' in (withoutDestinations as Record<string, unknown>)).toBe(false);
+    expect(requests.some(req => req.includes('/workers/observability/destinations'))).toBe(false);
+  } finally { await kit.dispose(); }
+});

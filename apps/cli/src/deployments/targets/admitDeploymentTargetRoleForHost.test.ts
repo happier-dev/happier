@@ -256,6 +256,20 @@ describe('deployment role host admission', () => {
             .rejects.toMatchObject({ code: 'deployment_access_denied' });
     });
 
+    it('admits variables.read ownedTelemetryDestinations only when matching the selected protected Link', async () => {
+        const fixture = createDeploymentTargetRoleAdmissionFixture('inspect');
+        const role = 'variables.read' as const;
+        const ownedTelemetryDestinations = [{ type: 'traces' as const, slug: 'trace-owned' }];
+        fixture.state.environment.targetLinks[0]!.content!.ownedTelemetryDestinations = ownedTelemetryDestinations;
+        const request = { ...fixture.request, role, input: { ...fixture.input, owned: [], ownedTelemetryDestinations },
+            bindings: [{ ...fixture.request.bindings[0]!, role }] };
+        await expect(admitDeploymentTargetRoleForHost(request, fixture.host)).resolves.toMatchObject({ role });
+        await expect(admitDeploymentTargetRoleForHost({
+            ...request,
+            input: { ...request.input, ownedTelemetryDestinations: [{ type: 'traces', slug: 'foreign' }] },
+        }, fixture.host)).rejects.toMatchObject({ code: 'deployment_access_denied' });
+    });
+
     it('rejects a destination slug outside the selected protected Link during variable preparation', async () => {
         const fixture = createDeploymentTargetRoleAdmissionFixture('inspect');
         const role = 'variables.sync' as const;
