@@ -463,7 +463,15 @@ describe("Team seats and checkout (SQLite integration)", () => {
         };
         const periodEnd = new Date(Date.now() + 30 * 86_400_000);
         let units = 0;
-        const checkoutMetadata: unknown[] = [];
+        const checkoutMetadata: Array<{ team_id: string; billing_account_id?: string; affonso_referral?: string }> = [];
+        const orderId = "team-payer-order";
+        const order = () => ({
+            id: orderId, status: "paid", paid: true, product_id: productId,
+            net_amount: 2400, currency: "usd", created_at: new Date().toISOString(),
+            subscription_id: "team-subscription", billing_reason: "subscription_cycle",
+            metadata: checkoutMetadata[0], customer: { external_id: `team:${team.id}` },
+            product: { metadata: { happier_kind: "team" } },
+        });
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             expect(new Headers(init?.headers).get("Polar-Version")).toBe("2026-10");
@@ -487,8 +495,10 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 return Response.json({ units });
             }
             if (url.pathname === '/v1/orders/') {
-                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+                const items = units === 0 ? [] : [order()];
+                return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
             }
+            if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order());
             return new Response(null, { status: 404 });
         });
         Object.entries(env).forEach(([key, value]) => vi.stubEnv(key, value));
@@ -537,22 +547,29 @@ describe("Team seats and checkout (SQLite integration)", () => {
             });
             expect((await checkout(owner.id, true)).statusCode).toBe(200);
             expect((await checkout(owner.id, false)).statusCode).toBe(200);
-            expect(checkoutMetadata).toEqual([
-                { team_id: team.id },
-                { team_id: team.id, affonso_referral: "verified-team-click" },
-                { team_id: team.id },
-            ]);
-
             units = 2;
-            const body = JSON.stringify({ type: "subscription.updated", data: { metadata: { team_id: team.id } } });
-            const webhookId = randomUUID();
-            const stamp = String(Math.floor(Date.now() / 1000));
-            const signature = createHmac("sha256", signingKey).update(`${webhookId}.${stamp}.${body}`).digest("base64");
-            const deliver = () => app.inject({
-                method: "POST", url: "/v1/billing/polar", payload: body,
-                headers: { "content-type": "application/json", "webhook-id": webhookId, "webhook-timestamp": stamp, "webhook-signature": `v1,${signature}` },
-            });
+            const deliver = (type = "subscription.updated", data: object = { metadata: { team_id: team.id } }) => {
+                const body = JSON.stringify({ type, data });
+                const webhookId = randomUUID();
+                const stamp = String(Math.floor(Date.now() / 1000));
+                const signature = createHmac("sha256", signingKey).update(`${webhookId}.${stamp}.${body}`).digest("base64");
+                return app.inject({
+                    method: "POST", url: "/v1/billing/polar", payload: body,
+                    headers: { "content-type": "application/json", "webhook-id": webhookId, "webhook-timestamp": stamp, "webhook-signature": `v1,${signature}` },
+                });
+            };
             expect((await deliver()).statusCode).toBe(200);
+            await expect(db.billingRevenueEntry.findUnique({ where: { id: `polar:order:${orderId}` } }))
+                .resolves.toMatchObject({ accountId: owner.id, grossCents: 2400 });
+            expect(checkoutMetadata).toEqual([
+                { team_id: team.id, billing_account_id: owner.id },
+                { team_id: team.id, billing_account_id: owner.id, affonso_referral: "verified-team-click" },
+                { team_id: team.id, billing_account_id: owner.id },
+            ]);
+            expect((await deliver("refund.created", { id: "team-payer-refund", order_id: orderId,
+                status: "succeeded", amount: 300, currency: "usd", created_at: new Date().toISOString() })).statusCode).toBe(200);
+            await expect(db.billingRevenueEntry.findUnique({ where: { id: "polar:refund:team-payer-refund" } }))
+                .resolves.toMatchObject({ accountId: owner.id, grossCents: -300, relatedEntryId: `polar:order:${orderId}` });
             await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 2, planEndsAt: periodEnd });
             expect((await seats(owner.id)).json()).toMatchObject({ freeSeats: 0, paidSeats: 2, checkoutAvailable: false });
             const full = await app.inject({

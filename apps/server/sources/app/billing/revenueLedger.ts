@@ -7,7 +7,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 import { earnTeamCustomerReferralRewardsInTx, isReversedPolarReferralOrder, recordVerifiedReferralMilestoneInTx, revokeUnusedReferralRewardsForOrderInTx, type ReferralCreditRecipient } from './customerReferralRewards';
 import { getNativeReferralReceipt, settleAppleReferralCreditInTx } from './nativeReferralOffers';
-import { isPolarSettledOrderStatus, type PolarDisputeWebhook, type PolarOrder, type PolarRefund } from './polarClient';
+import { isPolarSettledOrderStatus, teamCustomerId, type PolarDisputeWebhook, type PolarOrder, type PolarRefund } from './polarClient';
 import type { RevenueCatWebhookEvent } from './revenueCatClient';
 
 const CURRENCY_CODE_RE = /^[a-z]{3}$/i;
@@ -46,12 +46,22 @@ function featureKey(order: PolarOrder): string | null {
     return typeof kind === 'string' ? kind : null;
 }
 
+function verifiedOrderAccountId(order: PolarOrder): string | null {
+    const teamId = order.metadata?.team_id;
+    const externalCustomerId = order.customer?.external_id;
+    const candidateId = typeof teamId === 'string'
+        ? featureKey(order) === 'team' && externalCustomerId === teamCustomerId(teamId)
+            ? order.metadata?.billing_account_id : null
+        : externalCustomerId === order.metadata?.reference_id ? externalCustomerId : null;
+    return typeof candidateId === 'string' && isAccountIdForStorageKey(candidateId) ? candidateId : null;
+}
+
 function buildVerifiedPolarOrderEntry(order: PolarOrder, accountId: string | null) {
     const grossCents = verifiedOrderAmount(order);
     const currency = verifiedCurrency(order.currency);
     const occurredAt = verifiedDate(order.created_at);
     if (grossCents === null || !currency || !occurredAt) return null;
-    if (accountId && (order.metadata?.reference_id !== accountId || order.customer?.external_id !== accountId)) return null;
+    if (accountId && verifiedOrderAccountId(order) !== accountId) return null;
     const fee = order.platform_fee_amount;
     const feeMeasured = typeof fee === 'number' && Number.isSafeInteger(fee) && fee >= 0
         && verifiedCurrency(order.platform_fee_currency) === currency;
@@ -73,15 +83,16 @@ function buildVerifiedPolarOrderEntry(order: PolarOrder, accountId: string | nul
 }
 
 /** Record only provider-identified paid orders; replay never creates another movement. */
-export async function recordVerifiedPolarOrderInTx(tx: Tx, order: PolarOrder, env: NodeJS.ProcessEnv, accountId: string | null): Promise<boolean> {
-    if (!isServerFeatureEnabledForRequest('plans', env)) return false;
+async function recordVerifiedPolarOrderInTx(tx: Tx, order: PolarOrder) {
+    const candidate = verifiedOrderAccountId(order);
+    const accountId = candidate && await tx.account.findUnique({ where: { id: candidate }, select: { id: true } }) ? candidate : null;
     const entry = buildVerifiedPolarOrderEntry(order, accountId);
-    if (!entry) return false;
+    if (!entry) return null;
     const stored = await tx.billingRevenueEntry.upsert({
-        where: { id: entry.id }, create: entry, update: {}, select: { feeEstimated: true },
+        where: { id: entry.id }, create: entry, update: {}, select: { accountId: true, feeEstimated: true },
     });
     if (stored.feeEstimated && !entry.feeEstimated) await recordMeasuredOrderFeeInTx(tx, entry);
-    return true;
+    return stored;
 }
 
 async function recordMeasuredOrderFeeInTx(tx: Tx, entry: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>): Promise<void> {
@@ -131,15 +142,12 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
         ? refund.modified_at && verifiedDate(refund.modified_at)
         : verifiedDate(eventType === 'refund.updated' ? refund.modified_at ?? refund.created_at : refund.created_at);
     if (!currency || !occurredAt || !Number.isSafeInteger(refund.amount) || refund.amount <= 0) return;
-    const candidateId = order.metadata?.reference_id;
-    const accountId = typeof candidateId === 'string' && isAccountIdForStorageKey(candidateId)
-        && order.customer?.external_id === candidateId ? candidateId : null;
     return inTx(async tx => {
         const id = `polar:refund:${refund.id}`;
         const reversalId = `polar:refund-reversed:${refund.id}`;
         const orderEntryId = `polar:order:${order.id}`;
-        const presentAccountId = accountId && await tx.account.findUnique({ where: { id: accountId }, select: { id: true } }) ? accountId : null;
-        if (!await recordVerifiedPolarOrderInTx(tx, order, env, presentAccountId)) return;
+        const orderEntry = await recordVerifiedPolarOrderInTx(tx, order);
+        if (!orderEntry) return;
         if (reversed) {
             const debit = await tx.billingRevenueEntry.findUnique({
                 where: { id, relatedEntryId: orderEntryId, currency, grossCents: { lt: 0 } },
@@ -149,7 +157,7 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
             // A failed refund alone proves no money moved. Keep its signed correction date
             // in the same slot so a late debit can settle both entries in one transaction.
             await tx.billingRevenueEntry.upsert({ where: { id: reversalId }, create: {
-                id: reversalId, accountId: debit ? debit.accountId : presentAccountId, provider: 'polar',
+                id: reversalId, accountId: debit ? debit.accountId : orderEntry.accountId, provider: 'polar',
                 kind: debit ? 'refund_reversed' : PENDING_POLAR_REFUND_REVERSAL, externalId: refund.id,
                 relatedEntryId: debit ? id : orderEntryId, currency, occurredAt,
                 featureKey: debit ? debit.featureKey : featureKey(order),
@@ -159,7 +167,7 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
         }
         const grossCents = -refund.amount;
         const debit = await tx.billingRevenueEntry.upsert({ where: { id }, create: {
-            id, accountId: presentAccountId, provider: 'polar', kind: 'refund', externalId: refund.id,
+            id, accountId: orderEntry.accountId, provider: 'polar', kind: 'refund', externalId: refund.id,
             relatedEntryId: orderEntryId, disputeId: refund.dispute?.id ?? null,
             grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
             currency, featureKey: featureKey(order), occurredAt,
@@ -192,12 +200,9 @@ export async function recordVerifiedPolarDispute(
     const currency = verifiedCurrency(dispute.currency);
     const occurredAt = dispute.modified_at && verifiedDate(dispute.modified_at);
     if (!currency || !occurredAt || !Number.isSafeInteger(dispute.amount) || (dispute.amount ?? 0) <= 0) return;
-    const candidateId = order.metadata?.reference_id;
-    const accountId = typeof candidateId === 'string' && isAccountIdForStorageKey(candidateId)
-        && order.customer?.external_id === candidateId ? candidateId : null;
     return inTx(async tx => {
-        const presentAccountId = accountId && await tx.account.findUnique({ where: { id: accountId }, select: { id: true } }) ? accountId : null;
-        if (!await recordVerifiedPolarOrderInTx(tx, order, env, presentAccountId)) return;
+        const orderEntry = await recordVerifiedPolarOrderInTx(tx, order);
+        if (!orderEntry) return;
         const revokedOrderId = dispute.status === 'lost' ? order.id : undefined;
         if (revokedOrderId) await revokeUnusedReferralRewardsForOrderInTx(tx, revokedOrderId);
         if (await tx.billingRevenueEntry.count({ where: { provider: 'polar', kind: 'refund', disputeId: dispute.id } })) return revokedOrderId;
@@ -206,7 +211,7 @@ export async function recordVerifiedPolarDispute(
         const id = `polar:dispute:${dispute.id}:${dispute.status}`;
         const grossCents = dispute.status === 'lost' ? -dispute.amount! : -lost!.grossCents;
         await tx.billingRevenueEntry.upsert({ where: { id }, create: {
-            id, accountId: presentAccountId, provider: 'polar', kind: 'dispute', externalId: dispute.id,
+            id, accountId: orderEntry.accountId, provider: 'polar', kind: 'dispute', externalId: dispute.id,
             relatedEntryId: `polar:order:${order.id}`, disputeId: dispute.id,
             grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
             currency, featureKey: featureKey(order), occurredAt,
@@ -228,7 +233,7 @@ export async function recordVerifiedPolarOrdersInTx(
     await recordVerifiedPolarOrderEntriesBatchInTx(tx, entries);
 }
 
-/** Team orders are provider-verified and count in operator totals without a personal Account link. */
+/** Attribute Team revenue only when the verified order preserves its checkout payer. */
 export async function recordVerifiedPolarTeamOrders(
     teamId: string, orders: readonly PolarOrder[], env: NodeJS.ProcessEnv, referralProductId?: string,
 ): Promise<readonly ReferralCreditRecipient[] | undefined> {
@@ -236,11 +241,19 @@ export async function recordVerifiedPolarTeamOrders(
     const entries: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[] = [];
     for (const order of orders) {
         if (order.metadata?.team_id !== teamId || order.product?.metadata?.happier_kind !== 'team') continue;
-        const entry = buildVerifiedPolarOrderEntry(order, null);
+        const entry = buildVerifiedPolarOrderEntry(order, verifiedOrderAccountId(order));
         if (entry) entries.push(entry);
     }
     if (entries.length === 0) return;
     return inTx(async tx => {
+        const payerIds = [...new Set(entries.flatMap(entry => entry.accountId ? [entry.accountId] : []))];
+        const presentPayers = new Set<string>();
+        for (const chunk of portableQueryChunks({ values: payerIds, bindingsPerValue: 1 })) {
+            for (const payer of await tx.account.findMany({ where: { id: { in: [...chunk] } }, select: { id: true } })) {
+                presentPayers.add(payer.id);
+            }
+        }
+        for (const entry of entries) if (entry.accountId && !presentPayers.has(entry.accountId)) entry.accountId = null;
         await recordVerifiedPolarOrderEntriesBatchInTx(tx, entries);
         if (!referralProductId) return;
         return earnTeamCustomerReferralRewardsInTx(tx, teamId, referralProductId, orders);

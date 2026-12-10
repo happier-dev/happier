@@ -196,7 +196,7 @@ export type PolarTeamClient = Readonly<{
     createTeamCustomerSession(teamId: string): Promise<string>;
     revokeSubscription(subscriptionId: string): Promise<void>;
     cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<void>;
-    createTeamCheckout(input: Readonly<{ teamId: string; productId: string; units: number; customerIp: string; affonsoReferral?: string; discountId?: string }>): Promise<{ url: string }>;
+    createTeamCheckout(input: Readonly<{ teamId: string; billingAccountId: string; productId: string; units: number; customerIp: string; affonsoReferral?: string; discountId?: string }>): Promise<{ url: string }>;
     changeTeamSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }>;
 }>;
 
@@ -214,6 +214,10 @@ type PolarAccountSessionClient = Readonly<{
     revokeSubscription(subscriptionId: string): Promise<void>;
     cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<void>;
 }>;
+
+export function teamCustomerId(teamId: string): string {
+    return `team:${teamId}`;
+}
 
 export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch = fetch):
     PolarClient & PolarTeamClient & PolarAccountSessionClient & PolarRefundClient & PolarReferralDiscountClient & Readonly<{
@@ -296,10 +300,6 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         return parsed.data.customer_portal_url;
     }
 
-    function teamCustomerId(teamId: string): string {
-        return `team:${teamId}`;
-    }
-
     return {
         listSubscriptionsForRef: async (ref, version) => await listAll("/v1/subscriptions/", [["metadata[reference_id]", ref]], PolarSubscriptionSchema,
             version === "units" ? POLAR_API_VERSION : undefined),
@@ -380,11 +380,12 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         },
         createCustomerSession,
         createTeamCustomerSession: teamId => createCustomerSession(teamCustomerId(teamId)),
-        async createTeamCheckout({ teamId, productId, units, customerIp, affonsoReferral, discountId }) {
+        async createTeamCheckout({ teamId, billingAccountId, productId, units, customerIp, affonsoReferral, discountId }) {
             const parsed = PolarCheckoutSchema.safeParse(await request("/v1/checkouts/", {
                 version: POLAR_API_VERSION, method: "POST",
                 body: { products: [productId], units, external_customer_id: teamCustomerId(teamId),
-                    metadata: { team_id: teamId, ...(affonsoReferral ? { affonso_referral: affonsoReferral } : {}) },
+                    metadata: { team_id: teamId, billing_account_id: billingAccountId,
+                        ...(affonsoReferral ? { affonso_referral: affonsoReferral } : {}) },
                     customer_ip_address: customerIp,
                     ...(discountId ? { discount_id: discountId } : {}),
                     ...(discountId || affonsoReferral ? { allow_discount_codes: false } : {}) },

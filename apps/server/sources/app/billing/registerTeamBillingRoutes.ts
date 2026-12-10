@@ -293,7 +293,7 @@ export function registerTeamBillingRoutes(
                 ? await preparePolarCustomerFirstMonthDiscount(input.customerReferralPolar, plans.config, {
                     accountId: request.userId, teamId, productId, amountMinor: price.amountMinor * units, currency: price.currency,
                 }) : undefined;
-            const checkout = await input.polar.createTeamCheckout({ productId, units, teamId,
+            const checkout = await input.polar.createTeamCheckout({ productId, units, teamId, billingAccountId: request.userId,
                 customerIp: request.ip, affonsoReferral: affonsoReferral ?? undefined, discountId });
             return reply.send(checkout);
         } catch (error) {
