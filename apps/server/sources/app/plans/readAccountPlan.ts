@@ -10,7 +10,6 @@ import { resolvePolarSupporterProduct } from "@/app/billing/supporterCheckout";
 import { hasCustomerReferralPrice } from "@/app/billing/customerReferralEligibility";
 import { isActiveSupporterRecord } from "@/app/billing/supporterRecords";
 import { countAccountPinsInTx } from "@/app/session/organization/sessionPinLimit";
-import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import type { Tx } from "@/storage/inTx";
 import { resolvePublishedHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
 
@@ -41,7 +40,6 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     accountId: string;
     env: NodeJS.ProcessEnv;
     bits: PlanDisplayBits;
-    authentication: SessionAccessAuthentication;
     now?: Date;
     includeQuota?: boolean;
 }>): Promise<AccountPlanResponseV1 | null> {
@@ -49,7 +47,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const table = resolveLimitTable(params.env);
     const [entitlement, pinnedSessions, record, contributor] = await Promise.all([
         readAccountPlanEntitlementInTx(tx, params.accountId, table, now, { includeVoiceBilling: params.includeQuota === true && params.bits.plans }),
-        countAccountPinsInTx(tx, params.accountId, params.authentication),
+        countAccountPinsInTx(tx, params.accountId),
         tx.supporterRecord.findUnique({
             where: { accountId: params.accountId },
             select: { number: true, grantedAt: true, revokedAt: true, recurringSince: true },

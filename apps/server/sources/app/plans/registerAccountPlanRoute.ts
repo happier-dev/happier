@@ -7,7 +7,6 @@ import { z } from "zod/mini";
 import type { Fastify } from "@/app/api/types";
 import { resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
-import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 
 import { readAccountPlanInTx } from "./readAccountPlan";
@@ -43,9 +42,8 @@ export function registerAccountPlanRoute(app: Fastify): void {
             supporter: readServerEnabledBit(features, "supporter") === true,
         };
         if (!bits.plans && !bits.supporter) return reply.code(404).send({ error: "not_found" });
-        const authentication = readSessionAccessAuthenticationFromRequest(request);
         const response = await inReadSnapshot(tx => readAccountPlanInTx(tx, {
-            accountId: request.userId, env, bits, authentication,
+            accountId: request.userId, env, bits,
             includeQuota: request.query.includeQuota === '1',
         }));
         if (!response) return reply.code(404).send({ error: "not_found" });
@@ -86,9 +84,8 @@ export function registerAccountPlanRoute(app: Fastify): void {
             || request.externalActionExecutionAuthorized) return reply.send(receipt);
 
         try {
-            const authentication = readSessionAccessAuthenticationFromRequest(request);
             const plan = await inReadSnapshot(tx => readAccountPlanInTx(tx, {
-                accountId: request.userId, env, authentication, includeQuota: true,
+                accountId: request.userId, env, includeQuota: true,
                 bits: { plans: true, supporter: false },
             }));
             return reply.send(plan?.quota ? { ...receipt, quota: plan.quota } : receipt);

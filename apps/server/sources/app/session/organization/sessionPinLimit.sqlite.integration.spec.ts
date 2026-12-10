@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { transitionSessionArchiveStateInTx } from "@/app/session/archive/transitionSessionArchiveStateInTx";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
@@ -65,6 +67,10 @@ describe("session pin limit follows the Account's plan", () => {
         expect(await pin(sessionIds[2]!)).toEqual({ error: "session-pin-limit-exceeded", limit: 2 });
         // Re-pinning an already pinned session at the limit is not a new pin.
         expect(await pin(sessionIds[1]!)).toHaveProperty("pin");
+        await inTx(tx => transitionSessionArchiveStateInTx({
+            tx, sessionId: sessionIds[0]!, wasArchived: false, archivedAt: new Date(),
+        }));
+        expect(await pin(sessionIds[2]!)).toEqual({ error: "session-pin-limit-exceeded", limit: 2 });
         expect(await pin(sessionIds[0]!, false)).toEqual({ pin: null });
         expect(await pin(sessionIds[2]!)).toHaveProperty("pin");
     });

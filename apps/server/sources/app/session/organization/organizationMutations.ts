@@ -395,10 +395,10 @@ export async function setSessionPinsInTx(tx: SessionOrganizationTx, params: Read
         else if (row?.[flag]) outcomes.set(sessionId, { pin: mapSessionOrganizationPin(row) });
         else if (row) updated.push(sessionId);
         else {
-            // The limit counts current visible pins plus the pins this request already added.
+            // Count retained pin rows plus new pins already admitted in this request.
             if (!pinBudget) {
                 const [pinnedCount, limit] = await Promise.all([
-                    countAccountPinsInTx(tx, params.accountId, params.authentication, visibleSessionWhere),
+                    countAccountPinsInTx(tx, params.accountId),
                     readSessionPinLimitInTx(tx, params.accountId),
                 ]);
                 pinBudget = { pinnedCount, limit };
