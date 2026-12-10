@@ -7916,6 +7916,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               agent_cli_update_required: '此工作階段需要更新版本的代理程式 CLI。請更新代理程式 CLI 後重試。',
               AGENT_RESUME_PROVIDER_STATE_MISSING: "缺少繼續所需的代理程式原生狀態。請開始新的工作階段以繼續。",
               agent_resume_session_in_use: "此原生工作階段已在另一個程序中開啟。請先在該程序中關閉，再回到這裡繼續。",
+              cloud_permission_policy_unsupported: "此雲端執行環境無法執行要求的權限政策。",
+              codex_cloud_github_origin_required: "Codex Cloud 要求所選工作副本的 origin 指向 GitHub.com。請選擇 GitHub 工作副本，或輸入已儲存的環境 ID。",
               codex_refresh_free_auth_unsupported: "Codex 無法使用你已連結的帳號登入。請在 Codex 設定中檢查，然後重新啟動工作階段。",
               codex_refresh_bridge_unavailable: "此機器上的代理程式登入無法使用。請重新連線或更新機器上的 Happier。",
               codex_experimental_api_unavailable: "此版本的代理程式不支援所需的登入 API。請更新機器上的代理程式。",

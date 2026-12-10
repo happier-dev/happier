@@ -71,6 +71,13 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
       expect(republished).toEqual(issue);
     },
   );
+  it('keeps the typed Cloud permission refusal when publishing a failed Session open', () => {
+    const code = 'cloud_permission_policy_unsupported';
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'droid',
+      startupPhase: 'client_start', occurredAt: 100, error: new PluginError({ code, effectAttempted: false }) });
+    expect(issue).toMatchObject({ code, failureCause: { phase: 'client_start' } });
+  });
+
   it('retains the native failure phase when construction supplies a fallback phase', () => {
     const failureCause = { code: 'agent_startup_transport_failed', phase: 'thread_open' as const,
       failureReason: 'unclassified_provider_error' as const };

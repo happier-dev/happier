@@ -10414,6 +10414,8 @@ const enSession = {
       agent_cli_update_required: 'The agent’s CLI is too old for this Session. Update the agent’s CLI and try again.',
       AGENT_RESUME_PROVIDER_STATE_MISSING: 'The native agent state needed to resume is missing. Start a new Session to continue.',
       agent_resume_session_in_use: 'This native Session is open in another process. Close it there, then resume here.',
+      cloud_permission_policy_unsupported: "This Cloud runtime can’t enforce the requested permission policy.",
+      codex_cloud_github_origin_required: "Codex Cloud needs a GitHub.com origin on the selected checkout. Choose a GitHub checkout or enter a saved environment ID.",
       codex_refresh_free_auth_unsupported: "Codex couldn’t sign in with your connected account. Check it in Codex settings, then start the session again.",
       codex_refresh_bridge_unavailable: "Agent sign-in is unavailable on this machine. Reconnect or update Happier on the machine.",
       codex_experimental_api_unavailable: "This Agent version does not support the required sign-in API. Update the Agent on the machine.",

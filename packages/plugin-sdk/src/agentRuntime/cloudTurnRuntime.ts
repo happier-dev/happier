@@ -1,3 +1,5 @@
+import { AGENT_STARTUP_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import { PluginError } from '../errors.js';
 import { publishAgentSessionInputCustody } from './projections.js';
@@ -9,7 +11,7 @@ type CloudEvent<Event = AgentSessionRuntimeEvent> = Event extends AgentSessionRu
 
 const unsupportedCloudPermissionPolicy: PluginDiagnosticData = {
   code: 'cloud_permission_policy_unsupported',
-  message: 'This Cloud runtime cannot enforce the requested permission policy.',
+  message: AGENT_STARTUP_FAILURE_PREVIEWS.cloud_permission_policy_unsupported,
   severity: 'error',
 };
 
