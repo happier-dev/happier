@@ -161,8 +161,12 @@ export function buildUsageResultProjection(input: UsageResultProjectionInput): {
     tokenCategories?: UsageObservationTokens;
     projectCoverage: (request: UsageAnalyticsQueryRequest, ranked: readonly RankedCoverage[], timelineTruncated: boolean) => UsageAnalyticsCoverage;
 } {
-    const perContributionCategories = input.contributions.map((row) =>
-        resolveUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting));
+    let unknownTokenCategories = false;
+    const contributions = input.contributions.map(row => {
+        const categories = resolveUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting);
+        if (categories === null) unknownTokenCategories = true;
+        return projectScopedUsageContributionWithCategories(row, categories);
+    });
     let missingDimensions = input.missingDimensions;
     if (!missingDimensions) {
         const dimensions = projectUsageResultDimensions(input.contributions, input.request, new Set(), new Set());
@@ -173,9 +177,9 @@ export function buildUsageResultProjection(input: UsageResultProjectionInput): {
     const coverageFacts: UsageResultCoverageFacts = {
         coverageReasons: [...new Set(input.coverageReasons)],
         missingDimensions,
-        unknownTokenCategories: perContributionCategories.some(value => value === null),
+        unknownTokenCategories,
     };
-    const tokenCategories = projectUsageContributionTokenCategories(perContributionCategories.map(tokenCategories => ({ tokenCategories: tokenCategories ?? undefined })));
+    const tokenCategories = projectUsageContributionTokenCategories(contributions);
     const ranked = [...input.ranked ?? []];
     const evidence = input.coverageEvidence ?? projectUsageCoverageEvidence(input.evidenceRows, input.request.dateRange);
     // Monetary facts and selection belong to the protocol pricing projection.
@@ -183,7 +187,7 @@ export function buildUsageResultProjection(input: UsageResultProjectionInput): {
     return {
         coverage: projectCoverage(input.request, ranked, input.timelineTruncated === true),
         projectCoverage,
-        contributions: input.contributions.map((row, index) => projectScopedUsageContributionWithCategories(row, perContributionCategories[index]!)),
+        contributions,
         ...(tokenCategories ? { tokenCategories } : {}),
     };
 }

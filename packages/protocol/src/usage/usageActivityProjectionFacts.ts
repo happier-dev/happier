@@ -64,8 +64,11 @@ export function projectUsageContributionTotals(rows: readonly (Pick<UsageAnalyti
 
 /** Category totals include only witnessed nonoverlapping measurements. */
 export function projectUsageContributionTokenCategories(rows: readonly Pick<UsageAnalyticsContribution, 'tokenCategories'>[]): UsageObservationTokens | undefined {
-    const known = rows.flatMap(row => row.tokenCategories ? [row.tokenCategories] : []);
-    return known.length > 0 ? known.reduce(addUsageTokens, createEmptyUsageTokens()) : undefined;
+    let totals: UsageObservationTokens | undefined;
+    for (const { tokenCategories } of rows) {
+        if (tokenCategories) totals = addUsageTokens(totals ?? createEmptyUsageTokens(), tokenCategories);
+    }
+    return totals;
 }
 
 /** Count observations by local date and weekday/hour at the query's fixed offset. */

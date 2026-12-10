@@ -221,4 +221,22 @@ describe("canonical usage result projection", () => {
         expect(partial.tokenCategories).toEqual(result.tokenCategories);
         expect(partial.coverage.reasons).toContain("unknown_token_categories");
     });
+
+    it("projects selected contribution rows once while folding witnessed token categories", () => {
+        const selected = Array.from({ length: 512 }, (_, index) => {
+            const contribution = row(String(index), 20);
+            return {
+                ...contribution,
+                tokens: { ...contribution.tokens, output: 0, reasoning: 0, cacheWrite: 0 },
+                ...(index % 2 === 0 ? { metadata: { usageAccounting: { inputIncludesCache: true } } } : {}),
+            };
+        });
+        const projectRows = vi.spyOn(selected, "map");
+        const request = { granularity: "day" as const, timeZoneOffsetMinutes: 0, includeSeries: true, topLimit: 20 };
+        const result = buildUsageResultProjection({ contributions: selected, evidenceRows: [], coverageReasons: [], request });
+        expect(projectRows.mock.calls.length, "single projection pass over the selected contribution rows").toBe(1);
+        expect(result.contributions.map(contribution => contribution.id)).toEqual(Array.from({ length: selected.length }, (_, index) => String(index)));
+        expect(result.tokenCategories).toMatchObject({ input: 2_560, cacheRead: 2_560, total: 5_120 });
+        expect(result.coverage.reasons).toContain("unknown_token_categories");
+    });
 });
