@@ -10,6 +10,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/ma
 import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { io } from 'socket.io-client';
+import { decodeStoredCredentials } from '@/persistence';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -90,7 +91,8 @@ it.each([
   const sessionId = 'readiness-session';
   const requestId = 'readiness-start-request';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-  const credentials = { token, encryption: null };
+  const credentials = decodeStoredCredentials({ token });
+  if (!credentials) throw new Error('Invalid stored-session test fixture');
   const events: string[] = [];
   const sourceWorkspace = { serverId: 'home-a', machineId: 'source-machine', workspaceId: 'source-project', rootPath: '/source/dirty-project' };
   const targetWorkspace = { serverId: 'home-a', machineId, workspaceId: 'target-project', rootPath: '/remote/managed-project' };
@@ -228,7 +230,7 @@ it.each([
     },
     serverId: 'home-a', serverIdentityId: 'home-a', serverHttpBaseUrl: 'https://home-a.example.test',
     actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }),
-    savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption: null },
+    savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials,
       serverHttpBaseUrl: 'https://home-a.example.test', isCurrent: async () => true,
       snapshot: { settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
         scopeKey: resolveAccountSettingsScopeKeyForToken(token), whenRefreshed: null,
@@ -289,7 +291,8 @@ it.each([
     expect(events).not.toContain('spawn');
     expect(acquisitionRequests).toHaveLength(actionFailure === 'status' ? 2 : 1);
   } else if (refusal) {
-    expect(result).toMatchObject({ ok: true, result: { type: 'error', code: refusal, agentId: 'codex', retryable: false } });
+    expect(result).toMatchObject({ ok: false, errorCode: refusal,
+      details: { type: 'error', code: refusal, agentId: 'codex', retryable: false } });
     expect(events).toEqual(terminalFailed ? ['inventory', outdated ? 'update' : 'install', 'terminal'] : ['inventory']);
   } else {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
