@@ -78,7 +78,7 @@ it.each([
     { autoRestore: true, members: 1, baseline: true, advancePlacement: true, failure: 'machine_unavailable', restores: 1, state: 'failed' },
     { autoRestore: true, members: 2, baseline: true, editBindings: true, failure: 'machine_unavailable', restores: 2, state: 'failed' },
     { autoRestore: true, members: 1, baseline: true, retryAfterEnvironmentEdit: true, failure: 'machine_unavailable', restores: 1, state: 'failed' },
-    { autoRestore: false, members: 1, baseline: true, migrationPolicy: 'rollbackCodeOnly', failure: 'machine_unavailable', restores: 1, state: 'failed' },
+    { autoRestore: false, members: 1, baseline: true, migrationPolicy: 'rollbackCodeOnly', failure: 'machine_unavailable', restores: 0, state: 'failed' },
     { autoRestore: false, members: 1, baseline: true, migrationPolicy: 'restoreBackupAndRollbackCode', failure: 'machine_unavailable', restores: 0, state: 'failed' },
     { autoRestore: true, members: 2, baseline: true, migrationPolicy: 'ask', failure: 'machine_unavailable', restores: 0, state: 'failed' },
     { autoRestore: true, members: 2, baseline: true, restoreBackupId: 'recorded-backup', failure: 'backup_required', restores: 0, state: 'failed' },
@@ -255,7 +255,7 @@ it.each([
     const recoveryRequests: unknown[] = [];
     const context = { surface: 'cli' as const, runtimeAccountId: 'requester',
         operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } };
-    const requestContext = recoverData ? { ...context, hostReviewedChild: createHostReviewedChildPortV1({
+    const requestContext = recoverData || migrationPolicy === 'rollbackCodeOnly' ? { ...context, hostReviewedChild: createHostReviewedChildPortV1({
         actionId: 'deployments.deploy', input: baseInput, context, reviewAdmitted: true,
         plan: { children: [{ action: 'deployments.rollback', role: 'rollout.recovery', scopeInput: { environmentId } }] },
         async execute(input, childContext, actionId) {
@@ -337,10 +337,11 @@ it.each([
             expect(receipt.deployment.revision).toBe(6);
         }
     }
+    expect(recoveryRequests).toEqual(recoverData || migrationPolicy === 'rollbackCodeOnly' ? [{ actionId: 'deployments.rollback', input: {
+        serverId: request.input.serverId, environmentId, deploymentId: uniform.deployment.id,
+        requestKey: `rollout.recovery:${receipt.deployment.id}`, ...(recoverData ? { restoreBackupId: snapshotId } : {}),
+    } }] : []);
     expect(phases.filter(phase => phase === 'restore')).toHaveLength(restores);
-    expect(recoveryRequests).toEqual(recoverData ? [{ actionId: 'deployments.rollback', input: expect.objectContaining({
-        serverId: request.input.serverId, environmentId, deploymentId: uniform.deployment.id, restoreBackupId: snapshotId,
-    }) }] : []);
     expect(phases.filter(phase => phase === 'cleanup')).toHaveLength(baseline ? 0 : 1);
     expect(link.activeDeploymentId).toBe(baseline ? 'uniform' : undefined);
     expect(receipt.deployment.state).toBe(state);

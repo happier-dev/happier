@@ -292,7 +292,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     const approvalProfileId = operation === 'deploy' && 'approvalProfileId' in input ? input.approvalProfileId ?? null : null;
     const recoveryChild = reviewedChild?.role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1;
     if (recoveryChild) {
-        const capture = executionBinding && operation === 'rollback' && !hosted && prepared && restoreBackupId
+        const capture = executionBinding && operation === 'rollback' && !hosted && prepared
             ? rolloutRecovery ?? null : null;
         if (!capture || capture.scope.environmentId !== input.environmentId || capture.scope.contentArtifactId !== prepared?.contentArtifactId
             || capture.rollout.predecessorDeploymentId !== rollbackOfDeploymentId || capture.rollout.targetLinkId !== input.targetLinkId

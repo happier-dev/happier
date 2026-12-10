@@ -1747,14 +1747,16 @@ Other completed exits record a failed pending check and stop before either
 backup or migration. An `outcome_unknown` result refuses the deployment and is
 never replayed or treated as pending work. With no check, migration runs under
 the same backup and failure policy. New configurations default to backup before
-migration and Ask after a failure. With `restoreBackupAndRollbackCode`, the failed
-rollout issues the existing rollback Action as a reviewed child, bound to the
-Environment, the retained deployment and the failed rollout's request key.
-The controller selects the snapshot recorded by the failed rollout. The rollback
-verifies the restored database before checking the retained application during
-activation. An unavailable
-backup destination or tool returns a typed refusal; it does not silently switch
-to code-only recovery. Forward startFirst now consumes P30's healthy physical candidate,
+migration and Ask after a failure. With `restoreBackupAndRollbackCode` or
+`rollbackCodeOnly`, a failed rollout issues the existing rollback Action as a
+reviewed child bound to the Environment, the retained deployment and the failed
+rollout's request key. Both run under the approved rollout. With backup recovery,
+the controller selects the snapshot recorded by the failed rollout and verifies
+the restored database before checking the retained application during activation.
+An unavailable backup destination or tool returns a typed refusal. Code-only
+recovery restores the retained release and keeps the migrated database.
+
+Forward startFirst now consumes P30's healthy physical candidate,
 the complete Domain leg reader and the existing Caddy switch adapter; only an
 acknowledged switch permits Docker-owned incumbent retirement. An unknown
 switch retains both generations for next-admission reconciliation, without a

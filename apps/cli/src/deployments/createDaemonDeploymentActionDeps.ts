@@ -2963,7 +2963,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const nativeCandidate = DeploymentOwnServerContentV1Schema.parse(candidate.content);
                 const reviewedRecovery = (basis: OwnServerDeploymentReview['inputBasis']): Readonly<{ hostReviewedChildren?: HostReviewedChildrenPlanV1 }> =>
                     isDeploymentRolloutActionIdV1(request.actionId) && request.actionId !== DEPLOYMENT_ROLLBACK_ACTION_ID_V1
-                    && basis.ownServer?.migration && basis.ownServer.migrationFailurePolicy === 'restoreBackupAndRollbackCode'
+                    && basis.ownServer?.migration && (basis.ownServer.migrationFailurePolicy === 'restoreBackupAndRollbackCode'
+                        || basis.ownServer.migrationFailurePolicy === 'rollbackCodeOnly')
                         ? { hostReviewedChildren: { children: [{ action: DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
                             role: DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 }] } }
                         : {};

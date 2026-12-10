@@ -27,7 +27,7 @@ export function readDeploymentRolloutRecoveryInputDigestV1(input: unknown): stri
   if (!input || typeof input !== 'object') return undefined;
   const { serverId, environmentId, deploymentId, restoreBackupId, requestKey } = input as Record<string, unknown>;
   const intent = DeploymentRollbackIntentInputV1Schema.safeParse({ serverId, environmentId, deploymentId, restoreBackupId, requestKey });
-  return intent.success && intent.data.restoreBackupId && intent.data.requestKey
+  return intent.success && intent.data.requestKey
     ? computeActionInputApprovalDigestV1(ids.DEPLOYMENT_ROLLBACK_ACTION_ID_V1, intent.data) : undefined;
 }
 /** A role ending in ':' names a family; the child's role carries a non-empty operand after it. */

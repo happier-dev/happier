@@ -321,7 +321,7 @@ export function readHostReviewedChildOriginalAuthorizationV1(context: ActionExec
 }
 
 function createReviewedChildProof(actionId: string, role: string, input: JsonValue, rootActionId: string | undefined,
-  parentAdmission?: DeploymentNativeAdmissionV1, environmentId?: string): ReviewedActionChildHttpProofV1 {
+  parentAdmission?: DeploymentNativeAdmissionV1, environmentId?: string, inputDigest?: string): ReviewedActionChildHttpProofV1 {
   const native = isDeploymentDomainAddActionIdV1(actionId) && 'content' in readRecord(input)
     || rootActionId === 'deployments.environments.create' && actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 && role === 'preview.backup'
     ? projectDeploymentNativeAdmissionV1(actionId, input)
@@ -330,7 +330,7 @@ function createReviewedChildProof(actionId: string, role: string, input: JsonVal
     : actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 && role === DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1
       && isDeploymentTelemetryNativeAdmissionV1(parentAdmission) ? parentAdmission : undefined;
   return Object.freeze({ actionId, role,
-    inputDigest: (role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 ? readDeploymentRolloutRecoveryInputDigestV1(input) : undefined)
+    inputDigest: inputDigest ?? (role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 ? readDeploymentRolloutRecoveryInputDigestV1(input) : undefined)
       ?? computeActionInputApprovalDigestV1(actionId as ActionId, input),
     ...(environmentId && (actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 && role === DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1
       || actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1) ? { environmentId } : {}),
@@ -527,10 +527,12 @@ export async function invokeHostReviewedChildV1<T = ActionExecuteResult, TAction
   if (!envelope && (!childInput || typeof childInput !== 'object' || Array.isArray(childInput))) return reviewedChildScopeDenied('child_mismatch');
   const qualifiedActionId = envelope ? formatQualifiedPluginActionId(envelope.action) : action as ActionId;
   const proofInput = envelope ? envelope.input ?? null : childInput;
+  const rolloutRecoveryDigest = child.role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1
+    ? readDeploymentRolloutRecoveryInputDigestV1(proofInput) : undefined;
   if (child.role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1
     && (qualifiedActionId !== DEPLOYMENT_ROLLBACK_ACTION_ID_V1 || !params.environmentId
       || readRecord(proofInput).environmentId !== params.environmentId
-      || typeof readRecord(proofInput).restoreBackupId !== 'string')) return reviewedChildScopeDenied('child_mismatch');
+      || !rolloutRecoveryDigest)) return reviewedChildScopeDenied('child_mismatch');
   const callerProof = readProof(context, parent.actionId, parentInput);
   const parentProof = callerProof?.operation?.[deploymentRoleChild] === true
     && (!binding || binding.actionId === callerProof.rootActionId) ? callerProof : undefined;
@@ -570,7 +572,8 @@ export async function invokeHostReviewedChildV1<T = ActionExecuteResult, TAction
   const rootActionId = parentProof?.rootActionId ?? parent.actionId;
   const reviewedChild = reviewAdmitted && binding?.actionId === rootActionId
     ? createReviewedChildProof(qualifiedActionId, child.role, proofInput, rootActionId,
-      parentProof?.reviewedChild?.deploymentNativeAdmission ?? binding?.deploymentNativeAdmission, params.environmentId) : undefined;
+      parentProof?.reviewedChild?.deploymentNativeAdmission ?? binding?.deploymentNativeAdmission, params.environmentId,
+      rolloutRecoveryDigest) : undefined;
   const proof: ChildProof = {
     rootActionId, role: child.role, qualifiedActionId, input: proofInput,
     ...(parentProof ? { parentProof } : {}),

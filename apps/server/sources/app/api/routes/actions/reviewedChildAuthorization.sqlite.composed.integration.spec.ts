@@ -413,7 +413,7 @@ describe('public roots through real reviewed-child packet producers', () => {
         } finally { await foreign.close(); await f.close(); }
     });
 
-    it('admits only the exact reviewed recovery of a failed Own Server rollout', async () => {
+    it.each(['backup and code', 'code only'] as const)('admits only the exact reviewed recovery of a failed Own Server rollout (%s)', async mode => {
         const holder = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const f = await deploymentFixture({ machineCustodianAccountId: holder.id });
         try {
@@ -436,8 +436,9 @@ describe('public roots through real reviewed-child packet producers', () => {
             if (!publication) throw new Error('Public mint must bind the deployment candidate');
             const action = 'deployments.rollback';
             const role = DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1;
+            const restoreBackupId = mode === 'backup and code' ? crypto.randomUUID() : null;
             const input = { serverId: f.serverId, environmentId: f.environment.id, deploymentId: retained.id,
-                restoreBackupId: crypto.randomUUID(), requestKey: `${role}:${failed.id}` };
+                ...(restoreBackupId ? { restoreBackupId } : {}), requestKey: `${role}:${failed.id}` };
             const prepared = { ...f.deployInput, ...input, ...await f.artifact('deployment-receipt.v1',
                     createDeploymentReceiptDetailV1().content, { kind: 'deployment-receipt.v1' }, publication.contentArtifactId) };
             const body = { ...prepared, actionOperationId: crypto.randomUUID() };
@@ -509,7 +510,7 @@ describe('public roots through real reviewed-child packet producers', () => {
             expect(await child.invoke({ action, role, input })).toMatchObject({ ok: true });
             expect(await db.deployment.findMany({ where: { environmentId: f.environment.id, operation: 'rollback' },
                 select: { rollbackOfDeploymentId: true, restoreBackupId: true, requestedByAccountId: true } }))
-                .toEqual([{ rollbackOfDeploymentId: retained.id, restoreBackupId: input.restoreBackupId,
+                .toEqual([{ rollbackOfDeploymentId: retained.id, restoreBackupId,
                     requestedByAccountId: f.account.id }]);
         } finally { await f.close(); }
     });

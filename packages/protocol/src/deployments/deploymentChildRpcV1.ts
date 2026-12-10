@@ -191,7 +191,6 @@ export function doesDeploymentChildInputMatchRootV1(input: Readonly<{
     if (child.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && input.rootActionId !== child.actionId) {
         return input.rootBinding !== undefined && child.input.serverId === input.rootBinding.serverIdentityId
             && readDeploymentRolloutRecoveryChildV1(input.rootBinding, input.reviewedChild) === child.input.environmentId
-            && child.input.restoreBackupId !== undefined
             && input.reviewedChild !== undefined
             && input.reviewedChild.inputDigest === readDeploymentRolloutRecoveryInputDigestV1(child.input);
     }
@@ -440,7 +439,6 @@ export function readDeploymentChildRpcV1(input: Readonly<{
     const child = parsed.data;
     if (child.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && input.rootActionId !== child.actionId
         && (input.reviewedChild?.role !== DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1
-            || input.reviewedChild.environmentId !== child.input.environmentId
-            || child.input.restoreBackupId === undefined)) return null;
+            || input.reviewedChild.environmentId !== child.input.environmentId)) return null;
     return child;
 }

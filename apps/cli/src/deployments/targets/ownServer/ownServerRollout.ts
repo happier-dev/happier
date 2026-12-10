@@ -366,32 +366,31 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                 const migrationSettled = receipt.content.steps.some(step => step.id === MIGRATION_STEP
                     && (step.state === 'succeeded' || step.state === 'failed'));
                 const migrationPolicy = receipt.content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy;
-                const restoreBackupId = receipt.content.ownServer?.preMigrationBackup?.source.snapshot.snapshotId;
+                const restoreBackupId = migrationPolicy === 'restoreBackupAndRollbackCode'
+                    ? receipt.content.ownServer?.preMigrationBackup?.source.snapshot.snapshotId : undefined;
                 if (request.actionId !== DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && migrationSettled
-                    && migrationPolicy === 'restoreBackupAndRollbackCode' && restoreBackupId) {
+                    && (migrationPolicy === 'rollbackCodeOnly' || restoreBackupId)) {
                     const recovery = await readRecovery();
                     const settled = await write('failed');
                     if (!settled.ok || settled.state !== 'failed' || !recovery.selected) return settled;
                     if (!context.hostReviewedChild) {
                         return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
                     }
-                    const restored = await context.hostReviewedChild.invoke({
+                    const rolledBack = await context.hostReviewedChild.invoke({
                         action: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, role: DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
                         input: { serverId: request.input.serverId, environmentId: receipt.deployment.environmentId,
-                            deploymentId: recovery.selected.deployment.id, restoreBackupId,
+                            deploymentId: recovery.selected.deployment.id, ...(restoreBackupId ? { restoreBackupId } : {}),
                             requestKey: `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${receipt.deployment.id}` },
                     });
-                    return restored.ok ? settled : restored;
+                    return rolledBack.ok ? settled : rolledBack;
                 }
-                // Post-migration policy is independent of the no-migration
-                // auto-restore setting. Ask/restore+code never become code-only.
-                if (!backupRecovery && (migrationRan ? migrationPolicy === 'rollbackCodeOnly' : receipt.content.onFailure === 'rollbackAll')) {
+                if (!backupRecovery && !migrationRan && receipt.content.onFailure === 'rollbackAll') {
                     const recovery = await readRecovery();
                     if (recovery.selected) {
                         // A single-runtime no-migration rollout honors its
                         // reviewed manual-recovery choice. Fleet rollbackAll
                         // still converges every admitted member to uniform U.
-                        if (migrationRan || recovery.link.members.length > 1
+                        if (recovery.link.members.length > 1
                             || initial.environment.content.ownServer?.autoRestorePreviousRelease !== false) {
                             for (const currentMember of recovery.link.members) {
                                 const restored = await dispatch(currentMember, 'restore', recovery.selected.deployment.id);
