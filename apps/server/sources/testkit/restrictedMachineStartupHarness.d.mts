@@ -16,6 +16,15 @@ interface RestrictedMachineStartupHome {
         metadata: string;
         daemonState: string;
     }>): Promise<string>;
+    publishPlacedSession(input: Readonly<{
+        sessionId: string;
+        binding: MachineInstallationBindingV1;
+        envelope: Uint8Array | null;
+        metadata: string;
+        agentState: string;
+        placementMachineId?: string;
+        publisherGeneration?: bigint;
+    }>): Promise<void>;
 }
 
 export function withRestrictedMachineStartupHome<T>(
