@@ -150,10 +150,13 @@ describe('host-injected Collection virtualizer', () => {
       expect(virtualizerKeyReads, 'row keys the page virtualizer reads again on one focus move').toBe(0);
     } finally { view.unmount(); }
   });
-  it('re-places the cells below a measured row height without rebuilding row identities, the key index or the height Map (ui-refinements r13 P2 #2, r14 P2 #2)', async () => {
+  it('re-places the cells below a measured row height without rebuilding row identities, the key index or the height Map (ui-refinements r13 P2 #2, r14 P2 #2)', async ({ onTestFinished }) => {
     // RNW lays Views out through one shared ResizeObserver; this stand-in delivers one cell's measured height.
     const observer = { deliver: null as null | ((entries: Array<{ target: Element }>) => void) };
     const saved = (window as { ResizeObserver?: unknown }).ResizeObserver;
+    // Restored when the test ends however it ends: a timeout leaves this body running, so a restore in its own
+    // `finally` would stay installed through every later test in the file.
+    onTestFinished(() => { (window as { ResizeObserver?: unknown }).ResizeObserver = saved; });
     (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
       constructor(callback: (entries: Array<{ target: Element }>) => void) { observer.deliver = callback; }
       observe() {}
@@ -171,6 +174,7 @@ describe('host-injected Collection virtualizer', () => {
       if (typeof key === 'string' && (new Error().stack ?? '').includes('pageCollectionVirtualizer')) heightWrites += 1;
       return originalSet.call(this, key, value);
     });
+    onTestFinished(() => { setSpy.mockRestore(); });
     let virtualizerKeyReads = 0;
     const keyForItem = (item: { id: string }) => {
       if (new Error().stack?.includes('appendRows') === true) virtualizerKeyReads += 1;
@@ -217,14 +221,9 @@ describe('host-injected Collection virtualizer', () => {
         return offsets.at(-1);
       } finally { view.unmount(); }
     };
-    try {
-      const declared = await run([]);
-      // The last row sits lower by exactly the measured growth of the rows above it.
-      expect(await run([30, 20])).toBe(declared! + 50);
-    } finally {
-      setSpy.mockRestore();
-      (window as { ResizeObserver?: unknown }).ResizeObserver = saved;
-    }
+    const declared = await run([]);
+    // The last row sits lower by exactly the measured growth of the rows above it.
+    expect(await run([30, 20])).toBe(declared! + 50);
   });
   it('gives a plain page List no tab stop: no roving inventories and no pinned first row (ui-refinements r14 P3 #3)', async () => {
     // A plain List (the Channels inspector) has no composite focus: its rows keep their own controls, so a tab stop
