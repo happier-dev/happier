@@ -1,3 +1,4 @@
+import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readAgentSessionCloudProviderSelectionV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -398,10 +399,6 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const providerSelection = input.configuration?.providerSessionResume;
       const retainedProviderId = readRetainedProviderSessionIdV1(providerSelection);
       const cloudSelection = readAgentSessionCloudProviderSelectionV1(providerSelection);
-      const machineAdmission = input.context?.machineAdmission;
-      if (cloudSelection && retainedProviderId !== undefined && machineAdmission && machineAdmission.actorAccountId !== machineAdmission.custodianAccountId) {
-        return { type: 'error', code: 'permission_denied', retryable: false };
-      }
       const needsTargetAction = cloudSelection !== undefined && params.sessionSpawnDirectTargetTransport?.machineId !== input.executionTarget.machineId;
       if (!continuation && input.admittedInput && params.credentials
         && params.credentials.credentialProvenance !== 'api_token'
@@ -938,6 +935,21 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           return { ok: false as const, result: { type: 'error' as const, code: 'target_unavailable' as const, retryable: false,
             failureCause: readActionFailureCauseV1({ phase: 'session.agent_target', errorClass: 'Error', errorCode: 'agent_contribution_unavailable', httpStatus: null }) } };
         }
+        let selectedRuntimeSource;
+        if (cloudSelection) {
+          const { resolveBackendEngineAdapterResolution } = await import('@/agent/runtime/registry/engineRegistry');
+          const resolution = await resolveBackendEngineAdapterResolution(undefined, { agentTarget });
+          selectedRuntimeSource = resolution?.executionSurfaces.resolveRetainedSource?.(cloudSelection);
+          if (!selectedRuntimeSource) {
+            return { ok: false as const, result: { type: 'error' as const, code: 'invalid_input' as const, retryable: false } };
+          }
+          // Retained Sessions require custodian continuity. A fresh Cloud launch
+          // without a requester credential purpose uses the installed subscription.
+          if ((retainedProviderId !== undefined || !selectedRuntimeSource.cloudCredentialPurpose)
+            && !hasInstalledRuntimeAccountCustody(context?.machineAdmission, context?.externalActionExecutionAuthorization)) {
+            return { ok: false as const, result: { type: 'error' as const, code: 'permission_denied' as const, retryable: false } };
+          }
+        }
         if (pool && !resolvedAgentTarget.connectedAccountServiceIds.includes(pool.serviceId)) {
           return { ok: false as const, result: poolRefusal('multi_provider_pool_selection_incompatible') };
         }
@@ -1035,7 +1047,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           }
         }
         return { ok: true as const, pool, resolvedAgentTarget, agentTarget, defaults, defaultsSettings,
-          configuration: candidateConfiguration, poolLaunchAccountAdmission };
+          configuration: candidateConfiguration, poolLaunchAccountAdmission, selectedRuntimeSource };
       };
 
       let launchRoute: Extract<Awaited<ReturnType<typeof prepareLaunchRoute>>, { ok: true }> | undefined;
@@ -1049,18 +1061,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         break;
       }
       if (!launchRoute) return poolRefusal('multi_provider_pool_no_eligible_leg');
-      const { pool, resolvedAgentTarget, agentTarget, defaults, defaultsSettings, poolLaunchAccountAdmission } = launchRoute;
+      const { pool, resolvedAgentTarget, agentTarget, defaults, defaultsSettings, poolLaunchAccountAdmission, selectedRuntimeSource } = launchRoute;
       const { backendTarget } = resolvedAgentTarget;
       const { permissionMode, modelSelection, connectedServices } = defaults;
       configurationSnapshot = launchRoute.configuration;
-      const selectedRuntimeSource = cloudSelection ? await (async () => {
-        const { resolveBackendEngineAdapterResolution } = await import('@/agent/runtime/registry/engineRegistry');
-        const resolution = await resolveBackendEngineAdapterResolution(undefined, { agentTarget });
-        return resolution?.executionSurfaces.resolveRetainedSource?.(cloudSelection);
-      })() : undefined;
-      if (cloudSelection && !selectedRuntimeSource) {
-        return { type: 'error', code: 'invalid_input', retryable: false };
-      }
       const runtimeDescriptorV1 = selectedRuntimeSource?.descriptor ?? birthContext?.runtimeDescriptorV1;
       const retainsConfiguration = sourceContext !== undefined || retainedProviderId !== undefined;
       const selectedApprovalProfileId = retainsConfiguration ? approvalProfileId : defaults.approvalProfileId;
