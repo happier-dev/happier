@@ -35,18 +35,34 @@ describe('Machine access through the real Action front door', () => {
             expect(home.requests.filter(request => request.path.endsWith('/access'))).toHaveLength(1);
         } finally { await home.dispose(); }
     });
-    it('preserves the Home present-user refusal when setting a grant', async () => {
-        const home = await serveAccountHomes({
-            homes: [{ key: 'machine', serverUrl: 'https://machine-refusal.test', accountId: 'alice' }],
-            route: request => request.method === 'PUT' && request.path === '/v1/machines/machine/access'
-                ? Response.json({ error: 'present_user_required' }, { status: 403 })
-                : undefined,
+    it('preserves the Home present-user refusal in the grant Action result', async () => {
+        const home = await serveActionHomes({
+            homes: [{ key: 'machine', serverUrl: 'https://machine-refusal.test', accountId: 'alice', settings: {
+                actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.access.grant.set': ['ui'] } },
+            } }],
+            route: request => {
+                if (request.path !== '/v1/machines/machine/access') return undefined;
+                if (request.method === 'PUT') return Response.json({ error: 'present_user_required' }, { status: 403 });
+                return Response.json(MachineAccessGrantsListResponseV1Schema.parse({
+                    machineId: 'machine', custodian: { accountId: 'alice', displayName: 'Alice' },
+                    access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+                    // An existing Admin grant makes this a permission reduction, so no UI confirmation is needed.
+                    canManage: true, grants: [{ machineId: 'machine', principal: { kind: 'account', accountId: 'bob' }, level: 'admin',
+                        display: { name: 'Bob' }, readiness: 'ready', audience: [{ accountId: 'bob', displayName: 'Bob',
+                            readiness: 'ready', reason: null, canPrepareKeys: false }], removal: { losesAccessAccountIds: ['bob'] } }],
+                    ownDirectGrant: false, ownAccessSources: [],
+                }));
+            },
         });
         try {
-            const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
-            await expect(executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.set', input: {
-                serverId: scope.serverId, machineId: 'machine', principal: { kind: 'account', accountId: 'bob' }, level: 'view',
-            } })).rejects.toMatchObject({ code: 'present_user_required' });
+            const execute = createFrontDoorActionExecute(createDefaultActionExecutor());
+            const serverId = home.homes.machine!.id;
+            const result = await execute('machines.access.grant.set', {
+                serverId, machineId: 'machine', principal: { kind: 'account', accountId: 'bob' }, level: 'view',
+            }, { surface: 'ui', source: 'ui_button', serverId, expectedAccountId: 'alice' });
+            expect(result).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+            expect(home.requests.filter(request => request.method === 'PUT').map(request => request.path))
+                .toEqual(['/v1/machines/machine/access']);
         } finally { await home.dispose(); }
     });
     it('does not classify an issued permission write as replayable when its captured view retires before acknowledgement', async () => {

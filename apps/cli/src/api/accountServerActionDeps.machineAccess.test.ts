@@ -26,6 +26,10 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { handleActionsCommand } from '@/cli/commands/actions';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { consumeDeferredCliApprovalResult } from '@/session/actions/approvals/deferredResult';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -270,7 +274,7 @@ describe('Machine access headless Action transport', () => {
         expect.objectContaining({ serverId: 'home', machineId: 'shared', active: false, access: expect.objectContaining({ accessState: 'key_pending' }) }),
       ]) });
   });
-  it('preserves the Home present-user refusal in the grant Action result', async () => {
+  it('preserves the Home present-user refusal in the CLI grant JSON', async () => {
     app = fastify();
     app.put('/v1/machines/machine/access', async (_, reply) => reply.code(403).send({ error: 'present_user_required' }));
     await app.ready();
@@ -282,11 +286,66 @@ describe('Machine access headless Action transport', () => {
         v: 1, approvalWaivedSurfaces: { 'machines.access.grant.set': ['cli'] },
       }),
     });
-    expect(await executor.execute('machines.access.grant.set', {
-      serverId: 'home', machineId: 'machine', principal: { kind: 'account', accountId: 'bob' }, level: 'view',
-    }, { surface: 'cli', authority: 'present_user', serverId: 'home' })).toMatchObject({
-      ok: false, errorCode: 'present_user_required',
+    const stdout = captureStdoutJsonOutput();
+    const previousExitCode = process.exitCode;
+    try {
+      await handleActionsCommand(['invoke', 'machines.access.grant.set', '--input-json', JSON.stringify({
+        serverId: 'home', machineId: 'machine', principal: { kind: 'account', accountId: 'bob' }, level: 'view',
+      }), '--json'], {
+        readCredentialsFn: async () => ({ token: 'test-token', encryption: null }),
+        createExecutorFn: () => ({
+          execute: (actionId, input, context) => executor.execute(actionId, input, { ...context, surface: 'cli', authority: 'present_user', serverId: 'home' }),
+          resolveSessionTarget: async () => { throw new Error('Unexpected Session resolution for a Machine grant'); },
+        }),
+      });
+      expect(stdout.json()).toMatchObject({ ok: false, error: { code: 'present_user_required' } });
+    } finally { stdout.restore(); process.exitCode = previousExitCode; }
+  });
+  it('returns a pending Machine grant from CLI --yes without sending a decision', async () => {
+    const actionId = 'machines.access.grant.set';
+    const artifactId = 'machine-grant-approval';
+    const input = { serverId: 'home', machineId: 'machine', principal: { kind: 'account', accountId: 'bob' }, level: 'view' };
+    const claims = { sub: 'owner', tokenEpoch: 1, provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } };
+    const token = 'header.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.signature';
+    const receipt = ApprovalRequestGetResultV1Schema.parse({
+      artifactId, canAllow: false,
+      queryPlan: { kind: 'approval_artifact_id_lookup', backingStore: 'ArtifactStore',
+        boundedBy: artifactId, hydratedTranscripts: false },
+      request: { v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId, actionArgs: input,
+        summary: 'Grant Machine access', approval: { flow: 'deferred', result: 'required' },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+          serverId: 'home', actionId, requestId: 'machine-grant-request' } },
     });
+    const socket = await createRequesterCurrentnessSocketHarness();
+    const stdout = captureStdoutJsonOutput();
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const previousExitCode = process.exitCode;
+    const executeApproval = vi.fn<Parameters<typeof consumeDeferredCliApprovalResult>[1]['execute']>(async requested => {
+      if (requested === 'approval.request.get') return { ok: true, result: receipt };
+      return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+    });
+    try {
+      await handleActionsCommand(['invoke', actionId, '--input-json', JSON.stringify(input), '--yes', '--json'], {
+        readCredentialsFn: async () => ({ token, encryption: null }),
+        createExecutorFn: ({ onApprovalRequested }) => ({
+          execute: async (requested, args, context) => {
+            // The daemon returns the pending receipt. CLI flag handling, approval consumption and output are real.
+            expect(requested).toBe(actionId);
+            expect(args).toEqual(input);
+            return consumeDeferredCliApprovalResult({ ok: true, result: { kind: 'approval_request_created', artifactId, actionId } },
+              { onApprovalRequested, token, serverHttpBaseUrl: socket.serverUrl, execute: executeApproval, context });
+          },
+          resolveSessionTarget: async () => { throw new Error('Unexpected Session resolution for a Machine grant'); },
+        }),
+      });
+      expect(stdout.json()).toMatchObject({ ok: true, data: { kind: 'approval_request_created', artifactId, actionId } });
+      expect(executeApproval).toHaveBeenCalledWith('approval.request.get', { artifactId }, expect.anything());
+      expect(executeApproval).not.toHaveBeenCalledWith('approval.request.decide', expect.anything(), expect.anything());
+    } finally {
+      stdout.restore(); stderr.mockRestore(); process.exitCode = previousExitCode;
+      await socket.close();
+    }
   });
   it('executes grant/set/remove and self leave through the declared qualified route', async () => {
     app = fastify();
