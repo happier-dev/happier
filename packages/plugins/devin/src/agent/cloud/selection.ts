@@ -19,10 +19,12 @@ function readEnvironment(value: unknown): DevinCloudEnvironment | null {
     return { organizationId: value.organizationId, repo: value.repo };
 }
 
-export function readDevinCloudEnvironment(value: string): DevinCloudEnvironment | null {
-    const separator = value.indexOf('/');
+export function readDevinCloudEnvironment(value: unknown): DevinCloudEnvironment | null {
+    if (!isRecord(value) || Object.keys(value).length !== 1 || typeof value.savedEnvironmentId !== 'string') return null;
+    const savedId = value.savedEnvironmentId;
+    const separator = savedId.indexOf('/');
     if (separator <= 0) return null;
-    const environment = { organizationId: value.slice(0, separator), repo: value.slice(separator + 1) };
+    const environment = { organizationId: savedId.slice(0, separator), repo: savedId.slice(separator + 1) };
     return isDevinCloudEnvironmentValid(environment) ? environment : null;
 }
 

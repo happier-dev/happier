@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { isPluginError, isRecord, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { isPluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     createCloudTurnRuntime,
@@ -17,6 +17,25 @@ import {
 } from './selection.js';
 
 type RestSession = Awaited<ReturnType<ReturnType<typeof createDevinRestSessionClient>['read']>>;
+type RestMessage = Awaited<ReturnType<ReturnType<typeof createDevinRestSessionClient>['readMessages']>>['messages'][number];
+
+type ActiveTurn = {
+    id: string;
+    echo: { kind: 'pending'; text: string; submittedAt: number; acceptedAt: number }
+        | { kind: 'matched'; eventId: string }
+        | null;
+};
+
+function correlatePromptEcho(turn: ActiveTurn, history: readonly RestMessage[]): void {
+    const echo = turn.echo;
+    if (echo?.kind !== 'pending') return;
+    // Devin returns Session state on submit. With no message receipt, match only
+    // a unique prompt within the accepted request's vendor timestamp resolution.
+    const matches = history.filter(message => message.source === 'user' && message.text === echo.text
+        && message.createdAt >= echo.submittedAt && message.createdAt <= echo.acceptedAt);
+    if (matches.length === 0) return;
+    turn.echo = matches.length === 1 ? { kind: 'matched', eventId: matches[0].eventId } : null;
+}
 
 const issue = (code: string, message: string): PluginDiagnosticData => ({ code, message, severity: 'error' });
 const providerFailure = (error: unknown) => isPluginError(error)
@@ -51,9 +70,8 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
     sessions: {
         cloudCredentialPurpose: DEVIN_CLOUD_CREDENTIAL_PURPOSE,
         resolveCloudSourceDescriptor(selection) {
-            if (selection.kind !== 'environment' || !isRecord(selection.selection)
-                || Object.keys(selection.selection).length !== 1) return null;
-            const environment = readDevinCloudEnvironment(selection.selection.savedEnvironmentId);
+            if (selection.kind !== 'environment') return null;
+            const environment = readDevinCloudEnvironment(selection.selection);
             return environment ? buildDevinCloudDescriptor(environment) : null;
         },
         async resolveTerminalPresentation(selection) {
@@ -80,7 +98,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
             const client = createDevinRestSessionClient({ orgId: environment.organizationId, http: context.services.http, headers: material.headers });
             const { emit } = turn;
             let providerSessionId = request.kind === 'resume' ? request.providerSessionId : null;
-            let activeTurnId: string | null = null;
+            let activeTurn: ActiveTurn | null = null;
 
             return {
                 runtimeDescriptorV1: buildDevinCloudDescriptor(environment),
@@ -92,9 +110,11 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         issue('provider_request_rejected', 'Devin Cloud requires a text message in the admitted Session.'));
                     if (refusal) return reject(refusal);
                     try {
+                        const submittedAt = Math.floor(Date.now() / 1000);
                         const session = providerSessionId
                             ? await client.send(providerSessionId, input.input.text, signal)
                             : await client.start({ text: input.input.text, repo: environment.repo }, signal);
+                        const acceptedAt = Math.floor(Date.now() / 1000);
                         if (!providerSessionId) {
                             providerSessionId = session.sessionId;
                             emit({ kind: 'provider-session-id', providerSessionId });
@@ -102,8 +122,11 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         publishAgentSessionInputCustody(input, { kind: 'accepted' }, emit);
                         // The POST has no individual vendor message receipt. Only
                         // a nonterminal response gives a later terminal read a transition to observe.
-                        activeTurnId = readSessionState(session).kind === 'terminal' ? null : input.delivery.turnId;
-                        if (activeTurnId) emit({ kind: 'turn-start', startedBy: 'host', turnId: activeTurnId });
+                        activeTurn = readSessionState(session).kind === 'terminal' ? null : {
+                            id: input.delivery.turnId,
+                            echo: { kind: 'pending', text: input.input.text, submittedAt, acceptedAt },
+                        };
+                        if (activeTurn) emit({ kind: 'turn-start', startedBy: 'host', turnId: activeTurn.id });
                     } catch (error) {
                         if (isPluginError(error) && (error.code === 'credential_unavailable' || error.code === 'permission_denied')) {
                             return reject(providerFailure(error));
@@ -117,7 +140,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                 async readCloudTranscript({ after, signal: demand }) {
                     if (!providerSessionId) return { status: 'replay', events: [], nextCursor: after };
                     const sessionId = providerSessionId;
-                    const observedTurnId = activeTurnId;
+                    const observedTurn = activeTurn;
                     const signal = turn.signalFor(demand);
                     try {
                         const [session, page] = await Promise.all([
@@ -139,12 +162,14 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         const state = readSessionState(session);
                         const text = renderVendorResult(session, environment.organizationId, state);
                         const emittedAtMs = session.updatedAt === null ? Date.now() : Math.trunc(session.updatedAt * 1000);
-                        // The host commits accepted input. Devin's user rows echo that same input.
-                        const events = [...history.filter(message => message.source === 'devin').map(message => ({
+                        if (observedTurn && observedTurn === activeTurn) correlatePromptEcho(observedTurn, history);
+                        const echo = observedTurn?.echo;
+                        const echoedEventId = echo?.kind === 'matched' ? echo.eventId : undefined;
+                        const events = [...history.filter(message => message.eventId !== echoedEventId).map(message => ({
                             ...turn.stamp({
                                 kind: 'transcript-message-committed',
                                 messageId: message.eventId, text: message.text,
-                                role: 'assistant',
+                                role: message.source === 'devin' ? 'assistant' : 'user',
                             }),
                             emittedAtMs: Math.trunc(message.createdAt * 1000),
                         })), {
@@ -155,11 +180,11 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             }),
                             emittedAtMs,
                         }];
-                        const terminalTurn = state.kind === 'terminal' && observedTurnId && observedTurnId === activeTurnId ? {
+                        const terminalTurn = state.kind === 'terminal' && observedTurn && observedTurn === activeTurn ? {
                             ...turn.stamp(state.outcome === 'failed' ? {
-                                kind: 'turn-failed', turnId: observedTurnId,
+                                kind: 'turn-failed', turnId: observedTurn.id,
                                 diagnostic: issue('provider_request_rejected', 'Devin reported an error. Open Devin to see the Session status.'),
-                            } : { kind: 'turn-complete', turnId: observedTurnId }),
+                            } : { kind: 'turn-complete', turnId: observedTurn.id }),
                             emittedAtMs,
                         } : null;
                         return {

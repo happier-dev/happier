@@ -1,6 +1,6 @@
 import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 import { cloudProviderConformance } from '../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
 
@@ -12,6 +12,11 @@ const followUp = {
     input: { text: 'Continue this session' },
     delivery: { kind: 'newTurn', turnId: 'follow-up' },
 } satisfies AgentSessionSendRequest;
+
+const promptSubmittedAt = 1700000009;
+afterEach(() => {
+    vi.useRealTimers();
+});
 
 async function createSessionFixture({ echoPrompt = false, outcome }: {
     echoPrompt?: boolean;
@@ -61,7 +66,11 @@ async function createSessionFixture({ echoPrompt = false, outcome }: {
             } else if (request.method === 'GET' && path === `${base}/${sessionId}/messages?after=previous%2Bcursor`) {
                 value = {
                     items: [
-                        ...(echoPrompt ? [{ event_id: 'event-1', source: 'user', message: followUp.input.text, created_at: 1700000009 }] : []),
+                        ...(echoPrompt ? [
+                            { event_id: 'older-prompt', source: 'user', message: followUp.input.text, created_at: promptSubmittedAt - 1 },
+                            { event_id: 'event-1', source: 'user', message: followUp.input.text, created_at: promptSubmittedAt },
+                            { event_id: 'vendor-reply', source: 'user', message: 'Please use the staging branch', created_at: promptSubmittedAt + 1 },
+                        ] : []),
                         { event_id: 'event-2', source: 'devin', message: 'PR ready', created_at: 1700000010 },
                     ],
                     end_cursor: 'next/cursor',
@@ -140,22 +149,13 @@ it('continues the exact retained Devin session and reads its terminal result and
     ]);
 });
 
-it('does not commit the vendor echo of a prompt Happier already persisted', async () => {
-    const { runtime, context, request, signal, sessionId } = await createSessionFixture({ echoPrompt: true });
-    const resumed = await runtime.sessions!.open({ ...request, kind: 'resume', providerSessionId: sessionId }, context);
-    await resumed.send(followUp);
-
-    const page = await resumed.readCloudTranscript!({ after: 'previous+cursor', signal });
-    if (page.status !== 'replay') throw new Error('Expected replay');
-    expect(page.events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', role: 'assistant', text: 'PR ready' }));
-    cloudProviderConformance.noPromptEcho(page.events, followUp.input.text);
-});
-
 it.each([
     ['waiting_for_approval', /waiting for approval[\s\S]*Open Devin to respond/],
     ['waiting_for_user', /waiting for input[\s\S]*Open Devin to respond/],
-])('projects %s as action needed and keeps the turn open', async (statusDetail, actionNeeded) => {
-    const { runtime, context, request, signal, sessionId, setStatusDetail } = await createSessionFixture();
+])('projects %s as action needed and omits only the correlated prompt echo', async (statusDetail, actionNeeded) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(promptSubmittedAt * 1000);
+    const { runtime, context, request, signal, sessionId, setStatusDetail } = await createSessionFixture({ echoPrompt: true });
     const resumed = await runtime.sessions!.open({ ...request, kind: 'resume', providerSessionId: sessionId }, context);
     await resumed.send(followUp);
     setStatusDetail(statusDetail);
@@ -164,6 +164,12 @@ it.each([
     if (held.status !== 'replay') throw new Error('Expected replay');
     expect(held.terminalTurn).toBeUndefined();
     cloudProviderConformance.actionNeeded(held.events, { text: actionNeeded });
+    expect(held.nextCursor).toBe('next/cursor');
+    expect(held.events.filter(event => event.kind === 'transcript-message-committed' && !event.messageId.startsWith('devin-result:'))).toMatchObject([
+        { messageId: 'older-prompt', role: 'user', text: followUp.input.text },
+        { messageId: 'vendor-reply', role: 'user', text: 'Please use the staging branch' },
+        { messageId: 'event-2', role: 'assistant', text: 'PR ready' },
+    ]);
 
     setStatusDetail('finished');
     const finished = await resumed.readCloudTranscript!({ after: held.nextCursor, signal });

@@ -4,6 +4,30 @@ import { expect, it, vi } from 'vitest';
 
 import { createDevinCloudRuntime } from './runtime.js';
 
+const malformedSelections: ReadonlyArray<Record<string, string | number | null>> = [
+    { unknownField: 'org/owner/repo' },
+    { savedEnvironmentId: 7 },
+    { savedEnvironmentId: null },
+];
+
+it.each(malformedSelections)('refuses malformed opaque Devin Cloud selection %j', async (selection) => {
+    const runtime = await createDevinCloudRuntime({
+        plugin: { id: 'happier.agent.devin', version: '0.0.0' }, agent: { id: 'devin' }, signal: new AbortController().signal,
+    });
+    expect(await runtime.sessions!.resolveCloudSourceDescriptor!({ kind: 'environment', selection })).toBeNull();
+});
+
+it('resolves a valid Devin Cloud environment and refuses an invalid saved ID', async () => {
+    const runtime = await createDevinCloudRuntime({
+        plugin: { id: 'happier.agent.devin', version: '0.0.0' }, agent: { id: 'devin' }, signal: new AbortController().signal,
+    });
+    const resolve = runtime.sessions!.resolveCloudSourceDescriptor!;
+    expect(await resolve({ kind: 'environment', selection: { savedEnvironmentId: 'org/owner/repo' } })).toEqual({
+        v: 1, agentId: 'devin', agent: { source: 'cloud', organizationId: 'org', repo: 'owner/repo' },
+    });
+    expect(await resolve({ kind: 'environment', selection: { savedEnvironmentId: 'org/repo' } })).toBeNull();
+});
+
 it('refuses a requester whose admitted Cloud credential is for another organization before any Devin request', async () => {
     const signal = new AbortController().signal;
     const vendorRequest = vi.fn(async () => ({ status: 200, headers: {}, body: new Uint8Array() }));
