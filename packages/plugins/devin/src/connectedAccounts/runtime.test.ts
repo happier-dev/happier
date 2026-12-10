@@ -3,6 +3,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { activate } from '../activate.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
+import { DEVIN_CLOUD_ACCOUNT } from '../agent/cloud/selection.js';
 import { applyProjectedCredentialKindRestrictions } from '../../../../agents/src/connectedServices/sessionOptions.js';
 import { listConnectedAccountSecretCredentialKeysV1 } from '../../../../protocol/src/connect/pluginConnectedAccountAuthenticationV2.js';
 
@@ -33,6 +34,13 @@ function context(status = 200, payload: unknown = { token: 'eyJ.fake.session' },
 }
 const completion = { code: 'fake-code', callbackUrl: 'http://localhost:53100/callback', state: 'fake-state', pkceVerifier: 'fake-verifier' };
 describe('Devin connected account through registered plugin', () => {
+  it('accepts a Saved Secret reference for the Devin Cloud service-user token field', () => {
+    const declaration = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(service => service.id === DEVIN_CLOUD_ACCOUNT);
+    const mode = declaration?.authentication?.modes.find(candidate => candidate.id === 'token');
+
+    expect(listConnectedAccountSecretCredentialKeysV1(mode).get('token')).toBe('token');
+  });
+
   it('connects a personal access token and delivers it only to the native Devin launch', async () => {
     const owner = await runtime();
     const declaration = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(service => service.id === 'devin-account');

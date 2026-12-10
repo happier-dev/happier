@@ -63,6 +63,7 @@ export const DEVIN_PLUGIN = definePlugin({
           modes: [{
             id: 'token', kind: 'manual', title: 'Organization service-user key',
             outcomeReconciliation: 'none', browserReachability: 'unreachable', secretCredentialKeys: ['token'],
+            credentialFieldKeys: { token: 'token' },
             setup: {
               url: 'https://docs.devin.ai/api-reference/authentication',
               checklist: ['Create a service-user API key for the organization where Devin should work.'],
