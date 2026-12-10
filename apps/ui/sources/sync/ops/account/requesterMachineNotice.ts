@@ -56,7 +56,8 @@ export async function askBeforeFirstFullUse(account: NoticeAccount, params: Read
     if (row?.value === true) return 'told';
     const record = resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
     const machine = keepHyphenatedNameTogether(readDisplayedMachineName(record) ?? params.machineId);
-    let answer: 'continue' | 'restrict' | 'dismissed' = 'dismissed';
+    // The buttons' callbacks set it; a plain annotation would narrow it to 'dismissed' at the read below.
+    let answer = 'dismissed' as 'continue' | 'restrict' | 'dismissed';
     await Modal.alertAsync(
         t('machines.sharing.accessClass.firstUseTitle', { owner: params.owner }),
         t('machines.sharing.accessClass.firstUseBody', { owner: params.owner, machine }),
