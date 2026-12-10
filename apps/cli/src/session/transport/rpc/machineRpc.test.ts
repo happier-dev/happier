@@ -121,13 +121,22 @@ import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/prot
 import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { HappierStorageSummaryV1Schema, MachineStorageCategoryListResultV1Schema, MachineStoragePileResultV1Schema, PileReviewV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { MemoryStatusV1Schema } from '@happier-dev/protocol/memory/memoryStatus';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ScmPullRequestOpenComposeResponseSchema } from '@happier-dev/protocol/scm/pullRequests';
 import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { logger } from '@/ui/logger';
 import { createStoragePolicyFixture } from '@/storage/storagePolicy.testkit';
 import { createDaemonApprovalExecutionOriginCurrentness } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
+import { createDeploymentCandidatePublicationV1, createDeploymentRolloutRecoveryPublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
 /** Account content material exactly as the CLI persists it: a box seed plus its own public key. */
 function accountDataKeyCredentials(seedByte: number) {
@@ -1041,6 +1050,68 @@ describe('callMachineRpc', () => {
       .resolves.toMatchObject({ kind: 'refused', code: 'project_open_unavailable' });
     expect(emitted).toMatchObject({ externalActionExecution: { authorization,
       effectActionId: 'projects.open', installationId: 'target-installation' } });
+  });
+
+  it.each(['requester', 'holder'])('delivers reviewed rollout recovery with requester custody to the %s installation', async custodianAccountId => {
+    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(38));
+    const serverUrl = 'https://rollout.example.test';
+    const serverId = 'srv_rollout';
+    const accountId = 'requester';
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0 })).toString('base64url')}.sig`, encryption: null };
+    const machineId = 'controller';
+    const installationId = 'controller-installation';
+    const target = { kind: 'machine' as const, machineId };
+    const environmentId = 'environment';
+    const rootAction = 'deployments.deploy';
+    const action = 'deployments.rollback';
+    const role = DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1;
+    const receiptContent = { contentArtifactId: 'published-receipt', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    const rootInput = { serverId, environmentId, expectedRevision: 1, targetLinkId: 'runtime-link', expectedTargetLinkRevision: 1,
+      requestKey: 'rollout', ...receiptContent };
+    const envelope = { v: 1 as const, requestId: 'rollout-request', target, input: rootInput };
+    const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
+    const scope = { accountId, serverIdentityId: serverId, actionId: rootAction, requestId: envelope.requestId, requestEnvelopeDigest, environmentId };
+    const deploymentCandidatePublication = createDeploymentCandidatePublicationV1({ ...scope, source: { id: 'release-source', revision: 1 } });
+    const recovery = createDeploymentRolloutRecoveryPublicationV1({ ...scope, deploymentCandidatePublication }, environmentId);
+    if (!recovery) throw new Error('Missing reviewed recovery publication');
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-rollout', binding: {
+      accountId, accountEncryptionMode: 'plain', authentication: { kind: 'account', tokenEpoch: 0 }, custodianAccountId,
+      serverIdentityId: serverId, machineId, installationId, actionId: rootAction, requestId: envelope.requestId,
+      target, requestEnvelopeDigest, deploymentChildRoot: true, environmentId, deploymentCandidatePublication,
+      deploymentReviewedChildPlan: selectDeploymentReviewedChildPlanV1({ actionId: rootAction }),
+    } });
+    axiosGet.mockImplementation(async (url: string) => {
+      if (url === `${serverUrl}/v1/account/encryption/currentness`) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      expect(url).toBe(`${serverUrl}/v1/machines/${machineId}`);
+      return { data: { machine: { id: machineId, installationId, installationPublicKey: encodeBase64(keys.publicKey),
+        storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } };
+    });
+    const authorization = await projectRequesterAccountActionAuthorization({ authorization: root, serverIdentityId: serverId,
+      bootstrap: { credentials, attribution: { serverId, accountId, machineId, installationId },
+        serverHttpBaseUrl: serverUrl, isCurrent: async () => true } });
+    if (!authorization) throw new Error('Requester Account authorization was not projected');
+    const input = { serverId, environmentId, deploymentId: 'incumbent', restoreBackupId: 'captured-snapshot', requestKey: `${role}:failed` };
+    const job = DeploymentChildRpcV1Schema.parse({ kind: 'member', v: 1, actionId: action,
+      input: { ...rootInput, ...input, contentArtifactId: recovery.contentArtifactId }, machineId, installationId, deploymentId: 'recovery',
+      selectedDeploymentId: 'recovery', actionOperationId: 'recovery-operation', phase: 'activate' });
+    const method = RPC_METHODS.DAEMON_DEPLOYMENT_CHILD;
+    socket.emit.mockImplementation(async (_event, packet, ack) => {
+      const { authorization: sealed, reviewedChild } = packet.externalActionExecution;
+      const content = { mode: 'plain' as const };
+      const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
+      expect(await openExternalActionRequesterAccountContextV1({ authorization: sealed, machineId, installationId, serverIdentityId: serverId,
+        installationPrivateKey: keys.secretKey, purpose: { kind: 'machine_rpc', method, params: decoded.params, reviewedChild,
+          recipient: { machineId, installationId } } })).toMatchObject({ token: credentials.token });
+      ack({ ok: true, result: await socketRpcCodec.encodeResponse(content, { deployed: job.deploymentId }, decoded.callId) });
+    });
+    const port = createHostReviewedChildPortV1({ actionId: rootAction, input: rootInput, reviewAdmitted: true,
+      context: { surface: 'cli', runtimeAccountId: accountId, externalActionExecutionAuthorization: authorization,
+        externalActionTarget: target, originalActionEnvelope: envelope },
+      plan: { children: [{ action, role }] }, policies: [{ action, role, surface: 'cli' }],
+      execute: async (_input, context) => ({ ok: true, result: await callExactMachineRpc({ credentials, serverUrl, machineId,
+        method, request: job, externalAction: { context, effectActionId: action, installationId, privateKey: keys.secretKey } }) }),
+    });
+    await expect(port.invoke({ action, role, input })).resolves.toMatchObject({ ok: true, result: { deployed: 'recovery' } });
   });
 
   it('signs a managed selected-controller RPC with the originating installation key and the destination installation tuple', async () => {
