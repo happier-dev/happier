@@ -828,6 +828,9 @@ describe('consumed workspace navigation owner', () => {
             index: Home,
             'settings/server': Settings,
         });
+        // Vitest loads Expo's browser history adapter even for this native app-shell fixture.
+        installBrowserBoundary({ location: { pathname: '/', search: '', hash: '' },
+            history: { state: null, replaceState() {}, pushState() {}, go() {} } });
         const render = () => <AppShellPluginUiProjectionValueProvider value={value}>
             <ExpoRoot context={context} location={new URL('https://happier.test/')} />
         </AppShellPluginUiProjectionValueProvider>;
