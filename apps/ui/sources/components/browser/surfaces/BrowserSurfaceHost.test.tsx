@@ -695,6 +695,14 @@ afterEach(async () => {
     browserRuntime.restore();
 });
 
+async function enableBrowserOnFixtureHome() {
+    browserFeatures = createRootLayoutFeaturesResponse({ features: { browser: {
+        enabled: true, internal: { enabled: true }, viewTargets: { enabled: true },
+    } } });
+    const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    expect((await getServerFeaturesSnapshot({ force: true })).status).toBe('ready');
+}
+
 describe('BrowserSurfaceHost', () => {
     it('routes frozen annotation point queries to the managed Machine and retains late source facts', async () => {
         const { BrowserShell } = await import('../BrowserShell');
@@ -2603,6 +2611,7 @@ describe('BrowserSurfaceHost', () => {
     });
 
     it('retargets the active local-preview view when typed navigation resolves to an external URL target', async () => {
+        await enableBrowserOnFixtureHome();
         const onViewTargetChange = vi.fn();
         const initialBrowserState = openBrowserTarget(createBrowserViewState(), target, {
             platform: 'web',
@@ -2640,7 +2649,7 @@ describe('BrowserSurfaceHost', () => {
             screen.findByTestId('browser-surface-address')?.props.onSubmitEditing?.();
         });
 
-        expect(screen.findByType('iframe').props.src).toBe('https://example.com/');
+        await vi.waitFor(() => expect(screen.findByType('iframe').props.src).toBe('https://example.com/'));
         expect(screen.findByTestId('browser-surface-address')?.props.value).toBe('example.com');
         expect(onViewTargetChange).toHaveBeenCalledWith({
             browserSessionId: 'browser_session_default',
