@@ -42,20 +42,17 @@ export async function readCollectorDatabaseBindings(host: DeploymentTargetRoleAd
     const context = { signal };
     const { content, targetLinks, savedSecretRevisions } = await host.readEnvironment({ environmentId, context });
     const admitted = new Map(savedSecretRevisions?.map(({ resourceId, revision }) => [formatSharedSavedSecretRefV1(resourceId), revision]));
-    type DataRoleBinding = Extract<(typeof content.bindings)[number], { purpose: 'dataRole' }>;
-    const candidates = content.bindings.flatMap<DataRoleBinding>(binding => {
-        if (binding.purpose !== 'dataRole' || binding.role !== 'write') return [];
+    const candidates = content.bindings.flatMap(binding => {
+        // An own-server service binding contains the role password. Only managed bindings supply a connection URL.
+        if (binding.purpose !== 'dataRole' || binding.role !== 'write' || !('targetLinkId' in binding)) return [];
         const revision = admitted.get(binding.source.ref);
         if (revision === undefined || revision !== binding.source.resourceRevision) return [];
-        if ('service' in binding) {
-            return content.template?.data?.some(data => data.service === binding.service) ? [binding] : [];
-        }
         return targetLinks.some(({ targetLink }) => targetLink.id === binding.targetLinkId && targetLink.role === 'data'
             && targetLink.state !== 'detached' && targetLink.deletedAtMs === undefined && targetLink.detachedAtMs === undefined) ? [binding] : [];
     });
     const bindings = candidates.map(binding => ({ binding,
         subject: projectAutomationDatabaseFindingSubjectV1(serverId, { kind: 'environment_binding', environmentId,
-            address: 'service' in binding ? { service: binding.service } : { targetLinkId: binding.targetLinkId } }),
+            address: { targetLinkId: binding.targetLinkId } }),
     }));
     if (!bindings.some(({ subject }) => demand === true || demand.has(subject.target.bindingId))) return [];
     return runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {

@@ -16,24 +16,33 @@ describe('Environment Capture binding demand', () => {
         const stored = createDeploymentTargetRoleAdmissionFixture();
         const { environment, content, targetLinks: [link] } = stored.state.environment;
         const ids = ['selected', 'sibling'];
-        const savedSecretRevisions = ids.map(resourceId => ({ resourceId, revision: 1 }));
-        const bindings = ids.map(targetLinkId => ({ purpose: 'dataRole' as const, targetLinkId, role: 'write' as const,
+        const native = 'own-server-password';
+        const resourceIds = [...ids, native];
+        const savedSecretRevisions = resourceIds.map(resourceId => ({ resourceId, revision: 1 }));
+        const managedBindings = ids.map(targetLinkId => ({ purpose: 'dataRole' as const, targetLinkId, role: 'write' as const,
             source: { ref: formatSharedSavedSecretRefV1(targetLinkId), resourceRevision: 1 } }));
+        const bindings = [...managedBindings, { purpose: 'dataRole' as const, service: 'database', role: 'write' as const,
+            source: { ref: formatSharedSavedSecretRefV1(native), resourceRevision: 1 } }];
         const readEnvironment = vi.fn(async () => ({
-            ...stored.state.environment, content: { ...content!, bindings }, savedSecretRevisions,
+            ...stored.state.environment, content: { ...content!, bindings, template: {
+                templateRef: { sourceId: 'catalog', itemId: 'postgres', version: '1', ref: { kind: 'version' as const, version: '1' } },
+                definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` },
+                services: ['database'], data: [{ engine: 'postgres' as const, service: 'database', version: '16' }],
+            } }, savedSecretRevisions,
             targetLinks: ids.map(id => ({ ...link!, targetLink: { ...link!.targetLink, id, role: 'data' as const } })),
         }));
         const host = { ...stored.host, readEnvironment };
         const connectionUrl = (hostname: string) => `postgresql://writer:fixture@${hostname}/orders`;
         let siblingHost = 'separate.internal';
-        const readMaterials = vi.spyOn(axios, 'get').mockImplementation(async () => ({
-            status: 200, data: { resources: ids.map(resourceId => ({
+        const readMaterials = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => ({
+            status: 200, data: { resources: resourceIds.filter(resourceId => config?.params?.resourceIds?.includes(resourceId)).map(resourceId => ({
                 resourceId, encryptionMode: 'plain', recipientEnvelope: null,
                 entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner',
                     name: resourceId, kind: 'token', ownerAccountId: 'custody-account', revision: 1, materialStatus: 'ready',
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
                 storedContent: { t: 'plain', v: { v: 1, name: resourceId, kind: 'token',
-                    value: connectionUrl(resourceId === 'selected' ? 'db.internal' : siblingHost) } },
+                    // A native writer password can resemble a URL without identifying a database endpoint.
+                    value: connectionUrl(resourceId === 'sibling' ? siblingHost : 'db.internal') } },
             })) },
         }));
         try {
