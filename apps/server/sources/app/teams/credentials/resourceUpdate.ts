@@ -183,11 +183,11 @@ async function applyResourceReplacementInTx(
     const [currentGroups, currentMembers, currentLimits] = await Promise.all([
         tx.teamCredentialGroupGrant.findMany({
             where: { resourceId: resource.id },
-            select: { teamGroupId: true, deliveryMode: true },
+            select: { teamGroupId: true, deliveryMode: true, allowTeamAutomations: true },
         }),
         tx.teamCredentialMemberGrant.findMany({
             where: { resourceId: resource.id },
-            select: { teamMembershipId: true, deliveryMode: true },
+            select: { teamMembershipId: true, deliveryMode: true, allowTeamAutomations: true },
         }),
         tx.teamCredentialUsageLimit.findMany({
             where: { resourceId: resource.id },

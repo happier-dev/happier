@@ -2037,8 +2037,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
             allMembersDeliveryMode: "brokered", brokerMachineId: broker.id,
             sourceBindingJson: JSON.stringify({ ...source, credentialIncarnation: "replaced-incarnation" }),
         } });
-        const groupGrant = await db.teamCredentialGroupGrant.create({ data: { resourceId: resource.id, teamGroupId: group.id, deliveryMode: "brokered" } });
-        const memberGrant = await db.teamCredentialMemberGrant.create({ data: { resourceId: resource.id, teamMembershipId: membership.id, deliveryMode: "brokered" } });
+        const groupGrant = await db.teamCredentialGroupGrant.create({ data: { resourceId: resource.id, teamGroupId: group.id, deliveryMode: "brokered", allowTeamAutomations: true } });
+        const memberGrant = await db.teamCredentialMemberGrant.create({ data: { resourceId: resource.id, teamMembershipId: membership.id, deliveryMode: "brokered", allowTeamAutomations: true } });
         const limit = await db.teamCredentialUsageLimit.create({ data: {
             resourceId: resource.id, subjectKind: "resource", subjectId: "", period: "month", metric: "inference_requests", maximum: "23",
         } });
@@ -2091,11 +2091,18 @@ describe("Team credential resource routes (SQLite integration)", () => {
         const managed = await post("/v1/teams/credential-resources/update", manager.id, {
             resourceId: resource.id, expectedRevision: 1, replacement: {
                 enabled: true, displayName: plainPrivateLabel("Manager policy"), sessionUsePolicy: "team_context_required", requestPolicy: null,
-                allMembersAllowedRoutes: ["brokered"], groupGrants: [], memberGrants: [], usageLimitDelta: { upserts: [], deleteIds: [] },
+                allMembersAllowedRoutes: null,
+                groupGrants: [{ teamGroupId: group.id, allowedRoutes: ["brokered"] }],
+                memberGrants: [{ teamMembershipId: membership.id, allowedRoutes: ["brokered"] }],
+                usageLimitDelta: { upserts: [], deleteIds: [] },
             },
         });
         expect(managed.statusCode, managed.body).toBe(200);
         expect(managed.json()).toEqual({ resourceId: resource.id, revision: 2 });
+        expect(await db.teamCredentialGroupGrant.findMany({ where: { resourceId: resource.id } }))
+            .toMatchObject([{ teamGroupId: group.id, allowTeamAutomations: true }]);
+        expect(await db.teamCredentialMemberGrant.findMany({ where: { resourceId: resource.id } }))
+            .toMatchObject([{ teamMembershipId: membership.id, allowTeamAutomations: true }]);
     });
 
     it("uses a query-bound stable keyset for equal names and non-sort updates", async () => {
