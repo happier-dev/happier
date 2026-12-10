@@ -25,7 +25,7 @@ installSessionActionRpcBoundary(async request => {
         return DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: true, models: [remoteStatus] });
     }
     if (request.method.endsWith(':daemon.inference.models.status')) {
-        return DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [] });
+        return DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [remoteStatus] });
     }
     throw new Error(`Unexpected model catalog RPC: ${request.method}`);
 });

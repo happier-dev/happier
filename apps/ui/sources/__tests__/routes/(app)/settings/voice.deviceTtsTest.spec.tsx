@@ -66,6 +66,7 @@ describe('VoiceSettingsScreen (device TTS)', () => {
             const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: deviceVoice(providerId) }));
             try {
                 const screen = await renderSettingsView(<InjectedAuthProvider credentials={account.credentials}><ModalProvider><VoiceConversationsSettingsScreen /></ModalProvider></InjectedAuthProvider>);
+                await act(async () => screen.findHostByTestId('settings.voice.local.stage:speak')!.props.onPress());
                 const row = screen.findRowByTitle(t('settingsVoice.local.testTts'));
                 expect(row).toBeTruthy();
                 await act(async () => row!.props.rightElement.props.onPress());
@@ -78,6 +79,7 @@ describe('VoiceSettingsScreen (device TTS)', () => {
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: deviceVoice('local_direct') }));
         try {
             const screen = await renderSettingsView(<InjectedAuthProvider credentials={account.credentials}><ModalProvider><VoiceConversationsSettingsScreen /></ModalProvider></InjectedAuthProvider>);
+            await act(async () => screen.findHostByTestId('settings.voice.local.stage:speak')!.props.onPress());
             const row = screen.findRowByTitle(t('settingsVoice.local.testTts'));
             expect(row).toBeTruthy();
             await act(async () => row!.props.rightElement.props.onPress());

@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
-import { renderScreen, type RenderScreenResult } from '@/dev/testkit';
+import { renderScreen, waitForTestEvent, type RenderScreenResult } from '@/dev/testkit';
 import { installPopoverCommonModuleMocks } from '@/components/ui/popover/popoverTestHelpers';
 
 // The device platform is the boundary (a native Popover mounts in-tree); the shell mount, attempt
@@ -179,9 +179,11 @@ describe('the open glance and its container', () => {
       expect(yielded()).toBe(false);
       await act(async () => {
         setVoiceGlanceOpen(true);
+        await import('./VoiceGlance');
       });
       // The container stays mounted (the glance anchors to it and returns focus there) but is not drawn twice.
-      expect(screen.findByTestId('voice-glance-popover')).not.toBeNull();
+      await waitForTestEvent(screen.subscribe,
+        () => expect(screen!.findHostByTestId('voice-glance-popover')).not.toBeNull());
       expect(yielded()).toBe(true);
       if (container === 'island') {
         let hideSection: (() => void) | undefined;
