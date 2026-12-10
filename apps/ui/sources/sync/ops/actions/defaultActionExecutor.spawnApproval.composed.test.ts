@@ -73,7 +73,7 @@ const installationStore = await vi.importActual<{ readInstallationIdentityIfExis
 afterEach(() => { vi.restoreAllMocks(); });
 
 it.each(['available', 'rate_limited', 'account_changed', 'home_changed', 'machine_changed', 'revoked', 'missing_directory', 'settings_advanced'] as const)(
-  'rechecks unsigned UI spawn approval currentness (%s)', async scenario => {
+  'rechecks a daemon-created Voice spawn approval currentness (%s)', async scenario => {
   socketUpdates.clear();
   const webLocks = installWebLockManagerMock();
   const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -90,7 +90,7 @@ it.each(['available', 'rate_limited', 'account_changed', 'home_changed', 'machin
   const connection = await restoreServerAccountForTest({ serverUrl: 'https://ui-spawn.test',
     serverIdentityId: 'srv_spawn', accountId: 'spawn-account', request: homes.request, credentials: { token: credential } });
   const { captureLazyActionAccountContext } = await import('./actionAccountContext');
-  const { writeApprovalRequestArtifact } = await import('./approvalArtifactWriter');
+  const { writeApprovalRequestArtifact, createApprovalArtifact } = await import('./approvalArtifactWriter');
   const account = await captureLazyActionAccountContext(homeId);
   const temporaryRoot = mkdtempSync(join(tmpdir(), 'approvalstale-c2-'));
   try {
@@ -106,6 +106,8 @@ it.each(['available', 'rate_limited', 'account_changed', 'home_changed', 'machin
     const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
     let accountId = 'spawn-account';
     let revoked = false;
+    const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const spawnMachineRow = createPlainMachineRowFixture({ id: 'spawn-machine', accountId: 'spawn-account' });
     let settingsVersion = 1;
     const profileRead = vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
@@ -114,7 +116,9 @@ it.each(['available', 'rate_limited', 'account_changed', 'home_changed', 'machin
       if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: {
         content: { t: 'plain', v: {} }, version: settingsVersion,
       } };
-      if (!String(url).endsWith('/v1/account/profile')) throw new Error('Unexpected Account proof endpoint');
+      // The daemon resolves its own Machine's content codec from the Home's Machine row.
+      if (String(url).endsWith('/v1/machines/spawn-machine')) return { status: 200, data: { machine: spawnMachineRow } };
+      if (!String(url).endsWith('/v1/account/profile')) throw new Error(`Unexpected Account proof endpoint ${String(url)}`);
       return revoked ? { status: 401, data: { error: 'invalid_token' } }
         : { status: 200, data: AccountProfileSchema.parse({ id: accountId }) };
     });
@@ -129,9 +133,14 @@ it.each(['available', 'rate_limited', 'account_changed', 'home_changed', 'machin
     const targetPreparation = await prepareSessionCreationTarget({ request: { directory: { kind: 'path', path } } });
     if (!targetPreparation.ok) throw new Error('Target preparation failed');
     preparedDirectory = targetPreparation;
-    const tokenManagement = vi.spyOn(axios, 'request').mockResolvedValue(scenario === 'available'
-      ? { status: 200, data: { tokens: [] } }
-      : { status: 429, data: { error: 'rate_limit_exceeded' } });
+    const { createEmptyActionAutomationIndexHttpResponse } = await import('@/dev/testkit/fixtures/actionAutomationIndex');
+    // The daemon reads the Account's Action automation index before it admits a start; token management must stay unused.
+    const tokenManagement = vi.spyOn(axios, 'request').mockImplementation(async config => {
+      if (String(config.url).endsWith('/v1/automations/actions/index')) {
+        return { status: 200, data: await createEmptyActionAutomationIndexHttpResponse('/v1/automations/actions/index')!.json() };
+      }
+      return scenario === 'available' ? { status: 200, data: { tokens: [] } } : { status: 429, data: { error: 'rate_limit_exceeded' } };
+    });
     const spawned: unknown[] = [];
     const cli = createCliActionDeps({ token: credential, credentials: { token: credential, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'daemon-profile', serverHttpBaseUrl: 'https://ui-spawn.test',
@@ -145,12 +154,17 @@ it.each(['available', 'rate_limited', 'account_changed', 'home_changed', 'machin
     });
     const read = (artifactId: string) => account.fetchArtifact(artifactId);
     const daemon = createActionExecutor(createActionExecutorBoundaryFixture({
+      // The daemon's own Session creation owners (target preparation and directory preflight), not a stand-in.
+      ...cli,
       approvalsGet: async ({ artifactId }) => {
         const artifact = await read(artifactId);
         if (!artifact?.header || typeof artifact.body !== 'string') return null;
         const matched = approvalArtifactBodyMatchesHeaderV1(artifact.header, artifact.body);
         return matched?.family === 'built_in' ? matched.request : null;
       },
+      // The daemon creates the Approval itself for a non-own-UI start; its Artifact is the Account's.
+      approvalsCreate: async ({ request }) => createApprovalArtifact({ request, accountId: 'spawn-account', read,
+        create: async (artifactId, header, body, idScope) => (await account.createArtifactDocument({ artifactId, header, body, idScope })).artifact }),
       approvalsUpdate: async ({ artifactId, request }) => {
         const result = await writeApprovalRequestArtifact({ artifactId, request, read,
           write: (basis, header, body) => account.updateArtifact(artifactId, header, body, basis) });
@@ -184,25 +198,35 @@ it.each(['available', 'rate_limited', 'account_changed', 'home_changed', 'machin
       });
       return { body: { v: 1, actionId: 'approval.request.decide', requestId: carried.requestId, execution } };
     } });
-    const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-    const machine = createPlainMachineRowFixture({ id: 'spawn-machine', accountId: 'spawn-account' });
+    const { createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const machine = spawnMachineRow;
     homes.answer(homeId, '/v1/machines', { body: [machine] });
-    homes.answer(homeId, '/v1/machines/spawn-machine', { body: { machine } });
+    // Exact Machine reads go through the by-id rows reader (a532f4a1e0).
+    homes.answer(homeId, '/v1/machines/read-batch', { select: async body => ({
+      body: await createMachineReadBatchResponseFixture(body, id => id === 'spawn-machine' ? machine : null).json(),
+    }) });
     const app = createDefaultActionExecutor();
     const input = getActionSpec('session.spawn_new').inputSchema.parse({ creationKey: 'approval-stale-fixture',
-      executionTarget: { serverId: homeId, machineId: 'spawn-machine' }, directory: { kind: 'path', path },
+      // The receiving daemon names its own connection to the Home.
+      executionTarget: { serverId: 'daemon-profile', machineId: 'spawn-machine' }, directory: { kind: 'path', path },
       organizationPlacement: { sectionId: 'section-1', tagIds: [] },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       initialInput: { text: 'Fixture' },
     });
-    const proposed = await app.execute('session.spawn_new', input, { surface: 'ui', authority: 'present_user', serverId: homeId });
-    expect(proposed).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } });
+    // A Voice start on the receiving daemon is the surviving producer of this Approval: it carries the person's
+    // Account, the daemon's own Machine and the preview the daemon builds. (An own-UI start confirms in place.)
+    const proposed = await daemon.execute('session.spawn_new', input, {
+      surface: 'voice', authority: 'account_automation', actionCaller: { kind: 'host' }, serverId: 'daemon-profile',
+      serverIdentityId: 'srv_spawn', runtimeAccountId: 'spawn-account', machineId: 'spawn-machine',
+      actionsSettings: { v: 1, actions: { 'session.spawn_new': { approvalRequiredSurfaces: ['voice'] } } },
+    });
+    expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } });
     if (!proposed.ok || !proposed.result || typeof proposed.result !== 'object' || !('artifactId' in proposed.result)
       || typeof proposed.result.artifactId !== 'string') throw new Error('Expected approval');
     const artifactId = proposed.result.artifactId;
     const stored = () => ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(homeId).readPlainBody(artifactId) ?? 'null'));
-    expect(stored()).toMatchObject({ status: 'open', executionOriginV1: { surface: 'ui', authority: 'present_user',
-      caller: { kind: 'host' }, accountId: 'spawn-account', machineId: 'spawn-machine' } });
+    expect(stored()).toMatchObject({ status: 'open', executionOriginV1: { surface: 'voice', caller: { kind: 'host' },
+      accountId: 'spawn-account' } });
     expect(resolveApprovalExecutor(stored())).toEqual({ kind: 'daemon', machineId: 'spawn-machine' });
     if (scenario === 'missing_directory') expect(stored().sessionCreationDirectoryApproval).toEqual({
       v: 1, executionTarget: input.executionTarget, directory: targetPreparation.directory,
@@ -215,7 +239,7 @@ it.each(['available', 'rate_limited', 'account_changed', 'home_changed', 'machin
     const approved = await app.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
       surface: 'ui', authority: 'present_user', serverId: homeId,
     });
-    expect(tokenManagement).not.toHaveBeenCalled();
+    expect(tokenManagement.mock.calls.filter(([config]) => !String(config.url).endsWith('/v1/automations/actions/index'))).toEqual([]);
     if (scenario !== 'available' && scenario !== 'rate_limited' && scenario !== 'missing_directory' && scenario !== 'settings_advanced') {
       expect(stored()).toMatchObject({ status: 'approved', decision: { kind: 'approve' } });
       expect(stored().execution).toBeUndefined();
