@@ -1427,7 +1427,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
     'automation-forged-resume', 'manager-not-parent-resume', 'manager-person-hold-resume', 'manager-settings-disabled-resume',
     'manager-approval-required-resume', 'manager-launch-failed-resume', 'manager-replaced-at-launch-resume',
     'manager-prior-lead-hold-resume', 'manager-restart-resume', 'manager-home-replaced-resume',
-    'manager-shared-child-resume', 'manager-requester-retired-resume', 'manager-forwarded-resume'] as const)('keeps exact resume tied to canonical runner startup while the pending capability lookup is unavailable (%s)', async outcome => {
+    'manager-shared-child-resume', 'manager-requester-retired-resume', 'manager-forwarded-resume',
+    'manager-member-resume', 'manager-member-unowned-resume'] as const)('keeps exact resume tied to canonical runner startup while the pending capability lookup is unavailable (%s)', async outcome => {
     const retainedRequesterResume = outcome.startsWith('retained-requester-');
     const automaticRetainedResume = outcome.startsWith('retained-requester-automatic');
     const lateHomeReplacement = automaticRetainedResume && outcome !== 'retained-requester-automatic-resume';
@@ -1438,11 +1439,22 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const managerResume = outcome.startsWith('manager-');
     const successfulManagerResume = outcome === 'manager-child-resume' || outcome === 'manager-prior-lead-hold-resume'
       || outcome === 'manager-restart-resume' || outcome === 'manager-requester-retired-resume'
-      || outcome === 'manager-forwarded-resume';
+      || outcome === 'manager-forwarded-resume' || outcome === 'manager-member-resume';
+    // A shared-Machine member manages their own Session: the requester Account differs from the
+    // Machine's installed Account, so the Stop hold clear must be signed by the member's own bearer.
+    const memberManager = outcome === 'manager-member-resume' || outcome === 'manager-member-unowned-resume';
+    const accountBearer = (accountId: string, credentialId: string) => ({ token: `fixture.${Buffer.from(JSON.stringify({
+      sub: accountId, tokenEpoch: 1, credentialId, provenance: { v: 1, kind: 'account', authority: 'present_user' },
+    })).toString('base64url')}.signature`, encryption: null });
+    const requesterAccountId = memberManager ? 'df38-member' : 'df38-owner';
+    const managerRequesterCredentials = memberManager ? accountBearer('df38-member', 'member-requester')
+      : accountBearer('df38-owner', 'manager-requester');
+    // Authorization headers of every owner-metadata write Home accepted from the daemon.
+    const acceptedMetadataBearers: unknown[] = [];
     let managerHomeChanged = false;
     let managerRequesterRetired = false;
     let retainedSourceCurrent = true;
-    let retainedHomeIdentity = 'srv_df38_owner';
+    let retainedHomeIdentity = memberManager ? 'df38-home' : 'srv_df38_owner';
     let retainedSourceUnavailable = false;
     let accountPreparationAfterSourceLoss = 0;
     let retainedRecoveryProofObserved = false;
@@ -1481,17 +1493,17 @@ describe('Custom ACP fresh daemon launch composition', () => {
       storage.ordinaryStoredCredentials = true;
       await writeStoredCredentialsForServerId('df38-home', storage.credentials);
     }
-    const installedCredentials = nativeResume ? await readStoredCredentialsForServerId('df38-home') : null;
+    const installedCredentials = nativeResume ? await readStoredCredentialsForServerId('df38-home') : memberManager ? storage.credentials : null;
     if (nativeResume && !installedCredentials) throw new Error('Missing original resume Account credentials');
     const resumeApi = nativeResume ? await ApiClient.create(installedCredentials!) : api;
-    const resumeInstallation = nativeResume ? await readOrCreateInstallationIdentity() : null;
+    const resumeInstallation = nativeResume || memberManager ? await readOrCreateInstallationIdentity() : null;
     const nativeObservedPath = join(storage.home, 'resumed-native.json');
     if (nativeResume) await writeFile(join(storage.home, 'alpha.mjs'), `import { writeFileSync } from 'node:fs';
       writeFileSync(${JSON.stringify(nativeObservedPath)}, JSON.stringify({ pid: process.pid, definitionId: process.env.DF38_SELECTION }));\n`);
     const sessionId = 'cfixlive22pendingresume000001';
     // A separately issued bearer for the same Account is retained by the
     // canonical private custody writer, never substituted with daemon sign-in.
-    const privateCredentials = sameBearerRecoveryUnavailable ? installedCredentials : retainedRequesterResume ? { token: `fixture.${Buffer.from(JSON.stringify({
+    const privateCredentials = memberManager ? managerRequesterCredentials : sameBearerRecoveryUnavailable ? installedCredentials : retainedRequesterResume ? { token: `fixture.${Buffer.from(JSON.stringify({
       sub: 'df38-owner', tokenEpoch: 1, credentialId: 'retained-requester',
       provenance: { v: 1, kind: 'account', authority: 'present_user' },
     })).toString('base64url')}.signature`, encryption: null } : null;
@@ -1560,6 +1572,13 @@ describe('Custom ACP fresh daemon launch composition', () => {
         throw new axios.AxiosError('verification_purpose', 'ERR_BAD_REQUEST', undefined, undefined,
           { ...homeResponse({ error: 'action_forbidden', requiredFact: 'verification_purpose' }), status: 401 });
       }
+      // Home authorizes the Session's owner metadata by the bearer's own Account, so only the
+      // member who owns the managed Session can write it, never the Machine's installed Account.
+      const bearer = AxiosHeaders.from(config?.headers).get('Authorization');
+      if (memberManager && bearer !== `Bearer ${managerRequesterCredentials.token}`) {
+        throw new axios.AxiosError('access_denied', 'ERR_BAD_REQUEST', undefined, undefined, { ...homeResponse({ error: 'access_denied' }, 403), status: 403 });
+      }
+      if (managerResume) acceptedMetadataBearers.push(bearer);
       if (outcome === 'delayed-local-stop-resume' && patch.ownerMetadata.t === 'plain'
         && patch.ownerMetadata.v.runtime?.sessionExplicitStopV1) {
         stopWriteStarted.resolve();
@@ -1631,7 +1650,18 @@ describe('Custom ACP fresh daemon launch composition', () => {
         metadata: encodePlainMachineStoredContent(fixtureMachineMetadata()), metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
         access: { custodian: { accountId: 'df38-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
       } });
-      if (admittedControl && path === '/v1/account/profile') return homeResponse({ id: 'df38-owner' });
+      if (admittedControl && path === '/v1/account/profile') {
+        return homeResponse({ id: memberManager && AxiosHeaders.from(config?.headers).get('Authorization') === `Bearer ${managerRequesterCredentials.token}`
+          ? 'df38-member' : 'df38-owner' });
+      }
+      if (memberManager && path === '/v1/machines/df38-machine') {
+        if (AxiosHeaders.from(config?.headers).get('Authorization') !== `Bearer ${managerRequesterCredentials.token}`) return homeResponse({ error: 'access_denied' }, 403);
+        return homeResponse({ machine: {
+          id: 'df38-machine', installationId: resumeInstallation!.installationId,
+          metadata: encodePlainMachineStoredContent(fixtureMachineMetadata()), metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+          access: { custodian: { accountId: 'df38-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+        } });
+      }
       if (admittedControl && path === '/v1/account/security') return homeResponse({ v: 1, encryptionMode: 'plain',
         nativeEmail: null, password: { status: 'not_enrolled', revision: null } });
       if (admittedControl && path === '/v2/account/settings') return homeResponse({ content: { t: 'plain', v: {} }, version: 4 });
@@ -1641,13 +1671,18 @@ describe('Custom ACP fresh daemon launch composition', () => {
           runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }),
       } });
       if (path === '/v1/auth/ping') return homeResponse({ ok: true });
-      if (retainedRequesterResume && path.startsWith('/v1/access-keys/')) return homeResponse({ accessKey: 'retained-machine-control' });
+      if ((retainedRequesterResume || memberManager) && path.startsWith('/v1/access-keys/')) return homeResponse({ accessKey: 'retained-machine-control' });
       if (path === '/v1/artifacts') return homeResponse([]);
       if (path === `/v2/sessions/${sessionId}`) {
         if (signedStop && !AxiosHeaders.from(config?.headers).has(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)) {
           unsignedSessionReadStacks.push(new Error('Unsigned native Stop Session read').stack ?? 'missing stack');
         }
         if (lookupUnavailable) return homeResponse({}, 404);
+        // The member owns this Session. Home refuses the Machine's installed Account bearer; the
+        // member's own reads arrive as their bearer or under the root their custody signed.
+        if (memberManager && AxiosHeaders.from(config?.headers).get('Authorization') === `Bearer ${storage.credentials.token}`) {
+          return homeResponse({ error: 'access_denied' }, 403);
+        }
         return homeResponse({ session: row });
       }
       if (path === '/v2/sessions') return homeResponse({ sessions: [], hasNext: false });
@@ -1666,8 +1701,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
         return homeResponse(ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }));
       }
       if (path === '/v2/sessions/read-batch') return homeResponse(createSessionReadBatchResponseFixture({ request: body, sessions: lookupUnavailable ? [] : [row] }));
-      if (retainedRequesterResume && path.endsWith('/access-key')) return homeResponse({ success: true });
-      if (retainedRequesterResume && path === '/v1/machines/df38-machine/admission/verify') {
+      if ((retainedRequesterResume || memberManager) && path.endsWith('/access-key')) return homeResponse({ success: true });
+      if ((retainedRequesterResume || memberManager) && path === '/v1/machines/df38-machine/admission/verify') {
         if (!body || typeof body !== 'object' || !('context' in body) || !('purpose' in body) || !('proof' in body)) {
           throw new Error('Missing actual retained requester proof');
         }
@@ -1717,7 +1752,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       if (url.hostname === '127.0.0.1') return originalFetch(input, init);
       if (url.pathname === '/v1/account/profile') return Response.json({ id: 'df38-owner' });
       if (url.pathname.startsWith('/v1/features')) return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {
-        ...(nativeResume ? { serverIdentity: { serverIdentityId: retainedHomeIdentity } } : {}),
+        ...(nativeResume || memberManager ? { serverIdentity: { serverIdentityId: retainedHomeIdentity } } : {}),
         encryption: { storagePolicy: 'plaintext_only', allowAccountOptOut: false, defaultAccountMode: 'plain' },
       } }));
       return new Response('{}', { status: 404 });
@@ -1776,27 +1811,28 @@ describe('Custom ACP fresh daemon launch composition', () => {
           stopSession: async () => true, requestShutdown() {} }));
       }
       const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
-      const resolveRequesterRuntime = createRequesterSessionRuntimeContextResolver({ trackedSessions,
-        getCreateRuntime: () => nativeResume ? async bootstrap => {
-          // Match startDaemon's factory: recovered custody retains the local Home owner.
-          bindRequesterSessionRuntimeMachineAdmissionCurrentness({ bootstrap, boundary: {
-            machineId: 'df38-machine', daemonToken: installedCredentials!.token,
-            isHomeCurrent: () => retainedSourceCurrent, getObservedServerIdentityId: () => retainedHomeIdentity,
-            readInstallation: () => resumeInstallation,
+      const createResumeRequesterRuntime = async (bootstrap: Parameters<typeof createRequesterSessionRuntimeContext>[0]['bootstrap']) => {
+        // Match startDaemon's factory: recovered custody retains the local Home owner.
+        bindRequesterSessionRuntimeMachineAdmissionCurrentness({ bootstrap, boundary: {
+          machineId: 'df38-machine', daemonToken: installedCredentials!.token,
+          isHomeCurrent: () => retainedSourceCurrent, getObservedServerIdentityId: () => retainedHomeIdentity,
+          readInstallation: () => resumeInstallation,
+        } });
+        const requester = await createRequesterSessionRuntimeContext({ providerAccountUsageStore: createProviderAccountUsageStore(), bootstrap,
+          activeServerDir: configuration.activeServerDir,
+          connectedServicesMaterializationBaseDir: join(storage.home, 'connected-services'),
+          resolveQualifiedConnectedAccountV4Support: () => 'indeterminate', coordinatorInput: {
+            machineId: 'df38-machine', machineIdProvider: () => 'df38-machine', runtimeId: 'retained-resume-runtime',
+            happyHomeDir: storage.home, logger: { debug() {}, info() {}, warn() {} },
+            processEnv: { NODE_ENV: 'test', HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
+            trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry,
+            connectedServiceAuthGroupPreTurnSwitchCoordinator: daemon?.connectedServiceAuthGroupPreTurnSwitchCoordinator,
           } });
-          const requester = await createRequesterSessionRuntimeContext({ providerAccountUsageStore: createProviderAccountUsageStore(), bootstrap,
-            activeServerDir: configuration.activeServerDir,
-            connectedServicesMaterializationBaseDir: join(storage.home, 'connected-services'),
-            resolveQualifiedConnectedAccountV4Support: () => 'indeterminate', coordinatorInput: {
-              machineId: 'df38-machine', machineIdProvider: () => 'df38-machine', runtimeId: 'retained-resume-runtime',
-              happyHomeDir: storage.home, logger: { debug() {}, info() {}, warn() {} },
-              processEnv: { NODE_ENV: 'test', HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
-              trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry,
-              connectedServiceAuthGroupPreTurnSwitchCoordinator: daemon?.connectedServiceAuthGroupPreTurnSwitchCoordinator,
-            } });
-          if (requester) requesterRuntimes.push(requester);
-          return requester;
-        } : undefined,
+        if (requester) requesterRuntimes.push(requester);
+        return requester;
+      };
+      const resolveRequesterRuntime = createRequesterSessionRuntimeContextResolver({ trackedSessions,
+        getCreateRuntime: () => nativeResume || memberManager ? createResumeRequesterRuntime : undefined,
         recoverBootstrap: async ({ sessionId: id, attribution }) => await resolveRequesterSessionBootstrapFromCustody({
           happyHomeDir: storage.home, serverId: 'df38-home', sessionId: id, serverHttpBaseUrl: configuration.serverUrl,
           ...(attribution ? { expectedAttribution: attribution } : {}), machineAdmissionBoundary: {
@@ -1804,8 +1840,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
             isHomeCurrent: () => retainedSourceCurrent, getObservedServerIdentityId: () => retainedHomeIdentity, readInstallation: () => resumeInstallation,
           } }),
       });
-      if (retainedRequesterResume && privateCredentials && installedCredentials && resumeInstallation) {
-        const attribution = { serverId: 'df38-home', accountId: 'df38-owner', machineId: 'df38-machine',
+      if ((retainedRequesterResume || memberManager) && privateCredentials && installedCredentials && resumeInstallation) {
+        const attribution = { serverId: 'df38-home', accountId: requesterAccountId, machineId: 'df38-machine',
           installationId: resumeInstallation.installationId };
         const boundary = { machineId: 'df38-machine', daemonToken: installedCredentials.token,
           isHomeCurrent: () => retainedSourceCurrent, getObservedServerIdentityId: () => retainedHomeIdentity, readInstallation: () => resumeInstallation };
@@ -1813,7 +1849,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeStoredCredentials(privateCredentials) },
           boundary: { serverId: 'df38-home', serverHttpBaseUrl: configuration.serverUrl, happyHomeDir: storage.home,
             getObservedServerIdentityId: () => retainedHomeIdentity }, context: { signal: requesterLifetime.signal,
-            machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: 'df38-owner', custodianAccountId: 'df38-owner',
+            machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: requesterAccountId, custodianAccountId: 'df38-owner',
               machineId: 'df38-machine', installationId: resumeInstallation.installationId, role: 'manage', encryptionMode: 'plain' }),
             verifyMachineAdmissionCurrent: async signal => await verifyRequesterSessionMachineAdmissionCurrent({
               credentials: privateCredentials, sessionId, attribution, serverHttpBaseUrl: configuration.serverUrl, boundary, signal }),
@@ -1823,7 +1859,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
         const custody = await originalRequester.admitted.bindExistingSession(sessionId);
         expect(Boolean(custody), 'Actual verified binding must publish original private custody').toBe(true);
         expect(privateCredentials.token === installedCredentials.token).toBe(sameBearerRecoveryUnavailable);
-        await originalRequester.admitted.dispose();
+        // The member's Agent Session keeps its admitted custody for the Action it forwards.
+        if (!memberManager) await originalRequester.admitted.dispose();
         retainedCustodyBound = true;
       }
       const installation = admittedControl ? await readOrCreateInstallationIdentity() : null;
@@ -1838,7 +1875,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
           resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: managerHomeChanged ? 'replacement-home' : 'df38-home', machineId: 'df38-machine' }) } : {}),
         ...(nativeResume ? { externalActionAccountId: 'df38-owner',
           resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: retainedHomeIdentity, machineId: 'df38-machine' }) } : {}),
-        ...(nativeResume ? { connectedServiceRuntimeRegistry,
+        ...(nativeResume || memberManager ? { connectedServiceRuntimeRegistry,
+          ...(memberManager ? { createRequesterSessionRuntimeContext: createResumeRequesterRuntime } : {}),
           resolveRequesterSessionRuntimeContext: resolveRequesterRuntime,
           releaseRequesterSessionRuntimeContext: context => releaseUnretainedRequesterSessionRuntimeContext(context,
             [...trackedSessions.values()].map(tracked => tracked.requesterSessionRuntimeContext)) } : {}),
@@ -2134,7 +2172,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         // Account custody for that root, as for an original own-Account Action.
         const forwarded = outcome === 'manager-forwarded-resume';
         const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'manager-resume-root', binding: {
-          accountId: 'df38-owner', custodianAccountId: 'df38-owner', authentication: { kind: 'account', tokenEpoch: 1 },
+          accountId: requesterAccountId, custodianAccountId: 'df38-owner', authentication: { kind: 'account', tokenEpoch: 1 },
           accountEncryptionMode: 'plain', serverIdentityId: 'df38-home', machineId: 'df38-machine',
           installationId: installation.installationId, actionId: 'session.open', requestId: context.actionRequestId,
           target: targetMachine, requestEnvelopeDigest: 'b'.repeat(43),
@@ -2144,7 +2182,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         } });
         const authorization = forwarded ? root : sealExternalActionRequesterAccountContextV1({
           authorization: root,
-          credentials: encodeStoredCredentials(storage.credentials), purpose: { kind: 'external_action' },
+          credentials: encodeStoredCredentials(managerRequesterCredentials), purpose: { kind: 'external_action' },
           installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes,
         });
         const admitted = await control.externalActionIngressOwner?.prepareRequesterAccountContext?.({ authorization });
@@ -2152,13 +2190,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
         if (!admitted) throw new Error('Installed manager requester unavailable');
         try {
           const lifecycle = createSpawnNewSessionLifecycleActionHandler({
+            ...(memberManager ? { serverId: 'df38-home' } : {}),
             stopSession: control.stopSession,
             awaitAgentSessionOpen: control.awaitAgentSessionOpen,
             spawnSession: options => {
             receivedResumeAuthorization = options.executionAuthorization;
             return control.spawnSession({ ...options, beforeSessionRunnerLaunch: resumeOptions.beforeSessionRunnerLaunch });
           } });
-          const deps = createCliActionDeps({ token: storage.credentials.token, credentials: storage.credentials,
+          const deps = createCliActionDeps({ token: memberManager ? managerRequesterCredentials.token : storage.credentials.token, credentials: memberManager ? managerRequesterCredentials : storage.credentials,
             sessionId: managerId, serverId: 'df38-home', serverIdentityId: 'df38-home', mode: 'plain', ctx: null,
             externalActionMachineInstallationId: installation.installationId,
             externalActionMachineRequestPrivateKey: installation.privateKey,
@@ -2166,13 +2205,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
               getAccountSettings: () => readRequesterAccountActionContext(admitted.authorization)?.accountSettingsContext.settings ?? null }),
             machineActionDirectTargetTransport: { machineId: 'df38-machine', invoke: async (_method, request, options) => {
               if (outcome === 'manager-reassigned-resume') row = { ...row, manager: { sessionId: 'cfixlive22othermanager00001' } };
-              if (outcome === 'manager-shared-child-resume') row = { ...row,
+              if (outcome === 'manager-shared-child-resume' || outcome === 'manager-member-unowned-resume') row = { ...row,
                 effectiveAccess: { ...row.effectiveAccess, level: 'edit' } };
               managerHomeChanged = outcome === 'manager-home-replaced-resume';
               // The request already crossed the admission owner. Withdrawal
               // affects the next request while this accepted Resume finishes.
               managerRequesterRetired = outcome === 'manager-requester-retired-resume';
               return lifecycle(request, { ...(options?.signal ? { signal: options.signal } : {}),
+                ...(memberManager && originalRequester ? { requesterSessionBootstrap: originalRequester.admitted } : {}),
                 ...(options?.localActionContext ? { localActionContext: options.localActionContext } : {}) });
             } },
           });
@@ -2269,6 +2309,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
           expect(result).toMatchObject({ details: { cause: 'action_scope_restricted' } });
         }
         expect(physicalLaunches).toBe(outcome === 'manager-launch-failed-resume' ? 1 : 0);
+        // Refused before any clear: Home accepted no owner-metadata write from the daemon.
+        expect(acceptedMetadataBearers).toEqual([]);
         const owner = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(row.ownerMetadata);
         if (owner.t !== 'plain') throw new Error('Expected held manager-child owner metadata');
         expect(readSessionExplicitStopV1FromMetadata(projectSessionOwnerCompatibilityViewV1({
@@ -2298,6 +2340,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
             sharedMetadata: StoredSessionSharedMetadataV1Schema.parse(JSON.parse(row.metadata!)), ownerMetadata: owner.v,
           }))).toBeNull();
           if (managerResume) expect(receivedResumeAuthorization).toBeUndefined();
+          if (managerResume) {
+            // The clear is signed by the admitted requester's own credential: the sealed requester
+            // bearer, or the installed own custody only when a forwarded manager spends its own Account.
+            const expectedBearer = `Bearer ${(outcome === 'manager-forwarded-resume' ? storage.credentials : managerRequesterCredentials).token}`;
+            expect(acceptedMetadataBearers.length).toBeGreaterThan(0);
+            expect(acceptedMetadataBearers.every(bearer => bearer === expectedBearer)).toBe(true);
+            if (memberManager) expect(acceptedMetadataBearers).not.toContain(`Bearer ${storage.credentials.token}`);
+          }
         }
       } else expect(result).toMatchObject({ type: 'error', errorCode: 'CHILD_EXITED_BEFORE_WEBHOOK' });
     } finally {
