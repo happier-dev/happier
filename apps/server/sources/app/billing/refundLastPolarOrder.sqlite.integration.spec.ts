@@ -7,6 +7,10 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { createPolarClient } from "./polarClient";
 import { refundLastVerifiedPolarOrder } from "./refundLastPolarOrder";
 
+function orderPage(items: unknown[]): Response {
+    return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+}
+
 describe("refund last verified Polar order", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: "happier-polar-refund-" }); }, 120_000);
@@ -16,9 +20,55 @@ describe("refund last verified Polar order", () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const calls: string[] = [];
         const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://polar.example" },
-            async input => { calls.push(String(input)); throw new Error("unexpected provider call"); });
+            async input => {
+                calls.push(new URL(String(input)).pathname);
+                return orderPage([]);
+            });
         expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toEqual({ status: "refused", reason: "no_verified_order" });
-        expect(calls).toEqual([]);
+        expect(calls).toEqual(["/v1/orders/"]);
+    });
+
+    it("refunds the newest verified Polar purchase even before its webhook reaches the local ledger", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const makeOrder = (created_at: string, net_amount: number) => ({
+            id: randomUUID(), status: "paid", paid: true, net_amount, refundable_amount: net_amount,
+            refundable_tax_amount: 0, refunded_amount: 0, currency: "usd", created_at,
+            metadata: { reference_id: account.id }, customer: { external_id: account.id },
+        });
+        const old = makeOrder("2026-12-01T00:00:00Z", 1200);
+        const newest = makeOrder("2026-12-02T00:00:00Z", 900);
+        const teamOrder = { ...makeOrder("2026-12-04T00:00:00Z", 2800),
+            metadata: { reference_id: account.id, team_id: randomUUID() } };
+        const unpaid = { ...makeOrder("2026-12-03T00:00:00Z", 1900), status: "pending", paid: false };
+        await db.billingRevenueEntry.create({ data: {
+            id: `polar:order:${old.id}`, accountId: account.id, provider: "polar", kind: "order", externalId: old.id,
+            grossCents: old.net_amount, netCents: old.net_amount, currency: "usd", occurredAt: new Date(old.created_at),
+        } });
+        const posted: unknown[] = [];
+        const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://polar.example" },
+            async (input, init) => {
+                const url = new URL(String(input));
+                if (url.pathname === "/v1/orders/") {
+                    expect(url.searchParams.get("metadata[reference_id]")).toBe(account.id);
+                    return orderPage([old, unpaid, teamOrder, newest]);
+                }
+                if (url.pathname === `/v1/orders/${old.id}`) return Response.json(old);
+                if (url.pathname === `/v1/orders/${newest.id}`) return Response.json(newest);
+                if (url.pathname === "/v1/refunds/") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
+                if (url.pathname === "/v1/refunds" && init?.method === "POST") {
+                    const body = JSON.parse(String(init.body));
+                    posted.push(body);
+                    return Response.json({ id: randomUUID(), order_id: body.order_id, status: "pending", amount: body.amount,
+                        tax_amount: 0, currency: "usd", created_at: "2026-12-05T00:00:00Z" }, { status: 201 });
+                }
+                throw new Error(`unexpected provider request ${url.pathname}`);
+            });
+        expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toMatchObject({
+            status: "submitted", orderId: newest.id, amountCents: 900,
+        });
+        expect(posted).toEqual([{ order_id: newest.id, reason: "customer_request", amount: 900 }]);
+        expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toEqual({ status: "refused", reason: "attempt_already_started" });
+        expect(posted).toHaveLength(1);
     });
 
     it.each([0, 100])("posts only the verified subtotal with %i cents of tax and refuses a repeat", async tax => {
@@ -32,10 +82,12 @@ describe("refund last verified Polar order", () => {
         const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://polar.example" },
             async (input, init) => {
                 const url = new URL(String(input));
-                if (url.pathname === `/v1/orders/${orderId}`) return Response.json({ id: orderId, status: "paid", paid: true,
+                const order = { id: orderId, status: "paid", paid: true,
                     net_amount: 1200, refundable_amount: 1200, refundable_tax_amount: tax,
                     refunded_amount: 0, currency: "usd", created_at: "2026-12-01T00:00:00Z",
-                    metadata: { reference_id: account.id }, customer: { external_id: account.id } });
+                    metadata: { reference_id: account.id }, customer: { external_id: account.id } };
+                if (url.pathname === "/v1/orders/") return orderPage([order]);
+                if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order);
                 if (url.pathname === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
                 if (url.pathname === "/v1/refunds" && init?.method === "POST") {
                     const body = JSON.parse(String(init.body));
@@ -63,10 +115,12 @@ describe("refund last verified Polar order", () => {
         const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://polar.example" },
             async (input, init) => {
                 const url = new URL(String(input));
-                if (url.pathname === `/v1/orders/${orderId}`) return Response.json({ id: orderId, status: "paid", paid: true,
+                const order = { id: orderId, status: "paid", paid: true,
                     net_amount: 900, refundable_amount: 900, refundable_tax_amount: 0,
                     refunded_amount: 0, currency: "usd", created_at: "2026-12-02T00:00:00Z",
-                    metadata: { reference_id: account.id }, customer: { external_id: account.id } });
+                    metadata: { reference_id: account.id }, customer: { external_id: account.id } };
+                if (url.pathname === "/v1/orders/") return orderPage([order]);
+                if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order);
                 if (url.pathname === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
                 if (url.pathname === "/v1/refunds" && init?.method === "POST") { writes++; throw new TypeError("network lost after send"); }
                 throw new Error(`unexpected provider request ${url.pathname}`);
@@ -87,10 +141,12 @@ describe("refund last verified Polar order", () => {
         const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://polar.example" },
             async (input, init) => {
                 const url = new URL(String(input));
-                if (url.pathname === `/v1/orders/${orderId}`) return Response.json({ id: orderId, status: "paid", paid: true,
+                const order = { id: orderId, status: "paid", paid: true,
                     net_amount: 500, refundable_amount: 500, refundable_tax_amount: 0,
                     refunded_amount: 0, currency: "usd", created_at: "2026-12-03T00:00:00Z",
-                    metadata: { reference_id: account.id }, customer: { external_id: account.id } });
+                    metadata: { reference_id: account.id }, customer: { external_id: account.id } };
+                if (url.pathname === "/v1/orders/") return orderPage([order]);
+                if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order);
                 if (url.pathname === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [{
                     id: randomUUID(), order_id: orderId, status: "pending", amount: 500, currency: "usd",
                     created_at: "2026-12-04T00:00:00Z",
@@ -114,10 +170,12 @@ describe("refund last verified Polar order", () => {
         const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://polar.example" },
             async (input, init) => {
                 const url = new URL(String(input));
-                if (url.pathname === `/v1/orders/${orderId}`) return Response.json({ id: orderId, status: "paid", paid: true,
+                const order = { id: orderId, status: "paid", paid: true,
                     net_amount: 500, refundable_amount: 500, refundable_tax_amount: 0,
                     refunded_amount: 0, currency: "usd", created_at: "2026-12-03T00:00:00Z",
-                    metadata: { reference_id: account.id }, customer: { external_id: account.id } });
+                    metadata: { reference_id: account.id }, customer: { external_id: account.id } };
+                if (url.pathname === "/v1/orders/") return orderPage([order]);
+                if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order);
                 if (url.pathname === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
                 if (url.pathname === "/v1/refunds" && init?.method === "POST") {
                     if (reject) return Response.json({ detail: "Invalid refund" }, { status: 422 });

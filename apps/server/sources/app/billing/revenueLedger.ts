@@ -7,10 +7,9 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 import { earnTeamCustomerReferralRewardsInTx, isReversedPolarReferralOrder, recordVerifiedReferralMilestoneInTx, revokeUnusedReferralRewardsForOrderInTx, type ReferralCreditRecipient } from './customerReferralRewards';
 import { getNativeReferralReceipt, settleAppleReferralCreditInTx } from './nativeReferralOffers';
-import type { PolarDisputeWebhook, PolarOrder, PolarRefund } from './polarClient';
+import { isPolarSettledOrderStatus, type PolarDisputeWebhook, type PolarOrder, type PolarRefund } from './polarClient';
 import type { RevenueCatWebhookEvent } from './revenueCatClient';
 
-const PAID_POLAR_ORDER_STATUSES = new Set(['paid', 'partially_refunded', 'refunded']);
 const CURRENCY_CODE_RE = /^[a-z]{3}$/i;
 export const PENDING_POLAR_REFUND_REVERSAL = 'refund_reversal_pending';
 
@@ -22,7 +21,7 @@ function reversedRefundAmounts(debit: { grossCents: number; feeCents: number; fe
 }
 
 function verifiedOrderAmount(order: PolarOrder): number | null {
-    if (!order.paid || !PAID_POLAR_ORDER_STATUSES.has(order.status)) return null;
+    if (!order.paid || !isPolarSettledOrderStatus(order.status)) return null;
     if (!Number.isSafeInteger(order.net_amount) || (order.net_amount ?? -1) < 0) return null;
     return order.net_amount!;
 }

@@ -2,7 +2,7 @@ import { inTx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
 import { log } from "@/utils/logging/log";
 
-import { PolarRequestError, type PolarRefundClient } from "./polarClient";
+import { isPolarSettledOrderStatus, PolarRequestError, type PolarOrder, type PolarRefundClient } from "./polarClient";
 
 export type PolarLastOrderRefundResult =
     | Readonly<{ status: "submitted"; orderId: string; refundId: string; amountCents: number; providerStatus: "pending" | "succeeded" }>
@@ -10,47 +10,58 @@ export type PolarLastOrderRefundResult =
     | Readonly<{ status: "refused"; reason: "provider_rejected"; providerStatus: number }>
     | Readonly<{ status: "outcome_unknown"; orderId: string }>;
 
+function belongsToPersonalCustomer(order: PolarOrder, accountId: string): boolean {
+    return order.metadata?.reference_id === accountId && order.customer?.external_id === accountId
+        && order.metadata.team_id == null;
+}
+
 /** A refund is a single outward financial write. The per-order key prevents a repeated POST after an uncertain result. */
 export async function refundLastVerifiedPolarOrder(accountId: string, deps: Readonly<{
     polar: PolarRefundClient;
 }>): Promise<PolarLastOrderRefundResult> {
-    const order = await inTx(tx => tx.billingRevenueEntry.findFirst({
-        where: { accountId, provider: "polar", kind: "order", grossCents: { gt: 0 } },
-        orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
-        select: { id: true, externalId: true, grossCents: true, currency: true },
-    }), { readOnly: true, singleStatementRead: true });
-    if (!order) return { status: "refused", reason: "no_verified_order" };
+    let order: PolarOrder;
+    let providerOrder: PolarOrder;
+    let refunds: Awaited<ReturnType<PolarRefundClient["listRefundsForOrder"]>>;
+    try {
+        const orders = await deps.polar.listOrdersForRef(accountId);
+        const newest = orders
+            .filter(candidate => belongsToPersonalCustomer(candidate, accountId)
+                && isPolarSettledOrderStatus(candidate.status)
+                && (candidate.net_amount ?? 0) > 0)
+            .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id.localeCompare(a.id))[0];
+        if (!newest) return { status: "refused", reason: "no_verified_order" };
+        order = newest;
+    } catch (error) {
+        return refundPreflightRefusal(error);
+    }
 
-    const attemptKey = `billing.polar-refund-attempt.v1:${order.externalId}`;
+    const attemptKey = `billing.polar-refund-attempt.v1:${order.id}`;
     const priorAttempt = await inTx(tx => tx.simpleCache.findUnique({ where: { key: attemptKey }, select: { key: true } }),
         { readOnly: true, singleStatementRead: true });
     if (priorAttempt) return { status: "refused", reason: "attempt_already_started" };
 
-    let providerOrder: Awaited<ReturnType<PolarRefundClient["getOrder"]>>;
-    let refunds: Awaited<ReturnType<PolarRefundClient["listRefundsForOrder"]>>;
     try {
         [providerOrder, refunds] = await Promise.all([
-            deps.polar.getOrder(order.externalId), deps.polar.listRefundsForOrder(order.externalId),
+            deps.polar.getOrder(order.id), deps.polar.listRefundsForOrder(order.id),
         ]);
     } catch (error) {
-        if (error instanceof PolarRequestError && error.status !== null && error.status >= 400 && error.status < 500 && error.status !== 408) {
-            return { status: "refused", reason: "provider_rejected", providerStatus: error.status };
-        }
-        return { status: "refused", reason: "provider_unavailable" };
+        return refundPreflightRefusal(error);
     }
-    if (providerOrder.id !== order.externalId || providerOrder.metadata?.reference_id !== accountId
-        || providerOrder.customer?.external_id !== accountId || providerOrder.paid !== true
-        || providerOrder.status !== "paid" || providerOrder.net_amount !== order.grossCents
-        || providerOrder.currency?.toLowerCase() !== order.currency.toLowerCase()) {
+    const currency = order.currency?.toLowerCase();
+    if (providerOrder.id !== order.id || !belongsToPersonalCustomer(providerOrder, accountId)
+        || !Number.isFinite(Date.parse(order.created_at)) || order.net_amount === undefined
+        || providerOrder.net_amount !== order.net_amount || !currency || providerOrder.currency?.toLowerCase() !== currency) {
         return { status: "refused", reason: "provider_mismatch" };
     }
-    if ((providerOrder.refunded_amount ?? 0) > 0 || refunds.some(refund =>
-        refund.order_id === order.externalId && (refund.status === "pending" || refund.status === "succeeded"))) {
+    if (providerOrder.status === "refunded" || providerOrder.status === "partially_refunded"
+        || (providerOrder.refunded_amount ?? 0) > 0 || refunds.some(refund =>
+            refund.order_id === order.id && (refund.status === "pending" || refund.status === "succeeded"))) {
         return { status: "refused", reason: "already_refunded" };
     }
     const refundableNet = providerOrder.refundable_amount;
     const refundableTax = providerOrder.refundable_tax_amount;
-    if (refundableNet === undefined || refundableTax === undefined || refundableNet > order.grossCents
+    if (providerOrder.status !== "paid" || providerOrder.paid !== true
+        || refundableNet === undefined || refundableTax === undefined || refundableNet > order.net_amount
         || refundableNet <= 0 || !Number.isSafeInteger(refundableNet + refundableTax)) {
         return { status: "refused", reason: "provider_mismatch" };
     }
@@ -65,13 +76,13 @@ export async function refundLastVerifiedPolarOrder(accountId: string, deps: Read
 
     try {
         // Polar computes tax from the requested subtotal. The Home result includes that tax.
-        const refund = await deps.polar.createRefund({ orderId: order.externalId, amountCents: refundableNet });
-        if (refund.order_id !== order.externalId || refund.amount !== refundableNet
-            || refund.currency.toLowerCase() !== order.currency.toLowerCase()
+        const refund = await deps.polar.createRefund({ orderId: order.id, amountCents: refundableNet });
+        if (refund.order_id !== order.id || refund.amount !== refundableNet
+            || refund.currency.toLowerCase() !== currency
             || (refund.status !== "pending" && refund.status !== "succeeded")) {
-            return { status: "outcome_unknown", orderId: order.externalId };
+            return { status: "outcome_unknown", orderId: order.id };
         }
-        return { status: "submitted", orderId: order.externalId, refundId: refund.id,
+        return { status: "submitted", orderId: order.id, refundId: refund.id,
             amountCents, providerStatus: refund.status };
     } catch (error) {
         if (error instanceof PolarRequestError && error.status !== null && error.status >= 400 && error.status < 500 && error.status !== 408) {
@@ -83,6 +94,13 @@ export async function refundLastVerifiedPolarOrder(accountId: string, deps: Read
             }
             return { status: "refused", reason: "provider_rejected", providerStatus: error.status };
         }
-        return { status: "outcome_unknown", orderId: order.externalId };
+        return { status: "outcome_unknown", orderId: order.id };
     }
+}
+
+function refundPreflightRefusal(error: unknown): PolarLastOrderRefundResult {
+    if (error instanceof PolarRequestError && error.status !== null && error.status >= 400 && error.status < 500 && error.status !== 408) {
+        return { status: "refused", reason: "provider_rejected", providerStatus: error.status };
+    }
+    return { status: "refused", reason: "provider_unavailable" };
 }

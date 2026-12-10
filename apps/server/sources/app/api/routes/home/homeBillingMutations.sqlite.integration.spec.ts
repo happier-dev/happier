@@ -306,11 +306,13 @@ describe("Home billing mutations", () => {
                 return Response.json({ id: "polar-live", status: "active", product_id: liveProduct });
             }
             if (path === "/v1/subscriptions/polar-live" && init?.method === "DELETE") return new Response(null, { status: 204 });
-            if (path === `/v1/orders/${orderId}`) return Response.json({ id: orderId, status: "paid", paid: true,
+            const paidOrder = { id: orderId, status: "paid", paid: true,
                 net_amount: 1200, tax_amount: 200, refundable_amount: 1200, refundable_tax_amount: 200,
                 refunded_amount: 0, currency: "usd", created_at: "2026-12-01T00:00:00Z",
                 metadata: { reference_id: target.id }, customer: { external_id: target.id },
-            });
+            };
+            if (path === `/v1/orders/${orderId}`) return Response.json(paidOrder);
+            if (path === "/v1/orders/") return Response.json({ items: [paidOrder], pagination: { total_count: 1, max_page: 1 } });
             if (path === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
             if (path === "/v1/refunds" && init?.method === "POST") {
                 if (JSON.parse(String(init.body)).amount !== 1200) {
@@ -319,7 +321,6 @@ describe("Home billing mutations", () => {
                 return Response.json({ id: "polar-refund-last", order_id: orderId, status: "pending",
                     amount: 1200, tax_amount: 200, currency: "usd", created_at: "2026-12-06T00:00:00Z" }, { status: 201 });
             }
-            if (path === "/v1/orders/") return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
             throw new Error(`unexpected Polar call: ${path}`);
         });
         const originalFetch = globalThis.fetch;
@@ -363,10 +364,6 @@ describe("Home billing mutations", () => {
             expect(periodEnd.statusCode, periodEnd.body).toBe(200);
             expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live"
                 && init?.method === "PATCH" && JSON.parse(String(init.body)).cancel_at_period_end === true)).toBe(true);
-            await db.billingRevenueEntry.create({ data: { id: `polar:order:${orderId}`, accountId: target.id,
-                provider: "polar", kind: "order", externalId: orderId, grossCents: 1200, netCents: 1200,
-                currency: "usd", occurredAt: new Date("2026-12-01T00:00:00Z"),
-            } });
             const cancelled = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
                 headers: { authorization: `Bearer ${await token(owner.id)}` },
                 payload: { accountId: target.id, target: "polar", reason: "Owner correction", refundLastOrder: true },

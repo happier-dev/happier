@@ -127,6 +127,10 @@ const PolarOrderSchema = z.object({
 });
 export type PolarOrder = z.infer<typeof PolarOrderSchema>;
 
+export function isPolarSettledOrderStatus(status: PolarOrder["status"]): boolean {
+    return status === "paid" || status === "partially_refunded" || status === "refunded";
+}
+
 const PolarOrderPaidEventSchema = z.object({
     name: z.literal('order.paid'),
     source: z.literal('system'),
@@ -178,7 +182,7 @@ export type PolarClient = Readonly<{
     revokeSubscription?(subscriptionId: string): Promise<void>;
 }> & Partial<PolarReferralDiscountClient>;
 
-export type PolarRefundClient = Readonly<{
+export type PolarRefundClient = Pick<PolarClient, "listOrdersForRef"> & Readonly<{
     getOrder(orderId: string): Promise<PolarOrder>;
     listRefundsForOrder(orderId: string): Promise<PolarRefund[]>;
     createRefund(input: Readonly<{ orderId: string; amountCents: number }>): Promise<PolarRefund>;
