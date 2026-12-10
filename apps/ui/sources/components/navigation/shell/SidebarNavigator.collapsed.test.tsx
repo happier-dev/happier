@@ -4,12 +4,12 @@ import 'fake-indexeddb/auto';
 import { JSDOM } from 'jsdom';
 import { afterAll, afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
-import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
 
 import { installNavigationShellCommonModuleMocks } from './navigationShellTestHelpers';
@@ -92,7 +92,25 @@ const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { SIDEBAR_DOCK_MIN_WIDTH_PX } = await import('./sidebarSizing');
 const { APP_RAIL_WIDTH_PX } = await import('./appRail/appRailMetrics');
 const { createSecretSettingsTestHarness } = await import('@/components/settings/secrets/secretSettingsTestHarness');
+const { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } =
+  await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+const { Modal } = await import('@/modal');
+await import('@/sync/ops/actions/defaultActionExecutor');
 const initialStorage = storage.getState();
+
+async function renderActionSidebar(element: React.ReactElement) {
+  const { serverId } = account.scope;
+  let state: ReturnType<typeof useServerCredentialAccountScopeBinding> | undefined;
+  function ActionAccount({ children }: React.PropsWithChildren) {
+    state = useServerCredentialAccountScopeBinding(serverId);
+    return <ServerCredentialAccountScopeBindingProvider serverId={serverId} state={state}>
+      {children}
+    </ServerCredentialAccountScopeBindingProvider>;
+  }
+  const screen = await renderScreen(element, { wrapper: ActionAccount });
+  await waitForHomeGovernance(() => expect(state?.binding?.isCurrent()).toBe(true));
+  return screen;
+}
 
 const mockLocalSettingsStore = (() => {
   return {
@@ -325,7 +343,9 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
       mockLocalSettingsStore.setSidebarCollapsed(false);
       mockLocalSettingsStore.setSidebarWidthPx(320);
     });
-    account = await createSecretSettingsTestHarness({ settings: settingsParse({
+    vi.mocked(Modal.alert).mockClear();
+    vi.mocked(Modal.confirm).mockReset();
+    account = await createSecretSettingsTestHarness({ token: createAccountTokenForTests('account-a', { currentAccount: true }), settings: settingsParse({
       actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
     }) });
     hoistedState.mockPlatformOS = 'web';
@@ -490,7 +510,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     const { SidebarNavigator } = await import('./SidebarNavigator');
     let tree!: renderer.ReactTestRenderer;
 
-    tree = (await renderScreen(<SidebarNavigator />)).tree;
+    tree = (await renderActionSidebar(<SidebarNavigator />)).tree;
 
     const handle = getResizableSidebarPane(tree).findByProps({ accessibilityRole: 'adjustable' });
     await act(async () => { handle.props.onPressIn({ clientX: 320 }); });
@@ -498,11 +518,12 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false);
     await act(async () => { pointer('pointerup', 0); });
 
-    expect(mockLocalSettingsStore.sidebarCollapsed).toBe(true);
+    await waitForHomeGovernance(() => expect(mockLocalSettingsStore.sidebarCollapsed).toBe(true));
     expect(columnPresented(tree)).toBe(false);
     expect(tree.root.findAllByType('AppRail' as any)).toHaveLength(1);
     expect(mockLocalSettingsStore.sidebarWidthPx).toBe(320);
     await tree.pressByTestIdAsync('app-shell-column-toggle');
+    await waitForHomeGovernance(() => expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false));
     expect(widthOf(getSidebar(tree))).toBe(320);
   });
 
@@ -526,19 +547,19 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
 
   it('toggles the column from the title strip and keeps the rail', async () => {
     const { SidebarNavigator } = await import('./SidebarNavigator');
-    const tree = (await renderScreen(<SidebarNavigator />)).tree;
+    const tree = (await renderActionSidebar(<SidebarNavigator />)).tree;
 
     await act(async () => {
       await tree.pressByTestIdAsync('app-shell-column-toggle');
     });
-    expect(mockLocalSettingsStore.sidebarCollapsed).toBe(true);
+    await waitForHomeGovernance(() => expect(mockLocalSettingsStore.sidebarCollapsed).toBe(true));
     expect(columnPresented(tree)).toBe(false);
     expect(tree.root.findAllByType('AppRail' as any)).toHaveLength(1);
 
     await act(async () => {
       await tree.pressByTestIdAsync('app-shell-column-toggle');
     });
-    expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false);
+    await waitForHomeGovernance(() => expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false));
     expect(getSidebar(tree)).toBeDefined();
   });
 
@@ -547,24 +568,31 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
       actionsSettingsV1: { v: 1, actions: { 'shell.column.set': { disabledSurfaces: ['ui'] } } },
     })));
     const { SidebarNavigator } = await import('./SidebarNavigator');
-    const screen = await renderScreen(<SidebarNavigator />);
+    const screen = await renderActionSidebar(<SidebarNavigator />);
     await screen.pressByTestIdAsync('app-shell-column-toggle');
+    await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalledWith(
+      'actionConfirmations.turnedOffTitle', 'actionConfirmations.turnedOffMessage', expect.any(Array),
+    ));
     expect(storage.getState().localSettings.sidebarCollapsed).toBe(false);
     expect(account.artifacts.list()).toHaveLength(0);
     await act(async () => account.replaceSettings(settingsParse({ ...account.persistedSettings,
       actionsSettingsV1: { v: 1, actions: { 'shell.column.set': { approvalRequiredSurfaces: ['ui'] } } },
     })));
+    const personChoice = createDeferred<boolean>();
+    vi.mocked(Modal.confirm).mockReturnValueOnce(personChoice.promise);
     await screen.pressByTestIdAsync('app-shell-column-toggle');
-    await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+    await waitForHomeGovernance(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
     expect(storage.getState().localSettings.sidebarCollapsed).toBe(false);
-    await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'approve');
-    await vi.waitFor(() => expect(storage.getState().localSettings.sidebarCollapsed).toBe(true));
+    expect(account.artifacts.list()).toHaveLength(0);
+    await act(async () => { personChoice.resolve(true); });
+    await waitForHomeGovernance(() => expect(storage.getState().localSettings.sidebarCollapsed).toBe(true));
     await act(async () => account.replaceSettings(settingsParse({ ...account.persistedSettings,
       actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'shell.column.set': ['ui'] } },
     })));
     await screen.pressByTestIdAsync('app-shell-column-toggle');
-    await vi.waitFor(() => expect(storage.getState().localSettings.sidebarCollapsed).toBe(false));
-    expect(account.artifacts.list()).toHaveLength(1);
+    await waitForHomeGovernance(() => expect(storage.getState().localSettings.sidebarCollapsed).toBe(false));
+    expect(Modal.confirm).toHaveBeenCalledTimes(1);
+    expect(account.artifacts.list()).toHaveLength(0);
     expect(screen.findAllByType('AppRail')).toHaveLength(1);
   });
 
