@@ -104,12 +104,14 @@ describe('SDK Machine Pool private-label output opening', () => {
     const client = connect({ endpoint: server.endpoint, token: TEST_PAT });
     try {
       const got = await client.actions.machines.pools.get({ poolId: POOL_ID });
+      if (!('pool' in got)) throw new Error('Expected opened Machine Pool view');
       expect(got.pool.id).toBe(POOL_ID);
       expect(got.pool.name).toBe('Build Workers');
       expect(got.pool.description).toBe('Primary builders');
       expect(got.availability).toEqual({ state: 'known', connectedCount: 1, enabledCount: 1 });
 
       const listed = await client.actions.machines.pools.list({});
+      if (!('pools' in listed)) throw new Error('Expected opened Machine Pool list');
       expect(listed.pools).toHaveLength(1);
       expect(listed.pools[0]?.pool.id).toBe(POOL_ID);
       expect(listed.pools[0]?.pool.name).toBe('Build Workers');
