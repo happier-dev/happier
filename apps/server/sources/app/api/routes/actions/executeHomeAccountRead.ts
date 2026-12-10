@@ -15,6 +15,8 @@ import { DiscussionListInputV1Schema, DiscussionListResultV1Schema } from "@happ
 import { DiscussionMessageContentV1StoredSchema, DiscussionTitleV1StoredSchema } from "@happier-dev/protocol/discussions/content";
 import { createDiscussionMessageRefV1 } from "@happier-dev/protocol/discussions/messageRefs";
 import { projectSessionSummaryV1 } from "@happier-dev/protocol/sessions/control/contract";
+import { USAGE_PRICE_ACTION_IDS } from "@happier-dev/protocol/usage/usageActionIdsV1";
+import { projectUsageModelPriceDelivery, UsageModelPriceReadInputSchema } from "@happier-dev/protocol/usage/usageModelPriceDelivery";
 import { WorkflowActionInputSchemasV1 } from "@happier-dev/protocol/workflows/actionsV1";
 
 import { listHomeActionArtifacts } from "@/app/artifacts/listHomeActionArtifacts";
@@ -37,6 +39,7 @@ import { createV2SessionListServerTiming } from "@/app/session/listing/timing";
 import { isSessionMetadataPrivacyUpgradeRequiredError } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
 import { discoverCredentialEntitlements, readCredentialEntitlement } from "@/app/teams/credentials/readCredentialEntitlement";
+import { readUsageModelPriceCatalog } from "@/app/usage/usageModelPriceCatalog";
 import { listStoredWorkflowRuns, WorkflowRunListStorageOperationSchema } from "@/app/workflows/runs/listStorage";
 import { inReadSnapshot } from "@/storage/inTx";
 
@@ -227,6 +230,14 @@ function getCatalogActionExecutor() {
 }
 
 const accountReadPorts = new Map<ActionId, HomeAccountRead>([
+    [USAGE_PRICE_ACTION_IDS.get, {
+        content: "catalog",
+        externalHttp: true,
+        execute: async input => {
+            const selection = UsageModelPriceReadInputSchema.parse(input);
+            return { ok: true, result: projectUsageModelPriceDelivery(await readUsageModelPriceCatalog(), selection) };
+        },
+    }],
     [TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1, {
         content: "catalog",
         externalHttp: true,

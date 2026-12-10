@@ -22,8 +22,11 @@ import {
     MCP_PROTOCOL_VERSION_2026_07_28,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from "@happier-dev/protocol/usage/usageActionIdsV1";
+import { UsageModelPriceCatalogSchema } from "@happier-dev/protocol/usage/usageModelPriceSchemas";
 
 import { auth } from "@/app/auth/auth";
+import { registerAccountUsageRoutes } from "@/app/api/routes/account/registerAccountUsageRoutes";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
@@ -264,6 +267,58 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     payload: { fromDay: "2026-02-01", toDay: "2026-03-01" } });
                 expect(raw.statusCode).toBe(403);
             }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("serves the public Usage price catalog to a scoped E2EE PAT without a Machine", async () => {
+        const account = await db.account.create({
+            data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() },
+        });
+        const tokenId = crypto.randomUUID();
+        const { token } = await auth.createApiToken({
+            accountId: account.id,
+            tokenId,
+            label: await prepareE2eeAccountApiTokenLabel(account.id, tokenId, "Usage price parity"),
+            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                actions: { families: [], ids: [USAGE_PRICE_ACTION_IDS.get, USAGE_QUERY_ACTION_ID_V1] } }),
+        });
+        const signed = await auth.createToken(account.id, undefined,
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const app = createComposedParityApp();
+        registerAccountUsageRoutes(app);
+        await app.ready();
+        try {
+            const pricePath = getActionSpec(USAGE_PRICE_ACTION_IDS.get).serverTransport!.path;
+            const native = await app.inject({ method: "GET", url: pricePath,
+                headers: { authorization: `Bearer ${signed}` } });
+            expect(native.statusCode).toBe(200);
+            const catalog = UsageModelPriceCatalogSchema.parse(native.json());
+            const modelId = Object.keys(catalog.models)[0]!;
+            const headers = { authorization: `Bearer ${token}` };
+            const mcp = async (actionId: ActionId, input: object) => {
+                const name = listActionSpecMcpToolBindings().find(([, id]) => id === actionId)?.[0];
+                const response = await app.inject({ method: "POST", url: "/mcp", headers,
+                    payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: input } } });
+                expect(response.statusCode).toBe(200);
+                const { result } = response.json();
+                return { isError: result.isError, value: JSON.parse(result.content[0].text) };
+            };
+            for (const [input, expected] of [
+                [{}, { v: 1, modelCount: Object.keys(catalog.models).length, provenance: catalog.provenance }],
+                [{ modelIds: [modelId] }, { ...catalog, models: { [modelId]: catalog.models[modelId] } }],
+                [{ includeCatalog: true }, catalog],
+            ] as const) {
+                expect(await mcp(USAGE_PRICE_ACTION_IDS.get, input)).toEqual({ isError: undefined, value: expected });
+                const response = await app.inject({ method: "POST", url: `/v1/actions/${USAGE_PRICE_ACTION_IDS.get}`, headers,
+                    payload: { v: 1, requestId: crypto.randomUUID(), input } });
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toMatchObject({ execution: { ok: true, result: expected } });
+            }
+            expect(await mcp(USAGE_QUERY_ACTION_ID_V1, { queries: [{ period: { relative: "all" } }] })).toMatchObject({
+                isError: true, value: { errorCode: "e2ee_machine_required" },
+            });
         } finally {
             await app.close();
         }
