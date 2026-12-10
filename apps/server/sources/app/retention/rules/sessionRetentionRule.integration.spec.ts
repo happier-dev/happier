@@ -141,7 +141,7 @@ describe('sessionRetentionRule', () => {
         expect(await db.sessionMessage.count({ where: { sessionId: 's1' } })).toBe(1);
     });
 
-    it('removes stale cloud content and preserves the Session record', async () => {
+    it.each(['hosted', 'snapshot_complete'] as const)('removes stale %s cloud content and preserves the Session record', async (currentStorageState) => {
         await db.account.createMany({
             data: [
                 { id: 'owner' },
@@ -156,6 +156,7 @@ describe('sessionRetentionRule', () => {
                 accountId: 'owner',
                 metadata: '{}',
                 active: false,
+                currentStorageState,
             },
         });
         await db.sessionMessage.create({

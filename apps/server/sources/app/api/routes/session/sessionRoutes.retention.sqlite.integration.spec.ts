@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createRouteTestBuilder } from '@/app/api/testkit/routeTestBuilder';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { recordDeliveredSessionRetentionNotice } from '@/app/retention/sessionRetentionNoticeDelivery';
@@ -33,7 +34,7 @@ describe('session retention routes', () => {
             await db.session.create({ data: {
                 id, tag: id, seq: 2, metadata: '{}', accountId: id === 'shared' ? 'other' : 'viewer',
                 updatedAt: activity, lastActiveAt: activity, cloudCopyLeftAt: id === 'moved' ? activity : null,
-                currentStorageState: id === 'moved' ? 'machine_only' : 'hosted',
+                currentStorageState: id === 'moved' ? 'machine_only' : id === 'due-b' ? 'snapshot_complete' : 'hosted',
             } });
         }
         await db.sessionPin.create({ data: { sessionId: 'kept', accountId: 'viewer' } });
@@ -62,14 +63,18 @@ describe('session retention routes', () => {
             ],
         });
 
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__DRY_RUN', 'true');
+        await withAuthenticatedTestApp(registerSessionLeavingRoutes, async app => {
+            const preview = await app.inject({ url: '/v2/sessions/leaving', headers: { 'x-test-user-id': 'viewer' } });
+            expect(preview.statusCode).toBe(200);
+            expect(preview.json()).toMatchObject({ count: 2, rule: { floorAt: startsAt } });
+        });
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__DRY_RUN', 'false');
+
         vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'delete_inactive');
         expect((await leaving.invoke({ userId: 'viewer' })).response).toMatchObject({
             count: 3, sessions: [{ id: 'due-a' }, { id: 'due-b' }, { id: 'moved' }],
         });
-
-        vi.stubEnv('HAPPIER_SERVER_RETENTION__DRY_RUN', 'true');
-        expect((await leaving.invoke({ userId: 'viewer' })).reply.statusCode).toBe(404);
-        vi.stubEnv('HAPPIER_SERVER_RETENTION__DRY_RUN', 'false');
 
         vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'false');
         expect((await leaving.invoke({ userId: 'viewer' })).reply.statusCode).toBe(404);

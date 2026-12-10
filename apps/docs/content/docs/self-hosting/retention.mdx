@@ -231,7 +231,7 @@ Start conservatively:
 2. Set `HAPPIER_SERVER_RETENTION__DRY_RUN=true` to preview the sweep.
 3. Begin with session retention and one or two short-lived operational domains such as auth requests or access logs.
 4. Review the server logs to confirm the expected records would be deleted.
-5. Set `STARTS_AT` and then `DRY_RUN=false` after the dry-run output matches your intended policy. Session deletion waits for each Account's notice window.
+5. Set `STARTS_AT` to preview eligible sessions in Keep or let go. Set `DRY_RUN=false` after the dry-run output matches your intended policy. Session deletion waits for each Account's notice window.
 
 For many self-hosted setups, a good first production policy is:
 

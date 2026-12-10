@@ -38,7 +38,7 @@ const PAGE_QUERY = z.optional(z.object({
 async function readNoticeRule(accountId: string, now: Date, env: NodeJS.ProcessEnv) {
     const policy = readRetentionPolicyFromEnv(env);
     const { mode } = policy.domains.sessions;
-    if (!policy.enabled || policy.dryRun || mode === 'keep_forever') return null;
+    if (!policy.enabled || mode === 'keep_forever') return null;
     const table = resolveLimitTable(env);
     if (!table.ok) return null;
     const entitlement = await inReadSnapshot(tx => readAccountPlanEntitlementInTx(tx, accountId, table, now));

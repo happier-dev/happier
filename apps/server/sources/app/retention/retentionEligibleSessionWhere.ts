@@ -6,7 +6,7 @@ export type RetentionSessionWhere = Prisma.SessionWhereInput;
 export function cloudTranscriptSessionWhere() {
     return {
         cloudCopyLeftAt: null,
-        currentStorageState: "hosted",
+        currentStorageState: { in: ['hosted', 'snapshot_complete'] },
         NOT: { tag: { startsWith: 'direct:v1:' }, seq: 0 },
     } satisfies RetentionSessionWhere;
 }
