@@ -8601,6 +8601,20 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
   },
 
   newSession: {
+  kiloCloud: {
+    inCloud: "En Kilo Cloud",
+    repository: "Repositorio de GitHub",
+    branch: "Rama",
+    repositoryRequired: "Introduce un repositorio de GitHub y una rama para empezar",
+    consequence: "Kilo ejecuta la tarea en su nube y la factura a la cuenta seleccionada en el controlador.",
+    ready: "Listo para Kilo Cloud",
+    installRequired: "Instala Kilo en el controlador",
+    updateRequired: "Actualiza Kilo en el controlador",
+    signInRequired: "Inicia sesión en Kilo en el controlador",
+    personal: "Se factura a tu cuenta personal de Kilo",
+    organization: "Se factura a la organización seleccionada en Kilo",
+    payerUnavailable: "Cuenta de facturación de Kilo no disponible",
+  },
   cursorCloud: {
     placement: "En Cursor Cloud",
     environment: "ID del entorno guardado",

@@ -173,7 +173,7 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
     sessions: {
       ...controls,
       resolveRetainedSourceDescriptor(selection) {
-        if (!('source' in selection) || selection.source !== 'cloud') return null;
+        if (!('source' in selection) || selection.source !== 'cloud' || 'repository' in selection) return null;
         if (!('providerSessionId' in selection)) {
           return buildCodexAgentRuntimeDescriptorV1({
             backendMode: 'appServer', appServerTransport: 'cloud',

@@ -45,7 +45,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
     sessions: {
         cloudCredentialPurpose: DEVIN_CLOUD_CREDENTIAL_PURPOSE,
         resolveRetainedSourceDescriptor(selection) {
-            if (!('source' in selection) || selection.source !== 'cloud') return null;
+            if (!('source' in selection) || selection.source !== 'cloud' || 'repository' in selection) return null;
             if (!('savedEnvironmentId' in selection)) return null;
             const environment = readDevinCloudEnvironment(selection.savedEnvironmentId);
             return environment ? buildDevinCloudDescriptor(environment) : null;

@@ -29,7 +29,7 @@ import type { CliAuthStatus } from './types';
 const heldAuthBySlot = new Map<string, Readonly<{
   binary: string;
   signInState: string | null;
-  status: Readonly<Pick<CliAuthStatus, 'state' | 'reason' | 'cloudSupport'>>;
+  status: Readonly<Pick<CliAuthStatus, 'state' | 'reason' | 'cloudSupport' | 'cloudPayerScope'>>;
   checkedAt: number;
 }>>();
 
@@ -72,7 +72,8 @@ export async function readHeldNativeAgentCliAuthStatus(params: Parameters<typeof
   if (binary !== null && holdable && await readState() === signInState) {
     heldAuthBySlot.set(slot, { binary, signInState, checkedAt: status.checkedAt,
       status: { state: status.state, ...(status.reason ? { reason: status.reason } : {}),
-        ...(status.cloudSupport ? { cloudSupport: status.cloudSupport } : {}) } });
+        ...(status.cloudSupport ? { cloudSupport: status.cloudSupport } : {}),
+          ...(status.cloudPayerScope ? { cloudPayerScope: status.cloudPayerScope } : {}) } });
   } else heldAuthBySlot.delete(slot);
   return status;
 }

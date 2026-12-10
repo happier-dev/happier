@@ -7229,7 +7229,21 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
   newSession: {
-    cursorCloud: {
+    kiloCloud: {
+    inCloud: "在 Kilo 雲端執行",
+    repository: "GitHub 儲存庫",
+    branch: "分支",
+    repositoryRequired: "輸入 GitHub 儲存庫和分支即可開始",
+    consequence: "Kilo 在雲端執行任務，並向控制端上選取的帳戶收費。",
+    ready: "Kilo 雲端已就緒",
+    installRequired: "請在控制端上安裝 Kilo",
+    updateRequired: "請在控制端上更新 Kilo",
+    signInRequired: "請在控制端上登入 Kilo",
+    personal: "費用計入你的 Kilo 個人帳戶",
+    organization: "費用計入 Kilo 中所選組織",
+    payerUnavailable: "無法確定 Kilo 的計費對象",
+  },
+  cursorCloud: {
       placement: '在 Cursor Cloud 中執行',
       environment: '已儲存的環境 ID',
       environmentRequired: '輸入已儲存的 Cursor 環境 ID 即可開始。',

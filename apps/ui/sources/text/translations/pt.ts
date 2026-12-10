@@ -8710,6 +8710,20 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
   },
 
   newSession: {
+  kiloCloud: {
+    inCloud: "Na nuvem do Kilo",
+    repository: "Repositório do GitHub",
+    branch: "Branch",
+    repositoryRequired: "Informe um repositório do GitHub e uma branch para começar",
+    consequence: "O Kilo executa a tarefa na nuvem e cobra da conta selecionada no controlador.",
+    ready: "Pronto para usar o Kilo Cloud",
+    installRequired: "Instale o Kilo no controlador",
+    updateRequired: "Atualize o Kilo no controlador",
+    signInRequired: "Entre no Kilo no controlador",
+    personal: "Cobrança na sua conta pessoal do Kilo",
+    organization: "Cobrança na organização selecionada no Kilo",
+    payerUnavailable: "Conta de cobrança do Kilo indisponível",
+  },
   cursorCloud: {
     placement: "Na Cursor Cloud",
     environment: "ID do ambiente salvo",

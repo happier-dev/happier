@@ -8052,6 +8052,20 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     },
 
   newSession: {
+  kiloCloud: {
+    inCloud: "Al núvol de Kilo",
+    repository: "Repositori de GitHub",
+    branch: "Branca",
+    repositoryRequired: "Introdueix un repositori de GitHub i una branca per començar",
+    consequence: "Kilo executa la tasca al núvol i la factura al compte seleccionat al controlador.",
+    ready: "A punt per al núvol de Kilo",
+    installRequired: "Instal·la Kilo al controlador",
+    updateRequired: "Actualitza Kilo al controlador",
+    signInRequired: "Inicia sessió a Kilo al controlador",
+    personal: "Es factura al teu compte personal de Kilo",
+    organization: "Es factura a l’organització seleccionada a Kilo",
+    payerUnavailable: "Compte de facturació de Kilo no disponible",
+  },
   cursorCloud: {
     placement: "Al Cursor Cloud",
     environment: "ID de l’entorn desat",

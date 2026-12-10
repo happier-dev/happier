@@ -8914,6 +8914,20 @@ localTailscale: {
   },
 
   newSession: {
+  kiloCloud: {
+    inCloud: "Kilo Cloud で実行",
+    repository: "GitHub リポジトリ",
+    branch: "ブランチ",
+    repositoryRequired: "開始するには GitHub リポジトリとブランチを入力してください",
+    consequence: "Kilo はタスクをクラウドで実行し、コントローラーで選択したアカウントに請求します。",
+    ready: "Kilo Cloud を利用できます",
+    installRequired: "コントローラーに Kilo をインストールしてください",
+    updateRequired: "コントローラーの Kilo を更新してください",
+    signInRequired: "コントローラーで Kilo にサインインしてください",
+    personal: "個人の Kilo アカウントに請求されます",
+    organization: "Kilo で選択した組織に請求されます",
+    payerUnavailable: "Kilo の請求先を確認できません",
+  },
   cursorCloud: {
     placement: "Cursor Cloud で",
     environment: "保存済み環境の ID",

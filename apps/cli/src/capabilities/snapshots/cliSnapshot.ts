@@ -80,6 +80,7 @@ export interface DetectCliEntry {
     installed?: boolean;
     signIn?: MachineAgentInventoryItem['signIn'];
     cloudSupport?: MachineAgentInventoryItem['cloudSupport'];
+    cloudPayerScope?: MachineAgentInventoryItem['cloudPayerScope'];
     platform?: MachineAgentInventoryItem['platform'];
     install?: MachineAgentInventoryItem['install'];
     dependencies?: MachineAgentInventoryItem['dependencies'];
@@ -723,6 +724,7 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                     ...(typeof authStatus?.accountLabel === 'string' ? { accountLabel: authStatus.accountLabel } : {}),
                 },
                 ...(authStatus?.cloudSupport ? { cloudSupport: authStatus.cloudSupport } : {}),
+                ...(authStatus?.cloudPayerScope ? { cloudPayerScope: authStatus.cloudPayerScope } : {}),
                 update: { supported: update?.updateSupported ?? false, command: update?.updateCommand ?? null },
                 resolvedPath,
                 resolutionSource,

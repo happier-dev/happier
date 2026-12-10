@@ -2,8 +2,8 @@ import { stripVTControlCharacters } from 'node:util';
 
 import type { ExecService, PluginExecSpawnRequest, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 
-type KiloCloudReceipt = Readonly<{ cloudAgentSessionId: string; messageId: string }>;
-type KiloCloudFrame = Readonly<{ streamEventType: string; data?: unknown }>;
+export type KiloCloudReceipt = Readonly<{ cloudAgentSessionId: string; messageId: string }>;
+export type KiloCloudFrame = Readonly<{ streamEventType: string; data?: unknown }>;
 type KiloCloudStatus = 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
 
 // Kilo 7.8.40 renders these vendor-authored diagnostics to stderr. Keep the
@@ -53,6 +53,12 @@ export function readKiloCloudCliDiagnostic(line: string) {
 
 type KiloCloudCliDiagnostic = NonNullable<ReturnType<typeof readKiloCloudCliDiagnostic>>;
 
+export function isKiloCloudPreSubmitRefusal(diagnostic: KiloCloudCliDiagnostic): boolean {
+    return /^(credentials_|catalog_|control_token_)/.test(diagnostic.code)
+        || ['invalid_organization', 'agent_unauthorized', 'insufficient_balance', 'agent_forbidden',
+            'agent_not_found', 'model_unavailable', 'mode_unavailable'].includes(diagnostic.code);
+}
+
 const resultExitCodes: Readonly<Record<KiloCloudStatus, number>> = {
     queued: 2, running: 2, completed: 0, failed: 3, interrupted: 4,
 };
@@ -71,14 +77,16 @@ function readJson(text: string) {
     }
 }
 
+export function readKiloCloudTaskId(value: unknown): string | null {
+    return typeof value === 'string' && /^(?:agent|workspace)_[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)
+        ? value : null;
+}
+
 function readReceipt(record: Record<string, unknown> | null): KiloCloudReceipt | null {
-    const { cloudAgentSessionId, messageId } = record ?? {};
-    if (typeof cloudAgentSessionId !== 'string'
-        || !/^(?:agent|workspace)_[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(cloudAgentSessionId)
-        || typeof messageId !== 'string' || !/^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/.test(messageId)) {
-        return null;
-    }
-    return { cloudAgentSessionId, messageId };
+    const cloudAgentSessionId = readKiloCloudTaskId(record?.cloudAgentSessionId);
+    const messageId = record?.messageId;
+    return cloudAgentSessionId && typeof messageId === 'string' && /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/.test(messageId)
+        ? { cloudAgentSessionId, messageId } : null;
 }
 
 function readStatus(value: unknown): KiloCloudStatus | null {
@@ -116,7 +124,7 @@ export function createKiloCloudCli(
 ) {
     const run = (args: readonly string[], prompt?: string) => exec.run({
         ...launch,
-        args: ['cloud', ...args],
+        args: ['--pure', 'cloud', ...args],
         ...(prompt === undefined ? {} : { stdin: new TextEncoder().encode(prompt) }),
     }, options);
 
@@ -147,8 +155,10 @@ export function createKiloCloudCli(
 
     return {
         async start(
-            input: Readonly<{ repo: string; repoType: 'github' | 'gitlab' | 'git'; branch: string; prompt: string }>,
-            observer: Readonly<{ onReceipt(receipt: KiloCloudReceipt): void; onFrame(frame: KiloCloudFrame): void }>,
+            input: Readonly<{
+                repo: string; repoType: 'github' | 'gitlab' | 'git'; branch: string; prompt: string; model?: string; mode?: string;
+            }>,
+            observer: Readonly<{ onReceipt(receipt: KiloCloudReceipt, kiloSessionId?: string): void; onFrame(frame: KiloCloudFrame): void }>,
         ): Promise<Readonly<{
             receipt: KiloCloudReceipt | null;
             observation: 'ended' | 'lost';
@@ -157,7 +167,8 @@ export function createKiloCloudCli(
         }>> {
             const child = await exec.spawn({
                 ...launch,
-                args: ['cloud', 'start', '--repo', input.repo, '--repo-type', input.repoType, '--branch', input.branch,
+                args: ['--pure', 'cloud', 'start', '--repo', input.repo, '--repo-type', input.repoType, '--branch', input.branch,
+                    ...(input.model ? ['--model', input.model] : []), ...(input.mode ? ['--mode', input.mode] : []),
                     '--prompt-stdin', '--stream'],
                 stdin: new TextEncoder().encode(input.prompt),
             }, options);
@@ -176,7 +187,7 @@ export function createKiloCloudCli(
                     if (!record) continue;
                     if (!receipt) {
                         receipt = readReceipt(record);
-                        if (receipt) observer.onReceipt(receipt);
+                        if (receipt) observer.onReceipt(receipt, typeof record.kiloSessionId === 'string' ? record.kiloSessionId : undefined);
                     }
                     if (receipt && typeof record.streamEventType === 'string') {
                         completeFrame ||= record.streamEventType === 'complete';
@@ -218,8 +229,11 @@ export function createKiloCloudCli(
             const output = await run(['send', '--session-id', cloudAgentSessionId, '--prompt-stdin'], prompt);
             const record = readOutput(output);
             const receipt = readReceipt(record);
-            return exitCode(output.termination) === 0 && record?.status === 'started'
-                && receipt?.cloudAgentSessionId === cloudAgentSessionId ? receipt : null;
+            if (exitCode(output.termination) === 0 && record?.status === 'started'
+                && receipt?.cloudAgentSessionId === cloudAgentSessionId) return { receipt };
+            const diagnostic = new TextDecoder().decode(output.stderr).split('\n')
+                .map(readKiloCloudCliDiagnostic).find(value => value !== undefined);
+            return { receipt: null, diagnostic };
         },
         status: (receipt: KiloCloudReceipt) => lookup('status', receipt),
         result: (receipt: KiloCloudReceipt) => lookup('result', receipt),

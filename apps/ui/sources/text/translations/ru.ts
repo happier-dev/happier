@@ -8352,6 +8352,20 @@ export const ru: TranslationStructure = {
   },
 
   newSession: {
+  kiloCloud: {
+    inCloud: "В Kilo Cloud",
+    repository: "Репозиторий GitHub",
+    branch: "Ветка",
+    repositoryRequired: "Чтобы начать, укажите репозиторий GitHub и ветку",
+    consequence: "Kilo выполняет задачу в облаке и списывает средства со счёта, выбранного на контроллере.",
+    ready: "Всё готово для работы в Kilo Cloud",
+    installRequired: "Установите Kilo на контроллере",
+    updateRequired: "Обновите Kilo на контроллере",
+    signInRequired: "Войдите в Kilo на контроллере",
+    personal: "Оплачивается с личного счёта Kilo",
+    organization: "Оплачивается со счёта организации, выбранной в Kilo",
+    payerUnavailable: "Не удалось определить плательщика в Kilo",
+  },
   cursorCloud: {
     placement: "В Cursor Cloud",
     environment: "Идентификатор сохранённой среды",

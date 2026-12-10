@@ -73,7 +73,7 @@ describe('Kilo Cloud 7.8.40 Exec boundary', () => {
         await subscribed.promise;
         expect(exec.spawn.mock.calls[0]?.[0]).toMatchObject({
             cwd: '/private-controller',
-            args: ['cloud', 'start', '--repo', 'happier-qa/disposable', '--repo-type', 'github',
+            args: ['--pure', 'cloud', 'start', '--repo', 'happier-qa/disposable', '--repo-type', 'github',
                 '--branch', 'cloud-fixture', '--prompt-stdin', '--stream'],
             stdin: encode('first prompt'),
         });
@@ -82,7 +82,7 @@ describe('Kilo Cloud 7.8.40 Exec boundary', () => {
         emit({ ...receipt, kiloSessionId: 'local-view-id', delivery: 'queued' });
         const frame = { streamEventType: 'error', data: { message: 'Observation interrupted √' } };
         emit(frame);
-        expect(onReceipt).toHaveBeenCalledExactlyOnceWith(receipt);
+        expect(onReceipt).toHaveBeenCalledExactlyOnceWith(receipt, 'local-view-id');
         expect(onFrame).toHaveBeenCalledExactlyOnceWith(frame);
 
         // An inherited pipe remains open after the root process is interrupted.
@@ -111,7 +111,7 @@ describe('Kilo Cloud 7.8.40 Exec boundary', () => {
             .mockResolvedValueOnce(output(completed, 0))
             .mockResolvedValueOnce(output(failed, 3));
 
-        await expect(cli.send(cloudAgentSessionId, 'follow-up')).resolves.toEqual(receipt);
+        await expect(cli.send(cloudAgentSessionId, 'follow-up')).resolves.toEqual({ receipt });
         expect(exec.run).toHaveBeenCalledTimes(1);
         await expect(cli.status(receipt)).resolves.toMatchObject(running);
         await expect(cli.result(receipt)).resolves.toMatchObject(running);
@@ -121,12 +121,12 @@ describe('Kilo Cloud 7.8.40 Exec boundary', () => {
 
         const exact = ['--session-id', cloudAgentSessionId, '--message-id', nextMessageId];
         expect(exec.run.mock.calls.map(([request]) => request.args)).toEqual([
-            ['cloud', 'send', '--session-id', cloudAgentSessionId, '--prompt-stdin'],
-            ['cloud', 'status', ...exact],
-            ['cloud', 'result', ...exact],
-            ['cloud', 'result', ...exact],
-            ['cloud', 'result', ...exact],
-            ['cloud', 'result', ...exact],
+            ['--pure', 'cloud', 'send', '--session-id', cloudAgentSessionId, '--prompt-stdin'],
+            ['--pure', 'cloud', 'status', ...exact],
+            ['--pure', 'cloud', 'result', ...exact],
+            ['--pure', 'cloud', 'result', ...exact],
+            ['--pure', 'cloud', 'result', ...exact],
+            ['--pure', 'cloud', 'result', ...exact],
         ]);
         expect(exec.run.mock.calls[0]?.[0].stdin).toEqual(encode('follow-up'));
     });

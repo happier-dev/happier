@@ -7,6 +7,7 @@ import { AgentSessionProviderBindingV1Schema, type AgentSessionProviderBindingV1
 import { McpToolLaunchPoliciesV1Schema, type McpToolLaunchPolicyV1 } from '../mcp/servers/tools/resolveMcpToolDecisionV1.js';
 import { AgentPermissionIntentV1Schema, AgentSessionToolPolicyShapeV1 } from './permissionIntentV1.js';
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 as LIMITS } from './agentSessionLimitsV1.js';
+import { normalizeScmBranchSourceRef } from '../scm/remoteNormalization.js';
 import { exactString, ProviderIdSchema, SafeIntegerSchema } from './agentSessionScalarsV1.js';
 
 // Creation provenance consumes configuration without the runtime event graph.
@@ -28,12 +29,28 @@ export const AgentSessionProviderResumeV1Schema = lazyZodSchema(() => z.strictOb
   providerSessionId: ProviderIdSchema,
 }));
 export type AgentSessionProviderResumeV1 = z.infer<typeof AgentSessionProviderResumeV1Schema>;
+/** Explicit GitHub address carried by native Cloud task placement. Kilo 7.8.40 defines the accepted shorthand and branch syntax. */
+export const AgentCloudRepositoryV1Schema = lazyZodSchema(() => z.strictObject({
+  repo: z.string().check(z.regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/),
+    z.refine(value => !value.split('/').some(part => part === '.' || part === '..'))),
+  branch: z.string().check(z.regex(/^[a-zA-Z0-9._/-]{1,255}$/), z.refine(value => {
+    const normalized = normalizeScmBranchSourceRef(value);
+    return normalized.ok && !value.split('/').some(part => part.startsWith('.') || part.endsWith('.lock'));
+  })),
+}));
+export type AgentCloudRepositoryV1 = z.output<typeof AgentCloudRepositoryV1Schema>;
+
 export const AgentSessionCloudProviderSelectionV1Schema = lazyZodSchema(() => z.union([
   z.extend(AgentSessionProviderResumeV1Schema, { source: z.literal('cloud') }),
   z.strictObject({
     kind: z.literal('provider_session.v1'),
     source: z.literal('cloud'),
     savedEnvironmentId: z.optional(ProviderIdSchema),
+  }),
+  z.strictObject({
+    kind: z.literal('provider_session.v1'),
+    source: z.literal('cloud'),
+    repository: AgentCloudRepositoryV1Schema,
   }),
 ]));
 const AgentSessionProviderSelectionV1Schema = lazyZodSchema(() => z.union([
@@ -48,7 +65,7 @@ export function readAgentSessionCloudProviderSelectionV1(selection?: AgentSessio
 
 export function usesDefaultCloudEnvironmentV1(selection?: AgentSessionProviderSelectionV1): boolean {
   const cloud = readAgentSessionCloudProviderSelectionV1(selection);
-  return cloud !== undefined && !('providerSessionId' in cloud) && cloud.savedEnvironmentId === undefined;
+  return cloud !== undefined && !('providerSessionId' in cloud) && !('repository' in cloud) && cloud.savedEnvironmentId === undefined;
 }
 
 export function readRetainedProviderSessionIdV1(selection?: AgentSessionProviderSelectionV1): string | undefined {

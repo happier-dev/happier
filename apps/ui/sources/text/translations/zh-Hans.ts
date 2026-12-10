@@ -8317,6 +8317,20 @@ export const zhHans: TranslationStructure = {
   },
 
   newSession: {
+  kiloCloud: {
+    inCloud: "在 Kilo 云端运行",
+    repository: "GitHub 仓库",
+    branch: "分支",
+    repositoryRequired: "输入 GitHub 仓库和分支即可开始",
+    consequence: "Kilo 在云端执行任务，并向控制端上选中的账户收费。",
+    ready: "Kilo 云端已就绪",
+    installRequired: "请在控制端上安装 Kilo",
+    updateRequired: "请在控制端上更新 Kilo",
+    signInRequired: "请在控制端上登录 Kilo",
+    personal: "费用计入你的 Kilo 个人账户",
+    organization: "费用计入 Kilo 中所选组织",
+    payerUnavailable: "无法确定 Kilo 费用归属",
+  },
   cursorCloud: {
     placement: "在 Cursor Cloud 中",
     environment: "已保存的环境 ID",

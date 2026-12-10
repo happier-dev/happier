@@ -6,7 +6,7 @@ import type {
   RuntimeDescriptorV1,
 } from './projections.js';
 import type { ManagedExecutableRef } from '@happier-dev/protocol';
-import type { AgentCloudSupportV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import type { AgentCloudPayerScopeV1, AgentCloudSupportV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { AgentModelsProbeObservation } from '@happier-dev/protocol/capabilities';
 import type { JsonValue } from '../identity.js';
 import type { PluginJsonRpcClient } from '../services/io.js';
@@ -334,6 +334,8 @@ export type AgentCliAuthStatusV1 = Readonly<{
   source?: 'env' | 'file' | 'command' | 'mixed' | null;
   /** Qualification of the installed executable when Cloud was requested. */
   cloudSupport?: AgentCloudSupportV1;
+  /** Effective payer for the selected Cloud executable and its admitted native profile. */
+  cloudPayerScope?: AgentCloudPayerScopeV1;
 }>;
 
 /** Bounded result from a host-owned CLI-auth probe command. */

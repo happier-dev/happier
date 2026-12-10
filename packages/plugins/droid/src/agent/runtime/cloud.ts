@@ -25,7 +25,7 @@ function identifier(value: unknown): value is string {
 }
 
 export const resolveFactoryCloudDescriptor: NonNullable<AgentSessionRuntimeFactory['resolveRetainedSourceDescriptor']> = selection => {
-  if (!('source' in selection) || selection.source !== 'cloud') return null;
+  if (!('source' in selection) || selection.source !== 'cloud' || 'repository' in selection) return null;
   if (!('providerSessionId' in selection)) {
     if (selection.savedEnvironmentId === undefined || !readFactoryWorkspace(selection.savedEnvironmentId)) return null;
     return { v: 1, agentId: 'droid', agent: { source: 'cloud', savedEnvironmentId: selection.savedEnvironmentId } };

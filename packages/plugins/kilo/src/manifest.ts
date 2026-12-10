@@ -7,6 +7,8 @@ import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1, OPENAI_RESPONSES_BEARER_TRAN
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { KILO_ACP_COMMAND } from './agent/acp/command.js';
 import { KILO_PERMISSION_ENV } from './agent/permissions/kiloPermissionPolicy.js';
+import { KILO_CLOUD_ORGANIZATION_ENV } from './agent/runtime/cloud.js';
+import { detectKiloCloudReadiness } from './agent/runtime/cloudReadiness.js';
 import { createKiloAgentRuntime } from './agent/runtime/factory.js';
 import { KILO_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 import { kiloExternalSessionObservation, kiloExternalSessionsContribution } from './agent/externalSessions/contribution.js';
@@ -48,7 +50,7 @@ export const KILO_PLUGIN = definePlugin({
       reason: 'Run the declared Kilo CLI executable.',
       scope: {
         executables: [{ kind: 'systemTool', id: 'kilo-cli' }],
-        envKeys: [...new Set([KILO_PERMISSION_ENV, ...KILO_PROVIDER_OWNED_ENV_KEYS, ...KILO_KEY_ENVIRONMENT_USES.map(use => use.environmentKey), CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV])],
+        envKeys: [...new Set([KILO_PERMISSION_ENV, KILO_CLOUD_ORGANIZATION_ENV, ...KILO_PROVIDER_OWNED_ENV_KEYS, ...KILO_KEY_ENVIRONMENT_USES.map(use => use.environmentKey), CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV])],
       },
     }],
     optional: [],
@@ -57,7 +59,7 @@ export const KILO_PLUGIN = definePlugin({
     kilo: {
       declaration: {
         title: 'Kilo',
-        runtime: { kind: 'custom' },
+        runtime: { kind: 'custom', cloud: true },
         cli: {
           displayName: 'Kilo CLI',
           executable: {
@@ -181,6 +183,7 @@ export const KILO_PLUGIN = definePlugin({
       },
       externalSessions: kiloExternalSessionsContribution,
       externalSessionObservation: kiloExternalSessionObservation,
+      cliAuth: { detectAuthStatus: detectKiloCloudReadiness },
     },
   },
   systemTools: {

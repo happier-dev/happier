@@ -1788,6 +1788,35 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(agentsConnectedDefaultRoutesRead).not.toHaveBeenCalled();
   });
 
+  it('returns the observed payer only for the selected Cloud Agent', async () => {
+    const rows = { items: [
+      { targetKey: 'backend:codex', label: 'Codex', enabled: true },
+      { targetKey: 'backend:kilo', label: 'Kilo', enabled: true },
+    ] };
+    const machinesAgentsList = vi.fn<NonNullable<ActionExecutorDeps['machinesAgentsList']>>();
+    for (const cloudPayerScope of ['organization', 'personal', undefined] as const) {
+      machinesAgentsList.mockResolvedValueOnce({ items: [{
+        agentId: 'kilo', title: 'Kilo', installed: true, version: '7.8.40', latestVersion: null,
+        update: { supported: false, command: null }, cloudSupport: 'supported', cloudPayerScope,
+        signIn: { status: 'signedIn', loginSupport: 'login_terminal' },
+        platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null },
+        dependencies: [],
+      }] });
+    }
+    const executor = createActionExecutor({ ...createDeps(), agentsBackendsList: async () => rows, machinesAgentsList });
+    for (const cloudPayerScope of ['organization', 'personal', undefined] as const) {
+      const listed = await executor.execute('agents.backends.list', {
+        machineId: 'chosen-controller', cloudTargetKey: 'backend:kilo',
+      });
+      expect(listed).toMatchObject({ ok: true, result: { items: [rows.items[0], {
+        ...rows.items[1], readiness: 'ready', cloudSupport: 'supported',
+        ...(cloudPayerScope ? { cloudPayerScope } : {}),
+      }] } });
+      if (!cloudPayerScope) expect(listed).not.toHaveProperty('result.items.1.cloudPayerScope');
+      expect(listed).not.toHaveProperty('result.items.0.cloudPayerScope');
+    }
+  });
+
   it('routes agents.models.list to deps.agentsModelsList', async () => {
     const deps = createDeps();
     const executor = createActionExecutor(deps);

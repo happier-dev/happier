@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react';
 import type { MachineSpawnReadinessV1 } from '@happier-dev/protocol/machines/machineSpawnReadinessV1';
+import type { AgentCloudRepositoryV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import type { SessionCredentialReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
@@ -12,6 +13,7 @@ import { codexCloudUi } from './agentUiBehavior/codexCloudUi';
 import { cursorCloudUi } from './agentUiBehavior/cursorCloudUi';
 import { droidCloudUi } from './agentUiBehavior/droidCloudUi';
 import { devinCloudUi } from './agentUiBehavior/devinCloudUi';
+import { kiloCloudUi } from './agentUiBehavior/kiloCloudUi';
 import { defaultCloudUi } from './agentUiBehavior/defaultCloudUi';
 
 export type AgentCloudControllerProps = Readonly<{
@@ -27,6 +29,11 @@ export type AgentCloudControllerProps = Readonly<{
 export type AgentCloudEnvironmentProps = AgentCloudControllerProps & Readonly<{
     value: string;
     onChange: (savedEnvironmentId: string) => void;
+}>;
+
+export type AgentCloudRepositoryProps = Readonly<{
+    value: AgentCloudRepositoryV1 | undefined;
+    onChange: (repository: AgentCloudRepositoryV1) => void;
 }>;
 
 export type AgentCloudHeaderPresentation = Readonly<{
@@ -46,19 +53,22 @@ export type AgentCloudUi = Readonly<{
     environmentRequired: () => string;
     textOnlyReason?: () => string;
     consequence: (controllerName: string | null) => string;
-    Environment: ComponentType<AgentCloudEnvironmentProps>;
     credentialPurpose?: QualifiedConnectedAccountPurposeV1;
     requiresLocalAgent?: true;
     supportsDefaultEnvironment?: true;
     Readiness: ComponentType<AgentCloudControllerProps & Readonly<{ credentialReadiness?: AgentCloudCredentialReadiness }>>;
     readHeader: (descriptor: RuntimeDescriptorV1, providerSessionId?: string | null) => AgentCloudHeaderPresentation | null;
-}>;
+}> & (
+    | Readonly<{ Environment: ComponentType<AgentCloudEnvironmentProps>; Repository?: never }>
+    | Readonly<{ Environment?: never; Repository: ComponentType<AgentCloudRepositoryProps> }>
+);
 
 const bundledCloudUi: Readonly<Partial<Record<CanonicalAgentId, AgentCloudUi>>> = {
     codex: codexCloudUi,
     cursor: cursorCloudUi,
     droid: droidCloudUi,
     devin: devinCloudUi,
+    kilo: kiloCloudUi,
 };
 
 export function resolveAgentCloudUi(identity: unknown): AgentCloudUi | undefined {

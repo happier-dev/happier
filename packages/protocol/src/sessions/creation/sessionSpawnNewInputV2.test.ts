@@ -64,6 +64,28 @@ describe('SessionSpawnNewInputV2Schema', () => {
     }
   });
 
+  it('admits an explicit Cloud repository and branch only in a managed directory without copying Project files', () => {
+    const schema = sessionSpawnInput.SessionSpawnNewActionInputV2Schema;
+    const selection = { kind: 'provider_session.v1', source: 'cloud',
+      repository: { repo: 'example-owner/my-repo', branch: 'feature/exact' } } as const;
+    const cloud = { ...cloudController, configuration: { ...cloudConfiguration, providerSessionResume: selection } };
+    expect(sessionSpawnInput.admitSessionSpawnNewActionInputV2(schema.parse(cloud))).toEqual(cloud);
+    expect(schema.safeParse({ ...cloud, directory: input.directory }).success).toBe(false);
+    expect(schema.safeParse({ ...cloud, sessionPlacement: {
+      ...cloudController.sessionPlacement, projectFiles: { kind: 'copy_once' },
+    } }).success).toBe(false);
+    for (const invalid of [
+      { ...selection, savedEnvironmentId: 'environment' },
+      { ...selection, providerSessionId: 'retained' },
+      { ...selection, repository: { ...selection.repository, repo: 'example-owner/..' } },
+      { ...selection, repository: { ...selection.repository, branch: 'feature/.invalid' } },
+    ]) {
+      expect(schema.safeParse({ ...cloud,
+        configuration: { ...cloudConfiguration, providerSessionResume: invalid },
+      }).success).toBe(false);
+    }
+  });
+
   it('carries the default Cloud project checkout without requesting Project files', () => {
     const schema = sessionSpawnInput.SessionSpawnNewActionInputV2Schema;
     const cloud = {

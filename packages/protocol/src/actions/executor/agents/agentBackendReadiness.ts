@@ -46,7 +46,7 @@ async function readTargetInventory(
   try {
     const inventory = MachinesAgentsListOutputSchema.safeParse(await deps.machinesAgentsList({ machineId,
       ...(agentId ? { agentId } : {}), ...(definitionId ? { definitionId } : {}),
-      ...(sessionSource ? { sessionSource } : {}), ...(ctx.serverId ? { serverId: ctx.serverId } : {}) }, ctx));
+      ...(sessionSource ? { sessionSource, refresh: true } : {}), ...(ctx.serverId ? { serverId: ctx.serverId } : {}) }, ctx));
     return inventory.success ? inventory.data : null;
   } catch {
     ctx.signal?.throwIfAborted();
@@ -108,7 +108,10 @@ export async function listAgentBackendsWithReadinessV1(
     return {
       ...listed,
       items: listed.items.map(item => item === selected
-        ? { ...item, readiness, ...(fact?.cloudSupport ? { cloudSupport: fact.cloudSupport } : {}) }
+        ? { ...item, readiness,
+          ...(fact?.cloudSupport ? { cloudSupport: fact.cloudSupport } : {}),
+          ...(fact?.cloudPayerScope ? { cloudPayerScope: fact.cloudPayerScope } : {}),
+        }
         : item),
     };
   }

@@ -41,6 +41,19 @@ Auth-status detection for Kilo is currently conservative. Happier can open the l
 
 For the shared user guide, see [Agent authentication](/agents/provider-authentication).
 
+## Kilo Cloud in 0.3 development
+
+Select **Kilo** and choose **In Kilo Cloud** under **Where**. Choose a paired
+controller with an eligible native Kilo sign-in. Enter the GitHub repository
+as `owner/repository` and its branch. Kilo uses its own GitHub connection for
+the checkout and runs the task in its cloud.
+
+Before sending the first text message, check whether **Where** shows personal
+billing or the organization selected in Kilo. The selected controller's Kilo
+profile supplies that scope. To change it, switch accounts with `/teams` in Kilo
+on that controller, then check readiness again in Happier. If Happier cannot
+verify the scope, it shows that the billing scope is unavailable.
+
 ## Provider models (0.3 development)
 
 Development source can run Kilo with a model selected from a compatible Happier

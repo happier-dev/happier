@@ -51,12 +51,15 @@ export function projectAcpCatalogForMachineInventory(catalog: AcpCatalogSnapshot
 
 export const AgentCloudSupportV1Schema = lazyZodSchema(() => z.enum(['supported', 'agent_cli_update_required']));
 export type AgentCloudSupportV1 = z.output<typeof AgentCloudSupportV1Schema>;
+export const AgentCloudPayerScopeV1Schema = lazyZodSchema(() => z.enum(['personal', 'organization']));
+export type AgentCloudPayerScopeV1 = z.output<typeof AgentCloudPayerScopeV1Schema>;
 
 const MachineAgentFactsSchema = lazyZodSchema(() => z.object({
   /** Read-only cold inventory; deliberate install admission prepares this member. */
   preparation: z.optional(z.literal('member_not_prepared')),
   installed: z.boolean(),
   cloudSupport: z.optional(AgentCloudSupportV1Schema),
+  cloudPayerScope: z.optional(AgentCloudPayerScopeV1Schema),
   managed: z.optional(z.boolean()),
   fit: z.optional(AcpPlatformFitV1Schema),
   version: z.nullable(z.string()),

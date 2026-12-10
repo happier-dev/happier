@@ -857,7 +857,8 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         ],
         whatItDoes: [
             'Kilo CLI is a terminal coding agent installed as an npm package. `happier kilo` runs it in your repository under your own Kilo account, as a plain subprocess on your computer.',
-            'From there it behaves like everything else in Happier: the transcript, the diffs and the approval requests are on every device you are signed in on, and the code never leaves the computer the agent is running on.',
+            'In Happier 0.3 development, Kilo Cloud takes a GitHub repository and branch. Where shows whether the selected controller’s Kilo profile bills the personal account or a Kilo organization.',
+            'For Local Sessions, transcripts, diffs and approval requests are on every signed-in device, and code stays on the computer running the agent.',
         ],
         faq: [
             {

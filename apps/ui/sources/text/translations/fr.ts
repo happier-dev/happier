@@ -8422,6 +8422,20 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
   },
 
   newSession: {
+  kiloCloud: {
+    inCloud: "Dans Kilo Cloud",
+    repository: "Dépôt GitHub",
+    branch: "Branche",
+    repositoryRequired: "Indiquez un dépôt GitHub et une branche pour commencer",
+    consequence: "Kilo exécute la tâche dans son cloud et la facture au compte sélectionné sur le contrôleur.",
+    ready: "Prêt pour Kilo Cloud",
+    installRequired: "Installez Kilo sur le contrôleur",
+    updateRequired: "Mettez Kilo à jour sur le contrôleur",
+    signInRequired: "Connectez-vous à Kilo sur le contrôleur",
+    personal: "Facturé à votre compte Kilo personnel",
+    organization: "Facturé à l’organisation sélectionnée dans Kilo",
+    payerUnavailable: "Compte de facturation Kilo indisponible",
+  },
   cursorCloud: {
     placement: "Dans Cursor Cloud",
     environment: "ID de l’environnement enregistré",

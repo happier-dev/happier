@@ -8455,6 +8455,20 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
   },
 
   newSession: {
+  kiloCloud: {
+    inCloud: "W Kilo Cloud",
+    repository: "Repozytorium GitHub",
+    branch: "Gałąź",
+    repositoryRequired: "Aby rozpocząć, podaj repozytorium GitHub i gałąź",
+    consequence: "Kilo wykonuje zadanie w chmurze i obciąża konto wybrane na kontrolerze.",
+    ready: "Gotowe do użycia w Kilo Cloud",
+    installRequired: "Zainstaluj Kilo na kontrolerze",
+    updateRequired: "Zaktualizuj Kilo na kontrolerze",
+    signInRequired: "Zaloguj się do Kilo na kontrolerze",
+    personal: "Opłata trafi na Twoje osobiste konto Kilo",
+    organization: "Opłata trafi do organizacji wybranej w Kilo",
+    payerUnavailable: "Konto rozliczeniowe Kilo jest niedostępne",
+  },
   cursorCloud: {
     placement: "W Cursor Cloud",
     environment: "Identyfikator zapisanego środowiska",

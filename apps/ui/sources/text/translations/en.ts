@@ -9209,6 +9209,20 @@ const enDeps = {
 };
 
 const enNewSession = {
+  kiloCloud: {
+    inCloud: "In Kilo Cloud",
+    repository: "GitHub repository",
+    branch: "Branch",
+    repositoryRequired: "Enter a GitHub repository and branch to start",
+    consequence: "Kilo runs the task in its cloud and bills the scope selected on the controller.",
+    ready: "Ready for Kilo Cloud",
+    installRequired: "Install Kilo on the controller",
+    updateRequired: "Update Kilo on the controller",
+    signInRequired: "Sign in to Kilo on the controller",
+    personal: "Billed to your personal Kilo account",
+    organization: "Billed to the organization selected in Kilo",
+    payerUnavailable: "Kilo billing scope unavailable",
+  },
   cursorCloud: {
     placement: "In Cursor Cloud",
     environment: "Saved environment ID",

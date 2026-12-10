@@ -11,7 +11,10 @@ import { KILO_PERMISSION_ENV } from '../permissions/kiloPermissionPolicy.js';
 import { buildKiloAcpEnv, buildKiloAcpToolNameResolver } from '../acp/callbacks.js';
 import { KILO_ACP_RUNTIME_DEFINITION } from '../acp/definition.js';
 import { KILO_ACP_COMMAND } from '../acp/command.js';
+import { AGENT_DEFINITION } from '../definition.js';
 import { kiloProviderModelControls } from '../providerBinding/models.js';
+import { openKiloCloudSession } from './cloud.js';
+import { readKiloCloudTaskId } from './cloudCli.js';
 import { prepareKiloConnectedAccount } from './connectedAccounts.js';
 export { kiloExternalSessionsContribution } from '../externalSessions/contribution.js';
 
@@ -63,7 +66,17 @@ function verifiesKiloLaunchPermission(
 
 export const createKiloAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
+    resolveRetainedSourceDescriptor(selection) {
+      if (!('source' in selection) || selection.source !== 'cloud') return null;
+      if ('repository' in selection) {
+        return { v: 1, agentId: AGENT_DEFINITION.id, agent: { source: 'cloud', repository: selection.repository } };
+      }
+      if (!('providerSessionId' in selection)) return null;
+      const providerSessionId = readKiloCloudTaskId(selection.providerSessionId);
+      return providerSessionId ? { v: 1, agentId: AGENT_DEFINITION.id, agent: { source: 'cloud', providerSessionId } } : null;
+    },
     async open(request, context) {
+      if (request.runtimeDescriptorV1?.agent.source === 'cloud') return openKiloCloudSession(request, context);
       const prepared = await createKiloAcpOptions(request);
       const session = await context.protocols.acp.open({ ...request, launchEnvironment: prepared.launchEnvironment }, prepared.options);
       const launchIntent = request.configuration?.permissionIntent;

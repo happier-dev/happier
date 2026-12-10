@@ -8,7 +8,7 @@ export const createCursorAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
     cloudCredentialPurpose: CURSOR_CLOUD_SESSION_PURPOSE,
     resolveRetainedSourceDescriptor(selection) {
-      if (!('source' in selection) || selection.source !== 'cloud') return null;
+      if (!('source' in selection) || selection.source !== 'cloud' || 'repository' in selection) return null;
       if (!('providerSessionId' in selection)) {
         return selection.savedEnvironmentId ? buildCursorCloudDescriptor({ savedEnvironmentId: selection.savedEnvironmentId }) : null;
       }

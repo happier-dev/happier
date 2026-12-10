@@ -67,6 +67,11 @@ and inherit that thread's environment. The normal Session event writer records t
 input custody and the observed transcript. Controller loss ends live
 observation. The vendor owns remote execution and approval state.
 
+Kilo Cloud takes an explicit GitHub repository and branch or the retained
+Cloud task ID. Where uses the selected controller’s targeted Agent readiness
+read to show personal or organization billing from its effective Kilo CLI profile.
+The controller reports the payer kind and keeps account identifiers private.
+
 Native skill changes use the strict `catalog-changed` Session runtime event with
 `catalog: 'skills'`. The host publishes a content-free observation token in
 `agentState.nativeCatalogChangesV1.skills`. The existing Session catalog reader

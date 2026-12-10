@@ -298,6 +298,7 @@ export type InventoryActionResultById = {
             description?: string | undefined;
             readiness?: 'checking' | 'needsSignIn' | 'notInstalled' | 'ready' | 'unknown' | 'unsupported' | undefined;
             cloudSupport?: 'agent_cli_update_required' | 'supported' | undefined;
+            cloudPayerScope?: 'organization' | 'personal' | undefined;
         }[];
         defaultTargetKey?: string | undefined;
         executionTarget?: ActionDtoShape_66b7d607d402735d;
@@ -339,6 +340,7 @@ export type InventoryActionResultById = {
             title: string;
             preparation?: 'member_not_prepared' | undefined;
             cloudSupport?: 'agent_cli_update_required' | 'supported' | undefined;
+            cloudPayerScope?: 'organization' | 'personal' | undefined;
             managed?: boolean | undefined;
             fit?: undefined | ActionDtoShape_567deb7e537af90e | ActionDtoShape_c4cd5d3a340b05eb | ActionDtoShape_11256daa6a223ffe;
             definitionId?: string | undefined;
