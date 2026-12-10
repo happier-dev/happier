@@ -131,6 +131,7 @@ function createPluginSessionHookManagementActionSpecsV1() {
   },
   {
     id: 'plugins.sessionHooks.status.get', executionPlacement: 'machine', cli: { commands: [] }, approval: {result: 'required'},
+    originalExecution: { daemonIngressSurfaces: ['cli'] },
     title: 'Get Agent session-hook status inventory',
     description:
       'Read a bounded, paginated inventory of portable External Session hook installation status rows.',

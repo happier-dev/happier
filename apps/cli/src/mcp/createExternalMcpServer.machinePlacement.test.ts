@@ -47,6 +47,41 @@ describe('standalone MCP machine placement', () => {
       settingsSecretsReadKeys: [], approvalProfileCatalog: [], loadedAtMs: 1 });
   }
 
+  it('reads the addressed Machine hook inventory through the signed daemon executor', async () => {
+    const actionId = 'plugins.sessionHooks.status.get';
+    const machineId = 'hook-inventory-machine';
+    const token = 'signed-hook-inventory-fixture';
+    const input = { intent: 'passive_inventory', machineId };
+    const inventory = { ok: true, rows: [], diagnostics: [], nextCursor: null };
+    publishAccountPolicy(token, { v: 1, approvalWaivedSurfaces: { [actionId]: ['mcp'] } });
+    vi.mocked(daemonPost).mockImplementation(async (path, body) => {
+      expect(path).toBe(SIGNED_ROOT_ACTION_EXECUTE_PATH);
+      expect(SignedRootActionExecuteRequestSchema.parse(body)).toMatchObject({
+        actionId, input, surface: 'mcp', target: { kind: 'machine', machineId },
+      });
+      return { ok: true, result: inventory };
+    });
+    const { mcp } = createExternalMcpServer({
+      credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+      machineId,
+      daemonControlTarget: { pid: process.pid, httpPort: 1, controlToken: 'hook-inventory-control', machineId },
+    });
+    const client = new Client({ name: 'standalone-hook-inventory', version: '1' });
+    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.connect(serverTransport);
+      await client.connect(clientTransport);
+      const outcome = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: { actionId, input } }));
+      const content = outcome.content.find(entry => entry.type === 'text');
+      expect(content?.type === 'text' ? JSON.parse(content.text) : null).toEqual(inventory);
+      expect(outcome.isError).not.toBe(true);
+    } finally {
+      await client.close();
+      await mcp.close();
+      vi.mocked(daemonPost).mockReset();
+    }
+  });
+
   it('uses the selected Session for a native transcript delta with no Session operand', async () => {
     const actionId = EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID;
     const sessionId = 'c1234567890123456789012345';
