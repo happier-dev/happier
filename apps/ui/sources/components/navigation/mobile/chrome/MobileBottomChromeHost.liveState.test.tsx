@@ -35,6 +35,9 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 installDisconnectedServerSocketBoundary();
+// The first press uses the real Action executor. Load its graph during
+// collection so the navigation assertion measures the mounted interaction.
+await import('@/sync/ops/actions/defaultActionExecutor');
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 afterEach(async () => {
