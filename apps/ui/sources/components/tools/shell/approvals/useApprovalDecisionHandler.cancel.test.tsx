@@ -409,7 +409,8 @@ describe('built-in approval decisions through the canonical owner', () => {
             await vi.waitFor(() => expect(hook.getCurrent().status).toBe(status));
             expect(await decision).toBe(status === 'executed');
             if (status === 'executed') expect(Modal.alert).not.toHaveBeenCalled();
-            else expect(vi.mocked(Modal.alert).mock.calls[0]?.[1]).toBe(t('errors.scmOutcomeUnknown'));
+            else expect(Modal.alert).toHaveBeenCalledWith(t('toolView.pending.unknownTitle'),
+                t('toolView.pending.unknownDescription'), expect.any(Array));
             expect(harness.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(1);
         } finally { await hook.unmount(); }
     });

@@ -22,7 +22,8 @@ describe('approval decision execution outcome', () => {
         alert.mockClear();
         alertApprovalFailure(new HappyError('private transport diagnostic', false,
             { code: failure.errorCode, failureCause: failure.failureCause }));
-        expect(alert.mock.calls[0]?.[1]).toBe(presentation.reason);
+        expect(alert).toHaveBeenLastCalledWith(t('toolView.pending.unknownTitle'),
+            t('toolView.pending.unknownDescription'), expect.any(Array));
     });
     it('keeps confirmed execution cancellation quiet without treating the cancelled effect as success', () => {
         let cancelled: unknown;
@@ -59,8 +60,14 @@ describe('approval decision execution outcome', () => {
         expect(message).toBe(t('errors.scmOutcomeUnknown'));
         const details = (buttons as Array<{ text: string; onPress?: () => void }>).find(button => button.text === t('approvals.technicalDetails'));
         details!.onPress!();
-        expect(JSON.parse(alert.mock.calls[1]![1])).toMatchObject({ code: 'unavailable', phase: 'approval.request.decide',
-            errorClass: 'HttpStatusError', errorCode, httpStatus: 503 });
+        const disclosed = String(alert.mock.calls[1]![1]).split('\n');
+        expect(disclosed).toEqual(expect.arrayContaining([
+            `${t('common.error')}: unavailable`,
+            `${t('approvals.failureTechnicalLabels.phase')}: approval.request.decide`,
+            `${t('approvals.failureTechnicalLabels.errorClass')}: HttpStatusError`,
+            `errorCode: ${errorCode}`,
+            `${t('approvals.failureTechnicalLabels.httpStatus')}: 503`,
+        ]));
         expect(JSON.stringify(alert.mock.calls)).not.toMatch(/PRIVATE_TOKEN|PRIVATE_DRAFT|private transport text/);
     });
     it('gives the same recovery for a disconnected approval origin in the alert and receipt', () => {
@@ -112,7 +119,7 @@ describe('approval decision execution outcome', () => {
             ?.find(button => button.text === t('approvals.technicalDetails'));
         expect(recordedDetails).toBeTruthy();
         recordedDetails!.onPress!();
-        expect(alert.mock.calls[1]![1]).toBe(errorCode);
+        expect(alert.mock.calls[1]![1]).toBe(`${t('common.error')}: ${errorCode}`);
 
         // A decision that couldn't be saved has no page Details: its code waits behind one button.
         alert.mockClear();
@@ -122,7 +129,7 @@ describe('approval decision execution outcome', () => {
         const details = (buttons as Array<{ text: string; onPress?: () => void }>).find(button => button.text === t('approvals.technicalDetails'));
         expect(details).toBeTruthy();
         details!.onPress!();
-        expect(alert.mock.calls[1]![1]).toBe('approval_origin_unavailable');
+        expect(alert.mock.calls[1]![1]).toBe(`${t('common.error')}: approval_origin_unavailable`);
     });
     it('names an approved clone refused for agent isolation instead of saying no reason was recorded', () => {
         // Recorded #151 projects.open execution (request replay151-eg-clone): typed refusal, no prose.
