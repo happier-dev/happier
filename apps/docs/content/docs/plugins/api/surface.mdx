@@ -3,8 +3,8 @@ title: Public API surface
 description: Every symbol the Plugin SDK exports and the entrypoint it comes from — generated from the SDK's own api-surface projection.
 ---
 
-The SDK exports **5,029 symbols** across **62 entrypoints**:
-1,766 values and 3,263 types. This page is the index — it answers
+The SDK exports **5,030 symbols** across **62 entrypoints**:
+1,766 values and 3,264 types. This page is the index — it answers
 "does this exist, and where do I import it from", which is the question a type
 definition file cannot answer until you already know the answer.
 
@@ -63,7 +63,7 @@ catch.
 | `@happier-dev/plugin-sdk/machine-provisioners/ssh` | author | daemon | 9 | 1 |
 | `@happier-dev/plugin-sdk/managed-services` | author | daemon | 6 | 39 |
 | `@happier-dev/plugin-sdk/managed-services/native` | author | daemon | 3 | 4 |
-| `@happier-dev/plugin-sdk/manifest` | author | any | 11 | 57 |
+| `@happier-dev/plugin-sdk/manifest` | author | any | 11 | 58 |
 | `@happier-dev/plugin-sdk/mcp` | author | daemon | 1 | 47 |
 | `@happier-dev/plugin-sdk/notifications` | author | any | 0 | 12 |
 | `@happier-dev/plugin-sdk/protocol` | author | any | 206 | 83 |
@@ -401,13 +401,13 @@ Daemon only. Source: `src/managed-services/native/index.ts`.
 
 </Accordion>
 
-<Accordion title="@happier-dev/plugin-sdk/manifest — 68 exports">
+<Accordion title="@happier-dev/plugin-sdk/manifest — 69 exports">
 
 Anywhere. Source: `src/manifest/index.ts`.
 
 **Values** — `compilePluginJsonSchema`, `createPluginContributionIdentity`, `isValidPluginJsonSchemaValue`, `parsePluginManifest`, `PluginContributionIdentityV1JsonSchema`, `PluginContributionIdentityV1Schema`, `PluginIdJsonSchema`, `PluginIdSchema`, `PluginJsonSchemaV2Schema`, `readBotTemplateReleaseV1`, `resolvePluginLocalizedStringV2Text`
 
-**Types** — `AgentUiBehaviorDeclarationV1`, `AgentUiComponentsDeclarationV1`, `AgentUiConditionV1`, `AgentUiExternalSessionsSourceV1`, `AgentUiMessageDeclarationV1`, `AgentUiMutablePluginSettingReferenceV1`, `AgentUiSessionAgentTeamBehaviorV1`, `AgentUiSessionDeclarationV1`, `AgentUiSessionProviderBehaviorV1`, `AgentUiSessionVisibleMessagesV1`, `AgentUiSettingReferenceV1`, `AgentUiTranscriptStorageModeV1`, `BotTemplateReleaseSourceV1`, `ParsedPluginManifest`, `PluginAgentUiContribution`, `PluginAvailabilityDescriptor`, `PluginBrowserActionContribution`, `PluginBrowserActionContributionInput`, `PluginBrowserContributionDisplay`, `PluginBrowserTargetContribution`, `PluginBrowserTargetContributionInput`, `PluginCollectionProjectedScalarFieldRefV1`, `PluginCollectionRowCommandV1`, `PluginContributes`, `PluginContributionIdentity`, `PluginContributionReference`, `PluginDeclarativeActionNodeV2`, `PluginDeclarativeActionPanelNodeV2`, `PluginDeclarativeActionVariantV2`, `PluginDeclarativeCollectionListNodeV2`, `PluginDeclarativeComposerApplyEffectV1`, `PluginDeclarativeControlV2`, `PluginDeclarativeDataNodeV1`, `PluginDeclarativeItemNodeV2`, `PluginDeclarativeListNodeV2`, `PluginDeclarativeMetadataEntryV2`, `PluginDeclarativeMetadataNodeV2`, `PluginDeclarativeNodeV2`, `PluginDeclarativeRowNodeV2`, `PluginDeclarativeSectionNodeV2`, `PluginDeclarativeStateNodeV2`, `PluginDeclarativeStateV2`, `PluginDeclarativeTargetedSurfaceNodeV2`, `PluginDeclarativeTargetedSurfaceReferenceV1`, `PluginDeclarativeToneV2`, `PluginHttpMethod`, `PluginInputTypeContributionV1`, `PluginJsonSchemaValidator`, `PluginManifest`, `PluginManifestDiagnostic`, `PluginManifestParseResult`, `PluginRequestInterceptorContribution`, `PluginSystemToolAcpFingerprintV1`, `PluginSystemToolReadinessV1`, `PluginTestkitManifest`, `PublicHostAccessCapability`, `ResolvedBotTemplateReleaseV1`
+**Types** — `AgentUiBehaviorDeclarationV1`, `AgentUiCloudDeclarationV1`, `AgentUiComponentsDeclarationV1`, `AgentUiConditionV1`, `AgentUiExternalSessionsSourceV1`, `AgentUiMessageDeclarationV1`, `AgentUiMutablePluginSettingReferenceV1`, `AgentUiSessionAgentTeamBehaviorV1`, `AgentUiSessionDeclarationV1`, `AgentUiSessionProviderBehaviorV1`, `AgentUiSessionVisibleMessagesV1`, `AgentUiSettingReferenceV1`, `AgentUiTranscriptStorageModeV1`, `BotTemplateReleaseSourceV1`, `ParsedPluginManifest`, `PluginAgentUiContribution`, `PluginAvailabilityDescriptor`, `PluginBrowserActionContribution`, `PluginBrowserActionContributionInput`, `PluginBrowserContributionDisplay`, `PluginBrowserTargetContribution`, `PluginBrowserTargetContributionInput`, `PluginCollectionProjectedScalarFieldRefV1`, `PluginCollectionRowCommandV1`, `PluginContributes`, `PluginContributionIdentity`, `PluginContributionReference`, `PluginDeclarativeActionNodeV2`, `PluginDeclarativeActionPanelNodeV2`, `PluginDeclarativeActionVariantV2`, `PluginDeclarativeCollectionListNodeV2`, `PluginDeclarativeComposerApplyEffectV1`, `PluginDeclarativeControlV2`, `PluginDeclarativeDataNodeV1`, `PluginDeclarativeItemNodeV2`, `PluginDeclarativeListNodeV2`, `PluginDeclarativeMetadataEntryV2`, `PluginDeclarativeMetadataNodeV2`, `PluginDeclarativeNodeV2`, `PluginDeclarativeRowNodeV2`, `PluginDeclarativeSectionNodeV2`, `PluginDeclarativeStateNodeV2`, `PluginDeclarativeStateV2`, `PluginDeclarativeTargetedSurfaceNodeV2`, `PluginDeclarativeTargetedSurfaceReferenceV1`, `PluginDeclarativeToneV2`, `PluginHttpMethod`, `PluginInputTypeContributionV1`, `PluginJsonSchemaValidator`, `PluginManifest`, `PluginManifestDiagnostic`, `PluginManifestParseResult`, `PluginRequestInterceptorContribution`, `PluginSystemToolAcpFingerprintV1`, `PluginSystemToolReadinessV1`, `PluginTestkitManifest`, `PublicHostAccessCapability`, `ResolvedBotTemplateReleaseV1`
 
 </Accordion>
 
