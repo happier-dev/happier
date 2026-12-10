@@ -517,11 +517,9 @@ export async function prepareHomeBillingPlanCancellationInTx(tx: Tx, input: Home
     const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true, planSource: true } });
     if (!target) return { status: "rejected", code: "home_account_not_found" };
     if (input.target === 'polar') return { status: 'ok', result: { kind: 'polar', accountId: target.id } };
-    const polar = target.planSource === 'polar' || await hasPolarProviderCandidateInTx(tx, target.id, input.now);
-    if (polar) {
-        return input.target === 'grant'
-            ? { status: 'rejected', code: 'home_billing_provider_managed' }
-            : { status: 'ok', result: { kind: 'polar', accountId: target.id } };
+    if (input.target === undefined
+        && (target.planSource === 'polar' || await hasPolarProviderCandidateInTx(tx, target.id, input.now))) {
+        return { status: 'ok', result: { kind: 'polar', accountId: target.id } };
     }
     const active = await tx.planGrant.count({ where: { accountId: target.id, revokedAt: null,
         startsAt: { lte: input.now }, OR: [{ endsAt: null }, { endsAt: { gt: input.now } }] } });

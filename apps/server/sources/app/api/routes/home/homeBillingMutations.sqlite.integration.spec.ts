@@ -462,7 +462,7 @@ describe("Home billing mutations", () => {
         }
     });
 
-    it("the owner cancels a manual grant and reconciles the effective plan", async () => {
+    it.each([false, true])("the owner cancels a manual grant with a live Polar payer: %s", async hasPolar => {
         const saved = process.env.HAPPIER_PLANS__CONFIG;
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
         const app = Fastify({ logger: false });
@@ -472,29 +472,39 @@ describe("Home billing mutations", () => {
         enableAuthentication(typed);
         homeGovernanceRoutes(typed);
         try {
-            const owner = await db.account.create({ data: { publicKey: "billing-cancel-owner", homeRole: "owner", encryptionMode: "plain" } });
+            const owner = await db.account.create({ data: { publicKey: `billing-cancel-owner-${hasPolar}`, homeRole: "owner", encryptionMode: "plain" } });
             const target = await db.account.create({ data: {
-                publicKey: "billing-cancel-target", encryptionMode: "plain", plan: "pro", planSource: "manual",
+                publicKey: `billing-cancel-target-${hasPolar}`, encryptionMode: "plain",
+                plan: "pro", planSource: hasPolar ? "polar" : "manual",
+                ...(hasPolar && { planEndsAt: new Date(Date.now() + 86_400_000), planRenews: true }),
             } });
-            await db.planGrant.create({ data: { accountId: target.id, planId: "pro", source: "home_admin", startsAt: new Date() } });
+            await db.planGrant.create({ data: { accountId: target.id, planId: hasPolar ? "plus" : "pro", source: "home_admin", startsAt: new Date() } });
+            if (hasPolar) {
+                await inTx(tx => writeProviderPlanCandidatesInTx(tx, target.id, [{
+                    planId: "pro", source: "polar", endsAt: target.planEndsAt,
+                    renews: true, voiceBillingBlocked: false,
+                }]));
+            }
             const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
                 kind: "account", authority: "present_user",
                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
             });
             const unsupportedRefund = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
                 headers: { authorization: `Bearer ${token}` },
-                payload: { accountId: target.id, refundLastOrder: true },
+                payload: { accountId: target.id, target: "grant", refundLastOrder: true },
             });
             expect(unsupportedRefund.statusCode).toBe(409);
             expect(unsupportedRefund.json()).toEqual({ error: "home_billing_operation_unsupported" });
             expect(await db.planGrant.count({ where: { accountId: target.id, revokedAt: null } })).toBe(1);
             const response = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
                 headers: { authorization: `Bearer ${token}` },
-                payload: { accountId: target.id, reason: "Requested by member" },
+                payload: { accountId: target.id, target: "grant", reason: "Requested by member" },
             });
             expect(response.statusCode).toBe(200);
             expect(await db.planGrant.count({ where: { accountId: target.id, revokedAt: null } })).toBe(0);
-            expect((await db.account.findUniqueOrThrow({ where: { id: target.id } })).planEndsAt).not.toBeNull();
+            const effective = await db.account.findUniqueOrThrow({ where: { id: target.id } });
+            expect(effective.planEndsAt).not.toBeNull();
+            if (hasPolar) expect(effective).toMatchObject({ plan: "pro", planSource: "polar", planRenews: true, planEndsAt: target.planEndsAt });
         } finally {
             await app.close();
             if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
