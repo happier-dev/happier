@@ -3773,6 +3773,50 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(run).not.toHaveBeenCalled();
     });
 
+    it('shows cancellation from the Batch status and preserves the vendor refusal beside the refreshed state', async () => {
+        const contributionKey = 'happier.provider.openrouter/openrouter';
+        const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a', source: { kind: 'contribution', contributionKey },
+            role: 'default', displayName: 'OpenRouter', displayNameMode: 'automatic', revision: 1, createdAt: 1, updatedAt: 1 });
+        installBundledProviderDeclarationsRpcBoundary(providerHarness);
+        state.connection = connection({ contributionKey, providerName: 'OpenRouter', displayName: 'OpenRouter' });
+        installProviderConnectionsCatalogHttpBoundary({ home: account.home, serverId: account.serverId,
+            catalog: ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved] }) });
+        const running = { id: 'batch_123', model: 'openai/gpt-oss-20b', endpoint: '/v1/responses', state: 'in_progress',
+            provider: 'OpenAI', cancelAvailable: true as const, requestCounts: { total: 1, completed: 0, failed: 0 } };
+        providerHarness.enqueueResponse(RPC_METHODS.DAEMON_PROVIDERS_BATCH, { status: 'success', batch: running });
+        providerHarness.enqueueResponse(RPC_METHODS.DAEMON_PROVIDERS_BATCH, { status: 'vendor_refused', httpStatus: 409,
+            error: { message: 'This batch has already finished' } });
+        providerHarness.enqueueResponse(RPC_METHODS.DAEMON_PROVIDERS_BATCH, { status: 'success', batch: {
+            id: running.id, model: running.model, endpoint: running.endpoint, state: 'completed',
+            provider: 'OpenAI', requestCounts: { total: 1, completed: 1, failed: 0 },
+        } });
+
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('provider-batch-status')).not.toBeNull());
+        expect(screen.findByTestId('provider-batch-cancel')).toBeNull();
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.show).mockClear();
+        await screen.pressByTestIdAsync('provider-batch-status');
+        expect(Modal.show).toHaveBeenCalledOnce();
+        const form = (vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props as {
+            form: import('@/components/plugins/actions/actionInputForm').ActionInputForm;
+        }).form;
+        await act(async () => {
+            form.replaceInput({ ...form.getInput(), batch: { operation: 'status', batchId: running.id } });
+            await form.submit();
+        });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('provider-batch-cancel')).not.toBeNull());
+        await screen.pressByTestIdAsync('provider-batch-cancel');
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('provider-batch-cancel')).toBeNull();
+            expect(screen.getTextContent()).toContain('This batch has already finished');
+        });
+        const requests = providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_BATCH);
+        expect(requests.map(request => request.payload)).toEqual((['status', 'cancel', 'status'] as const).map(operation => ({
+            connectionId: saved.id, machineId: 'machine-a', batch: { operation, batchId: running.id },
+        })));
+    });
+
     it('restores a default connection to the automatic Provider name without changing its catalog state', async () => {
         const contributionKey = 'happier.provider.openrouter/openrouter';
         const apiKey = 'happier:shared-secret:v1:openrouter-key';

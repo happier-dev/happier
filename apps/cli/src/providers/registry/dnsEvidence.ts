@@ -20,6 +20,18 @@ export async function resolveProviderAddresses(hostname: string): Promise<readon
   return (await lookup(hostname, { all: true, verbatim: true })).map(answer => answer.address);
 }
 
+export async function resolveProviderDispatchEndpoint(
+  url: string,
+  lifetime: ProviderOperationLifetime,
+  resolveAddresses = resolveProviderAddresses,
+  now?: () => number,
+) {
+  const hostname = resolveUrlConnectionIdentity(new URL(url).hostname).hostname;
+  const resolvedAddresses = await awaitWithinProviderOperation(resolveAddresses(hostname), lifetime, now);
+  if (lifetime.signal?.aborted) throw new ProviderOperationAbandonedError('cancelled');
+  return assessProviderEndpoint(url, { resolvedAddresses, privateNetworkConfirmed: true });
+}
+
 import { getProviderContribution } from './lookup';
 import { resolveEffectiveProviderEndpointV1 } from '@happier-dev/protocol/providers/connections/v1';
 

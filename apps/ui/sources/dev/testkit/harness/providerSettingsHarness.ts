@@ -32,6 +32,7 @@ import {
     type DaemonProviderProfileMigrationConfirmResponseV1,
     type DaemonProviderProfileMigrationConflictConfirmResponseV1,
 } from '@happier-dev/protocol/rpc';
+import { ProviderBatchResultV1Schema, type ProviderBatchResultV1 } from '@happier-dev/protocol/providers/contributions';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { vi } from 'vitest';
 import { createSessionReadBatchFetchBoundary } from './sessionReadBatchHttpBoundary';
@@ -102,6 +103,7 @@ type ProviderRpcResponse =
     | DaemonProviderConnectionMutationResponseV1
     | DaemonProviderBindingStatusResponseV1
     | DaemonProviderProbeResponseV1
+    | ProviderBatchResultV1
     | DaemonProviderUsageRefreshResponseV1
     | DaemonProviderModelsResponseV1
     | DaemonProviderModelProjectionResponseV1
@@ -348,6 +350,8 @@ function parseResponse(method: string, response: unknown): ProviderRpcResponse {
             return DaemonProviderConnectionsDescribeResponseV1Schema.parse(response);
         case RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE:
             return DaemonProviderConnectionMutationResponseV1Schema.parse(response);
+        case RPC_METHODS.DAEMON_PROVIDERS_BATCH:
+            return ProviderBatchResultV1Schema.parse(response);
         case RPC_METHODS.DAEMON_PROVIDERS_PROBE:
             return DaemonProviderProbeResponseV1Schema.parse(response);
         case RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH:

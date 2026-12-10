@@ -6,12 +6,13 @@ import { projectProviderModelGenerationSettings } from '@happier-dev/protocol/mo
 import { lookup } from 'node:dns/promises';
 
 import { createProviderEndpointFingerprintV1, createProviderProbeRequestFingerprintV1, createProviderManagedProbeRequestFingerprintV1, createProviderProbeObservationIdentityV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
 import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { readContributedProviderCatalogParserIds } from '@happier-dev/protocol/plugins/contributions/catalog';
-import { createProviderManagedRuntimeDeclarationEqualityKeyV1, resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
+import { createProviderManagedRuntimeDeclarationEqualityKeyV1, resolveProviderManagedRuntimeFromContributionV1,
+  type ProviderBatchRequestV1, type ProviderBatchResultV1 } from '@happier-dev/protocol/providers/contributions';
 import { serializeModelVisibilityRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import type { ProviderErrorV1, ProviderCatalogProbeV1, ProviderCatalogRuntimeStateRecordV1, ProviderMergedCatalogRowV1, ProviderObservationAuthorizationFingerprintV1, ProviderProbeObservationIdentityV1, ProviderRuntimeStateFileV1, ProviderSettingsV1 } from '@happier-dev/protocol';
@@ -25,6 +26,10 @@ import { createAccountScopedProviderCatalogReader, createAccountScopedProviderMo
 import { createAccountConnectionModelProjectionRequest } from '@/providers/broker/applicationProjection';
 import { isRemoteProviderGatewayPlacement } from '@/providers/managed/gatewayPlacement';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import type { PinnedHttpStreamTransport } from '@/network/pinnedHttp';
+import { createProviderConnectionHttpTransport, isProviderConnectionTransportFailure } from '@/providers/broker/providerConnectionHttpTransport';
+import { logProviderUnexpectedFailure } from '@/providers/diagnostics';
 import { readProviderModelNameCatalog, resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import {
   resolveProviderConnectionForMachine,
@@ -56,11 +61,13 @@ import {
   ProviderOperationAbandonedError,
 } from '@/providers/operationLifetime';
 import {
+  captureProviderDispatchGrantAuthorization,
+  matchesProviderDispatchDestination,
   providerConnectionResolutionError,
   resolveProviderProbeAuthorization,
   type ProviderProbeHostAuthorizationTicket,
 } from '@/providers/spawn/resolve';
-import { collectProviderConnectionDnsEvidence } from '@/providers/registry/dnsEvidence';
+import { collectProviderConnectionDnsEvidence, resolveProviderDispatchEndpoint } from '@/providers/registry/dnsEvidence';
 import {
   createRuntimeProviderModelLoadAuthorizationPort,
   createRuntimeProviderProbeAuthorizationPort,
@@ -103,7 +110,9 @@ import type {
 } from '@/providers/connections/service/types';
 import type { ProviderLocalCatalogFallbackResult } from './localCommand';
 import type { ProviderProbeOperationScope } from './authorization';
-import { admitRuntimeProviderSavedSecret, type RuntimeProviderSavedSecretAdmission } from '@/providers/spawn/runtimeCredential';
+import { admitRuntimeProviderSavedSecret, resolveRuntimeProviderCredential, type RuntimeProviderSavedSecretAdmission } from '@/providers/spawn/runtimeCredential';
+import { resolveProviderCredentialReference } from '@/providers/spawn/credentials';
+import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { refreshProviderConnectionUsage, type ProviderUsageParserBinding } from '@/daemon/connectedServices/accountUsage/providerConnectionUsage';
 import { readConnectedAccountProviderUsage, type ConnectedAccountUsageAuthority } from '@/daemon/connectedServices/accountUsage/connectedAccountUsageAuthority';
@@ -206,6 +215,12 @@ export function projectProviderCatalogContextRuntimeState(
 }
 
 export type RuntimeProviderServices = Readonly<{
+  batch(request: ProviderBatchRequestV1, signal?: AbortSignal): Promise<ProviderBatchResultV1>;
+  batchForAccount(
+    request: ProviderBatchRequestV1,
+    scope: Omit<RuntimeProviderOperationScope, 'lifetime'>,
+    signal: AbortSignal,
+  ): Promise<ProviderBatchResultV1>;
   refreshUsage(request: DaemonProviderUsageRefreshRequestV1, waiterLifetime?: ProviderProbeWaiterLifetime): Promise<DaemonProviderUsageRefreshResponseV1>;
   probe(
     rawInput: unknown,
@@ -388,6 +403,8 @@ type RuntimeProviderServicesInput = Readonly<{
   resolveContributedCatalogParsers?: ResolveContributedProviderCatalogParsers;
   resolveContributedUsageParsers?: (identity: Readonly<{ pluginId: string; localId: string }>) => Promise<ProviderUsageParserBinding | null>;
   connectedAccountUsage?: ConnectedAccountUsageAuthority;
+  acquireRuntimeLease?: () => Promise<PluginRuntimeRegistryLease>;
+  openBatchHttp?: PinnedHttpStreamTransport;
   openTeamDirect?: Parameters<typeof createRuntimeProviderProbeAuthorizationPort>[0]['openTeamDirect'];
 }>;
 
@@ -1317,6 +1334,100 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     }, signal));
   };
 
+  const batchForAccount: RuntimeProviderServices['batchForAccount'] = async (request, accountScope, signal) => {
+    const identity = { connectionId: request.connectionId, machineId: request.machineId };
+    const refuse = (code: ProviderErrorV1['code']): ProviderBatchResultV1 => ({ status: 'error', error: createProviderErrorV1(code, identity) });
+    if (!isProviderFeatureEnabled()) return refuse('provider_feature_disabled');
+    if (identity.machineId !== input.machineId) return refuse('provider_not_enabled_on_machine');
+    const scope = { ...accountScope, lifetime: createProviderOperationLifetime({ signal }) };
+    let lease: PluginRuntimeRegistryLease | undefined;
+    try {
+      lease = await (input.acquireRuntimeLease?.() ?? acquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir, signal }));
+      const { registry } = lease;
+      const context = await resolveConnectionContext(identity, { ...scope, registry: resolveProviderContributionRegistryView(
+        registry.contributes, registry.generation, registry.readPluginOccurrenceId,
+      ) });
+      if (!context.ok) return { status: 'error', error: context.error };
+      const { connection, providerSettings, snapshot, readSnapshot, savedSecretOperationContext } = context.value;
+      if (!connection.authorization.authorized) return refuse(connection.authorization.errorCode);
+      if (connection.source.kind !== 'contribution') return refuse('provider_contribution_unavailable');
+      const { pluginId, definition } = connection.source;
+      const declaration = definition.batch;
+      if (!declaration) return refuse('provider_contribution_unavailable');
+      const endpoint = connection.endpoints.find(row => row.endpointTemplateId === declaration.endpointTemplateId);
+      const applicationBaseUrl = definition.endpointTemplates.find(row => row.id === declaration.endpointTemplateId)?.baseUrl;
+      if (!endpoint || !applicationBaseUrl) return refuse('provider_endpoint_unavailable');
+      const destination = await resolveProviderDispatchEndpoint(endpoint.normalizedUrl, scope.lifetime, input.resolveAddresses);
+      if (!matchesProviderDispatchDestination(destination, endpoint.normalizedUrl, connection.scope)) {
+        return refuse('provider_authorization_changed');
+      }
+      const authorizeDispatch = captureProviderDispatchGrantAuthorization({ record: connection, providerSettings,
+        endpointTemplateId: endpoint.endpointTemplateId });
+      const dispatch = authorizeDispatch(destination);
+      if (!dispatch.ok) return { status: 'error', error: dispatch.error };
+      const transport = definition.credential?.transports.find(row => row.id === declaration.credentialTransportId);
+      const admitted = await admitRuntimeProviderSavedSecret({ connection, providerSettings, snapshot,
+        getAccountSettingsSnapshot: readSnapshot, lifetime: scope.lifetime, operationContext: savedSecretOperationContext,
+        additionalCredentials: transport?.additionalCredentials });
+      if (!admitted.ok) return { status: 'error', error: admitted.error };
+      const materializer = createSavedSecretMaterializerFromSnapshotV1(admitted.snapshot, { isCurrent: () => !signal.aborted });
+      const selection = definition.credential ? resolveProviderCredentialReference({
+        ...identity, providerSettings, accountSettings: snapshot.settings, savedSecretResources: admitted.snapshot.savedSecretResources,
+        savedSecretMaterializer: materializer, credentialSlotId: definition.credential.slotId, required: definition.credential.required,
+        additionalCredentials: transport?.additionalCredentials,
+      }) : null;
+      if (selection?.ok === false) return { status: 'error', error: selection.error };
+      const reference = selection?.reference;
+      if (reference?.kind === 'apiKey' && !transport) return refuse('provider_credential_transport_unavailable');
+      const batch = await registry.acquireProviderBatch?.({ pluginId, localId: definition.id });
+      if (!batch) return refuse('provider_contribution_unavailable');
+      const access = await createProviderConnectionHttpTransport({ openHttp: input.openBatchHttp }).open({
+        applicationEndpointTemplateId: declaration.endpointTemplateId, applicationBaseUrl,
+        endpoint: { ...endpoint, resolvedAddresses: destination.resolvedAddresses }, signal,
+        isCurrent: async () => !signal.aborted,
+        async acquireRequestCredential(requestSignal) {
+          if (reference?.kind !== 'apiKey' || !transport) return createProviderRedactionLease({ values: [] });
+          const opened = await resolveRuntimeProviderCredential({
+            credentialRef: { ...identity, reference, transport, protocol: endpoint.protocol, admittedSnapshot: admitted.snapshot },
+            getAccountSettingsSnapshot: () => admitted.snapshot,
+            resolveSavedSecretMaterializer: async () => materializer,
+            secretSources: input.secretSources, signal: requestSignal,
+          });
+          if (!opened.ok) throw opened.error;
+          return opened.lease;
+        },
+      });
+      if (!access) return refuse('provider_endpoint_unavailable');
+      try {
+        return await batch.run(request.batch, {
+          signal,
+          async request({ method, path, body }) {
+            const response = await access.access.request({ method, pathAndQuery: path, signal,
+              ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(body)) }) });
+            if (isProviderConnectionTransportFailure(response)) {
+              await response.body?.cancel();
+              signal.throwIfAborted();
+              throw createProviderErrorV1('provider_endpoint_unavailable', identity);
+            }
+            return new Response([204, 205, 304].includes(response.status) ? null : response.body,
+              { status: response.status, headers: response.headers });
+          },
+        });
+      } finally {
+        await access.retire().catch(error => logProviderUnexpectedFailure('batch', error));
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof ProviderOperationAbandonedError) throw error;
+      const typed = ProviderErrorV1Schema.safeParse(error);
+      if (typed.success) return { status: 'error', error: typed.data };
+      logProviderUnexpectedFailure('batch', error);
+      return refuse('provider_endpoint_unavailable');
+    } finally {
+      await lease?.release().catch(error => logProviderUnexpectedFailure('batch', error));
+    }
+  };
+
   async function refreshUsage(request: DaemonProviderUsageRefreshRequestV1,
     waiterLifetime?: ProviderProbeWaiterLifetime,
   ): Promise<DaemonProviderUsageRefreshResponseV1> {
@@ -1797,7 +1908,8 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
   };
 
   const services = Object.freeze<RuntimeProviderServices>({
-    probe, probeForAccount, probeDraft, refreshUsage, models, summary, modelLoadCatalog, modelLoadAuthorization,
+    batch: (request, signal) => batchForAccount(request, {}, signal ?? new AbortController().signal),
+    batchForAccount, probe, probeForAccount, probeDraft, refreshUsage, models, summary, modelLoadCatalog, modelLoadAuthorization,
     resolveCatalogContext: async (identity, ...args) => isProviderFeatureEnabled()
       ? resolveCatalogContext(identity, ...args) : providerFeatureDisabled(identity),
     resolvePresentationCatalogContext: async (identity, ...args) => isProviderFeatureEnabled()

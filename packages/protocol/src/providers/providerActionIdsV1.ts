@@ -1,6 +1,19 @@
 import { RPC_METHODS } from '../rpc/methods.js';
 
+export const PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 = {
+  submit: 'providers.batch.submit',
+  status: 'providers.batch.status',
+  results: 'providers.batch.results',
+  cancel: 'providers.batch.cancel',
+} as const;
+export type ProviderBatchActionIdV1 = typeof PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1[keyof typeof PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1];
+const batchActionIds: readonly string[] = Object.values(PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1);
+export function isProviderBatchActionIdV1(value: string): value is ProviderBatchActionIdV1 {
+  return batchActionIds.includes(value);
+}
+
 export const PROVIDER_ACTION_IDS_V1 = [
+  ...Object.values(PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1),
   'providers.gateways.choose',
   'providers.connections.describe',
   'providers.connections.create_contribution', 'providers.connections.create_custom',
@@ -29,6 +42,10 @@ export function readRequesterProviderMachineActionRoleV1(actionId: string | unde
     case 'providers.connections.enabled.set':
     case 'providers.models.list':
     case 'providers.probe':
+    case 'providers.batch.submit':
+    case 'providers.batch.status':
+    case 'providers.batch.results':
+    case 'providers.batch.cancel':
     case 'providers.binding.status': return 'use';
     default: return undefined;
   }
@@ -47,6 +64,10 @@ export function resolveProviderActionRpcRouteV1(actionId: ProviderActionIdV1): P
     case 'providers.models.list': return { method: RPC_METHODS.DAEMON_PROVIDERS_MODELS, mutation: false };
     case 'providers.models.projection':
     case 'providers.models.refresh': return { method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, mutation: false };
+    case 'providers.batch.submit':
+    case 'providers.batch.cancel': return { method: RPC_METHODS.DAEMON_PROVIDERS_BATCH, mutation: true };
+    case 'providers.batch.status':
+    case 'providers.batch.results': return { method: RPC_METHODS.DAEMON_PROVIDERS_BATCH, mutation: false };
     case 'providers.probe': return { method: RPC_METHODS.DAEMON_PROVIDERS_PROBE, mutation: false };
     case 'providers.usage.refresh': return { method: RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH, mutation: false };
     case 'providers.binding.status': return { method: RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS, mutation: false };

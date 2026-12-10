@@ -1,9 +1,5 @@
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { assessProviderEndpoint } from '@happier-dev/protocol/providers/safety/url';
-
-import { resolveUrlConnectionIdentity } from '@/network/urlConnectionIdentity';
-import { awaitWithinProviderOperation } from '@/providers/operationLifetime';
-import { resolveProviderAddresses } from '@/providers/registry/dnsEvidence';
+import { resolveProviderDispatchEndpoint } from '@/providers/registry/dnsEvidence';
 import type { ProviderSpawnAuthorization } from '@/providers/spawn/resolve';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 
@@ -25,10 +21,9 @@ export function bindExternalBackgroundTaskBrokerRequest(input: Readonly<{
     if (!input.isCurrent() || !authorization.authorizeDestination) throw createProviderErrorV1('provider_authorization_changed', context);
     const { endpoint } = authorization.binding;
     const url = new URL(endpoint.normalizedUrl);
-    const addresses = await awaitWithinProviderOperation(resolveProviderAddresses(resolveUrlConnectionIdentity(url.hostname).hostname), {
+    const destination = await resolveProviderDispatchEndpoint(endpoint.normalizedUrl, {
       signal, wallDeadlineAtMs: Infinity,
     });
-    const destination = assessProviderEndpoint(endpoint.normalizedUrl, { resolvedAddresses: addresses, privateNetworkConfirmed: true });
     const admitted = authorization.authorizeDestination(destination);
     if (!admitted.ok) throw admitted.error;
     const request = sanitizeProviderBrokerRequestV1({ method: 'POST', pathAndQuery: path,

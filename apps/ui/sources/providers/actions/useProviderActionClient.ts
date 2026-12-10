@@ -120,6 +120,7 @@ export function useProviderActionClient(serverId: string | null | readonly (stri
             describeProviderConnections: bind(client.describeProviderConnections),
             mutateProviderConnection: bind(client.mutateProviderConnection),
             probeProviderConnection: bind(client.probeProviderConnection),
+            runProviderBatch: bind(client.runProviderBatch),
             refreshProviderConnectionUsage: bind(client.refreshProviderConnectionUsage),
             probeProviderDraft: bind(client.probeProviderDraft),
             describeProviderModels: bind(client.describeProviderModels),

@@ -2314,6 +2314,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/providers/active-model-selection',
     '@happier-dev/protocol/providers/agy/oauth',
     '@happier-dev/protocol/providers/anthropic-models',
+    '@happier-dev/protocol/providers/batchV1',
     '@happier-dev/protocol/providers/binding-compatibility',
     '@happier-dev/protocol/providers/brokerAdmissionFailureCodeV1',
     '@happier-dev/protocol/providers/brokerRouteGrantV1',

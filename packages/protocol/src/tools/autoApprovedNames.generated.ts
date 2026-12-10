@@ -396,6 +396,8 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "prompts_invocations_list",
   "prompts_library_list",
   "prompts_stack_update",
+  "providers_batch_results",
+  "providers_batch_status",
   "providers_binding_status",
   "providers_connections_describe",
   "providers_defaults_set",

@@ -45,6 +45,7 @@ import type { ConnectedAccountPortableRuntime } from '../connectedAccounts.js';
 import type { AgentExternalSessionTakeoverContribution } from '../sessions/externalSessionTakeover.js';
 import type {
     ManagedProviderRuntime,
+    ProviderBatchHandler,
     ProviderCatalogParser,
     ProviderUsageParser,
     ProviderRequestCostParser,
@@ -108,6 +109,7 @@ export interface PluginRegistrationValueByFamily {
         catalogParsers?: Readonly<Record<string, ProviderCatalogParser>>;
         usageParsers?: Readonly<Record<string, ProviderUsageParser>>;
         requestCostParser?: ProviderRequestCostParser;
+        batch?: ProviderBatchHandler;
     }>;
     scmHostingProviders: HostingProviderRuntime;
     scmBackends: BackendRuntime;

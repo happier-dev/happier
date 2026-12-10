@@ -2,6 +2,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
+import { isProviderBatchActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcEffectV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliActionDepsParams } from './types';
@@ -57,7 +58,8 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
       const requesterActionRole = readRequesterProviderMachineActionRoleV1(request.actionId);
       const originalCliSavedVerificationLeaf = requesterActionRole
         && (method === RPC_METHODS.DAEMON_PROVIDERS_PROBE
-          || method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE)
+          || method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE
+          || method === RPC_METHODS.DAEMON_PROVIDERS_BATCH)
         && !(request.actionId === 'providers.probe' && 'kind' in request.input)
         && params.operationContext
         && !params.executeProviderForAccount
@@ -112,7 +114,8 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
             : { status: 'error', error };
         }
         // The dispatch owner routes here only with the operand's exact Machine.
-        if (request.actionId === 'providers.connections.describe' || request.actionId === 'providers.connections.enabled.set'
+        if (isProviderBatchActionRequestV1(request)
+          || request.actionId === 'providers.connections.describe' || request.actionId === 'providers.connections.enabled.set'
           || request.actionId === 'providers.models.list'
           || request.actionId === 'providers.probe' && !('kind' in request.input)
           || request.actionId === 'providers.binding.status' && 'selection' in request.input) {

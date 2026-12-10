@@ -15,7 +15,8 @@ import {
 } from '../rpc/providers.js';
 import { ProviderDefaultModelSelectionMutationV1Schema } from './selection/v1.js';
 import { ProviderConnectionIdSchema, ProviderMachineIdSchema } from './ids.js';
-import type { ProviderActionIdV1 } from './providerActionIdsV1.js';
+import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 as batchAction, isProviderBatchActionIdV1, type ProviderActionIdV1, type ProviderBatchActionIdV1 } from './providerActionIdsV1.js';
+import { PROVIDER_BATCH_INPUT_SCHEMAS_V1, ProviderBatchResultV1Schema } from './batchV1.js';
 import { ProviderGatewayChoiceInputV1Schema, ProviderGatewayChoiceResultV1Schema } from './gatewayContributionsV1.js';
 import { SessionProviderBindingSecurityChangeConfirmationV1Schema } from './sessions/bindingMetadataV1.js';
 export { PROVIDER_ACTION_IDS_V1, isProviderActionIdV1, type ProviderActionIdV1 } from './providerActionIdsV1.js';
@@ -80,6 +81,10 @@ export const PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1 = {
 } as const satisfies Record<ModelSettingsAction, ProviderActionIdV1>;
 
 export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
+  [batchAction.submit]: PROVIDER_BATCH_INPUT_SCHEMAS_V1.submit,
+  [batchAction.status]: PROVIDER_BATCH_INPUT_SCHEMAS_V1.status,
+  [batchAction.results]: PROVIDER_BATCH_INPUT_SCHEMAS_V1.results,
+  [batchAction.cancel]: PROVIDER_BATCH_INPUT_SCHEMAS_V1.cancel,
   'providers.gateways.choose': ProviderGatewayChoiceInputV1Schema,
   'providers.connections.describe': lazyZodSchema(() => accountInput(DaemonProviderConnectionsDescribeRequestV1Schema)),
   'providers.connections.create_contribution': lazyZodSchema(() => {
@@ -128,6 +133,10 @@ export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
 } as const satisfies Record<ProviderActionIdV1, z.ZodMiniType>;
 
 export const PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 = {
+  [batchAction.submit]: ProviderBatchResultV1Schema,
+  [batchAction.status]: ProviderBatchResultV1Schema,
+  [batchAction.results]: ProviderBatchResultV1Schema,
+  [batchAction.cancel]: ProviderBatchResultV1Schema,
   'providers.gateways.choose': ProviderGatewayChoiceResultV1Schema,
   'providers.connections.describe': DaemonProviderConnectionsDescribeResponseV1Schema,
   'providers.connections.create_contribution': DaemonProviderConnectionMutationResponseV1Schema,
@@ -166,6 +175,9 @@ export const PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 = {
 
 export type ProviderActionInputByIdV1 = { readonly [Id in ProviderActionIdV1]: z.output<(typeof PROVIDER_ACTION_INPUT_SCHEMAS_V1)[Id]> };
 export type ProviderActionRequestV1 = { [Id in ProviderActionIdV1]: Readonly<{ actionId: Id; input: ProviderActionInputByIdV1[Id] }> }[ProviderActionIdV1];
+export function isProviderBatchActionRequestV1(request: ProviderActionRequestV1): request is Extract<ProviderActionRequestV1, { actionId: ProviderBatchActionIdV1 }> {
+  return isProviderBatchActionIdV1(request.actionId);
+}
 /** Omitted input describes default placement; admitted input selects its exact variant. */
 function resolveProviderActionOwnershipV1(
   request: ProviderActionRequestV1 | Readonly<{ actionId: ProviderActionIdV1; input?: never }>,
@@ -179,6 +191,10 @@ function resolveProviderActionOwnershipV1(
     case 'providers.connections.enabled.set': return { owner: request.input?.scope === 'machine' && request.input.enabled ? 'machine' : 'accountCatalog', placements: ['account', 'machine'] };
     case 'providers.connections.endpoint.set':
     case 'providers.connections.secrets.bind': return { owner: request.input?.scope === 'machine' ? 'machine' : 'accountCatalog', placements: ['account', 'machine'] };
+    case batchAction.submit:
+    case batchAction.status:
+    case batchAction.results:
+    case batchAction.cancel:
     case 'providers.connections.enable_detected':
     case 'providers.connections.start_local':
     case 'providers.models.refresh':
@@ -210,6 +226,10 @@ export function isProviderActionMachineRequiredV1(
 export function parseProviderActionRequestV1(actionId: ProviderActionIdV1, input: unknown): ProviderActionRequestV1 {
   // Keep the ID and its parsed operand correlated without widening either contract.
   switch (actionId) {
+    case batchAction.submit: return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case batchAction.status: return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case batchAction.results: return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case batchAction.cancel: return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.gateways.choose': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.connections.describe': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.connections.create_contribution': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };

@@ -5971,9 +5971,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
      * probe reaches the plugin through the same demand path the managed runtime
      * uses rather than a second registry.
      */
-    async function acquireProviderParserProjection(
+    async function acquireProviderOperationProjection(
         ref: PluginContributionRef,
-        kind: 'catalog' | 'usage' | 'requestCost',
+        kind: 'catalog' | 'usage' | 'requestCost' | 'batch',
     ): Promise<ResolvedProviderContribution | null> {
         const provider = (authoritativeContributes.providers ?? []).find((candidate) => (
             candidate.identity.pluginId === ref.pluginId
@@ -5983,7 +5983,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         if (
             !target
             || !provider
-            || (kind === 'requestCost' ? provider.definition.requestCost === undefined
+            || (kind === 'requestCost' || kind === 'batch' ? provider.definition[kind] === undefined
                 : (kind === 'catalog' ? readContributedProviderCatalogParserIds : readContributedProviderUsageParserIds)(
                     provider.definition as unknown as Readonly<Record<string, unknown>>,
                 ).length === 0)
@@ -6018,17 +6018,22 @@ export async function resolveExecutablePluginRuntimeRegistry(
     }
 
     async function acquireProviderCatalogParsers(ref: PluginContributionRef): Promise<ResolvedProviderCatalogParsers | null> {
-        const parsers = (await acquireProviderParserProjection(ref, 'catalog'))?.catalogParsers ?? null;
+        const parsers = (await acquireProviderOperationProjection(ref, 'catalog'))?.catalogParsers ?? null;
         return parsers?.isCurrent() === true ? parsers : null;
     }
 
     async function acquireProviderUsageParsers(ref: PluginContributionRef): Promise<ResolvedProviderUsageParsers | null> {
-        const parsers = (await acquireProviderParserProjection(ref, 'usage'))?.usageParsers ?? null;
+        const parsers = (await acquireProviderOperationProjection(ref, 'usage'))?.usageParsers ?? null;
         return parsers?.isCurrent() === true ? parsers : null;
     }
     async function acquireProviderRequestCostParser(ref: PluginContributionRef) {
-        const parser = (await acquireProviderParserProjection(ref, 'requestCost'))?.requestCostParser ?? null;
+        const parser = (await acquireProviderOperationProjection(ref, 'requestCost'))?.requestCostParser ?? null;
         return parser?.isCurrent() === true ? parser : null;
+    }
+
+    async function acquireProviderBatch(ref: PluginContributionRef) {
+        const batch = (await acquireProviderOperationProjection(ref, 'batch'))?.batch ?? null;
+        return batch?.isCurrent() === true ? batch : null;
     }
 
     async function runManagedProviderExplicitStart(
@@ -7680,6 +7685,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         acquireProviderCatalogParsers,
         acquireProviderUsageParsers,
         acquireProviderRequestCostParser,
+        acquireProviderBatch,
         runManagedProviderExplicitStart,
         retireManagedProviderExplicitStart,
         retireManagedProviderExternalApiKey,

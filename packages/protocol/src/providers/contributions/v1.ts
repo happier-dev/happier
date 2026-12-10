@@ -2,6 +2,11 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { CanonicalHttpOriginSchema } from '../../http/canonicalHttpOrigin.js';
 
+export { ProviderBatchJobV1Schema, ProviderBatchOperationV1Schema, ProviderBatchRequestV1Schema,
+  ProviderBatchResultV1Schema, ProviderBatchResultsV1Schema } from '../batchV1.js';
+export type { ProviderBatchJobV1, ProviderBatchOperationV1, ProviderBatchRequestV1, ProviderBatchResultV1,
+  ProviderBatchResultsV1 } from '../batchV1.js';
+
 import {
   PROVIDER_WIRE_PROTOCOL_LIMITS_V1,
   ProviderCompatibilityCapabilitiesV1Schema,
@@ -632,6 +637,7 @@ export const ProviderContributionV1Schema = lazyZodSchema(() => z.strictObject({
   catalog: ProviderCatalogDeclarationV1Schema,
   modelLoad: z.optional(ProviderModelLoadDescriptorV1Schema),
   inlineCompletion: z.optional(z.array(ProviderInlineCompletionOperationV1Schema)),
+  batch: z.optional(z.strictObject({ endpointTemplateId: ProviderLocalIdSchema, credentialTransportId: z.optional(ProviderLocalIdSchema) })),
   usageSources: z.optional(z.array(ProviderUsageSourceV1Schema)),
   /** Provider quota metadata stripped from inference when the share hides quota. */
   quotaTelemetry: z.optional(z.strictObject({
@@ -703,6 +709,16 @@ export const ProviderContributionV1Schema = lazyZodSchema(() => z.strictObject({
     }
   });
   const operationIds = new Set<string>();
+  if (value.batch) {
+    const { endpointTemplateId, credentialTransportId } = value.batch;
+    const endpoint = value.endpointTemplates.find(candidate => candidate.id === endpointTemplateId);
+    if (!endpoint || value.managedRuntime?.endpointTemplateIds.includes(endpoint.id)
+      || (value.credential && !value.credential.transports.some(transport => transport.uses.includes('runtime')
+        && transport.id === credentialTransportId && transport.protocols.includes(endpoint.protocol)
+        && transport.destination.kind === 'httpHeader')) || (!value.credential && credentialTransportId !== undefined)) {
+      ctx.addIssue({ code: 'custom', path: ['batch', 'endpointTemplateId'], message: 'Batch requires a declared external endpoint with a compatible credential transport' });
+    }
+  }
   value.inlineCompletion?.forEach((operation, index) => {
     const endpoint = value.endpointTemplates.find(candidate => candidate.id === operation.endpointTemplateId);
     if (!endpoint || operationIds.has(operation.id)) {

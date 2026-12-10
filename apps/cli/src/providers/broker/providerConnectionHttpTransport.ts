@@ -52,12 +52,18 @@ function sourceUnavailable(): ProviderBrokerApplicationFailureError {
   return new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'source_unavailable' });
 }
 
+const UPSTREAM_UNAVAILABLE = 'Upstream unavailable';
+
+export function isProviderConnectionTransportFailure(response: ManagedServiceResponse): boolean {
+  return response.statusText === UPSTREAM_UNAVAILABLE;
+}
+
 function upstreamUnavailable(cause?: unknown): ManagedServiceResponse {
   const failure = cause === undefined ? null : providerBrokerApplicationFailureBody({
     ok: false, reasonCode: 'broker_unavailable', failureCause: projectActionFailureCauseV1(cause),
   }, undefined);
   return {
-    ok: false, status: 502, statusText: 'Upstream unavailable',
+    ok: false, status: 502, statusText: UPSTREAM_UNAVAILABLE,
     headers: failure ? { 'content-type': 'application/json' } : {},
     body: failure ? new Response(JSON.stringify(failure)).body : null,
   };

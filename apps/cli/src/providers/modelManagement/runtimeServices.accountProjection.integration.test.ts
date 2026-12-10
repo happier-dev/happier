@@ -15,7 +15,7 @@ import { createProviderOperationLifetime } from '@/providers/operationLifetime';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
-import { createRuntimeProviderModelManagementServices } from './runtimeServices';
+import { createProviderAccountOperationScope, createRuntimeProviderModelManagementServices } from './runtimeServices';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { resolveProviderRuntimeCatalogSelectionObservation } from '@/providers/spawn/runtimeCatalog';
 import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
@@ -34,6 +34,7 @@ import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import * as persistence from '@/persistence';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
 import { createProviderProbeHttpClient } from '@/providers/probe/client';
+import type { PinnedHttpStreamTransport } from '@/network/pinnedHttp';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { applyProviderCatalogRefreshV1 } from '@happier-dev/protocol/providers/catalog/merge';
@@ -47,7 +48,8 @@ const guestProviderAdapters = [
 const guestProviderCases = guestProviderAdapters.flatMap(adapter =>
   (['plain', 'e2ee'] as const).map(mode => ({ ...adapter, mode })));
 
-it.each(guestProviderCases)('uses the requester’s $mode Saved Secret for the OpenRouter picker and $agentId launch on a shared Machine', async ({ agentId, protocol, credentialEnv, mode }) => {
+async function runGuestProviderCase({ agentId, protocol, credentialEnv, mode }: (typeof guestProviderCases)[number],
+    flow: 'batch' | 'picker-and-launch') {
   const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [`happier.agent.${agentId}`, 'happier.provider.openrouter'] } });
   try {
     const machineId = 'worker';
@@ -137,6 +139,47 @@ it.each(guestProviderCases)('uses the requester’s $mode Saved Secret for the O
         signal: new AbortController().signal, isCurrent: () => true };
     };
     const request = { machineId, agentTargetKey, sourceConnectionId: ProviderConnectionIdSchema.parse('external-a'), mode: 'picker' as const };
+    if (flow === 'batch') {
+      const openBatchHttp = vi.fn<PinnedHttpStreamTransport>(async () => {
+        let body: Uint8Array | null = Buffer.from(JSON.stringify({ id: 'batch-fixture', status: 'validating',
+          model: 'openai/gpt-oss-20b', endpoint: '/v1/responses', request_counts: { total: 1, completed: 0, failed: 0 } }));
+        return { status: 202, headers: {}, contentLength: null, cancel() {}, async read() {
+          const current = body;
+          body = null;
+          return current;
+        } };
+      });
+      const batchService = createRuntimeProviderServices({ machineId, featureGate: { isEnabled: () => true }, openBatchHttp,
+        resolveAddresses: async () => ['1.1.1.1'], getAccountSettingsSnapshot: () => { throw new Error('Ambient settings read'); },
+        acquireRuntimeLease: async () => {
+          const lease = fixture.controller.tryAcquireRuntimeRegistry();
+          if (!lease) throw new Error('Missing fixture registry');
+          return lease;
+        } });
+      const batchRequest = { machineId, connectionId: request.sourceConnectionId, batch: { operation: 'submit' as const,
+        endpoint: '/v1/responses', model: 'openai/gpt-oss-20b', requests: [{ customId: 'one', body: { input: 'OK' } }] } };
+      const submit = (token?: string) => {
+        const context = createContext(token);
+        return batchService.batchForAccount(batchRequest, createProviderAccountOperationScope(context), context.signal);
+      };
+      const before = materials.mock.calls.length;
+      const submitted = await submit();
+      const sent = openBatchHttp.mock.calls[0]?.[0];
+      expect(sent && { url: sent.url, method: sent.method, addresses: sent.validatedAddresses,
+        requesterCredential: sent.headers?.authorization === 'Bearer a-private-probe' }).toMatchObject({
+        url: 'https://openrouter.ai/api/v1/batches', method: 'POST', addresses: ['1.1.1.1'], requesterCredential: true,
+      });
+      const diagnosis = submitted.status === 'error'
+        ? `${submitted.error.code} (Saved Secret reads: ${materials.mock.calls.length - before}, vendor requests: ${openBatchHttp.mock.calls.length})`
+        : submitted.status;
+      expect(submitted, diagnosis).toMatchObject({ status: 'success', batch: { id: 'batch-fixture', state: 'validating' } });
+      expect(materials.mock.calls.length - before).toBe(1);
+      await expect(submit('unrelated-account')).resolves.toMatchObject({ status: 'error',
+        error: { code: 'provider_secret_missing', savedSecretReason: 'reference_forbidden' } });
+      expect(openBatchHttp).toHaveBeenCalledTimes(1);
+      expect(ambientCredentials).not.toHaveBeenCalled();
+      return;
+    }
     const probe = await services.probeForAccount({ connectionId: request.sourceConnectionId, machineId: request.machineId }, createContext());
     expect(probe).toMatchObject({ status: 'success' });
     const materialsBeforePicker = materials.mock.calls.length;
@@ -247,7 +290,14 @@ it.each(guestProviderCases)('uses the requester’s $mode Saved Secret for the O
     expect(ambientReads).toBe(0);
     expect(ambientCredentials).not.toHaveBeenCalled();
   } finally { await fixture.dispose(); }
-});
+}
+
+it.each(guestProviderCases)('uses the requester’s $mode Saved Secret for the OpenRouter picker and $agentId launch on a shared Machine',
+  fixture => runGuestProviderCase(fixture, 'picker-and-launch'));
+
+it.each(guestProviderCases.filter(fixture => fixture.agentId === 'codex'))(
+  'uses the requester’s $mode Saved Secret for OpenRouter Batch and refuses a different requester',
+  fixture => runGuestProviderCase(fixture, 'batch'));
 
 it('explicit requester Refresh probes A managed source on B without B Account reads or implicit Start', async () => {
   let ambientPurposeReads = 0;

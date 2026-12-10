@@ -81,6 +81,10 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
       { endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/presets', parser: OPENROUTER_PRESET_CATALOG_FORMAT, supplemental: true },
     ],
   },
+  batch: {
+    endpointTemplateId: 'openrouter-openai-chat',
+    credentialTransportId: 'openrouter-http-bearer',
+  },
   usageSources: [
     { id: 'key-usage', endpointTemplateId: 'openrouter-openai-chat', path: OPENROUTER_KEY_USAGE_PATH, parser: 'openrouter-key-usage' },
     { id: 'account-credits', endpointTemplateId: 'openrouter-openai-chat', path: '/api/v1/credits', parser: 'openrouter-account-credits',

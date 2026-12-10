@@ -19,6 +19,8 @@ import type { Disposable, PluginCancellationOptions } from '../lifecycle.js';
 import type { AgentNativeLaunchQualifier } from '../exec.js';
 import type { PluginExecSpawnRequest } from '../services/io.js';
 import type { HttpMethod } from '../services/io.js';
+import type { ProviderBatchOperationV1, ProviderBatchResultV1 } from '@happier-dev/protocol/providers/contributions';
+import type { JsonValue } from '../identity.js';
 import type { PluginInvocationContext } from '../invocation.js';
 import type { PluginProjectNativeFailureV1 } from '../projectNativeAdapters.js';
 import type { ProviderUsageParseResultInputV1 } from '@happier-dev/protocol/providers/contributions';
@@ -570,7 +572,14 @@ export type ProviderUsageParser = (body: unknown) => ProviderUsageParseResult;
  * The host owns request correlation, completion, accounting and deduplication. */
 export type ProviderRequestCostParser = (usage: unknown) => number | null;
 
+/** A Provider Batch codec may send only through the host's admitted Connection. */
+export type ProviderBatchHandler = (operation: ProviderBatchOperationV1, context: Readonly<{
+    signal: AbortSignal;
+    request(input: Readonly<{ method: 'GET' | 'POST'; path: string; body?: JsonValue }>): Promise<Response>;
+}>) => Promise<ProviderBatchResultV1>;
+
 export interface ProvidersRegistrationApi {
+    registerBatch(localId: ProviderLocalId, batch: ProviderBatchHandler): void;
     registerRequestCostParser(localId: ProviderLocalId, parse: ProviderRequestCostParser): void;
     registerUsageParser(localId: ProviderLocalId, parserId: string, parse: ProviderUsageParser): void;
     register(localId: ProviderLocalId, runtime: ManagedProviderRuntime): void;

@@ -48,7 +48,7 @@ export function projectProviderFailureSourceLocations(
  * Retain the exception class and source coordinates, never arbitrary prose,
  * paths, request data, or serialized error objects. */
 export function logProviderUnexpectedFailure(
-  operation: 'launch' | 'model_projection',
+  operation: 'batch' | 'launch' | 'model_projection',
   error: unknown,
 ): void {
   try {

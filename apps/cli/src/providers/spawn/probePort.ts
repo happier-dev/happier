@@ -26,6 +26,7 @@ import {
 } from '../managed/resolvePurposeBindingSnapshot';
 
 import {
+  matchesProviderDispatchDestination,
   resolveProviderModelLoadAuthorization,
   resolveProviderProbeAuthorization,
   type ProviderModelLoadHostAuthorizationResult,
@@ -292,8 +293,7 @@ export function createRuntimeProviderProbeAuthorizationPort(input: Readonly<{
           }),
         };
       }
-      const authorizedOrigin = new URL(ticket.endpointUrl).origin;
-      if (destination.origin !== authorizedOrigin || destination.scope !== ticket.connectionScope) {
+      if (!matchesProviderDispatchDestination(destination, ticket.endpointUrl, ticket.connectionScope)) {
         return {
           ok: false,
           error: createProviderErrorV1('provider_authorization_changed', {
@@ -412,8 +412,7 @@ export function createRuntimeProviderModelLoadAuthorizationPort(input: Readonly<
   return Object.freeze({
     authorize,
     authorizeDestination: async (ticket, request, destination, scope) => {
-      const authorizedOrigin = new URL(ticket.endpointUrl).origin;
-      if (destination.origin !== authorizedOrigin || destination.scope !== ticket.connectionScope) {
+      if (!matchesProviderDispatchDestination(destination, ticket.endpointUrl, ticket.connectionScope)) {
         return {
           ok: false,
           error: createProviderErrorV1('provider_authorization_changed', {

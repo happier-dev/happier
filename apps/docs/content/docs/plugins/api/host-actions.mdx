@@ -17683,6 +17683,77 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (json, required): Expected revision
 - `intent` (json, required): Intent
 
+## `providers.batch.cancel`
+
+**Cancel Provider batch** — No additional description is published.
+
+- Safety: `danger`; side effect: `external`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `api`.
+
+### Input guidance
+
+- `machineId` (text, required): Computer
+- `connectionId` (text, required): Provider connection
+- `batch.batchId` (text, required): Batch ID
+- `batch.operation` (text): Operation
+
+## `providers.batch.results`
+
+**Read Provider batch results** — No additional description is published.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `api`.
+
+### Input guidance
+
+- `machineId` (text, required): Computer
+- `connectionId` (text, required): Provider connection
+- `batch.batchId` (text, required): Batch ID
+- `batch.cursor` (text): Next results page
+- `batch.operation` (text): Operation
+
+## `providers.batch.status`
+
+**Check Provider batch status** — No additional description is published.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `api`.
+
+### Input guidance
+
+- `machineId` (text, required): Computer
+- `connectionId` (text, required): Provider connection
+- `batch.batchId` (text, required): Batch ID
+- `batch.operation` (text): Operation
+
+## `providers.batch.submit`
+
+**Submit Provider batch** — No additional description is published.
+
+- Safety: `danger`; side effect: `external`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `api`.
+
+### Input guidance
+
+- `machineId` (text, required): Computer
+- `connectionId` (text, required): Provider connection
+- `batch.model` (text, required): Model
+- `batch.endpoint` (text, required): Inference endpoint
+- `batch.requests` (json, required): Requests
+- `batch.operation` (text): Operation
+
 ## `providers.binding.status`
 
 **Check agent and Provider pairing** — No additional description is published.

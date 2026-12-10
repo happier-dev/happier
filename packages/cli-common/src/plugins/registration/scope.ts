@@ -272,6 +272,9 @@ export function createPluginRegistrationScope(
             fail(`Plugin '${params.pluginId}' registered conflicting contribution 'providers/${localId}'`);
         }
         const current = existing?.value as StagedProviderRuntimeRegistration | undefined;
+        if (fields.batch !== undefined && current?.batch !== undefined) {
+            fail(`Plugin '${params.pluginId}' registered duplicate Batch handler for Provider '${localId}'`);
+        }
         if (fields.requestCostParser !== undefined && current?.requestCostParser !== undefined) {
             fail(`Plugin '${params.pluginId}' registered duplicate request cost parser for Provider '${localId}'`);
         }
@@ -296,6 +299,7 @@ export function createPluginRegistrationScope(
             family: REGISTRATION_FAMILY.providers,
             localId,
             value: Object.freeze({
+                ...(fields.batch !== undefined ? { batch: fields.batch } : current?.batch !== undefined ? { batch: current.batch } : {}),
                 ...(fields.requestCostParser !== undefined ? { requestCostParser: fields.requestCostParser }
                     : current?.requestCostParser !== undefined ? { requestCostParser: current.requestCostParser } : {}),
                 ...(Object.keys(usageParsers).length > 0 ? { usageParsers: Object.freeze(usageParsers) } : {}),
@@ -500,6 +504,8 @@ export function createPluginRegistrationScope(
                 register(REGISTRATION_FAMILY.connectedAccounts, id, runtime),
         }),
         providers: Object.freeze({
+            registerBatch: (id: string, batch: unknown) =>
+                registerProviderFields(id, Object.freeze({ batch }), 'Provider Batch handler'),
             registerRequestCostParser: (id: string, parse: unknown) =>
                 registerProviderFields(id, Object.freeze({ requestCostParser: parse }), 'Provider request cost parser'),
             registerUsageParser: (id: string, parserId: string, parse: unknown) => {

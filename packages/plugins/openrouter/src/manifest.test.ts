@@ -12,6 +12,84 @@ import {
 import { PLUGIN_MANIFEST, activate } from './manifest.js';
 
 describe('OpenRouter plugin manifest', () => {
+  it('submits one Batch to the admitted transport and projects the accepted upstream job', async () => {
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const batch = kit.registration('providers', 'openrouter')?.batch;
+      if (!batch) throw new Error('Missing registered Batch operation');
+      const requests: unknown[] = [];
+      const signal = new AbortController().signal;
+      const outcome = await batch({ operation: 'submit', endpoint: '/v1/responses', model: 'openai/gpt-oss-20b',
+        requests: [{ customId: 'one', body: { input: 'OK', max_output_tokens: 16 } }] }, {
+        signal,
+        async request(input: unknown) {
+          requests.push(input);
+          return new Response(JSON.stringify({ id: 'batch-fixture', status: 'validating', provider: 'OpenAI',
+            model: 'openai/gpt-oss-20b', endpoint: '/v1/responses', request_counts: { total: 1, completed: 0, failed: 0 } }),
+          { status: 202 });
+        },
+      });
+      expect(outcome).toMatchObject({ status: 'success', batch: { id: 'batch-fixture', state: 'validating',
+        requestCounts: { total: 1, completed: 0, failed: 0 } } });
+      expect(requests).toEqual([{ method: 'POST', path: '/api/v1/batches', body: { endpoint: '/v1/responses',
+        model: 'openai/gpt-oss-20b', requests: [{ custom_id: 'one', body: { input: 'OK', max_output_tokens: 16 } }] } }]);
+    } finally { await kit.dispose(); }
+  });
+
+  it('passes a Batch cursor through one results call and preserves a refused cancellation', async () => {
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const batch = kit.registration('providers', 'openrouter')?.batch;
+      if (!batch) throw new Error('Missing registered Batch operation');
+      const requests: string[] = [];
+      const signal = new AbortController().signal;
+      const page = await batch({ operation: 'results', batchId: 'batch-fixture', cursor: 'part+1/2=' }, {
+        signal,
+        async request({ method, path }) {
+          requests.push(`${method} ${path}`);
+          return Response.json({ data: [{ custom_id: 'two', response: null,
+            error: { type: 'batch_cancelled', message: 'cancelled' } }], has_more: true, next_cursor: 'part+2/2=' });
+        },
+      });
+      expect(page).toEqual({ status: 'success', results: { nextCursor: 'part+2/2=', rows: [{ customId: 'two',
+        response: null, error: { type: 'batch_cancelled', message: 'cancelled' } }] } });
+      for (const httpStatus of [403, 409]) {
+        await expect(batch({ operation: 'cancel', batchId: 'batch-fixture' }, {
+          signal,
+          async request({ method, path }) {
+            requests.push(`${method} ${path}`);
+            return Response.json({ error: { message: 'Vendor refused cancellation', code: httpStatus } }, { status: httpStatus });
+          },
+        })).resolves.toEqual({ status: 'vendor_refused', httpStatus,
+          error: { message: 'Vendor refused cancellation', code: httpStatus } });
+      }
+      expect(requests).toEqual(['GET /api/v1/batches/batch-fixture/results?cursor=part%2B1%2F2%3D',
+        'POST /api/v1/batches/batch-fixture/cancel', 'POST /api/v1/batches/batch-fixture/cancel']);
+    } finally { await kit.dispose(); }
+  });
+
+  it('only advertises cancellation for a positively supported running job and preserves its observed state', async () => {
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const batch = kit.registration('providers', 'openrouter')?.batch;
+      if (!batch) throw new Error('Missing registered Batch operation');
+      for (const [provider, state, cancelAvailable] of [
+        ['OpenAI', 'in_progress', true], ['OpenAI', 'completed', undefined], ['Google Vertex', 'in_progress', undefined],
+        ['Anthropic', 'in_progress', undefined],
+      ] as const) {
+        const outcome = await batch({ operation: 'status', batchId: 'batch-fixture' }, {
+          signal: new AbortController().signal,
+          async request() {
+            return Response.json({ id: 'batch-fixture', status: state, provider, model: 'fixture/model',
+              endpoint: '/v1/responses', request_counts: { total: 1, completed: 0, failed: 0 } });
+          },
+        });
+        expect(outcome).toMatchObject({ status: 'success', batch: { state } });
+        expect(outcome.status === 'success' && 'batch' in outcome && outcome.batch.cancelAvailable).toBe(cancelAvailable);
+      }
+    } finally { await kit.dispose(); }
+  });
+
   it('registers the request-cost decoder only for the documented Chat transport', async () => {
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     try {

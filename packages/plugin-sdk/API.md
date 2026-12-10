@@ -3183,6 +3183,13 @@
 | `./providers` | `PROVIDER_REASONING_EFFORT_LEVELS_V1` | value | any |
 | `./providers` | `PROVIDER_REASONING_EFFORT_OPTION_ID` | value | any |
 | `./providers` | `ProviderApiKeyCredentialRequirementV1` | type | any |
+| `./providers` | `ProviderBatchHandler` | type | any |
+| `./providers` | `ProviderBatchJobSchema` | value | any |
+| `./providers` | `ProviderBatchRequest` | type | any |
+| `./providers` | `ProviderBatchResult` | type | any |
+| `./providers` | `ProviderBatchResultSchema` | value | any |
+| `./providers` | `ProviderBatchResultsSchema` | value | any |
+| `./providers` | `ProviderBatchService` | type | daemon |
 | `./providers` | `ProviderBindingCompatibilityResolutionInput` | type | any |
 | `./providers` | `ProviderBindingStatusRequest` | type | daemon |
 | `./providers` | `ProviderBindingStatusResult` | type | daemon |

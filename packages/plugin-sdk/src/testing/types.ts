@@ -101,6 +101,7 @@ export type PluginTestkitRegistrationByFamily = Readonly<{
     notificationChannels: Parameters<PluginApi['notifications']['registerChannel']>[1];
     connectedAccountDescriptors: Parameters<PluginApi['connectedAccounts']['register']>[1];
     providers: Readonly<{
+        batch?: Parameters<PluginApi['providers']['registerBatch']>[1];
         requestCostParser?: Parameters<PluginApi['providers']['registerRequestCostParser']>[1];
         usageParsers?: Readonly<Record<string, Parameters<PluginApi['providers']['registerUsageParser']>[2]>>;
         managedRuntime?: Parameters<PluginApi['providers']['register']>[1];

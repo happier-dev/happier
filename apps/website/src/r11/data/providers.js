@@ -383,7 +383,7 @@ export default {
           label: 'AI gateways',
           icon: 'cloud',
           title: 'Vercel in one sign-in, Cloudflare private by default',
-          text: 'Sign in with Vercel, pick the team you granted and, if you like, a project. That one account then serves AI Gateway models, deployments and sandboxes, shows your credit balance, and asks you to reconnect only when Vercel needs new permissions. An API key still works too. Cloudflare AI Gateway connects with request logging and caching switched off until you turn them on. Browse Cloudflare account Chat models, set your preferred upstream providers or use Auto Router in OpenCode with model and provider filters. You can also route Kilo to OpenRouter using separate Saved Secrets.',
+          text: 'Sign in with Vercel, pick the team you granted and, if you like, a project. That one account then serves AI Gateway models, deployments and sandboxes, shows your credit balance, and asks you to reconnect only when Vercel needs new permissions. An API key still works too. On a direct OpenRouter connection in 0.3, submit asynchronous batches, check their status, and read the results. Cloudflare AI Gateway connects with request logging and caching switched off until you turn them on. Browse Cloudflare account Chat models, set your preferred upstream providers or use Auto Router in OpenCode with model and provider filters. You can also route Kilo to OpenRouter using separate Saved Secrets.',
           pic: { html: VERCEL_SHEET, ar: 1.05, w: 520, alt: 'Vercel account signed in for Acme Team: team and Sandboxes project, used for AI Gateway with $41.80 left, deployments and sandboxes, and a Reconnect button.' },
         },
         {

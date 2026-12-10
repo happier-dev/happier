@@ -299,6 +299,7 @@ type ResolvedProviderContributionBase = Readonly<{
     catalogParsers?: ResolvedProviderCatalogParsers;
     usageParsers?: ResolvedProviderUsageParsers;
     requestCostParser?: ResolvedProviderRequestCostParser;
+    batch?: ResolvedProviderBatch;
 }>;
 
 type ProviderRuntimeRegistrationValue = Extract<
@@ -330,6 +331,12 @@ export type ResolvedProviderRequestCostParser = Readonly<{
     endpointTemplateIds: readonly string[];
     activationOccurrenceId: string;
     sourceCustody: import('@/plugins/runtime/sourceAuthority').PluginSourceCustody;
+    isCurrent(): boolean;
+}>;
+
+export type ResolvedProviderBatch = Readonly<{
+    run: NonNullable<ProviderRuntimeRegistrationValue['batch']>;
+    endpointTemplateId: string;
     isCurrent(): boolean;
 }>;
 

@@ -5,6 +5,7 @@ import { PROVIDER_ACTION_INPUT_SCHEMAS_V1 as inputs, PROVIDER_ACTION_OUTPUT_SCHE
   isProviderActionMachineRequiredV1, resolveProviderActionExecutionPlacementsV1, parseProviderActionRequestV1, type ProviderActionIdV1 } from '../../providers/providerActionsV1.js';
 import type { ActionInputFieldHint, PreNormalizedActionSpec } from '../actionSpecs.js';
 import { readRecord } from '../../inputs/inputRecords.js';
+import { isProviderBatchActionIdV1, PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 as batchAction } from '../../providers/providerActionIdsV1.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../../providers/endpointUrlSchema.js';
 import { ProviderPublicHeadersV1Schema } from '../../providers/publicHeadersSchema.js';
 import { ProviderEndpointOverrideV1Schema } from '../../providers/connections/v1.js';
@@ -84,6 +85,13 @@ function projectProviderApprovalInput(id: ProviderActionIdV1, input: unknown): u
     ...(typeof value.savedSecretId === 'string' || value.savedSecretId === null
       ? { savedSecretId: value.savedSecretId } : {}),
   };
+  if (isProviderBatchActionIdV1(id)) {
+    const batch = readRecord(value.batch);
+    projected.batch = batch.operation === 'submit'
+      ? { operation: batch.operation, model: batch.model, endpoint: batch.endpoint,
+          requestCount: Array.isArray(batch.requests) ? batch.requests.length : 0 }
+      : { operation: batch.operation, batchId: batch.batchId };
+  }
   // These schema-admitted model choices and exact visibility operands are
   // reviewed privately; shared observations keep their existing projection.
   for (const key of ['ref', 'hidden', 'scope', 'models', 'changes', 'selection', 'manualModels', 'connectedAccountTarget']) {
@@ -136,6 +144,16 @@ const deploymentKindField = { path: 'deployment.kind', title: 'Deployment', widg
 ] } satisfies ActionInputFieldHint;
 
 function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[] {
+  if (isProviderBatchActionIdV1(id)) return [
+    { path: 'machineId', title: 'Computer', widget: 'text', required: true },
+    { path: 'connectionId', title: 'Provider connection', widget: 'text', required: true },
+    ...(id === batchAction.submit ? [
+      { path: 'batch.model', title: 'Model', widget: 'text', required: true },
+      { path: 'batch.endpoint', title: 'Inference endpoint', widget: 'text', required: true },
+      { path: 'batch.requests', title: 'Requests', widget: 'json', required: true },
+    ] as const : [{ path: 'batch.batchId', title: 'Batch ID', widget: 'text', required: true }] as const),
+    ...(id === batchAction.results ? [{ path: 'batch.cursor', title: 'Next results page', widget: 'text' }] as const : []),
+  ];
   if (id === 'providers.binding.status') return [
     { path: 'machineId', title: 'Computer', widget: 'text', required: true },
     { path: 'sessionId', title: 'Owned Session', widget: 'text' },
@@ -222,6 +240,14 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
 }
 function createProviderActionSpecsV1() {
   return [
+  providerSpec(batchAction.submit, 'Submit Provider batch',
+    'Send a group of requests for asynchronous inference on the selected Provider connection.', { danger: true, external: true }),
+  providerSpec(batchAction.status, 'Check Provider batch status',
+    'Read the current state and request counts for a Provider batch.', { read: true }),
+  providerSpec(batchAction.results, 'Read Provider batch results',
+    'Read a page of output and errors for a Provider batch.', { read: true }),
+  providerSpec(batchAction.cancel, 'Cancel Provider batch',
+    'Ask the Provider to cancel a batch that supports cancellation.', { danger: true, external: true }),
   providerSpec('providers.gateways.choose', 'Choose a gateway contribution',
     'Choose an admitted gateway contribution without creating a connection. Several candidates require an explicit qualified contribution key.', { read: true }),
   providerSpec('providers.connections.describe', 'List Provider connections',

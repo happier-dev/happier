@@ -1,9 +1,7 @@
-import { lookup } from 'node:dns/promises';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
 
-import { assessProviderEndpoint } from '@happier-dev/protocol/providers/safety/url';
 import { createProviderProbeRequestFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { ProviderOriginRelativePathSchema } from '@happier-dev/protocol/providers/originRelativePathSchema';
 import { ProviderUsageParseResultV1Schema } from '@happier-dev/protocol/providers/contributions';
@@ -14,7 +12,7 @@ import { ProviderModelIdSchema } from '@happier-dev/protocol/providers/ids';
 import { normalizeProviderCredentialHeaderName, normalizeProviderPublicHeaders, normalizeProviderQueryParameterName } from '@happier-dev/protocol/providers/credential-headers';
 import type { ProviderCatalogParserV1, AssessedProviderEndpoint, ProviderErrorCodeV1, ProviderProbeRequestFingerprintV1 } from '@happier-dev/protocol';
 
-import { resolveUrlConnectionIdentity } from '@/network/urlConnectionIdentity';
+import { resolveProviderDispatchEndpoint } from '@/providers/registry/dnsEvidence';
 
 import {
   awaitWithinProviderOperation,
@@ -274,11 +272,6 @@ function catalogContainsSensitiveRequestValue(
     || containsProviderRegisteredSensitiveValue(value, sensitivePublicHeaderValues)));
 }
 
-async function defaultResolveAddresses(hostname: string): Promise<readonly string[]> {
-  const answers = await lookup(hostname, { all: true, verbatim: true });
-  return answers.map((answer) => answer.address);
-}
-
 async function defaultTransport(input: ProviderProbeTransportRequest): Promise<ProviderProbeTransportResponse> {
   const response = await openPinnedHttpStream({
     url: input.url,
@@ -401,7 +394,6 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
   transport?: ProviderProbeTransport;
   now?: () => number;
 }> = {}) {
-  const resolveAddresses = dependencies.resolveAddresses ?? defaultResolveAddresses;
   const transport = dependencies.transport ?? defaultTransport;
   const now = dependencies.now ?? Date.now;
 
@@ -426,21 +418,12 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
     // time, and `node:dns` cannot be aborted directly. Establishment and body
     // then spend what resolution left rather than restarting the clock.
     const hopDeadlineAtMs = input.wallDeadlineAtMs ?? Infinity;
+    const operationLifetime = {
+      ...(input.signal ? { signal: input.signal } : {}),
+      wallDeadlineAtMs: hopDeadlineAtMs,
+    };
     try {
-      const parsed = new URL(input.currentUrl);
-      const addresses = await awaitWithinProviderOperation(
-        resolveAddresses(resolveUrlConnectionIdentity(parsed.hostname).hostname),
-        {
-          ...(input.signal ? { signal: input.signal } : {}),
-          wallDeadlineAtMs: hopDeadlineAtMs,
-        },
-        now,
-      );
-      throwIfCancelled(input.signal);
-      assessed = assessProviderEndpoint(input.currentUrl, {
-        resolvedAddresses: addresses,
-        privateNetworkConfirmed: true,
-      });
+      assessed = await resolveProviderDispatchEndpoint(input.currentUrl, operationLifetime, dependencies.resolveAddresses, now);
     } catch (error) {
       if (error instanceof ProviderProbeCancelledError) throw error;
       if (error instanceof ProviderOperationAbandonedError && error.reason === 'cancelled') {
@@ -450,10 +433,6 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
         failureCause: projectActionFailureCauseV1(error, 'providers.probe.resolve_host'),
       });
     }
-    const operationLifetime = {
-      ...(input.signal ? { signal: input.signal } : {}),
-      wallDeadlineAtMs: hopDeadlineAtMs,
-    };
     try {
       await awaitWithinProviderOperation(
         input.authorizeDestination(assessed),

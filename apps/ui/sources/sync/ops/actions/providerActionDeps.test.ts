@@ -94,6 +94,19 @@ describe('Provider Account source visibility Action', () => {
         expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toHaveLength(before + 2);
     });
 
+    it('reads the selected Provider Connection Batch through its Machine Action', async () => {
+        const machine = createMachineFixture({ id: 'batch-machine', activeAt: Date.now() });
+        const { serverId } = await account.restore({ catalog: catalogFixture(), machines: [machine] });
+        const batch = { id: 'batch_123', model: 'openai/gpt-oss-20b', endpoint: '/v1/chat/completions', state: 'in_progress',
+            provider: 'OpenAI', cancelAvailable: true, requestCounts: { total: 1, completed: 0, failed: 0 } };
+        providerHarness.setResponse(RPC_METHODS.DAEMON_PROVIDERS_BATCH, { status: 'success', batch });
+        const { runProviderBatch } = await import('@/providers/actions/client');
+        const input = { machineId: machine.id, connectionId: 'pc_a', batch: { operation: 'status', batchId: batch.id } } as const;
+        await expect(runProviderBatch({ serverId, input })).resolves.toEqual({ status: 'success', batch });
+        expect(providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_BATCH))
+            .toMatchObject([{ payload: input }]);
+    });
+
     it('tests a Provider directly from present-user UI without creating an approval Artifact', async () => {
         const machine = createMachineFixture({ id: 'probe-machine', activeAt: Date.now() });
         const { serverId } = await account.restore({ catalog: catalogFixture(), machines: [machine] });

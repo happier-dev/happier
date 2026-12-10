@@ -1,3 +1,4 @@
+import { isProviderBatchActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { fetchSessionUsageLimitWaits } from '@/session/transport/http/sessionUsageLimitWaitsHttp';
 import type { SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -1323,6 +1324,7 @@ export async function bootstrapMachineSyncRuntime(
       machineId: params.machineId,
       featureGate: providerFeatureGate,
       executeForAccount: async (request, context) => {
+        if (isProviderBatchActionRequestV1(request)) return await providerRuntimeServices.batchForAccount(request.input, context);
         if (request.actionId === 'providers.models.list' || request.actionId === 'providers.models.refresh') {
           return await providerRuntimeServices.models({ ...request.input, machineId: params.machineId }, context.signal,
             { ...createProviderAccountOperationScope(context), ...(request.actionId === 'providers.models.refresh' ? { forceRefresh: true } : {}) });

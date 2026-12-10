@@ -13,6 +13,7 @@ import type {
     ResolvedProviderCatalogParsers,
     ResolvedProviderUsageParsers,
     ResolvedProviderRequestCostParser,
+    ResolvedProviderBatch,
     ResolvedProviderContribution,
 } from '@/plugins/projection/registry/types';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
@@ -70,6 +71,7 @@ export function projectTargetProviderRuntimes(input: Readonly<{
     const catalogParsersByKey = new Map<string, ResolvedProviderCatalogParsers>();
     const usageParsersByKey = new Map<string, ResolvedProviderUsageParsers>();
     const costParsersByKey = new Map<string, ResolvedProviderRequestCostParser>();
+    const batchByKey = new Map<string, ResolvedProviderBatch>();
     const refusedKeys = new Set<string>();
     const diagnosticsByPluginId: Record<string, readonly PluginCompatibilityDiagnostic[]> = {};
 
@@ -131,6 +133,16 @@ export function projectTargetProviderRuntimes(input: Readonly<{
             continue;
         }
         const registered = entry.registration.value;
+        if (provider.definition.batch !== undefined) {
+            if (!registered.batch || !isDeepStrictEqual(provider.definition.batch, targetProvider.batch) || batchByKey.has(key)) {
+                refuse(key, identity, `Provider Batch registration '${key}' does not match its current declaration`);
+                continue;
+            }
+            batchByKey.set(key, Object.freeze({ run: registered.batch,
+                endpointTemplateId: provider.definition.batch.endpointTemplateId,
+                isCurrent: () => input.isRegistrationCurrent(entry),
+            }));
+        }
         if (registered.requestCostParser !== undefined || provider.definition.requestCost !== undefined) {
             if (!registered.requestCostParser || !provider.definition.requestCost
                 || !isDeepStrictEqual(provider.definition.requestCost, targetProvider.requestCost)
@@ -230,10 +242,11 @@ export function projectTargetProviderRuntimes(input: Readonly<{
         catalogParsersByKey.delete(key);
         usageParsersByKey.delete(key);
         costParsersByKey.delete(key);
+        batchByKey.delete(key);
     }
 
     const diagnostics = Object.freeze({ ...diagnosticsByPluginId });
-    if (runtimesByKey.size === 0 && catalogParsersByKey.size === 0 && usageParsersByKey.size === 0 && costParsersByKey.size === 0) {
+    if (runtimesByKey.size === 0 && catalogParsersByKey.size === 0 && usageParsersByKey.size === 0 && costParsersByKey.size === 0 && batchByKey.size === 0) {
         return Object.freeze({ providers: input.providers, diagnosticsByPluginId: diagnostics });
     }
 
@@ -244,13 +257,15 @@ export function projectTargetProviderRuntimes(input: Readonly<{
             const catalogParsers = catalogParsersByKey.get(key);
             const usageParsers = usageParsersByKey.get(key);
             const requestCostParser = costParsersByKey.get(key);
-            if (!managedRuntime && !catalogParsers && !usageParsers && !requestCostParser) return provider;
+            const batch = batchByKey.get(key);
+            if (!managedRuntime && !catalogParsers && !usageParsers && !requestCostParser && !batch) return provider;
             return Object.freeze({
                 ...provider,
                 ...(managedRuntime ? { managedRuntime } : {}),
                 ...(catalogParsers ? { catalogParsers } : {}),
                 ...(usageParsers ? { usageParsers } : {}),
                 ...(requestCostParser ? { requestCostParser } : {}),
+                ...(batch ? { batch } : {}),
             });
         })),
         diagnosticsByPluginId: diagnostics,

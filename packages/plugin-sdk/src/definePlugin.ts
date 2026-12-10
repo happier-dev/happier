@@ -78,6 +78,7 @@ import type { ActionContribution as PublicActionContribution } from './actions/s
 import type { InputPredicate } from './actions/inputHints.js';
 import type {
     ManagedProviderRuntime,
+    ProviderBatchHandler,
     ProviderCatalogParser,
     ProviderRequestCostParser,
     ProviderUsageParser,
@@ -522,6 +523,7 @@ type PluginDescriptorOnlyProviderDefinition = Readonly<{
     catalogParsers?: PluginProviderCatalogParsers;
     usageParsers?: Readonly<Record<string, ProviderUsageParser>>;
     requestCostParser?: ProviderRequestCostParser;
+    batch?: ProviderBatchHandler;
 }>;
 export type PluginProviderDefinition = RuntimeContributionDefinition<
     'providers',
@@ -1165,6 +1167,7 @@ export type DefinePluginInput<
                 catalogParsers?: Readonly<Record<string, ProviderCatalogParser>>;
                 usageParsers?: Readonly<Record<string, ProviderUsageParser>>;
                 requestCostParser?: ProviderRequestCostParser;
+                batch?: ProviderBatchHandler;
             }>
         >>;
         voiceProviders?: Readonly<Record<PluginContributionLocalId, PluginVoiceProviderDefinition>>;
@@ -2193,6 +2196,9 @@ const PROVIDERS_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
             Record<PluginContributionLocalId, PluginProviderAuthorDefinition>
         > | undefined;
         for (const [localId, definition] of Object.entries(definitions ?? {})) {
+            if ('batch' in definition && definition.batch !== undefined) {
+                api.providers.registerBatch(localId, definition.batch);
+            }
             if (definition.requestCostParser !== undefined) {
                 api.providers.registerRequestCostParser(localId, definition.requestCostParser);
             }

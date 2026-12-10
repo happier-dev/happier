@@ -222,6 +222,9 @@ export function createProviderAccountOperationScope(context: RuntimeProviderAcco
 }
 
 export type RuntimeProviderModelManagementServices = Readonly<{
+  batch: RuntimeProviderServices['batch'];
+  batchForAccount(request: Parameters<RuntimeProviderServices['batchForAccount']>[0],
+    context: RuntimeProviderAccountModelProjectionContext): ReturnType<RuntimeProviderServices['batchForAccount']>;
   probe: RuntimeProviderServices['probe'];
   probeForAccount(
     request: Readonly<{ connectionId: string; machineId: string }>,
@@ -1926,6 +1929,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     } finally { diagnostics.finish(); }
   };
 
+  const batchForAccount: RuntimeProviderModelManagementServices['batchForAccount'] = (request, context) =>
+    sharedRuntime.batchForAccount(request, createProviderAccountOperationScope(context), context.signal);
   const probeForAccount: RuntimeProviderModelManagementServices['probeForAccount'] = (request, context) =>
     sharedRuntime.probeForAccount(request, createProviderAccountOperationScope(context), { signal: context.signal });
   const resolveBindingStatusForAccount: RuntimeProviderModelManagementServices['resolveBindingStatusForAccount'] =
@@ -1943,6 +1948,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   });
   return Object.freeze({
     probe: sharedRuntime.probe,
+    batch: sharedRuntime.batch,
+    batchForAccount,
     probeForAccount,
     refreshUsage: sharedRuntime.refreshUsage,
     probeDraft: sharedRuntime.probeDraft,

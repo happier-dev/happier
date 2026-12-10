@@ -17,7 +17,7 @@ import type { ReleaseLessPluginDeclaration } from '@/plugins/availability/releas
 import type { PluginRuntimeActivationRegistryLease } from './activationAssembly';
 import type { PluginCompatibilityDiagnostic } from '../../validation/diagnostics/types';
 import type { resolveMergedContributionRegistry } from '../../projection/registry/createResolvedContributionRegistry';
-import type { ResolvedCatalogEntry, ResolvedContributionRegistry, ResolvedManagedProviderRuntime, ResolvedProviderCatalogParsers, ResolvedProviderUsageParsers, ResolvedProviderRequestCostParser } from '../../projection/registry/types';
+import type { ResolvedCatalogEntry, ResolvedContributionRegistry, ResolvedManagedProviderRuntime, ResolvedProviderBatch, ResolvedProviderCatalogParsers, ResolvedProviderUsageParsers, ResolvedProviderRequestCostParser } from '../../projection/registry/types';
 import type { QualifiedConnectedAccountPurposeBindingsV1, PluginContributionIdentityV1, PluginMachineExecutionOriginV1, PluginMachineMaterializationRefV1, TargetActionApprovalReplayPlacementV1, NormalizedPluginAccountCollectionContractV1, PluginCollectionCandidatePreparationBindingV1, PluginCollectionContractRefV1, PluginReleaseRefV1, PluginUiArtifactDigestV1, PluginResourceContextV1, PluginActionPresentUserGatePolicy } from '@happier-dev/protocol';
 import type { HostSemanticEventV1 } from '@happier-dev/protocol';
 import type { HostStructuredMessageDescriptorV1 } from '../invocation/services/structuredMessageDescriptor';
@@ -329,6 +329,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     acquireProviderRequestCostParser?(
         ref: PluginContributionRef,
     ): Promise<ResolvedProviderRequestCostParser | null>;
+    acquireProviderBatch?(ref: PluginContributionRef): Promise<ResolvedProviderBatch | null>;
     createManagedProviderRuntimeInvocationServices?(input: Readonly<{
         accountAuthority?: ManagedProviderInvocationAccountAuthority;
         identity: PluginContributionRef;

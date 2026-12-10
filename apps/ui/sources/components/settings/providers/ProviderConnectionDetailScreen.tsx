@@ -1,4 +1,5 @@
 import { ProviderCompatibilityReview } from './detail/ProviderCompatibilityReview';
+import { ProviderConnectionBatchRows } from './detail/ProviderConnectionBatchRows';
 import * as React from 'react';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { PROVIDER_DETAIL_SETTINGS } from './providersSettings';
@@ -246,7 +247,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         accountServerId: serverId,
         accountAddressAvailable,
     } = providerTarget;
-    const { probeProviderConnection, accountScope: { resolution } } = useProviderActionClient(serverId, accountAddressAvailable ? undefined : null);
+    const { probeProviderConnection, runProviderBatch, accountScope: { resolution } } = useProviderActionClient(serverId, accountAddressAvailable ? undefined : null);
     const addressedScope = accountAddressAvailable && resolution.kind === 'bound' ? resolution.scope : null;
     const teamCredentialResourcesEnabled = useFeatureEnabled('teams.credentialResources', {
         scopeKind: 'spawn',
@@ -1164,6 +1165,10 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const onThisComputerRows = machineId ? (
         <>
             {query.machineError ? <ProviderErrorItems error={query.machineError} layout="inline" retry={refreshConnectionQuery} /> : null}
+            {focused && serverId && addressedScope && usageDeclaration?.definition.batch ? (
+                <ProviderConnectionBatchRows key={JSON.stringify([serverId, addressedScope.accountId, machineId, connection.connectionId])}
+                    connectionId={connection.connectionId} machineId={machineId} serverId={serverId} runBatch={runProviderBatch} />
+            ) : null}
             {endpointHosts.length > 0 && selectedMachineName ? (
                 <Item
                     testID="provider-connection-endpoint-access"

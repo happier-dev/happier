@@ -19,16 +19,20 @@ import type {
   ProviderProfileMigrationConflictConfirmRequest,
   ProviderProfileMigrationPreviewRequest,
   ProvidersService,
+  ProviderBatchRequest,
 } from '@happier-dev/plugin-sdk/providers';
 
 import type { MachineProviderRpcServices } from '@/api/machine/rpcHandlers.providers';
 import type { RuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import type { RuntimeProviderAccountModelProjectionContext } from '@/providers/modelManagement/runtimeServices';
 import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1, parseProviderActionRequestV1, type ProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { ProviderBatchRequestV1Schema, ProviderBatchResultV1Schema } from '@happier-dev/protocol/providers/contributions';
+import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1, resolveProviderActionRpcRouteV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { verifySavedProviderConnectionV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
 
 export type RuntimeProviderAccountActionRequest = Extract<ProviderActionRequestV1,
-  { actionId: 'providers.connections.describe' | 'providers.connections.enabled.set' | 'providers.models.list' }>
+  { actionId: import('@happier-dev/protocol/providers/providerActionIdsV1').ProviderBatchActionIdV1
+    | 'providers.connections.describe' | 'providers.connections.enabled.set' | 'providers.models.list' }>
   | Readonly<{ actionId: 'providers.probe'; input: Extract<DaemonProviderProbeRequestV1, { connectionId: string }> }>
   | Readonly<{ actionId: 'providers.binding.status'; input: DaemonProviderBindingStatusRequestV1 }>
   | Readonly<{ actionId: 'providers.models.refresh'; input: Extract<
@@ -40,6 +44,7 @@ export type RuntimeProviderAccountAction = (request: RuntimeProviderAccountActio
     | import('@happier-dev/protocol/rpc/providers').DaemonProviderConnectionMutationResponseV1
     | import('@happier-dev/protocol/rpc/providers').DaemonProviderProbeResponseV1
     | import('@happier-dev/protocol/rpc/providers').DaemonProviderBindingStatusResponseV1
+    | Awaited<ReturnType<RuntimeProviderModelManagementServices['batchForAccount']>>
     | Awaited<ReturnType<RuntimeProviderModelManagementServices['models']>>>;
 
 type RuntimeProviderOperationsMachineServices = MachineProviderRpcServices & Pick<
@@ -104,6 +109,7 @@ export function createCurrentRuntimeProviderOperationsSource(
         return producer.bind(binding);
       };
       const service: ProvidersService = {
+        batch: Object.freeze({ run: (request, options) => readBound().batch.run(request, options) }),
         connections: {
           describe: async (request, options) =>
             await readBound().connections.describe(request, options),
@@ -287,6 +293,21 @@ export function createRuntimeProviderOperationsProducer(input: Readonly<{
     executeForAccount: input.executeForAccount ?? (async () => ({ status: 'error', error: createProviderErrorV1('provider_catalog_unavailable') })),
     bind(binding: RuntimeProviderOperationsBinding): ProvidersService {
       return Object.freeze({
+        batch: Object.freeze({
+          run: async (request: ProviderBatchRequest, options?: PluginCancellationOptions) => {
+            const parsed = ProviderBatchRequestV1Schema.parse({ ...request, machineId: input.machineId });
+            const dispatch = (batchRequest: typeof parsed) => input.machineServices.batch
+              ? input.machineServices.batch(batchRequest, composeOperationSignal(binding, options))
+              : Promise.resolve({ status: 'error', error: createProviderErrorV1('provider_contribution_unavailable', batchRequest) });
+            const execution = { binding, options, prepare: () => parsed, dispatch,
+              parseResult: ProviderBatchResultV1Schema.parse };
+            const route = resolveProviderActionRpcRouteV1(PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1[parsed.batch.operation]);
+            return route.mutation ? executeMutation({ ...execution,
+              failure: error => ({ status: 'error', error }),
+              errorContext: ({ machineId, connectionId }) => ({ machineId, connectionId }),
+            }) : executeRead(execution);
+          },
+        }),
         usage: Object.freeze({
           refresh: async (request: ProviderUsageRefreshRequest, options?: PluginCancellationOptions) =>
             await executeRead({

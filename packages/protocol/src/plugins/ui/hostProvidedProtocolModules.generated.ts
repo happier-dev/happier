@@ -2316,6 +2316,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/providers/active-model-selection': () => import('../../providers/selection/activeSelectionValidationV1.js'),
     '@happier-dev/protocol/providers/agy/oauth': () => import('../../providers/agy/oauth.js'),
     '@happier-dev/protocol/providers/anthropic-models': () => import('../../providers/catalog/anthropic.js'),
+    '@happier-dev/protocol/providers/batchV1': () => import('../../providers/batchV1.js'),
     '@happier-dev/protocol/providers/binding-compatibility': () => import('../../providers/compatibility/resolve.js'),
     '@happier-dev/protocol/providers/brokerAdmissionFailureCodeV1': () => import('../../providers/brokerAdmissionFailureCodeV1.js'),
     '@happier-dev/protocol/providers/brokerRouteGrantV1': () => import('../../providers/brokerRouteGrantV1.js'),

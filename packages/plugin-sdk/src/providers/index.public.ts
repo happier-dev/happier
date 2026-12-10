@@ -1,5 +1,7 @@
 export type { AgentProviderRequirementsV1 } from './projections.js';
 export type { DaemonProviderUsageRefreshRequestV1, ProviderUsageParseResultV1 } from './projections.js';
+export type { ProviderBatchHandler, ProviderBatchRequest, ProviderBatchResult, ProviderBatchService } from './projections.js';
+export { ProviderBatchJobSchema, ProviderBatchResultsSchema, ProviderBatchResultSchema } from './projections.js';
 export type { ProviderReasoningEffortLevelV1 } from './projections.js';
 export {
     PROVIDER_REASONING_EFFORT_LEVELS_V1,

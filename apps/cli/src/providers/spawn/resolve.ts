@@ -136,7 +136,15 @@ export type ProviderSpawnAuthorizationResult =
 type ProviderDispatchGrantAuthorization = (destination: AssessedProviderEndpoint) =>
   Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }>;
 
-function captureProviderDispatchGrantAuthorization(input: Readonly<{
+export function matchesProviderDispatchDestination(
+  destination: AssessedProviderEndpoint,
+  admittedUrl: string,
+  admittedScope: AssessedProviderEndpoint['scope'],
+): boolean {
+  return destination.origin === new URL(admittedUrl).origin && destination.scope === admittedScope;
+}
+
+export function captureProviderDispatchGrantAuthorization(input: Readonly<{
   record: ResolvedProviderConnectionRecord;
   providerSettings: ProviderSettingsV1;
   endpointTemplateId: string | null;

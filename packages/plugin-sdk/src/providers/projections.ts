@@ -50,6 +50,15 @@ export type {
     AgentProviderRequirementsV1,
 } from '@happier-dev/protocol/providers/binding-compatibility';
 import type { PluginCancellationOptions } from '../lifecycle.js';
+import { ProviderBatchJobV1Schema as canonicalBatchJobSchema, ProviderBatchResultsV1Schema as canonicalBatchResultsSchema,
+    ProviderBatchResultV1Schema as canonicalBatchResultSchema } from '@happier-dev/protocol/providers/contributions';
+import type { ProviderBatchJobV1, ProviderBatchRequestV1, ProviderBatchResultsV1, ProviderBatchResultV1 } from '@happier-dev/protocol/providers/contributions';
+
+export type { ProviderBatchHandler } from '../managed-services/contract.js';
+type BatchSchema<TValue> = Readonly<{ safeParse(value: unknown): Readonly<{ success: true; data: TValue }> | Readonly<{ success: false }> }>;
+export const ProviderBatchJobSchema: BatchSchema<ProviderBatchJobV1> = canonicalBatchJobSchema;
+export const ProviderBatchResultsSchema: BatchSchema<ProviderBatchResultsV1> = canonicalBatchResultsSchema;
+export const ProviderBatchResultSchema: BatchSchema<ProviderBatchResultV1> = canonicalBatchResultSchema;
 
 export { areProviderContributionKeysEqualV1 } from '@happier-dev/protocol/providers/contribution-identity';
 export { containsProviderRegisteredSensitiveValue } from '@happier-dev/protocol/providers/sensitive-value-redaction';
@@ -344,8 +353,17 @@ export interface ProviderMigrationsService {
     ): Promise<ProviderProfileMigrationConflictConfirmResult>;
 }
 
+export type ProviderBatchRequest = Pick<ProviderBatchRequestV1, 'connectionId' | 'batch'>;
+export type ProviderBatchResult = ProviderBatchResultV1;
+
+/** @realm daemon */
+export interface ProviderBatchService {
+    run(request: ProviderBatchRequest, options?: PluginCancellationOptions): Promise<ProviderBatchResult>;
+}
+
 /** @realm daemon */
 export interface ProvidersService {
+    readonly batch: ProviderBatchService;
     readonly connections: ProviderConnectionsService;
     readonly catalog: ProviderCatalogService;
     readonly usage: ProviderUsageService;
