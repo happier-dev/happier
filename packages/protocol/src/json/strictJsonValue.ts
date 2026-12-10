@@ -138,6 +138,8 @@ const StrictJsonValueNormalizationSchema = z.transform((value, context): JsonVal
 export const StrictJsonValueSchema = lazyZodSchema(() => z.pipe(z.unknown(), StrictJsonValueNormalizationSchema));
 
 /** Normalize before parsing while letting JSON Schema discovery see the typed input. */
-export function withStrictJsonInput<TSchema extends z.core.$ZodType<unknown, JsonValue>>(schema: TSchema): z.ZodMiniPipe<typeof StrictJsonValueNormalizationSchema, TSchema> {
-  return z.pipe(StrictJsonValueNormalizationSchema, schema);
+export function withStrictJsonInput<TSchema extends z.core.$ZodType>(schema: TSchema): z.ZodMiniPipe<z.ZodMiniType, TSchema> {
+  // The downstream parser checks the normalized input itself, including fields
+  // whose input type is unknown and whose parsed output is strict JSON.
+  return z.pipe<z.ZodMiniType, TSchema>(StrictJsonValueNormalizationSchema, schema);
 }
