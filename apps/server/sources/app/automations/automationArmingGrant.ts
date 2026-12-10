@@ -1,4 +1,6 @@
 import { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
+import { WorkflowConditionSchema, isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows';
+import { ConversationNotificationDestinationV1Schema, type ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
 import { HostedTelegramDeliveryMaterialV1Schema } from '@happier-dev/plugins-channel-telegram/hosted';
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
@@ -21,7 +23,7 @@ import {
 } from '@happier-dev/protocol/automations/automationApiV3';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { parseAutomationStoredWorkflowDefinitionRecipeV2, type AutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 
 import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
@@ -67,6 +69,43 @@ type HostedEscrowArm = Extract<AccountArmedWorkflowGrantV1, { issuerMode: 'hoste
 type HostedEscrowRequest = Extract<AutomationArmingGrantV1, { issuerMode: 'hosted_escrow' }>;
 type HostedDeliveryDelegation = Extract<HostedEscrowArm['armingDelegation'], { capability: 'scheduledChannelsDelivery' }>;
 type HostedDataViewPin = Readonly<{ dataViewId: string; revision: number }>;
+
+function matchesHostedDeliveryDestination(
+    destination: ConversationNotificationDestinationV1,
+    pin: Readonly<{ connectionId: string; destinationDigest: string }>,
+): boolean {
+    return destination.newThread === undefined && destination.connectionId === pin.connectionId
+        && computeSha256HexDigest(createCanonicalJsonSigningInput(destination)) === pin.destinationDigest;
+}
+
+export async function readCurrentPlainHostedDataViewAlertInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    target: HostedDataViewPin;
+    alert: NonNullable<AutomationObservationOnlyDefinitionV1['hostedDataViewAlert']>;
+}>) {
+    const destination = ConversationNotificationDestinationV1Schema.safeParse(input.alert.destination);
+    if (!destination.success) return null;
+    const binding = await readHostedDataViewDeliveryBindingInTx(tx, {
+        accountId: input.accountId, dataViewId: input.target.dataViewId, dataViewRevision: input.target.revision,
+    });
+    if (!binding || !matchesHostedDeliveryDestination(destination.data, binding)
+        || !await readCurrentHostedChannelsConnectionPinInTx(tx, input.accountId, binding)) return null;
+    return { condition: input.alert.condition, destination: destination.data };
+}
+
+export async function assertPlainHostedDataViewAlertInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    accountMode: 'plain' | 'e2ee';
+    target: HostedDataViewPin | undefined;
+    observation: AutomationObservationOnlyDefinitionV1 | undefined;
+}>) {
+    const alert = input.observation?.hostedDataViewAlert;
+    if (!alert) return;
+    if (input.accountMode !== 'plain' || !input.target
+        || !await readCurrentPlainHostedDataViewAlertInTx(tx, { accountId: input.accountId, target: input.target, alert })) {
+        throw new AutomationValidationError('automation_resource_consent_required');
+    }
+}
 
 async function isCurrentHostedEscrowScope(
     grant: HostedEscrowRequest | HostedEscrowArm,
@@ -137,9 +176,10 @@ async function readHostedDeliveryMaterial(arm: HostedEscrowArm, delegation: Host
     try {
         const material = HostedTelegramDeliveryMaterialV1Schema.safeParse(JSON.parse(new TextDecoder().decode(plaintext)));
         if (!material.success || material.data.connection.connectionId !== delegation.connectionId
-            || material.data.destination.connectionId !== delegation.connectionId
-            || computeSha256HexDigest(createCanonicalJsonSigningInput(material.data.destination)) !== delegation.destinationDigest) return null;
-        return material.data;
+            || !matchesHostedDeliveryDestination(material.data.destination, delegation)) return null;
+        const condition = WorkflowConditionSchema.safeParse(material.data.condition);
+        if (!condition.success || !isWorkflowSeriesCondition(condition.data)) return null;
+        return { ...material.data, condition: condition.data };
     } catch {
         return null;
     } finally {

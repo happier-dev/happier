@@ -7,9 +7,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
   deliverConversationAutomationResultForInvocation,
+  deliverHostedScheduledAutomationResult,
   prepareConversationAutomationResultDelivery,
 } from './automationResultDelivery.js';
-import { settleConversationOutwardDeliveriesForConnectionDeletion } from './outwardDelivery.js';
+import { createConversationOutwardDeliveryCollectionStore, settleConversationOutwardDeliveriesForConnectionDeletion, type ConversationOutwardDeliveryObligation } from './outwardDelivery.js';
 import { conversationRetryDelayMs } from './retryBackoff.js';
 import { CHANNEL_DELIVERIES_COLLECTION, CHANNEL_STATE_COLLECTION } from './collections.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
@@ -146,6 +147,64 @@ function invocationContext(collections: Readonly<{
 }
 
 describe('Conversation Automation result delivery admission', () => {
+  it('delivers a Home-admitted schedule result once through existing outward custody', async () => {
+    const state = new MemoryCollection<Record<string, JsonValue>>();
+    const deliveries = new MemoryCollection<Record<string, JsonValue>>();
+    await state.put(currentConnectionFixture(), { expectedRevision: 'absent' });
+    const request = input();
+    const scheduledFor = caller.cause.occurredAt;
+    const scheduledCaller = {
+      ...caller,
+      cause: {
+        kind: 'trigger',
+        triggerKind: 'schedule',
+        triggerId: 'schedule-1',
+        triggerRevision: 1,
+        occurrenceKey: caller.cause.occurrenceKey,
+        occurredAt: scheduledFor,
+        evidence: { scheduledFor },
+      },
+    } as const satisfies NonNullable<PluginInvocationContext['caller']>;
+    const endpoint = request.opaqueContext.endpoint;
+    const scheduled = {
+      ...request,
+      opaqueContext: {
+        v: 1,
+        kind: 'scheduledHostedAutomationResultDelivery',
+        connectionId: request.opaqueContext.connectionId,
+        endpoint,
+        linkPreviewPolicy: request.opaqueContext.linkPreviewPolicy,
+      },
+    };
+    const context = { ...invocationContext({ state, deliveries }), caller: scheduledCaller };
+
+    await expect(deliverConversationAutomationResultForInvocation(scheduled, context))
+      .resolves.toEqual({ kind: 'blocked', code: 'unauthorizedCaller' });
+    const providerEffects: ConversationOutwardDeliveryObligation[] = [];
+    const delivery = {
+      store: createConversationOutwardDeliveryCollectionStore({
+        stateCollection: state, deliveriesCollection: deliveries, signal: context.signal,
+      }),
+      authority: { async checkCurrentness() { return { kind: 'current' as const }; } },
+      attemptId: 'hosted-first-attempt',
+      now: () => scheduledFor,
+      signal: context.signal,
+      async deliver({ obligation }: { obligation: ConversationOutwardDeliveryObligation }) {
+        providerEffects.push(obligation);
+        return { kind: 'delivered' as const, providerMessageIds: ['telegram-message-1'] };
+      },
+    };
+    const bySchedule = await deliverHostedScheduledAutomationResult({ input: scheduled, caller: scheduledCaller, delivery });
+    expect(bySchedule).toMatchObject({ kind: 'settled', custody: { state: 'delivered' } });
+    await expect(deliverHostedScheduledAutomationResult({
+      input: scheduled, caller: scheduledCaller, delivery: { ...delivery, attemptId: 'hosted-replayed-attempt' },
+    })).resolves.toMatchObject({ kind: 'settled', custody: { state: 'delivered' } });
+    expect(providerEffects).toHaveLength(1);
+    expect(providerEffects[0]).toMatchObject({ source, endpoint, content: { text: request.result.text } });
+    expect(providerEffects[0]).not.toHaveProperty('replyContext');
+    expect(deliveries.rows.size).toBe(1);
+  });
+
   it('reads retained route fields while ignoring retired root, endpoint and reply fields', () => {
     const retained = input();
     const prepared = prepareConversationAutomationResultDelivery({

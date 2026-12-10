@@ -27,6 +27,14 @@ describe('hosted database Data View source boundary', () => {
         await initEncrypt();
     });
 
+    it('refuses an alert series without the View’s authored read mapping before dialing', async () => {
+        expect(await runHostedDatabaseViewSource({
+            view: view(), expectedRevision: 1, signal: new AbortController().signal,
+            leaseExpiresAt: new Date(Date.now() + 30_000), secretValue: 'postgresql://reader:password@127.0.0.1:5432/example',
+            alertSeries: { scheduledFor: Date.now(), seasonality: 'none' },
+        })).toMatchObject({ status: 409, body: { ok: false, code: 'period_measure_mapping_required' } });
+    });
+
     it('refuses private destinations, mismatched engines and stale revisions before querying', async () => {
         const signal = new AbortController().signal;
         const source = view();

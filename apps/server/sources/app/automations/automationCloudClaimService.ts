@@ -1,7 +1,8 @@
 import { db } from '@/storage/db';
+import type { HostedDataViewDeliveryOutcome, Prisma } from '@prisma/client';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { z } from 'zod';
-import { afterTx, inTx, type Tx } from '@/storage/inTx';
+import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { resolveWorkerLeaseExpiresAt, workerLeaseActiveWhere, workerLeaseExpiredWhere } from '@/app/workers/workerLeaseContract';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
@@ -21,6 +22,9 @@ import { retainHostedDataViewResultInTx } from '@/app/dataViews/hostedDataViewRe
 import { settleCloudGrowthOccurrenceUsageInTx } from './automationCloudGrowthUsage';
 import type { GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
 import { applyAutomationRunTerminalEffectsTx } from './automationRunSucceeded';
+import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
+import { readCurrentHostedChannelsArmInTx, readCurrentPlainHostedDataViewAlertInTx } from './automationArmingGrant';
 
 export const CLOUD_AUTOMATION_LEASE_MS = 30_000;
 
@@ -153,6 +157,7 @@ async function settleCloudRunInTx(params: {
     previousState: 'queued' | 'claimed' | 'running'; state: 'cancelled' | 'failed' | 'succeeded' | 'outcome_uncertain';
     errorCode: string | null; now: Date; revision: number;
     run?: Readonly<{ automationId: string; causeKind: string; cloudJobKind: string | null }>;
+    deliveryOutcome?: HostedDataViewDeliveryOutcome;
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
 }) {
     const updated = await params.tx.automationRun.updateMany({
@@ -160,6 +165,7 @@ async function settleCloudRunInTx(params: {
             state: params.previousState, revision: params.revision },
         data: { state: params.state, errorCode: params.errorCode, finishedAt: params.now,
             leaseExpiresAt: null, revision: { increment: 1 },
+            ...(params.deliveryOutcome === undefined ? {} : { hostedDataViewDeliveryOutcome: params.deliveryOutcome }),
             ...(params.projection ? { dataViewResultCiphertext: new Uint8Array(params.projection.ciphertext),
                 dataViewResultRowCount: params.projection.rowCount } : {}) },
     });
@@ -374,27 +380,87 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
 
 export type CloudDataViewClaim = Extract<CloudAutomationClaim, { jobKind: 'data_view_run' }>;
 
-/** Re-read the exact running attempt at the point it requests authority for an outward effect. */
-export async function readActiveCloudDataViewLeaseInTx(tx: Tx, input: Readonly<{
+type CloudDataViewLeaseInput = Readonly<{
     claim: CloudDataViewClaim;
     workerId: string;
     now: Date;
-}>): Promise<Date | null> {
-    const { claim, workerId, now } = input;
+    templateVersion?: number;
+}>;
+
+function activeCloudDataViewRunWhere(input: CloudDataViewLeaseInput): Prisma.AutomationRunWhereInput {
+    const { claim, workerId, now, templateVersion } = input;
+    return {
+        id: claim.runId, accountId: claim.requesterAccountId, automationId: claim.automationId,
+        cloudJobKind: claim.jobKind, cloudDataViewId: claim.dataViewId, cloudDataViewRevision: claim.dataViewRevision,
+        causeKind: 'trigger', causeTriggerKind: 'schedule', triggerId: claim.triggerId,
+        causeTriggerRevision: claim.causeTriggerRevision, causeScheduledFor: new Date(claim.causeScheduledFor),
+        occurrenceKey: claim.occurrenceKey, attempt: claim.attempt, claimedByWorkerId: workerId,
+        state: 'running', leaseExpiresAt: workerLeaseActiveWhere(now),
+        automation: { is: { enabled: true, deletedAt: null, cloudJobKind: claim.jobKind,
+            cloudDataViewId: claim.dataViewId, cloudDataViewRevision: claim.dataViewRevision,
+            ...(templateVersion === undefined ? {} : { templateVersion }) } },
+    };
+}
+
+/** Re-read the exact running attempt at the point it requests authority for an outward effect. */
+export async function readActiveCloudDataViewLeaseInTx(tx: Tx, input: CloudDataViewLeaseInput): Promise<Date | null> {
     const run = await tx.automationRun.findFirst({
-        where: {
-            id: claim.runId, accountId: claim.requesterAccountId, automationId: claim.automationId,
-            cloudJobKind: claim.jobKind, cloudDataViewId: claim.dataViewId, cloudDataViewRevision: claim.dataViewRevision,
-            causeKind: 'trigger', causeTriggerKind: 'schedule', triggerId: claim.triggerId,
-            causeTriggerRevision: claim.causeTriggerRevision, causeScheduledFor: new Date(claim.causeScheduledFor),
-            occurrenceKey: claim.occurrenceKey, attempt: claim.attempt, claimedByWorkerId: workerId,
-            state: 'running', leaseExpiresAt: workerLeaseActiveWhere(now),
-            automation: { is: { enabled: true, deletedAt: null, cloudJobKind: claim.jobKind,
-                cloudDataViewId: claim.dataViewId, cloudDataViewRevision: claim.dataViewRevision } },
-        },
+        where: activeCloudDataViewRunWhere(input),
         select: { leaseExpiresAt: true },
     });
     return run?.leaseExpiresAt ?? null;
+}
+
+const hostedViewCustodyRequired = { kind: 'refused', code: 'offline_delivery_requires_home_custody' } as const;
+
+export async function readHostedDataViewAlertForClaim(input: Readonly<{ claim: CloudDataViewClaim; workerId: string }>) {
+    const { claim } = input;
+    const { runId, automationId, requesterAccountId: accountId, dataViewId, dataViewRevision } = claim;
+    return inTx(async tx => {
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [automationId], runIds: [runId] });
+        const now = new Date();
+        const run = await tx.automationRun.findFirst({
+            where: activeCloudDataViewRunWhere({ ...input, now }),
+            select: { automation: { select: { templateVersion: true, templateCiphertext: true } } },
+        });
+        if (!run?.automation) return hostedViewCustodyRequired;
+        const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
+        if (fence.status !== 'ready') return hostedViewCustodyRequired;
+
+        const { templateVersion, templateCiphertext } = run.automation;
+        if (fence.account.currentness.encryptionMode === 'plain') {
+            const alert = parseAutomationObservationOnlyDefinitionV1(templateCiphertext)?.hostedDataViewAlert;
+            if (!alert) return { kind: 'sourceOnly' } as const;
+            const ready = await readCurrentPlainHostedDataViewAlertInTx(tx, {
+                accountId, target: { dataViewId, revision: dataViewRevision }, alert,
+            });
+            return ready ? { kind: 'ready' as const, templateVersion, ...ready } : hostedViewCustodyRequired;
+        }
+        const binding = await readHostedDataViewDeliveryBindingInTx(tx, { accountId, dataViewId, dataViewRevision });
+        if (!binding) return { kind: 'sourceOnly' } as const;
+        const arm = await readCurrentHostedChannelsArmInTx(tx, { accountId, automationId, dataViewId, dataViewRevision, now });
+        return arm?.custody
+            ? { kind: 'ready' as const, templateVersion, condition: arm.condition, destination: arm.destination }
+            : hostedViewCustodyRequired;
+    }, { isolationLevel: 'ReadCommitted', transactionClass: 'automation-cloud-view-alert' });
+}
+
+export type ArmedHostedDataViewAlert = Extract<Awaited<ReturnType<typeof readHostedDataViewAlertForClaim>>, { kind: 'ready' }>;
+
+export async function hasHostedDataViewAlertCooldown(input: Readonly<{
+    claim: CloudDataViewClaim;
+    cooldownMs: number;
+}>): Promise<boolean> {
+    const { claim, cooldownMs } = input;
+    if (cooldownMs === 0) return false;
+    return inReadSnapshot(async tx => {
+        const previous = await tx.automationRun.findFirst({ where: {
+            accountId: claim.requesterAccountId, automationId: claim.automationId, cloudJobKind: claim.jobKind,
+            hostedDataViewDeliveryOutcome: 'delivered',
+            scheduledAt: { gt: new Date(claim.causeScheduledFor - cooldownMs), lt: new Date(claim.causeScheduledFor) },
+        }, select: { id: true } });
+        return previous !== null;
+    }, { transactionClass: 'automation-cloud-view-alert-cooldown', singleStatementRead: true });
 }
 
 export async function heartbeatCloudAutomationRun(params: { runId: string; workerId: string; attempt: number }): Promise<boolean> {
@@ -417,8 +483,12 @@ export async function startCloudAutomationRun(params: { runId: string; workerId:
     return updated.count === 1;
 }
 
+export type CloudAutomationRunOutcome =
+    | Readonly<{ kind: 'succeeded'; errorCode?: string; deliveryOutcome?: HostedDataViewDeliveryOutcome }>
+    | Readonly<{ kind: 'failed' | 'outcome_uncertain'; errorCode?: string }>;
+
 export async function settleCloudAutomationRun(params: { runId: string; workerId: string; attempt: number;
-    outcome: { kind: 'succeeded' | 'failed' | 'outcome_uncertain'; errorCode?: string };
+    outcome: CloudAutomationRunOutcome;
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
     crawl?: Readonly<{ placementRevision: number; rows: readonly GrowthRow[] }>;
 }): Promise<boolean> {
@@ -470,7 +540,9 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
         }
         const settled = await settleCloudRunInTx({ tx, runId: params.runId, accountId: run.accountId,
             previousState: 'running', state: outcome.kind, errorCode: outcome.errorCode ?? null,
-            now, revision: run.revision, run, projection: retainProjection ? params.projection : undefined });
+            now, revision: run.revision, run, projection: retainProjection ? params.projection : undefined,
+            deliveryOutcome: run.cloudJobKind === 'data_view_run' && outcome.kind === 'succeeded'
+                && params.outcome.kind === 'succeeded' ? params.outcome.deliveryOutcome : undefined });
         if (!settled && params.crawl) throw new Error('Cloud crawl lost its Run while settling');
         if (settled) afterTx(tx, () => publishHomeWorkerWake('growth'));
         return settled;

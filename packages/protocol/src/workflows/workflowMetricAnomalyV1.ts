@@ -1,4 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
+import type { WorkflowMetricSeriesV1 } from './workflowMetricSeriesV1.js';
 
 /** Complete, ordered UTC periods supplied by the Data View series Action. */
 export type CompleteMetricPeriod = Readonly<{ period: Readonly<{ from: number; to: number }>; value: number }>;
@@ -194,6 +195,17 @@ export function evaluateMetricAnomaly(
   if (samples.length < 6) return { kind: 'insufficient_history', comparableSamples: samples.length };
   samples.sort((a, b) => a - b);
   return evaluateFromSorted(samples, current.value, policy);
+}
+
+/** Evaluate the latest complete period, retaining the source's completeness and tail semantics. */
+export function evaluateWorkflowMetricSeries(
+  series: WorkflowMetricSeriesV1,
+  policy: MetricPolicy,
+): Readonly<{ evaluation: MetricAnomalyEvaluation; periodTo?: number }> {
+  const periodTo = series.periods.at(-1)?.period.to;
+  if (!series.provenance.completeness.complete || series.truncatedTail || series.missingPeriods?.some(period =>
+    periodTo === undefined || period.to > periodTo)) return { evaluation: { kind: 'incomplete' }, periodTo };
+  return { evaluation: evaluateMetricAnomaly(series.periods, policy, series.incompleteCurrentPeriod), periodTo };
 }
 
 /** Preview a selected range against earlier complete periods in the supplied series. */

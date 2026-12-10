@@ -1,8 +1,7 @@
 import { z } from 'zod/mini';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
-import { DatabaseConnectionRefV1Schema, DatabaseStatementV1Schema, DatabaseValueV1Schema,
-    SavedDatabaseQueryRefV1Schema } from '@happier-dev/plugin-sdk/database';
+import { SavedDatabaseQueryRefV1Schema } from '@happier-dev/plugin-sdk/database';
 import { asProtocolZod } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
 import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishInputV1Schema,
     HostedDataViewPublishSuccessV1Schema, HostedDataViewPublishFailureV1Schema,
@@ -12,7 +11,7 @@ import type { Fastify } from '../../types';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { HostedAnalyticsViewSourceSchema } from '@/app/dataViews/hostedAnalyticsViewSource';
-import { publishHostedDataView, readHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
+import { HostedDatabaseViewDefinitionSchema, publishHostedDataView, readHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
 import { readHostedDataViewRunResult } from '@/app/dataViews/readHostedDataViewRunResult';
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 
@@ -26,8 +25,7 @@ const SourceSchema = z.discriminatedUnion('kind', [
         engine: z.enum(['postgresql', 'mysql']),
         credentialResourceId: nonempty,
         credentialRevision: positiveInt,
-        definition: z.strictObject({ statement: asProtocolZod(DatabaseStatementV1Schema), connectionRef: asProtocolZod(DatabaseConnectionRefV1Schema),
-            parameters: z.array(z.strictObject({ name: nonempty, defaultValue: z.optional(asProtocolZod(DatabaseValueV1Schema)) })) }),
+        definition: HostedDatabaseViewDefinitionSchema,
     }),
     z.strictObject({ kind: z.literal('analytics_view'), definition: HostedAnalyticsViewSourceSchema }),
 ]);

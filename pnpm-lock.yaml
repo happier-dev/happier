@@ -1092,6 +1092,9 @@ importers:
       '@happier-dev/cli-common':
         specifier: 0.0.0
         version: link:../../packages/cli-common
+      '@happier-dev/database-protocol':
+        specifier: 0.0.0
+        version: link:../../packages/database-protocol
       '@happier-dev/databases':
         specifier: 0.0.0
         version: link:../../packages/databases
@@ -1116,6 +1119,9 @@ importers:
       '@happier-dev/plugin-ui':
         specifier: 0.0.0
         version: link:../../packages/plugin-ui
+      '@happier-dev/plugins-analytics-views':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/analytics-views
       '@happier-dev/plugins-channel-discord':
         specifier: 0.0.0
         version: link:../../packages/plugins/channel-discord

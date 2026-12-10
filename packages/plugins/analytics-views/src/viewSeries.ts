@@ -1,5 +1,5 @@
 import type { SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
-import type { DatabaseCellV1, DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseCellV1, DatabaseStatementResultV1, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 
 import type { ProtocolSchemaOutput, WorkflowMetricSeriesResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 
@@ -159,6 +159,24 @@ export function projectAnalyticsViewSeries({ queryRef, mapping, range, observedA
     }
 
     if (!ordered) periods.sort((left, right) => left.period.from - right.period.from);
+    return completeSeries({ periods, provenance, start, end, completeEnd, duration, range });
+}
+
+type MetricPoint = Readonly<{ period: Period; value: number }>;
+type MetricProvenance = Readonly<{
+    queryRef: SavedDatabaseQueryRefV1 | Readonly<{ dataViewId: string; revision: number }>;
+    completeness: DatabaseStatementResultV1['completeness'];
+}>;
+
+function completeSeries({ periods, provenance, start, end, completeEnd, duration, range }: Readonly<{
+    periods: MetricPoint[];
+    provenance: MetricProvenance;
+    start: number;
+    end: number;
+    completeEnd: number;
+    duration: number;
+    range: Period;
+}>): AnalyticsViewSeriesResult {
     const missingPeriods: Period[] = [];
     let next = start;
     for (const { period } of periods) {
@@ -166,12 +184,38 @@ export function projectAnalyticsViewSeries({ queryRef, mapping, range, observedA
         next = period.to;
     }
     const tail = next < completeEnd ? { from: next, to: completeEnd } : undefined;
-    if (tail && result.completeness.complete) missingPeriods.push(tail);
+    if (tail && provenance.completeness.complete) missingPeriods.push(tail);
     return {
         periods, provenance,
         ...(missingPeriods.length ? { missingPeriods } : {}),
         ...(completeEnd < end && end > range.from && completeEnd >= 0
             ? { incompleteCurrentPeriod: { from: completeEnd, to: completeEnd + duration } } : {}),
-        ...(tail && !result.completeness.complete ? { truncatedTail: tail } : {}),
+        ...(tail && !provenance.completeness.complete ? { truncatedTail: tail } : {}),
     };
+}
+
+/** Translate native telemetry buckets into the same period contract as a mapped SQL View. */
+export function projectNativeAnalyticsTrendSeries({
+    viewRef, measure, bucketMs, range, result,
+}: Readonly<{
+    viewRef: Readonly<{ dataViewId: string; revision: number }>;
+    measure: 'events' | 'uniqueActors';
+    bucketMs: number;
+    range: Period;
+    result: ProtocolSchemaOutput<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result>;
+}>): AnalyticsViewSeriesResult {
+    const provenance = { queryRef: viewRef, completeness: { complete: true } } satisfies MetricProvenance;
+    const start = Math.ceil(range.from / bucketMs) * bucketMs;
+    const completeEnd = Math.floor(range.to / bucketMs) * bucketMs;
+    const periods: MetricPoint[] = [];
+    let lastFrom = -Infinity;
+    for (const bucket of result.buckets) {
+        const from = bucket.at;
+        if (from < start || from >= completeEnd) continue;
+        if (from % bucketMs !== 0 || from <= lastFrom) return { unavailable: 'period_start_unaligned', provenance };
+        lastFrom = from;
+        const value = bucket[measure];
+        if (value !== null) periods.push({ period: { from, to: from + bucketMs }, value });
+    }
+    return completeSeries({ periods, provenance, start, end: range.to, completeEnd, duration: bucketMs, range });
 }

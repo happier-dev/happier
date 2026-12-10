@@ -13,6 +13,7 @@ type TelegramHttpRequestInput =
   Parameters<PluginInvocationContext['services']['http']['request']>[0];
 
 import {
+  deliverTelegramHostMessage,
   deliverTelegramMessage,
   fetchTelegramAttachments,
   pollTelegramObservations,
@@ -330,6 +331,7 @@ describe('Telegram Channel provider actions', () => {
           endpoint: { kind: 'direct', audience: 'direct', id: '456' } } };
       expect(await sender!(request, { ...context, caller: undefined })).toMatchObject({ status: 'accepted' });
       expect(effects).toMatchObject([{ chat_id: '456', text: 'App needs attention\nA saved health check failed.' }]);
+      expect(effects[0]).not.toHaveProperty('reply_parameters');
       expect(await sender!({ ...request, deliveryId: 'report-1', title: 'Report', body: 'Plain report',
         attachments: [{ filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }] },
       { ...context, caller: undefined })).toMatchObject({ status: 'accepted' });
@@ -342,6 +344,38 @@ describe('Telegram Channel provider actions', () => {
       expect(http.request).toHaveBeenCalledTimes(requestCount);
     } finally { await kit.dispose(); }
   });
+  it.each([
+    { botId: 123, withdrawn: false },
+    { botId: 789, withdrawn: false },
+    { botId: 123, withdrawn: true },
+  ])('proves a hosted Saved Secret belongs to the selected Telegram bot before delivery ($botId, withdrawn=$withdrawn)', async ({ botId, withdrawn }) => {
+    const identity = botIdentity();
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+      if (input.url.endsWith('/getMe')) return response({ ...identity, result: { ...identity.result, id: botId } });
+      if (input.url.endsWith('/sendMessage')) return response({ ok: true, result: { message_id: 88 } });
+      throw new Error('Unexpected hosted Telegram request');
+    }) };
+    const revoked = new Error('Fixture credential scope expired during getMe');
+    const pending = deliverTelegramHostMessage({
+      ...connection, endpoint: { kind: 'direct', audience: 'direct', id: '456' },
+      content: { text: 'Scheduled alert' }, deliveryKey: 'scheduled-alert', linkPreviewPolicy: 'suppress',
+    }, {
+      ...coreContext(http),
+      async assertHostedCredentialCurrent() { if (withdrawn) throw revoked; },
+    });
+    const methods = () => http.request.mock.calls.map(([request]) => new URL(request.url).pathname.split('/').at(-1));
+    if (withdrawn) {
+      await expect(pending).rejects.toBe(revoked);
+      expect(methods()).toEqual(['getMe']);
+    } else if (botId === 123) {
+      await expect(pending).resolves.toEqual({ kind: 'delivered', providerMessageIds: ['88'] });
+      expect(methods()).toEqual(['getMe', 'sendMessage']);
+    } else {
+      await expect(pending).resolves.toEqual({ kind: 'notDelivered', retry: 'never' });
+      expect(methods()).toEqual(['getMe']);
+    }
+  });
+
   it('resolves and sends an ordinary destination without repeating bot identity acquisition', async () => {
     const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
       if (input.url.endsWith('/getMe')) return response(botIdentity());

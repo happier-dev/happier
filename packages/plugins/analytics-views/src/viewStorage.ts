@@ -153,6 +153,7 @@ export async function consentToHostedAnalyticsView(
     const viewRef = current.hostedDataViewId === undefined && deliveryIntent === undefined
         ? await writeAnalyticsView(context, artifactId, revision, { ...current, hostedDataViewId })
         : input.viewRef;
+    const series = deliveryIntent === 'alert' && current.presentation.kind === 'table' ? current.presentation.series : undefined;
     const publication = {
         id: hostedDataViewId, viewArtifactId: artifactId, viewRevision: viewRef.revision.bodyVersion,
         consent,
@@ -161,7 +162,7 @@ export async function consentToHostedAnalyticsView(
         sourceJson: JSON.stringify({
             kind: 'database_query', savedQuery: current.source.savedQuery, contentDigest: definition.contentDigest,
             engine, credentialResourceId: credential.resourceId, credentialRevision: credential.revision,
-            definition: { statement, connectionRef, parameters: definition.parameters },
+            definition: { statement, connectionRef, parameters: definition.parameters, ...(series ? { series } : {}) },
         }),
     };
     const result = await actions.execute('dataViews.hosted.publish', publication, options);

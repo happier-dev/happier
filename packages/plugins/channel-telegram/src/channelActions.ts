@@ -249,8 +249,16 @@ async function finalizeTelegramPollResult(
 
 type TelegramPollIdentityCache = Map<string, Readonly<{ fingerprint: string; identity: TelegramBotIdentity }>>;
 
+type TelegramBotInvocationContext = Pick<PluginInvocationContext, 'signal'> & Readonly<{
+  services: Readonly<{
+    connectedAccounts: Pick<PluginInvocationContext['services']['connectedAccounts'], 'materialize'>;
+    http: Pick<PluginInvocationContext['services']['http'], 'request'>;
+    logger?: Pick<PluginInvocationContext['services']['logger'], 'warn'>;
+  }>;
+}>;
+
 async function createExactTelegramBotApi(
-  context: PluginInvocationContext,
+  context: TelegramBotInvocationContext,
   credentialRef: ConnectedAccountRef,
   identities?: TelegramPollIdentityCache,
 ): Promise<TelegramBotApi | ConversationProviderFailureV1> {
@@ -300,7 +308,7 @@ async function createExactTelegramBotApi(
 }
 
 async function connectionApi(
-  context: PluginInvocationContext,
+  context: TelegramBotInvocationContext,
   input: ConversationProviderConnectionInputV1,
   identities?: TelegramPollIdentityCache,
 ): Promise<TelegramBotApi | ConversationProviderFailureV1> {
@@ -1131,6 +1139,12 @@ export async function deliverTelegramHostMessage(input: unknown, context: Plugin
     || (request.endpoint.kind === 'thread' && chatId.startsWith('-100') && messageThreadId === '1')
   ) {
     return { kind: 'notDelivered', retry: 'never' };
+  }
+  if (context.assertHostedCredentialCurrent) {
+    // Home substitutes a scoped Saved Secret for the original Connected Account token.
+    const identity = await readConnectionIdentity(api, request, context.signal);
+    if ('kind' in identity) return preSendFailureResult(identity);
+    await context.assertHostedCredentialCurrent();
   }
   if (context.signal.aborted) return { kind: 'notDelivered', retry: 'safe' };
   if (request.newThread !== undefined) {

@@ -14,7 +14,7 @@ import type { WorkflowActionFieldBindingV1, WorkflowActionValueReferenceV1 } fro
 import { listWorkflowActionTextInputIndexesV1, renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { compactWorkflowPromptContext, projectWorkflowPromptContext, renderWorkflowPromptContext } from './workflowPromptContext';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
-import { deriveMetricSeriesRange, evaluateMetricAnomaly, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { deriveMetricSeriesRange, evaluateWorkflowMetricSeries, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 
 export { isWorkflowJsonObject } from './workflowValues';
 export type { WorkflowJsonValue } from './workflowValues';
@@ -433,10 +433,7 @@ export async function evaluateWorkflowAnomalyCondition(
     const unavailable = WorkflowMetricSeriesUnavailableV1Schema.safeParse(source);
     throw new WorkflowInputResolutionError(unavailable.success ? unavailable.data.unavailable : 'invalid_condition');
   }
-  const periodTo = series.data.periods.at(-1)?.period.to;
-  if (!series.data.provenance.completeness.complete || series.data.truncatedTail || series.data.missingPeriods?.some(period =>
-    periodTo === undefined || period.to > periodTo)) return { evaluation: { kind: 'incomplete' }, periodTo };
-  return { evaluation: evaluateMetricAnomaly(series.data.periods, condition, series.data.incompleteCurrentPeriod), periodTo };
+  return evaluateWorkflowMetricSeries(series.data, condition);
 }
 
 /** Uses ordinary short-circuit semantics and retains only the top-level winning arm. */

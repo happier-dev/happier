@@ -3528,6 +3528,11 @@ enum AutomationRunState {
     waiting_for_review
 }
 
+enum HostedDataViewDeliveryOutcome {
+    delivered
+    cooldown
+}
+
 enum WorkflowRunCustodyState {
     pending
     settled

@@ -380,7 +380,7 @@ const hostedChannelsDestinationMismatch = { kind: 'refused', code: 'offline_deli
 
 /** Scope the Channels delivery store and credential use to one running View occurrence. */
 export async function acquireHostedChannelsDelivery(
-    input: Readonly<{ claim: CloudDataViewClaim; workerId: string }>,
+    input: Readonly<{ claim: CloudDataViewClaim; workerId: string; templateVersion?: number }>,
     request: HostedChannelsDeliveryRequest,
 ) {
     const { claim, workerId } = input;
@@ -428,7 +428,7 @@ export async function acquireHostedChannelsDelivery(
     async function readScope(tx: Tx) {
         await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [automationId], runIds: [runId] });
         const now = new Date();
-        const leaseExpiresAt = await readActiveCloudDataViewLeaseInTx(tx, { claim, workerId, now });
+        const leaseExpiresAt = await readActiveCloudDataViewLeaseInTx(tx, { claim, workerId, now, templateVersion: input.templateVersion });
         if (!leaseExpiresAt) return hostedChannelsCustodyRequired;
         const binding = await readHostedDataViewDeliveryBindingInTx(tx, { accountId, dataViewId, dataViewRevision });
         if (!binding) return hostedChannelsCustodyRequired;

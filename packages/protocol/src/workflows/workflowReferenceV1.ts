@@ -218,8 +218,10 @@ export const WorkflowPercentChangeConditionV1Schema = z.strictObject({
   ...workflowPercentChangePolicyShape,
 });
 
-export type WorkflowSeriesCondition = Readonly<z.infer<typeof WorkflowMetricAnomalyConditionV1Schema>
-  | z.infer<typeof WorkflowPercentChangeConditionV1Schema>>;
+export const WorkflowSeriesConditionV1Schema = z.discriminatedUnion('kind', [
+  WorkflowMetricAnomalyConditionV1Schema, WorkflowPercentChangeConditionV1Schema,
+]);
+export type WorkflowSeriesCondition = Readonly<z.infer<typeof WorkflowSeriesConditionV1Schema>>;
 export function isWorkflowSeriesCondition(condition: WorkflowCondition | undefined): condition is WorkflowSeriesCondition {
   return condition?.kind === 'anomaly' || condition?.kind === 'percent_change';
 }

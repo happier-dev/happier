@@ -1,6 +1,8 @@
+import { z } from 'zod/mini';
 import { isDeepStrictEqual } from 'node:util';
-import { computeSavedDatabaseQueryContentDigestV1, type SavedDatabaseQueryRefV1, type SavedDatabaseQueryV1 } from '@happier-dev/database-protocol/v1';
-import type { DatabaseStatementV1 } from '@happier-dev/plugin-sdk/database';
+import { AnalyticsViewSeriesMappingV1Schema, computeSavedDatabaseQueryContentDigestV1, type SavedDatabaseQueryRefV1, type SavedDatabaseQueryV1 } from '@happier-dev/database-protocol/v1';
+import { DatabaseConnectionRefV1Schema, DatabaseStatementV1Schema, DatabaseValueV1Schema } from '@happier-dev/plugin-sdk/database';
+import { asProtocolZod } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
@@ -9,6 +11,14 @@ import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTer
 import { HostedDataViewDeliveryBindingV1Schema, type HostedDataViewPublishInputV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 
+export const HostedDatabaseViewDefinitionSchema = z.strictObject({
+    statement: asProtocolZod(DatabaseStatementV1Schema),
+    connectionRef: asProtocolZod(DatabaseConnectionRefV1Schema),
+    parameters: z.array(z.strictObject({ name: z.string().check(z.minLength(1)),
+        defaultValue: z.optional(asProtocolZod(DatabaseValueV1Schema)) })),
+    series: z.optional(asProtocolZod(AnalyticsViewSeriesMappingV1Schema)),
+});
+
 type DatabaseSource = Readonly<{
     kind: 'database_query';
     savedQuery: SavedDatabaseQueryRefV1;
@@ -16,9 +26,7 @@ type DatabaseSource = Readonly<{
     engine: 'postgresql' | 'mysql';
     credentialResourceId: string;
     credentialRevision: number;
-    definition: Readonly<{ statement: DatabaseStatementV1;
-        connectionRef: SavedDatabaseQueryV1['connectionRef'];
-        parameters: SavedDatabaseQueryV1['parameters'] }>;
+    definition: Readonly<z.output<typeof HostedDatabaseViewDefinitionSchema>>;
 }>;
 type AnalyticsSource = Readonly<{ kind: 'analytics_view'; definition: Readonly<Record<string, unknown>> }>;
 export type HostedDataViewSource = DatabaseSource | AnalyticsSource;

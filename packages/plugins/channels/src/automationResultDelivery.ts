@@ -28,19 +28,29 @@ import { conversationRetryDelayMs } from './retryBackoff.js';
 import {
   admitConversationOutwardDeliveryReady,
   createConversationOutwardDeliveryCollectionStore,
+  deliverConversationOutwardDelivery,
   type ConversationOutwardDeliveryObligation,
+  type ConversationOutwardDeliveryResult,
   type ConversationOutwardDeliverySuppressionReason,
 } from './outwardDelivery.js';
 
-export type ConversationAutomationResultRouteV1 = Readonly<{
+type AutomationResultRoute = Readonly<{
   connectionId: string;
-  bindingId: string;
-  bindingRevision?: number;
-  connectionAuthorityEpoch?: number;
-  bindingAuthorityEpoch?: number;
   endpoint: ConversationResolvedEndpointV1;
-  replyContext: ConversationDeliveryReplyContextV1;
   linkPreviewPolicy: ConversationDeliveryLinkPreviewPolicyV1;
+}>;
+
+export type ConversationAutomationResultRouteV1 = AutomationResultRoute & (
+  | Readonly<{ bindingId: string; replyContext: ConversationDeliveryReplyContextV1 }>
+  | Readonly<{ bindingId?: undefined; replyContext?: undefined }>
+);
+
+type ResultDeliveryOrigin = 'conversation' | 'hostedSchedule';
+type HostedScheduleCaller = Readonly<{
+  kind: 'automationRun';
+  automationId: string;
+  runId: string;
+  cause: Readonly<{ kind: 'trigger'; triggerKind: 'schedule' }>;
 }>;
 
 type AutomationTextResultDeliveryInputV1 = AutomationResultDeliveryInputV1 & Readonly<{
@@ -61,60 +71,63 @@ export type ConversationAutomationResultDeliveryPreparation =
     code: 'contractIncompatible' | 'invalidCustodyRequest' | 'unauthorizedCaller';
   }>;
 
-type ParsedConversationAutomationResultHandoff = Readonly<{
-  route: ConversationAutomationResultRouteV1;
-}>;
-
 const positiveSafeIntegerSchema = defineProtocolNumber({ integer: true, minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
-// Automation persists this provider-private route as opaque JSON. Project its
-// known facts here; the outer Automation Action still uses strict admission.
-const storedAutomationResultRouteSchema = createProtocolStoredReadSchema(defineProtocolObject({
+const resultRouteFields = {
   v: defineProtocolLiteral(1),
-  kind: defineProtocolLiteral('conversationAutomationResultDelivery'),
   connectionId: ConversationConnectionIdV1Schema,
-  bindingId: ConversationBindingIdV1Schema,
-  bindingRevision: positiveSafeIntegerSchema.optional(),
-  connectionAuthorityEpoch: positiveSafeIntegerSchema.optional(),
-  bindingAuthorityEpoch: positiveSafeIntegerSchema.optional(),
   endpoint: ConversationResolvedEndpointV1Schema,
-  reply: defineProtocolObject({
-    providerMessageId: defineProtocolString(),
-  }, { policy: 'closed' }),
   linkPreviewPolicy: defineProtocolUnion([
     defineProtocolLiteral(CONVERSATION_DELIVERY_LINK_PREVIEW_POLICIES_V1[0]),
     defineProtocolLiteral(CONVERSATION_DELIVERY_LINK_PREVIEW_POLICIES_V1[1]),
   ]),
+};
+// Automation persists this provider-private route as opaque JSON. Retained
+// conversation routes can contain retired fields.
+const storedAutomationResultRouteSchema = createProtocolStoredReadSchema(defineProtocolObject({
+  ...resultRouteFields,
+  kind: defineProtocolLiteral('conversationAutomationResultDelivery'),
+  bindingId: ConversationBindingIdV1Schema,
+  bindingRevision: positiveSafeIntegerSchema.optional(),
+  connectionAuthorityEpoch: positiveSafeIntegerSchema.optional(),
+  bindingAuthorityEpoch: positiveSafeIntegerSchema.optional(),
+  reply: defineProtocolObject({
+    providerMessageId: defineProtocolString(),
+  }, { policy: 'closed' }),
 }, { policy: 'closed' }));
+const scheduledHostedResultRouteSchema = defineProtocolObject({
+  ...resultRouteFields,
+  kind: defineProtocolLiteral('scheduledHostedAutomationResultDelivery'),
+}, { policy: 'closed' });
 
 function isExactAutomationRunCaller(input: Readonly<{
-  caller: PluginInvocationCaller | undefined;
+  caller: PluginInvocationCaller | HostedScheduleCaller | undefined;
   automationId: string;
   runId: string;
+  origin: ResultDeliveryOrigin;
 }>): boolean {
   const { caller } = input;
-  return caller?.kind === 'automationRun'
-    && caller.cause.kind === 'conversation'
-    && caller.automationId === input.automationId
-    && caller.runId === input.runId;
+  if (caller?.kind !== 'automationRun'
+    || caller.automationId !== input.automationId || caller.runId !== input.runId) return false;
+  const { cause } = caller;
+  return input.origin === 'hostedSchedule'
+    ? cause.kind === 'trigger' && cause.triggerKind === 'schedule'
+    : cause.kind === 'conversation';
 }
 
-function readRoute(opaqueContext: unknown): ParsedConversationAutomationResultHandoff | undefined {
+function readRoute(opaqueContext: unknown, origin: ResultDeliveryOrigin): ConversationAutomationResultRouteV1 | undefined {
+  if (origin === 'hostedSchedule') {
+    const parsed = scheduledHostedResultRouteSchema.safeParse(opaqueContext);
+    if (!parsed.success) return undefined;
+    const { connectionId, endpoint, linkPreviewPolicy } = parsed.data;
+    return { connectionId, endpoint, linkPreviewPolicy };
+  }
+
   const parsed = storedAutomationResultRouteSchema.safeParse(opaqueContext);
   if (!parsed.success) return undefined;
-  const context = parsed.data;
-  if (!ConversationDeliveryReplyContextV1Schema.safeParse({
-      replyToMessageId: context.reply.providerMessageId,
-    }).success) return undefined;
-
-  return {
-    route: {
-      connectionId: context.connectionId,
-      bindingId: context.bindingId,
-      endpoint: context.endpoint,
-      replyContext: { replyToMessageId: context.reply.providerMessageId },
-      linkPreviewPolicy: context.linkPreviewPolicy,
-    },
-  };
+  const { connectionId, bindingId, endpoint, reply, linkPreviewPolicy } = parsed.data;
+  const replyContext = ConversationDeliveryReplyContextV1Schema.safeParse({ replyToMessageId: reply.providerMessageId });
+  if (!replyContext.success) return undefined;
+  return { connectionId, bindingId, endpoint, replyContext: replyContext.data, linkPreviewPolicy };
 }
 
 function matchesOuterAutomationResultSource(input: Readonly<{
@@ -134,8 +147,10 @@ function matchesOuterAutomationResultSource(input: Readonly<{
  */
 export function prepareConversationAutomationResultDelivery(input: Readonly<{
   input: unknown;
-  caller?: PluginInvocationCaller;
+  caller?: PluginInvocationCaller | HostedScheduleCaller;
+  origin?: ResultDeliveryOrigin;
 }>): ConversationAutomationResultDeliveryPreparation {
+  const origin = input.origin ?? 'conversation';
   const parsedInput = AutomationResultDeliveryInputV1Schema.safeParse(input.input);
   if (!parsedInput.success) return { kind: 'blocked', code: 'invalidCustodyRequest' };
   const admitted = parsedInput.data;
@@ -143,6 +158,7 @@ export function prepareConversationAutomationResultDelivery(input: Readonly<{
     caller: input.caller,
     automationId: admitted.automationId,
     runId: admitted.runId,
+    origin,
   })) return { kind: 'blocked', code: 'unauthorizedCaller' };
   if (!matchesOuterAutomationResultSource(admitted)) {
     return { kind: 'blocked', code: 'invalidCustodyRequest' };
@@ -154,13 +170,13 @@ export function prepareConversationAutomationResultDelivery(input: Readonly<{
   if (result.text.length === 0) {
     return { kind: 'blocked', code: 'invalidCustodyRequest' };
   }
-  const handoff = readRoute(admitted.opaqueContext);
-  if (handoff === undefined) return { kind: 'blocked', code: 'invalidCustodyRequest' };
+  const route = readRoute(admitted.opaqueContext, origin);
+  if (route === undefined) return { kind: 'blocked', code: 'invalidCustodyRequest' };
 
   return {
     kind: 'prepared',
     input: { ...admitted, result },
-    route: handoff.route,
+    route,
     source: admitted.source,
   };
 }
@@ -175,6 +191,35 @@ function resultForSuppressedCustody(
     return { kind: 'suppressed', reason: 'audienceRevoked' };
   }
   return { kind: 'suppressed', reason: 'bindingDeleted' };
+}
+
+function automationResultObligation(admission: PreparedConversationAutomationResultDelivery): ConversationOutwardDeliveryObligation {
+  return {
+    connectionId: admission.route.connectionId,
+    ...(admission.route.bindingId === undefined ? {} : { bindingId: admission.route.bindingId }),
+    routeAuthority: {},
+    source: admission.source,
+    endpoint: admission.route.endpoint,
+    content: { text: admission.input.result.text },
+    deliveryKey: `automation:${admission.source.resultId}`,
+    ...(admission.route.replyContext === undefined ? {} : { replyContext: admission.route.replyContext }),
+    linkPreviewPolicy: admission.route.linkPreviewPolicy,
+  };
+}
+
+/** Deliver an admitted Home schedule result through its scoped outward custody. */
+export async function deliverHostedScheduledAutomationResult(request: Readonly<{
+  input: unknown;
+  caller: HostedScheduleCaller;
+  delivery: Omit<Parameters<typeof deliverConversationOutwardDelivery>[0], 'obligation' | 'retainedRecord'>;
+}>): Promise<ConversationOutwardDeliveryResult | Extract<ConversationAutomationResultDeliveryPreparation, { kind: 'blocked' }>> {
+  const admission = prepareConversationAutomationResultDelivery({
+    input: request.input,
+    caller: request.caller,
+    origin: 'hostedSchedule',
+  });
+  if (admission.kind === 'blocked') return admission;
+  return await deliverConversationOutwardDelivery({ ...request.delivery, obligation: automationResultObligation(admission) });
 }
 
 /**
@@ -192,18 +237,6 @@ export async function deliverConversationAutomationResultForInvocation(
   });
   if (admission.kind === 'blocked') return admission;
 
-  const obligation = {
-    connectionId: admission.route.connectionId,
-    bindingId: admission.route.bindingId,
-    routeAuthority: {},
-    source: admission.source,
-    endpoint: admission.route.endpoint,
-    content: { text: admission.input.result.text },
-    deliveryKey: `automation:${admission.source.resultId}`,
-    replyContext: admission.route.replyContext,
-
-    linkPreviewPolicy: admission.route.linkPreviewPolicy,
-  } satisfies ConversationOutwardDeliveryObligation;
   const stateCollection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   const accepted = await admitConversationOutwardDeliveryReady({
     stateCollection,
@@ -212,7 +245,7 @@ export async function deliverConversationAutomationResultForInvocation(
       deliveriesCollection: requireChannelsAccountStorage(context).collection(CHANNEL_DELIVERIES_COLLECTION),
       signal: context.signal,
     }),
-    obligation,
+    obligation: automationResultObligation(admission),
     signal: context.signal,
   });
   if (accepted.kind === 'accepted') {

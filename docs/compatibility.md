@@ -12142,6 +12142,20 @@ existing marked Collection-row codec and recipient wrap to read scheduled rows.
 Plain scheduled rows use the ordinary Plain codec. A requested route with a
 different consent digest returns `offline_delivery_destination_mismatch`.
 
+A Plain Account arms the rule and exact route in its observation-only Automation
+definition. An E2EE Account seals them in the matching Home escrow arm. The
+leased worker evaluates the existing Workflow condition against complete periods
+from the consented View revision. SQL supplies the View's authored period and
+measure mapping. Native trend Views supply the authored measure and time window.
+The original scheduled Run and its final result identify the Channels custody.
+Home verifies the selected Telegram bot with the scoped Saved Secret, rechecks
+the lease and consent, then sends a new message to the selected endpoint.
+
+The existing Run settlement stores a nullable hosted alert outcome of
+`delivered` or `cooldown`. Cooldown compares this Automation's prior delivered
+Run timestamps with the current scheduled time and the authored cooldown.
+Earlier Runs have a null outcome. The additive column carries the outcome alone.
+
 The unreleased 0.3 Analytics Views hosted-consent Action takes a closed request
 with the Artifact's exact `viewRef`, explicit Cloud source and database-login
 consent, and the current Cloud Terms acceptance when required. Analytics Views

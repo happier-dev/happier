@@ -82,6 +82,16 @@ describe('hosted analytics Data View source', () => {
             .toMatchObject({ status: 413, body: { ok: false, code: 'data_view_output_limit_exceeded' } });
         expect(queries.filter(sql => sql.startsWith('CREATE TABLE'))).toHaveLength(1);
         expect(queries.some(sql => sql.includes('grouping(bucket)'))).toBe(true);
+        const scheduledFor = Math.floor(Date.now() / input.bucketMs) * input.bucketMs;
+        const authoredTrend = { ...input, since: scheduledFor - 3 * input.bucketMs, until: scheduledFor - input.bucketMs };
+        const pinnedView = { ...view, hostedSourceCiphertext: encryptString(['storage', 'dataViews', owner.id, id],
+            JSON.stringify({ operation: 'trend', input: authoredTrend, measure: 'events' })) };
+        const alerts = await runHostedAnalyticsViewSource({ view: pinnedView, expectedRevision: 3, requesterAccountId: owner.id,
+            env: process.env, analyticsService, signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000),
+            alertSeries: { scheduledFor, seasonality: 'none' } });
+        expect(alerts).toMatchObject({ status: 200, body: { ok: true, metricSeries: {
+            periods: [], missingPeriods: [{ from: scheduledFor - 2 * input.bucketMs, to: scheduledFor }],
+        } } });
         oversized = true;
         expect(await runHostedAnalyticsViewSource({ view, expectedRevision: 3, requesterAccountId: owner.id, env: process.env,
             signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000) }))

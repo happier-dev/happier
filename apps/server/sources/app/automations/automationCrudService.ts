@@ -95,7 +95,7 @@ import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDa
 import type { WorkflowLifecyclePoolSelections } from "./automationRunLifecycleAdmission";
 import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
-import { prepareArmedWorkflowGrantInTx, queuedArmedWorkflowRunsWhere, withdrawQueuedArmedWorkflowStartsInTx } from './automationArmingGrant';
+import { assertPlainHostedDataViewAlertInTx, prepareArmedWorkflowGrantInTx, queuedArmedWorkflowRunsWhere, withdrawQueuedArmedWorkflowStartsInTx } from './automationArmingGrant';
 import { prismaRuntime } from '@/storage/prisma';
 import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
 import { admitHostedGrowthSocialScheduleInTx } from '@/app/plans/accountPlanEntitlement';
@@ -264,6 +264,7 @@ async function normalizeCurrentAutomationDefinitionWriteTx(params: Readonly<{
     authentication?: DeploymentAuthentication;
     executionRecipe?: AutomationStoredWorkflowDefinitionRecipeV2 | AutomationStoredActionDefinitionRecipeV1;
     observationOnly?: AutomationObservationOnlyDefinitionV1;
+    cloudDataView?: Readonly<{ dataViewId: string; revision: number }>;
     expectedTemplateVersion: number;
     accountFence?: Extract<AccountEncryptionTransitionFenceResult, { status: "ready" }>;
 }>): Promise<CurrentAutomationDefinitionWrite> {
@@ -291,6 +292,10 @@ async function normalizeCurrentAutomationDefinitionWriteTx(params: Readonly<{
             || marker.data.templateVersion !== params.expectedTemplateVersion) {
             throw new AutomationValidationError("Observation-only definition must match the next template version");
         }
+        await assertPlainHostedDataViewAlertInTx(params.tx, {
+            accountId: params.accountId, accountMode: accountCurrentness.mode,
+            target: params.cloudDataView, observation: marker.data,
+        });
         const environment = await admitAutomationDeploymentEnvironmentInTx(params.tx, {
             accountId: params.accountId, authentication: params.authentication,
             deploymentEnvironment: marker.data.deploymentEnvironment, existing: params.existing,
@@ -1196,6 +1201,10 @@ async function tryRejoinAutomationCreateTx(params: Readonly<{
     if (!automationMatchesCurrentCreateInput(existing, params.input)) {
         throw new AutomationDefinitionCreateConflictError();
     }
+    await assertPlainHostedDataViewAlertInTx(params.tx, {
+        accountId: params.accountId, accountMode: fence.account.currentness.encryptionMode,
+        target: params.input.cloudDataView, observation: params.input.observationOnly,
+    });
     const requestedGrant = params.input.restrictedArmingGrant;
     if (requestedGrant) {
         const { armedWorkflowGrant } = await params.tx.automation.findUniqueOrThrow({
@@ -5237,6 +5246,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             authentication: params.authentication,
             executionRecipe: params.input.executionRecipe,
             observationOnly: params.input.observationOnly,
+            cloudDataView: params.input.cloudDataView,
             expectedTemplateVersion: 1,
         });
     } else {
@@ -6273,6 +6283,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 existing,
                 executionRecipe: params.input.executionRecipe,
                 observationOnly: params.input.observationOnly,
+                cloudDataView,
                 expectedTemplateVersion: existing.templateVersion + 1,
                 accountFence,
             })

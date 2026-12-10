@@ -18,6 +18,8 @@ import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.
 import { SessionPlacementSelectionV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
+import { StrictJsonValueSchema, isJsonObject } from '../json/strictJsonValue.js';
+import { WorkflowSeriesConditionV1Schema } from '../workflows/workflowReferenceV1.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import {
   addAutomationStoredEnvelopeUtf8LimitIssue,
@@ -49,6 +51,11 @@ export const AutomationObservationOnlyDefinitionV1Schema = lazyZodSchema(() => z
   kind: z.literal('observationOnly'),
   templateVersion: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
   deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),
+  hostedDataViewAlert: z.optional(z.strictObject({
+    condition: WorkflowSeriesConditionV1Schema,
+    // The Channels owner parses its registered destination on receipt at Home.
+    destination: StrictJsonValueSchema.check(z.refine(isJsonObject)),
+  })),
 }));
 export type AutomationObservationOnlyDefinitionV1 = z.infer<typeof AutomationObservationOnlyDefinitionV1Schema>;
 

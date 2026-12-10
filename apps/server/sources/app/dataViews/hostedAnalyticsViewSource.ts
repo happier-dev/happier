@@ -1,11 +1,15 @@
 import type { DataView } from '@prisma/client';
 import { z } from 'zod/mini';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
+import { projectNativeAnalyticsTrendSeries, type AnalyticsViewSeriesResult } from '@happier-dev/plugins-analytics-views/view-series';
+import type { HostedViewAlertSeriesRequest } from './hostedDatabaseViewSource';
 import { createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
 import { decryptString, encryptString } from '@/modules/encrypt';
 
 export const HostedAnalyticsViewSourceSchema = z.strictObject({
     operation: z.enum(['trend', 'breakdown', 'retention', 'funnel']),
     input: z.unknown(),
+    measure: z.optional(z.enum(['events', 'uniqueActors'])),
 });
 
 interface HostedAnalyticsViewSourceInput {
@@ -16,6 +20,7 @@ interface HostedAnalyticsViewSourceInput {
     readonly analyticsService?: ReturnType<typeof createHostedAnalyticsService>;
     readonly signal: AbortSignal;
     readonly leaseExpiresAt: Date;
+    readonly alertSeries?: HostedViewAlertSeriesRequest;
 }
 
 interface HostedAnalyticsViewSourceSuccess {
@@ -24,6 +29,7 @@ interface HostedAnalyticsViewSourceSuccess {
         ok: true;
         projectionCiphertext: Uint8Array;
         rowCount: number;
+        metricSeries?: AnalyticsViewSeriesResult;
     }>;
 }
 
@@ -57,6 +63,19 @@ export async function runHostedAnalyticsViewSource(input: HostedAnalyticsViewSou
         return refuse(409, 'data_view_source_unavailable');
     }
 
+    let query = source.input;
+    let projectionInput: Omit<Parameters<typeof projectNativeAnalyticsTrendSeries>[0], 'result'> | undefined;
+    if (input.alertSeries) {
+        if (source.operation !== 'trend' || source.measure === undefined) return refuse(409, 'period_measure_mapping_required');
+        const trend = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.input.safeParse(source.input);
+        if (!trend.success) return refuse(409, 'data_view_source_unavailable');
+        const to = input.alertSeries.scheduledFor;
+        const from = Math.max(0, to - (trend.data.until - trend.data.since));
+        query = { ...trend.data, since: from, until: to };
+        projectionInput = { viewRef: { dataViewId: view.id, revision: view.revision },
+            measure: source.measure, bucketMs: trend.data.bucketMs, range: { from, to } };
+    }
+
     const deadline = AbortSignal.timeout(Math.max(0, Math.min(20_000, leaseExpiresAt.getTime() - Date.now())));
     const querySignal = AbortSignal.any([signal, deadline]);
     if (querySignal.aborted) return refuse(signal.aborted ? 409 : 504, signal.aborted ? 'data_view_cancelled' : 'data_view_query_timeout');
@@ -67,7 +86,7 @@ export async function runHostedAnalyticsViewSource(input: HostedAnalyticsViewSou
     });
     const response = await Promise.race([
         (input.analyticsService ?? createHostedAnalyticsService(env)).queryHostedAnalytics(
-            requesterAccountId, { authenticationAuthority: 'account_automation' }, source.operation, source.input, querySignal,
+            requesterAccountId, { authenticationAuthority: 'account_automation' }, source.operation, query, querySignal,
         ), aborted,
     ]).finally(() => { if (onAbort) querySignal.removeEventListener('abort', onAbort); });
     if ('code' in response.body) return refuse(response.status, response.body.code);
@@ -78,5 +97,9 @@ export async function runHostedAnalyticsViewSource(input: HostedAnalyticsViewSou
         ['storage', 'dataViews', view.accountId, view.id, 'result'], JSON.stringify(response.body.result),
     );
     if (projectionCiphertext.byteLength > view.outputBytesLimit) return refuse(413, 'data_view_output_limit_exceeded');
-    return { status: 200, body: { ok: true, projectionCiphertext, rowCount } };
+    if (!projectionInput) return { status: 200, body: { ok: true, projectionCiphertext, rowCount } };
+    const trend = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.safeParse(response.body.result);
+    if (!trend.success) return refuse(422, 'data_view_result_unavailable');
+    const metricSeries = projectNativeAnalyticsTrendSeries({ ...projectionInput, result: trend.data });
+    return { status: 200, body: { ok: true, projectionCiphertext, rowCount, metricSeries } };
 }

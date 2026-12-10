@@ -4,7 +4,7 @@ import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { randomUUID } from 'node:crypto';
 
 import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudAutomationRun,
-    readNextCloudAutomationRunDeadline, retainCloudSocialPublicationReceipt,
+    readHostedDataViewAlertForClaim, readNextCloudAutomationRunDeadline, retainCloudSocialPublicationReceipt,
     settleCloudAutomationRun, startCloudAutomationRun,
     type CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
 import { reconcileStoppedCloudSeoCrawlPages, recordCloudSeoCrawlPageProgress, reserveCloudGrowthOccurrenceUsage,
@@ -28,6 +28,7 @@ import { db } from '@/storage/db';
 import { runHostedAnalyticsViewSource } from '@/app/dataViews/hostedAnalyticsViewSource';
 import { createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
 import { runHostedDatabaseViewSource } from '@/app/dataViews/hostedDatabaseViewSource';
+import { runArmedHostedDataViewAlert } from './hostedWorkerExecution';
 import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
 import { readHostedDatabaseNetworkPolicy } from '@/app/home/settings/hostedDatabaseNetworkPolicy';
 
@@ -220,10 +221,19 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         outcome: { kind: 'failed', errorCode: 'data_view_revision_invalidated' } });
                     return;
                 }
+                const alert = await readHostedDataViewAlertForClaim({ claim, workerId });
+                if (signal.aborted) return;
+                if (alert.kind === 'refused') {
+                    await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
+                        outcome: { kind: 'failed', errorCode: alert.code } });
+                    return;
+                }
+                const alertSeries = alert.kind === 'ready'
+                    ? { scheduledFor: claim.causeScheduledFor, seasonality: alert.condition.seasonality } : undefined;
                 let result;
                 if (view.sourceKind === 'analytics_view') {
                     result = await runHostedAnalyticsViewSource({ view, expectedRevision: claim.dataViewRevision, analyticsService: hostedAnalyticsService,
-                        requesterAccountId: claim.requesterAccountId, env, signal, leaseExpiresAt: claim.leaseExpiresAt });
+                        requesterAccountId: claim.requesterAccountId, env, signal, leaseExpiresAt: claim.leaseExpiresAt, alertSeries });
                 } else if (view.sourceKind === 'database_query') {
                     const credential = await inTx(async tx => {
                         const minted = await mintDataViewSecretUseInTx(tx, {
@@ -238,7 +248,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     result = credential.ok
                         ? await runHostedDatabaseViewSource({ view, expectedRevision: claim.dataViewRevision,
                             secretValue: credential.value.secretValue, signal, leaseExpiresAt: claim.leaseExpiresAt,
-                            networkPolicy })
+                            networkPolicy, alertSeries })
                         : { status: 409 as const, body: { ok: false as const, code: credential.error } };
                 } else {
                     result = { status: 400 as const, body: { ok: false as const, code: 'invalid_data_view_source' } };
@@ -250,10 +260,14 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     warn({ module: 'growth-worker', runId: claim.runId, code: cleanupCode },
                         'Data View cleanup failed');
                 }
+                const outcome = result.body.ok
+                    ? alert.kind === 'ready'
+                        ? await runArmedHostedDataViewAlert({ claim, workerId, alert, series: result.body.metricSeries, signal })
+                        : { kind: 'succeeded' as const }
+                    : { kind: 'failed' as const, errorCode: result.body.code };
+                if (signal.aborted) return;
                 await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
-                    outcome: result.body.ok ? { kind: 'succeeded',
-                        ...(cleanupCode ? { errorCode: cleanupCode } : {}) }
-                        : { kind: 'failed', errorCode: result.body.code },
+                    outcome: outcome.kind === 'succeeded' && cleanupCode ? { ...outcome, errorCode: cleanupCode } : outcome,
                     ...(result.body.ok ? { projection: { ciphertext: result.body.projectionCiphertext,
                         rowCount: result.body.rowCount } } : {}),
                 });

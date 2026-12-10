@@ -43,8 +43,11 @@ async function createConsentFixture(options: {
     termsRequired?: boolean;
     loginUnavailable?: boolean;
     engine?: string;
+    series?: { periodColumn: string; measureColumn: string; granularity: 'day' };
 } = {}) {
-    let body = originalBody;
+    let body = options.series ? JSON.stringify({
+        ...JSON.parse(originalBody), presentation: { kind: 'table', series: options.series },
+    }) : originalBody;
     let revision = { headerVersion: 1, bodyVersion: 1 };
     const effectOrder: string[] = [];
     const publishRequests: HostedDataViewPublishInputV1[] = [];
@@ -185,6 +188,19 @@ describe('hosted consent through the declared analytics view Action', () => {
             await expect(fixture.consent()).rejects.toMatchObject({ code });
             expect(fixture.readBody()).toEqual(JSON.parse(originalBody));
             expect(fixture.effectOrder).toEqual(effects);
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
+    it('publishes the revision’s SQL period mapping in the private source definition', async () => {
+        const series = { periodColumn: 'period', measureColumn: 'orders', granularity: 'day' } as const;
+        const fixture = await createConsentFixture({ series });
+        try {
+            await expect(fixture.consent({ deliveryIntent: 'alert' })).rejects.toMatchObject({
+                code: 'needs_machine_or_cloud_delivery_consent',
+            });
+            expect(JSON.parse(fixture.publishRequests[0]!.sourceJson)).toMatchObject({ definition: { series } });
         } finally {
             await fixture.dispose();
         }

@@ -1,4 +1,10 @@
 import type { DataView } from '@prisma/client';
+import { bindSavedDatabaseQueryParametersV1, SavedDatabaseQueryRefV1Schema } from '@happier-dev/database-protocol/v1';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { deriveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import type { WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { projectAnalyticsViewSeries, type AnalyticsViewSeriesResult } from '@happier-dev/plugins-analytics-views/view-series';
+import { HostedDatabaseViewDefinitionSchema } from './hostedDataViewPublication';
 import { DatabaseConnectionRefV1Schema, DatabaseStatementV1Schema } from '@happier-dev/plugin-sdk/database';
 import { parseDatabaseConnectionUrl, DatabaseConnectionUrlError, type DatabaseTls } from '@happier-dev/databases/connection';
 import { openPostgresqlConnection } from '@happier-dev/databases/connection/postgresql';
@@ -7,6 +13,11 @@ import { decryptString, encryptString } from '@/modules/encrypt';
 import { openOutboundTcp } from '@/app/net/outboundIdentityFetch';
 import { hostedDatabaseOutboundNetworkPolicy, OutboundIdentityEndpointError,
     type OutboundNetworkPolicy } from '@/app/net/outboundIdentityNetworkPolicy';
+
+export type HostedViewAlertSeriesRequest = Readonly<{
+    scheduledFor: number;
+    seasonality: WorkflowSeriesCondition['seasonality'];
+}>;
 
 type DatabaseEngine = 'postgresql' | 'mysql';
 type TcpPolicy = OutboundNetworkPolicy & Readonly<{ allowedPorts: readonly number[] }>;
@@ -18,6 +29,7 @@ interface HostedDatabaseViewSourceInput {
     readonly secretValue: string;
     readonly signal: AbortSignal;
     readonly leaseExpiresAt: Date;
+    readonly alertSeries?: HostedViewAlertSeriesRequest;
     /** Internal self-host policy only; never derived from the query or Saved Secret. */
     readonly networkPolicy?: TcpPolicy;
     /** Deployment-owned trust anchor for a verified private database endpoint. */
@@ -26,7 +38,7 @@ interface HostedDatabaseViewSourceInput {
 
 interface HostedDatabaseViewSourceSuccess {
     readonly status: 200;
-    readonly body: Readonly<{ ok: true; projectionCiphertext: Uint8Array; rowCount: number; cleanupCode?: 'database_cleanup_failed' }>;
+    readonly body: Readonly<{ ok: true; projectionCiphertext: Uint8Array; rowCount: number; metricSeries?: AnalyticsViewSeriesResult; cleanupCode?: 'database_cleanup_failed' }>;
 }
 
 interface HostedDatabaseViewSourceRefusal {
@@ -60,6 +72,7 @@ export async function runHostedDatabaseViewSource(input: HostedDatabaseViewSourc
 
     let statement: ReturnType<typeof DatabaseStatementV1Schema.parse>;
     let connectionRef: ReturnType<typeof DatabaseConnectionRefV1Schema.parse>;
+    let projectionInput: Omit<Parameters<typeof projectAnalyticsViewSeries>[0], 'result'> | undefined;
     try {
         const content: unknown = JSON.parse(decryptString(
             ['storage', 'dataViews', view.accountId, view.id], new Uint8Array(view.hostedSourceCiphertext),
@@ -67,8 +80,28 @@ export async function runHostedDatabaseViewSource(input: HostedDatabaseViewSourc
         if (!content || typeof content !== 'object' || !('statement' in content)) throw new Error('missing statement');
         statement = DatabaseStatementV1Schema.parse(content.statement);
         connectionRef = DatabaseConnectionRefV1Schema.parse('connectionRef' in content ? content.connectionRef : undefined);
-        if (connectionRef.ownerAccountId !== view.accountId) throw new Error('connection owner mismatch');
-    } catch { return refuse(409, 'data_view_source_unavailable'); }
+        if (connectionRef.ownerAccountId !== view.accountId) return refuse(409, 'data_view_source_unavailable');
+        if (input.alertSeries) {
+            if (!('series' in content) || content.series === undefined) return refuse(409, 'period_measure_mapping_required');
+            const definition = HostedDatabaseViewDefinitionSchema.parse(content);
+            const ref = view.sourceRef;
+            if (!definition.series || !ref || typeof ref !== 'object' || Array.isArray(ref)
+                || !('kind' in ref) || ref.kind !== 'saved_database_query'
+                || !('ownerAccountId' in ref) || !('rowId' in ref) || !('revision' in ref)) {
+                return refuse(409, 'data_view_source_unavailable');
+            }
+            const queryRef = SavedDatabaseQueryRefV1Schema.parse({
+                ownerAccountId: ref.ownerAccountId, rowId: ref.rowId, revision: ref.revision,
+            });
+            const range = deriveMetricSeriesRange(input.alertSeries.scheduledFor, definition.series.granularity, input.alertSeries.seasonality);
+            const rebound = bindSavedDatabaseQueryParametersV1({ range, parameters: statement.parameters },
+                { connectionRef, sql: statement.sql, parameters: definition.parameters });
+            statement = rebound.statement;
+            projectionInput = { queryRef, range, mapping: definition.series };
+        }
+    } catch (error) {
+        return refuse(409, isPluginError(error) ? error.code : 'data_view_source_unavailable');
+    }
 
     let endpoint: ReturnType<typeof parseDatabaseConnectionUrl>;
     try { endpoint = parseDatabaseConnectionUrl(input.secretValue); }
@@ -116,7 +149,13 @@ export async function runHostedDatabaseViewSource(input: HostedDatabaseViewSourc
             );
             outcome = projectionCiphertext.byteLength > view.outputBytesLimit
                 ? refuse(413, 'data_view_output_limit_exceeded')
-                : { status: 200, body: { ok: true, projectionCiphertext, rowCount: projection.rows.length } };
+                : { status: 200, body: { ok: true, projectionCiphertext, rowCount: projection.rows.length,
+                    ...(projectionInput ? { metricSeries: projectAnalyticsViewSeries({
+                        ...projectionInput,
+                        result: projection.completeness.complete && result.completeness?.complete === false
+                            ? { ...projection, completeness: result.completeness } : projection,
+                    }) } : {}),
+                } };
         }
     } catch (error) {
         outcome = input.signal.aborted ? refuse(409, 'database_cancelled')

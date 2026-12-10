@@ -1,4 +1,5 @@
 export { activate } from './activate.js';
+export { deliverHostedScheduledAutomationResult } from './automationResultDelivery.js';
 export { projectHostedChannelsDeliveryConnection } from './reconciliation.js';
 export { CHANNEL_DELIVERIES_COLLECTION } from './collections.js';
 export {

@@ -43,8 +43,9 @@ import { readCurrentArmedWorkflowGrantForRunInTx } from '@/app/automations/autom
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedAccountSourceIdentityInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { setTeamCredentialAudienceInTx } from '@/app/teams/credentials/resourceAudience';
-import { claimNextCloudAutomationRun, startCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
+import { claimNextCloudAutomationRun, readHostedDataViewAlertForClaim, settleCloudAutomationRun, startCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
 import { acquireHostedChannelsDelivery } from '@/app/account/savedSecrets/admittedSecretUse';
+import { runArmedHostedDataViewAlert, runHostedDataViewAlertDelivery } from './hostedWorkerExecution';
 import { invalidateHostedDataView } from '@/app/dataViews/hostedDataViewInvalidationService';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
@@ -215,8 +216,15 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const connectionId = 'selected-connection';
         const destination = { connectionId, endpoint: { kind: 'direct', audience: 'direct', id: '12345' } } as const;
         const destinationDigest = computeSha256HexDigest(createCanonicalJsonSigningInput(destination));
-        const connection = { v: 1, connectionId, providerConnectionKey: 'telegram-bot:123',
-            providerConfigVersion: 1, providerConfig: {}, credentialRef: null };
+        const condition = {
+            kind: 'percent_change', series: { kind: 'result', producer: { blockId: 'data-view', scope: { kind: 'current' } }, path: [] },
+            cooldownMs: 1_000, direction: 'increase', percentThreshold: 25, minAbsoluteChange: 1, minPercentChange: 0, seasonality: 'none',
+        } as const;
+        const connection = {
+            v: 1, connectionId, providerConnectionKey: 'telegram-bot:123', providerConfigVersion: 1,
+            providerConfig: { botUsername: 'FixtureBot', canReadAllGroupMessages: false },
+            credentialRef: { service: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: 'telegram-bot' }, accountId: 'bot:123' },
+        };
         const refs = await inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest: CHANNELS_MANIFEST }));
         await db.accountPluginIntent.create({ data: {
             accountId, pluginId: CHANNELS_MANIFEST.id, desiredVersion: CHANNELS_MANIFEST.version, enabled: true,
@@ -280,7 +288,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             recipient.secretKey.fill(0);
             const sealedContent = await sealMachineSecretGrantBoxV1({
                 plaintext: new TextEncoder().encode(JSON.stringify({
-                    connection, destination, custody: { routingIdentityKey },
+                    connection, destination, condition, custody: { routingIdentityKey },
                 })), recipientXWingPublicKey: recipient.publicKey,
                 context: automationArmingGrantXWingContextV1(scope), randomBytes,
             });
@@ -310,11 +318,12 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const restrictedArmingGrant = rotated ? await buildArm(1) : undefined;
         await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
             const triggerId = randomUUID();
-            const arm = () => app.inject({ method: 'POST', url: '/v3/automations',
+            const arm = (dataViewId = view.id) => app.inject({ method: 'POST', url: '/v3/automations',
                 headers: { 'x-test-user-id': accountId }, payload: {
                     automationId, name: 'Fixture hosted analytics alert', enabled: true,
-                    cloudDataView: { dataViewId: view.id, revision: view.revision },
-                    observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+                    cloudDataView: { dataViewId, revision: view.revision },
+                    observationOnly: { kind: 'observationOnly', templateVersion: 1,
+                        ...(rotated ? {} : { hostedDataViewAlert: { destination, condition } }) },
                     triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true,
                         schedule: { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null } } }],
                     ...(restrictedArmingGrant === undefined ? {} : { restrictedArmingGrant }),
@@ -323,7 +332,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 sourceRef: { kind: 'analytics_view', deliveryBinding: { connectionId, connectionRevision: connectionRow.revision,
                     destinationDigest: digest, credentialResourceId: resourceId, credentialRevision: resource.value.revision } },
             } });
-            if (rotated) {
+            {
                 const absent = await arm();
                 expect(absent.statusCode, absent.body).toBe(400);
                 expect(absent.json()).toEqual({ error: 'automation_resource_consent_required' });
@@ -334,12 +343,32 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 expect(await db.automation.findUnique({ where: { id: automationId } })).toBeNull();
             }
             await consent(destinationDigest);
+            const wrongView = await arm(randomUUID());
+            expect(wrongView.statusCode, wrongView.body).toBe(400);
             const armed = await arm();
             expect(armed.statusCode, armed.body).toBe(200);
+            const retainedDefinition = await db.automation.findUniqueOrThrow({ where: { id: automationId },
+                select: { templateCiphertext: true },
+            });
+            const observationOnly = JSON.parse(retainedDefinition.templateCiphertext);
+            if (rotated) expect(observationOnly).not.toHaveProperty('hostedDataViewAlert');
+            else expect(observationOnly).toMatchObject({ hostedDataViewAlert: { condition, destination } });
             const rejoined = await arm();
             expect(rejoined.statusCode, rejoined.body).toBe(200);
+            const sourceOnlyId = randomUUID();
+            const sourceOnlyTriggerId = randomUUID();
+            const sourceOnly = await app.inject({ method: 'POST', url: '/v3/automations',
+                headers: { 'x-test-user-id': accountId }, payload: {
+                    automationId: sourceOnlyId, name: 'Source-only automation', enabled: true,
+                    cloudDataView: { dataViewId: view.id, revision: view.revision },
+                    observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+                    triggers: [{ triggerId: sourceOnlyTriggerId, trigger: { kind: 'schedule', enabled: true,
+                        schedule: { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null } } }],
+                } });
+            expect(sourceOnly.statusCode, sourceOnly.body).toBe(200);
             const workerId = randomUUID();
-            const startOccurrence = async (scheduledFor: number) => {
+            const startOccurrence = async (scheduledFor: number, target = { automationId, triggerId }) => {
+                const { automationId, triggerId } = target;
                 const now = new Date();
                 const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
                 const run = await db.automationRun.create({ data: {
@@ -358,6 +387,14 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             };
             const scheduledFor = Date.now() - 5_000;
             const claim = await startOccurrence(scheduledFor);
+            expect(await readHostedDataViewAlertForClaim({ claim, workerId })).toMatchObject({ kind: 'ready', templateVersion: expect.any(Number), condition, destination });
+            expect(await readHostedDataViewAlertForClaim({ claim, workerId: 'other-worker' })).toEqual({
+                kind: 'refused', code: 'offline_delivery_requires_home_custody',
+            });
+            if (!rotated) {
+                const ordinaryClaim = await startOccurrence(scheduledFor, { automationId: sourceOnlyId, triggerId: sourceOnlyTriggerId });
+                expect(await readHostedDataViewAlertForClaim({ claim: ordinaryClaim, workerId })).toEqual({ kind: 'sourceOnly' });
+            }
             const request = { destination, resultId: 'fixture-scheduled-result', signal: new AbortController().signal };
             const custodyRequired = { kind: 'refused', code: 'offline_delivery_requires_home_custody' };
             expect(await acquireHostedChannelsDelivery({ claim, workerId: 'other-worker' }, request)).toEqual(custodyRequired);
@@ -373,7 +410,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 connectionId, endpoint: destination.endpoint, routeAuthority: {},
                 source: { kind: 'automationResult', resultDelivery: 'finalResult', automationRunId: claim.runId,
                     automationId: claim.automationId, resultId: request.resultId },
-                content: { text: 'Private scheduled message' }, deliveryKey: request.resultId, linkPreviewPolicy: 'suppress',
+                content: { text: 'Private scheduled message' }, deliveryKey: `automation:${request.resultId}`, linkPreviewPolicy: 'suppress',
             };
             expect(await delivery.store.ensure({
                 ...obligation, endpoint: { kind: 'direct', audience: 'direct', id: '67890' },
@@ -392,6 +429,54 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             }
             expect(await delivery.store.lookup(obligation)).toMatchObject({ kind: 'rejoined', record: { obligation } });
             expect(await delivery.authority.checkCurrentness({ record: saved.record, signal: request.signal })).toEqual({ kind: 'current' });
+
+            const providerRequests: unknown[] = [];
+            const providerMethods: string[] = [];
+            const fetchTelegram: typeof fetch = async (url, init) => {
+                const endpoint = new URL(String(url));
+                expect(endpoint.origin).toBe('https://api.telegram.org');
+                const method = endpoint.pathname.split('/').at(-1) ?? '';
+                providerMethods.push(method);
+                if (method === 'getMe') return Response.json({
+                    ok: true, result: { id: 123, is_bot: true, first_name: 'Fixture bot', username: 'FixtureBot' },
+                });
+                expect(method).toBe('sendMessage');
+                providerRequests.push(await new Response(init?.body).json());
+                return Response.json({ ok: true, result: { message_id: 123 } });
+            };
+            const input = { claim, workerId, ...request, text: obligation.content.text };
+            const delivered = { kind: 'settled', custody: { state: 'delivered' } };
+            expect(await runHostedDataViewAlertDelivery(input, fetchTelegram)).toMatchObject(delivered);
+            expect(await runHostedDataViewAlertDelivery(input, fetchTelegram)).toMatchObject(delivered);
+            expect(providerMethods).toEqual(['getMe', 'sendMessage']);
+            expect(providerRequests).toEqual([{
+                chat_id: destination.endpoint.id, text: obligation.content.text, link_preview_options: { is_disabled: true },
+            }]);
+
+            const observedPeriodEnd = Math.floor(scheduledFor / 3_600_000) * 3_600_000;
+            const series = {
+                provenance: { queryRef: { dataViewId: view.id, revision: view.revision }, completeness: { complete: true } },
+                periods: [
+                    { period: { from: observedPeriodEnd - 7_200_000, to: observedPeriodEnd - 3_600_000 }, value: 10 },
+                    { period: { from: observedPeriodEnd - 3_600_000, to: observedPeriodEnd }, value: 20 },
+                ],
+            };
+            for (const [offset, expected] of [[100, 'delivered'], [300, 'cooldown'], [1_500, 'delivered']] as const) {
+                const occurrence = await startOccurrence(scheduledFor + offset);
+                const alert = await readHostedDataViewAlertForClaim({ claim: occurrence, workerId });
+                if (alert.kind !== 'ready') throw new Error('Expected the current leased alert');
+                const result = await runArmedHostedDataViewAlert({
+                    claim: occurrence, workerId, alert, series, signal: request.signal,
+                }, fetchTelegram);
+                expect(result).toEqual({ kind: 'succeeded', deliveryOutcome: expected });
+                expect(await settleCloudAutomationRun({
+                    runId: occurrence.runId, workerId, attempt: occurrence.attempt, outcome: result,
+                })).toBe(true);
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: occurrence.runId } }))
+                    .toMatchObject({ state: 'succeeded', hostedDataViewDeliveryOutcome: expected });
+            }
+            expect(providerMethods).toEqual(['getMe', 'sendMessage', 'getMe', 'sendMessage', 'getMe', 'sendMessage']);
+            expect(providerRequests).toHaveLength(3);
 
             await db.pluginCollectionRow.update({ where: { id: connectionRow.id }, data: { revision: { increment: 1 } } });
             expect(await acquireHostedChannelsDelivery({ claim, workerId }, request)).toEqual(custodyRequired);
@@ -451,6 +536,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(await current.delivery.authority.checkCurrentness({ record: current.record, signal: request.signal }))
                 .toEqual({ kind: 'suppressed', reason: 'currentnessUnavailable' });
             await expect(current.delivery.openCredential()).rejects.toMatchObject({ code: custodyRequired.code });
+            expect(await runHostedDataViewAlertDelivery({ ...input, claim: current.claim }, fetchTelegram)).toEqual(custodyRequired);
+            expect(providerRequests).toHaveLength(3);
         });
     });
 

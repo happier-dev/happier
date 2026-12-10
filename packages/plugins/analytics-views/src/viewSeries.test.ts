@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
-import { projectAnalyticsViewSeries } from './viewSeries.js';
+import { projectAnalyticsViewSeries, projectNativeAnalyticsTrendSeries } from './viewSeries.js';
 
 const day = 86_400_000;
 const week = 7 * day;
@@ -26,6 +26,30 @@ function rows(
 }
 
 describe('analytics view series projection', () => {
+    it('projects native metric buckets without treating missing or partial periods as zero', () => {
+        const bucketMs = 3_600_000;
+        const viewRef = { dataViewId: 'native-view', revision: 3 };
+        const result = projectNativeAnalyticsTrendSeries({
+            viewRef, measure: 'events', bucketMs, range: { from: start, to: start + 3.5 * bucketMs },
+            result: {
+                totalEvents: 19, uniqueActors: null, buckets: [
+                    { at: start, events: 3, uniqueActors: null },
+                    { at: start + bucketMs, events: 7, uniqueActors: null },
+                    { at: start + 3 * bucketMs, events: 9, uniqueActors: null },
+                ],
+            },
+        });
+        expect(result).toEqual({
+            periods: [
+                { period: { from: start, to: start + bucketMs }, value: 3 },
+                { period: { from: start + bucketMs, to: start + 2 * bucketMs }, value: 7 },
+            ],
+            missingPeriods: [{ from: start + 2 * bucketMs, to: start + 3 * bucketMs }],
+            incompleteCurrentPeriod: { from: start + 3 * bucketMs, to: start + 4 * bucketMs },
+            provenance: { queryRef: viewRef, completeness: { complete: true } },
+        });
+    });
+
     it('returns seven complete UTC week samples beyond 30 days, orders them, and flags the trailing partial week', () => {
         const expected = Array.from({ length: 7 }, (_, index) => {
             const from = start + week * index;

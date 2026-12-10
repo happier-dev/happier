@@ -225,6 +225,13 @@ export const AutomationRunState = {
 
 export type AutomationRunState = (typeof AutomationRunState)[keyof typeof AutomationRunState];
 
+export const HostedDataViewDeliveryOutcome = {
+    delivered: "delivered",
+    cooldown: "cooldown",
+} as const;
+
+export type HostedDataViewDeliveryOutcome = (typeof HostedDataViewDeliveryOutcome)[keyof typeof HostedDataViewDeliveryOutcome];
+
 export const WorkflowRunCustodyState = {
     pending: "pending",
     settled: "settled",
