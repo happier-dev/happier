@@ -690,4 +690,4 @@ function HealthCheckSetupSurface(context: RenderContext): ReactElement {
         ...(launch.environmentName ? { environmentName: launch.environmentName } : {}), signal: context.signal });
 }
 
-export const renderSurface = defineUiSurface(HealthCheckSetupSurface);
+export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(HealthCheckSetupSurface);

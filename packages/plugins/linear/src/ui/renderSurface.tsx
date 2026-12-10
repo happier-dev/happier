@@ -142,4 +142,4 @@ function LinearDetail(context: RenderContext): React.ReactElement {
         : <ScrollArea key={section}><DetailSection input={parsed.data} section={section} /></ScrollArea>,
     ]))} /></TriageDetailInstance>;
 }
-export const renderSurface = defineUiSurface(LinearDetail);
+export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(LinearDetail);

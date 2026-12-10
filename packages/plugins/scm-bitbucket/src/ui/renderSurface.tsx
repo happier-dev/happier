@@ -988,4 +988,4 @@ function BitbucketDetailSurface(context: RenderContext): React.ReactElement {
 /**
  * The manifest names this exact universal CommonJS export.
  */
-export const renderSurface = defineUiSurface(BitbucketDetailSurface);
+export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(BitbucketDetailSurface);

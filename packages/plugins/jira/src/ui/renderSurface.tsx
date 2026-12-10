@@ -53,4 +53,4 @@ function JiraDetail(context: RenderContext): React.ReactElement {
     return <TriageDetailInstance scrollOwner={parsed.data.panelScrollOwner}><TriageDetailPanel scrollOwner={parsed.data.panelScrollOwner} panel={parsed.data.panel ?? 'overview'} ariaLabel="Jira"
         panels={{ overview: <Overview input={parsed.data} /> }} /></TriageDetailInstance>;
 }
-export const renderSurface = defineUiSurface(JiraDetail);
+export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(JiraDetail);
