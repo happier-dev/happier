@@ -117,15 +117,20 @@ async function insertAccounts(db, accounts) {
   });
 }
 
-async function copyLightToServer(sourceDb, targetDb, { force }) {
-  // Fail fast unless the target is empty.
+async function copyLightToServer(sourceDb, targetDb, { force, targetMasterSecretMatches }) {
+  const existingAccounts = await targetDb.account.count();
   const existingSessions = await targetDb.session.count();
   const existingMessages = await targetDb.sessionMessage.count();
-  if (!force && (existingSessions > 0 || existingMessages > 0)) {
-    throw new Error(
-      `[migrate] target database is not empty (sessions=${existingSessions}, messages=${existingMessages}).\n`
-        + 'Pass --force to attempt a merge (skipDuplicates), or migrate into a fresh stack.',
-    );
+  if (existingAccounts > 0 || existingSessions > 0 || existingMessages > 0) {
+    if (!force) {
+      throw new Error(
+        `[migrate] target database is not empty (accounts=${existingAccounts}, sessions=${existingSessions}, messages=${existingMessages}).\n`
+          + 'Pass --force to attempt a merge with a matching master secret, or migrate into a fresh stack.',
+      );
+    }
+    if (!targetMasterSecretMatches) {
+      throw new Error('[migrate] cannot merge into an occupied target unless its effective master secret matches the source');
+    }
   }
   const copyAll = async (model) => {
     const rows = await sourceDb[model].findMany();
@@ -174,7 +179,10 @@ const TASKS = {
     }));
   }),
   'copy-light-to-server': async (request) => await withDatabases(request, [request.source, request.target],
-    async (sourceDb, targetDb) => await copyLightToServer(sourceDb, targetDb, { force: request.force === true })),
+    async (sourceDb, targetDb) => await copyLightToServer(sourceDb, targetDb, {
+      force: request.force === true,
+      targetMasterSecretMatches: request.targetMasterSecretMatches === true,
+    })),
 };
 
 try {

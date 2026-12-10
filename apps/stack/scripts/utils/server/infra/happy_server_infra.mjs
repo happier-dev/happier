@@ -22,11 +22,13 @@ import {
 
 const readEnvObject = readEnvObjectFromFile;
 
-async function ensureTextFile({ path, generate }) {
-  if (existsSync(path)) {
-    const v = (await readFile(path, 'utf-8')).trim();
-    if (v) return v;
-  }
+export async function readManagedServerMasterSecretFile(path) {
+  return existsSync(path) ? (await readFile(path, 'utf-8')).trim() : '';
+}
+
+async function ensureMasterSecretFile({ path, generate }) {
+  const existing = await readManagedServerMasterSecretFile(path);
+  if (existing) return existing;
   const next = String(generate()).trim();
   await mkdir(join(path, '..'), { recursive: true }).catch(() => {});
   await writeFile(path, next + '\n', 'utf-8');
@@ -330,7 +332,7 @@ export async function ensureHappyServerManagedInfra({
     : join(baseDir, 'happier-server', 'handy-master-secret.txt');
   const handyMasterSecret = prepareMasterSecret
     ? (existingEnv.HANDY_MASTER_SECRET ?? env.HANDY_MASTER_SECRET ?? '').trim()
-      || await ensureTextFile({ path: secretFile, generate: () => randomToken(32) })
+      || await ensureMasterSecretFile({ path: secretFile, generate: () => randomToken(32) })
     : undefined;
 
   const databaseUrl = managedPostgres

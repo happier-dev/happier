@@ -43,13 +43,14 @@ async function createMigrationFixture(t, { sourceProvider, targetProvider, targe
   };
 }
 
-async function runMigration(fixture) {
+async function runMigration(fixture, ...args) {
   return await runNodeCapture([
     join(import.meta.dirname, 'migrate.mjs'),
     'light-to-server',
     '--from-stack=from',
     '--to-stack=to',
     '--json',
+    ...args,
   ], { cwd: join(import.meta.dirname, '..'), env: fixture.env });
 }
 
@@ -94,7 +95,7 @@ test('light-to-server preserves the target master secret when it cannot admit th
   assert.equal(await readFile(targetSecretPath, 'utf8'), 'target-secret\n');
 });
 
-async function createCopyFixture(t, targetSessionCount) {
+async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0) {
   const root = await mkdtemp(join(tmpdir(), 'hstack-migrate-copy-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repositoryDir = join(root, 'repo');
@@ -115,7 +116,8 @@ async function createCopyFixture(t, targetSessionCount) {
         },
       };
       const empty = { findMany: async () => [], count: async () => 0 };
-      return { session, sessionMessage: empty, account: empty, machine: empty,
+      const account = { ...empty, count: async () => ${targetAccountCount} };
+      return { session, sessionMessage: empty, account, machine: empty,
         accessKey: empty, sessionPendingMessage: empty, async $disconnect() {} };
     `,
   });
@@ -169,9 +171,40 @@ test('light-to-server leaves the target secret and its env setting intact when t
   const result = await runMigration(fixture);
 
   assert.notEqual(result.code, 0);
-  assert.match(result.stderr, /target database is not empty \(sessions=1, messages=0\)/);
+  assert.match(result.stderr, /target database is not empty .*sessions=1, messages=0/);
   assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
   assert.doesNotMatch(await readFile(fixture.toEnvPath, 'utf8'), /^HAPPIER_STACK_HANDY_MASTER_SECRET_FILE=/m);
+});
+
+test('light-to-server refuses an account-only target without copying or changing its master secret', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0, 1);
+  const result = await runMigration(fixture);
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /target database is not empty .*accounts=1/);
+  await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
+  assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
+  assert.doesNotMatch(await readFile(fixture.toEnvPath, 'utf8'), /^HAPPIER_STACK_HANDY_MASTER_SECRET_FILE=/m);
+});
+
+test('light-to-server refuses a forced merge into an account-only target with a different effective master secret', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0, 1);
+  const result = await runMigration(fixture, '--force');
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /cannot merge.*effective master secret/);
+  await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
+  assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
+});
+
+test('light-to-server allows a forced merge into an account-only target with a matching fallback master secret', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0, 1);
+  await writeFile(fixture.targetSecretPath, 'source-secret\n');
+  const result = await runMigration(fixture, '--force');
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).migrated.sessions, 1);
+  assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'source-secret\n');
 });
 
 test('light-to-server prefers the configured source master secret to the source file', { skip: process.platform === 'win32' }, async (t) => {

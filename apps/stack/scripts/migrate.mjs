@@ -9,7 +9,7 @@ import { ensureEnvFileUpdated } from './utils/env/env_file.mjs';
 import { readEnvObjectFromFile } from './utils/env/read.mjs';
 import { getComponentDir, getRootDir, resolveStackEnvPath } from './utils/paths/paths.mjs';
 import { ensureDepsInstalled } from './utils/proc/pm.mjs';
-import { ensureHappyServerManagedInfra, applyHappyServerMigrations } from './utils/server/infra/happy_server_infra.mjs';
+import { ensureHappyServerManagedInfra, applyHappyServerMigrations, readManagedServerMasterSecretFile } from './utils/server/infra/happy_server_infra.mjs';
 import { pickNextFreeTcpPort } from './utils/net/ports.mjs';
 import { readExistingLightMasterSecret, resolveServerFilesBackend } from './utils/server/apply_runtime_server_database_env.mjs';
 import { resolvePersonalHomeRuntimeLayout } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/layout';
@@ -165,6 +165,8 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
   });
 
   // The target server's database owner reads the snapshot and writes the target.
+  const targetMasterSecretMatches = force && (configuredTargetSecret
+    || await readManagedServerMasterSecretFile(infra.secretFile)) === sourceSecret;
   const migratedCounts = await runServerDatabaseTask({
     serverDir: fullDir,
     provider: toProvider.provider,
@@ -172,6 +174,7 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     source: { provider: 'pglite', pgliteDbDir: snapshotDbDir },
     target: { provider: toProvider.provider, databaseUrl: infra.env.DATABASE_URL },
     force,
+    targetMasterSecretMatches,
     ...(json ? {} : { streamLabel: 'migrate' }),
   });
 
