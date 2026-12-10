@@ -172,7 +172,7 @@ describe('Database Workbench collection & lookup cost contracts', () => {
                 expect(nav.status).toBe('ready');
                 const inc = page.incomingForeignKey(rk, structure.incomingForeignKeys![0]!);
                 expect(inc.status).toBe('ready');
-                const json = await page.inspectJson(rk, 'col_29');
+                const json = await page.inspectCell(rk, 'col_29');
                 expect(json.status).toBe('complete');
             }
 
