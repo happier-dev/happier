@@ -617,8 +617,12 @@ export function projectResourceRecipientCensus(input: Readonly<{
     const { access } = input;
     if (!access.encryptionMode) return { ok: false, error: 'content_unavailable' } as const;
     const plain = access.encryptionMode === 'plain';
-    const callerKey = plain ? null : access.level === 'owner' ? new Uint8Array(input.ownerDataEncryptionKey) : input.callerDataEncryptionKey;
-    if (!plain && !callerKey) return { ok: false, error: 'content_unavailable' } as const;
+    const callerKey = plain ? null : access.level === 'owner' ? input.ownerDataEncryptionKey : input.callerDataEncryptionKey;
+    // Historic writes could store opaque bytes. A census can only publish framed key envelopes.
+    if (!plain && (readEncryptedDataKeyEnvelopeV1Tag(input.ownerDataEncryptionKey) === null
+        || !callerKey || (access.level !== 'owner' && readEncryptedDataKeyEnvelopeV1Tag(callerKey) === null))) {
+        return { ok: false, error: 'content_unavailable' } as const;
+    }
     const byAccount = new Map(input.envelopes.map(envelope => [envelope.recipientAccountId, envelope]));
     return { ok: true, value: {
         ownerAccountId: access.ownerAccountId, access: access.level, encryptionMode: access.encryptionMode,

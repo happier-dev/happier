@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -25,6 +25,44 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         await db.$connect();
     });
     afterAll(async () => { await db.$disconnect(); });
+
+    it("isolates an artifact whose stored data key cannot form a recipient census", async () => {
+        const owner = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: "e2ee",
+        } });
+        const malformedId = randomUUID();
+        const readableId = randomUUID();
+        const header = Buffer.from(JSON.stringify({ title: "Plan artifact u0", kind: "note" })).toString("base64");
+        const body = Buffer.from(JSON.stringify({ content: "Seeded artifact body ".repeat(25) })).toString("base64");
+        const validKey = sealEncryptedDataKeyEnvelopeV1({ purpose: "artifact", suite: "legacy",
+            dataKey: randomBytes(32), recipientPublicKey: owner.contentPublicKey!, randomBytes });
+        try {
+            await withAuthenticatedTestApp(artifactsRoutes, async app => {
+                const headers = { "x-test-user-id": owner.id };
+                const rows = [
+                    { id: malformedId, dataEncryptionKey: randomBytes(32).toString("base64") },
+                    { id: readableId, dataEncryptionKey: privacyKit.encodeBase64(validKey) },
+                ];
+                for (const row of rows) {
+                    const seed = await app.inject({ method: "POST", url: "/v1/artifacts", headers,
+                        payload: { ...row, header, body } });
+                    expect(seed.statusCode, seed.body).toBe(200);
+                }
+                const response = await app.inject({ method: "POST", url: "/v1/artifacts/read", headers,
+                    payload: { artifactIds: [malformedId, readableId] } });
+                expect(response.statusCode, response.body).toBe(200);
+                const result = ArtifactReadBatchResponseV1Schema.parse(response.json());
+                expect(result.items).toMatchObject([
+                    { artifactId: malformedId, ok: false, error: "artifact_content_unavailable", status: 409 },
+                    { artifactId: readableId, ok: true, artifact: { access: "owner", body },
+                        recipientCensus: { callerDataEncryptionKey: rows[1]!.dataEncryptionKey } },
+                ]);
+            });
+        } finally {
+            await db.artifact.deleteMany({ where: { accountId: owner.id } });
+            await db.account.delete({ where: { id: owner.id } });
+        }
+    });
 
     it("serves the reproduced 35000-id HTTP read without exceeding PostgreSQL binds or widening access", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
