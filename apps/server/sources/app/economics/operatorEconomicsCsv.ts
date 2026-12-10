@@ -1,5 +1,6 @@
 import { buildUsageCsvDocument } from '@happier-dev/protocol/usage/usageExport';
 
+import { measuredArtifactBytes, measuredVaultBytes, measuredVoice } from './operatorCosts';
 import type { OperatorEconomicsPeriod } from './operatorEconomicsRead';
 
 /** Record each service cost once, on its USD row, even when revenue spans several currencies. */
@@ -9,15 +10,22 @@ export function buildOperatorEconomicsCsv(period: OperatorEconomicsPeriod): stri
         'analyticsCents', 'growthCents', 'alwaysOnCents', 'sandboxCents', 'storageCents', 'relayCents',
         'resetsEstimatedCents', 'totalCostCents', 'measuredMask', 'fixedCostMonth', 'fixedCostCategory', 'fixedCostCents',
     ]];
+    function costCell(amount: number | undefined, measured = false): number | '' {
+        return amount !== undefined && (measured || amount !== 0) ? amount : '';
+    }
+
     const costs = new Map(period.costs.map(row => [row.accountId, row]));
     function append(accountId: string | null, currency: string, revenue?: OperatorEconomicsPeriod['revenue'][number]) {
         const cost = currency.toLowerCase() === 'usd' ? costs.get(accountId) : undefined;
         if (cost) costs.delete(accountId);
+        const mask = cost?.measuredMask ?? 0;
         rows.push([
             accountId ?? '', currency, revenue?.grossCents ?? '', revenue?.feeCents ?? '', revenue?.netCents ?? '',
-            revenue ? String(revenue.feeEstimated) : '', cost?.voiceCents ?? '', cost?.analyticsCents ?? '',
-            cost?.growthCents ?? '', cost?.alwaysOnCents ?? '', cost?.sandboxCents ?? '', cost?.storageCents ?? '',
-            cost?.relayCents ?? '', cost?.resetsEstimatedCents ?? '', cost?.totalCents ?? '', cost?.measuredMask ?? '',
+            revenue ? String(revenue.feeEstimated) : '', costCell(cost?.voiceCents, Boolean(mask & measuredVoice)),
+            costCell(cost?.analyticsCents), costCell(cost?.growthCents), costCell(cost?.alwaysOnCents),
+            costCell(cost?.sandboxCents), costCell(cost?.storageCents, Boolean(mask & (measuredArtifactBytes | measuredVaultBytes))),
+            costCell(cost?.relayCents), costCell(cost?.resetsEstimatedCents), costCell(cost?.totalCents, mask !== 0),
+            cost?.measuredMask ?? '',
             '', '', '',
         ]);
     }

@@ -119,8 +119,8 @@ export function isErasedEconomicsAccountId(accountId: string): boolean {
     return accountId.startsWith(erasedAccountIdPrefix);
 }
 
-const measuredVoice = 1;
-const measuredArtifactBytes = 2;
+export const measuredVoice = 1;
+export const measuredArtifactBytes = 2;
 export const measuredVaultBytes = 4;
 const scanPageSize = 900; // Beneath SQLite's 999 bind-parameter limit for follow-up keyed writes.
 

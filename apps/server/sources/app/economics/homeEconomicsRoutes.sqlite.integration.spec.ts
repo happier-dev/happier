@@ -49,6 +49,35 @@ describe('owner Economics period read on SQLite', () => {
         } finally { await app.close(); }
     });
 
+    it('exports measured zero separately from missing and partially measured costs', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
+        const partial = await db.account.create({ data: { publicKey: randomUUID() } });
+        const day = '2027-03-05';
+        await db.accountDailyCostRollup.create({ data: {
+            accountId: partial.id, dayKey: day, voiceCents: 0, storageCents: 3, totalCents: 3, measuredMask: 1,
+        } });
+        for (const accountId of [owner.id, partial.id]) {
+            await db.billingRevenueEntry.create({ data: {
+                id: `cost-availability:${accountId}`, accountId, provider: 'polar', kind: 'order', externalId: accountId,
+                grossCents: 500, feeCents: 50, feeEstimated: false, netCents: 450, currency: 'usd',
+                occurredAt: new Date(`${day}T12:00:00Z`),
+            } });
+        }
+        const app = createAuthenticatedTestApp();
+        registerHomeEconomicsRoutes(app, { HAPPIER_PLANS__CONFIG: 'cloud' });
+        try {
+            const response = await app.inject({
+                method: 'POST', url: '/v1/home/economics/csv',
+                headers: { 'x-test-user-id': owner.id }, payload: { fromDay: day, toDay: '2027-03-06' },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            const cells = (accountId: string) => response.json().csv.split('\n')
+                .find((line: string) => line.startsWith(`${accountId},`))?.split(',').slice(6, 16);
+            expect(cells(owner.id)).toEqual(['', '', '', '', '', '', '', '', '', '']);
+            expect(cells(partial.id)).toEqual(['0', '', '', '', '', '3', '', '', '3', '1']);
+        } finally { await app.close(); }
+    });
+
     it('exports unopened and erased history and authorizes edits to the versioned operator rates', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
         const unopened = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'admin' } });
