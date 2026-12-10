@@ -69,6 +69,42 @@ test('post-commit verification catches a changed bundled manifest input with the
   assert.equal(projected.verdict, 'pass', JSON.stringify(projected));
 });
 
+test('rolling freshness checks prepare the exact candidate once for both generators', async t => {
+  const manifest = 'packages/plugins/machine-railway/src/manifest.ts';
+  const website = 'apps/website/scripts/generate-actions-catalog.mjs';
+  const observations = fs.mkdtempSync(path.join(os.tmpdir(), 'rolling-freshness-observations-'));
+  t.after(() => fs.rmSync(observations, { recursive: true, force: true }));
+  const log = path.join(observations, 'preparations');
+  const { repo, tree: base, write } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@happier-dev/cli"}',
+    'apps/website/package.json': '{"name":"@happier-dev/website"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/plugins/machine-railway/package.json': '{"name":"@happier-dev/plugins-machine-railway"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': `
+      import { appendFileSync } from 'node:fs';
+      export async function writeEmbeddedFeaturePolicies({ repoRoot }) {
+        appendFileSync(${JSON.stringify(log)}, repoRoot + '\\n');
+        return { changed: false };
+      }
+    `,
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'export {};',
+    [manifest]: 'export {};',
+    [website]: 'export {};',
+  });
+  write(manifest, 'export const updated = true;');
+  write(website, "throw new Error('Stale generated website data: fixture.js. Run `pnpm run generate:actions`.');");
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('add', '--', manifest, website);
+  const tree = git('write-tree');
+  const result = await runCommitGate({ repo, base, tree, phase: 'post-commit' });
+  assert.equal(result.check, 'generated output freshness', JSON.stringify(result));
+  assert.deepEqual(result.findings, ['apps/website/fixture.js']);
+  const preparations = fs.readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(preparations.length, 1, preparations.join('\n'));
+});
+
 test('a Protocol-only declaration change checks its bundled manifest at the candidate tree', async t => {
   const declaration = 'packages/protocol/src/plugins/webhooks/deliveryV1.ts';
   const asset = 'apps/cli/assets/bundled-plugin-manifests/channel-telegram.json';

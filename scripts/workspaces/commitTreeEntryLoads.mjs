@@ -568,6 +568,12 @@ export async function checkCommitBundledPluginManifestFreshness({ repo, base, tr
   const git = gitAt(repo);
   const candidateDrift = await measure('bundled manifest candidate', () =>
     readBundledManifestDrift({ repo, git, tree, paths, env, recordInputs, reportCandidateInputs }));
+  return await compareBundledManifestDrift(candidateDrift, { repo, git, base, paths, env, recordInputs,
+    reportPreexisting, reportParentCacheHit, measure });
+}
+
+async function compareBundledManifestDrift(candidateDrift, { repo, git, base, paths, env, recordInputs,
+  reportPreexisting, reportParentCacheHit, measure = (_check, run) => run() }) {
   if (!base) return candidateDrift.map(drift => drift.finding);
 
   const inheritedCandidates = [...new Set(candidateDrift.map(drift => drift.path).filter(path => path && !paths.includes(path)))];
@@ -645,12 +651,12 @@ function selectBundledManifestChecks(paths) {
   return { selected, protocolChanged };
 }
 
-export async function readBundledManifestDrift({ repo, git = gitAt(repo), tree, paths, env = process.env, recordInputs,
-  reportCandidateInputs, reuseParentVerdict = false, reportParentCacheHit }) {
+async function prepareBundledManifestCheck({ repo, git = gitAt(repo), tree, paths, env = process.env, recordInputs,
+  reportCandidateInputs }) {
   const { selected, protocolChanged } = selectBundledManifestChecks(paths);
   if (!selected.size && !protocolChanged) {
     reportCandidateInputs?.();
-    return [];
+    return;
   }
   const graph = BUNDLED_MANIFEST_GRAPH;
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
@@ -672,7 +678,7 @@ export async function readBundledManifestDrift({ repo, git = gitAt(repo), tree, 
   }
   if (!selected.size) {
     reportCandidateInputs?.();
-    return [];
+    return;
   }
   const selectedRoots = [...workspaces.keys()].filter(name => selected.has(name.replace(/^@happier-dev\//u, '')));
   const selectedClosure = workspaceSourcePackageClosure(workspaces, selectedRoots);
@@ -693,10 +699,7 @@ export async function readBundledManifestDrift({ repo, git = gitAt(repo), tree, 
   recordInputs?.([...capturePaths, ...harnessPaths, ...(protocolChanged ? ['packages/plugins'] : [])]);
   reportCandidateInputs?.();
   const args = [...graph.args, ...[...selected].sort().flatMap(name => ['--workspace', name])];
-  const run = () => withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(),
-    paths: capturePaths, env, timings: {}, waitForDependencies: false }, async ({ dir }) => {
-    const { deriveRevisionGeneratedInputs } = await import(new URL('apps/stack/scripts/build/source_revision.mjs', tooling).href);
-    await deriveRevisionGeneratedInputs({ captureDir: dir, sourceDir: repo, env });
+  const run = async dir => {
     const result = await probeRuntimeImport({ entrypoint: join(dir, graph.entry),
       nodeArgs: ['--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs'),
         ...graph.conditions.map(condition => `--conditions=${condition}`)],
@@ -711,9 +714,27 @@ export async function readBundledManifestDrift({ repo, git = gitAt(repo), tree, 
       return { finding, path: match?.[1], digest: match?.[2] };
     });
     throw new Error(`manifest writer did not complete (${result.signal ?? result.exitCode}): ${detail}`);
+  };
+  return { paths: capturePaths, graph, args, run };
+}
+
+async function prepareManifestInputs(dir, repo, env) {
+  const { deriveRevisionGeneratedInputs } = await import(new URL('apps/stack/scripts/build/source_revision.mjs', tooling).href);
+  await deriveRevisionGeneratedInputs({ captureDir: dir, sourceDir: repo, env });
+}
+
+export async function readBundledManifestDrift({ repo, git = gitAt(repo), tree, env = process.env,
+  reuseParentVerdict = false, reportParentCacheHit, ...options }) {
+  const candidate = await prepareBundledManifestCheck({ repo, git, tree, env, ...options });
+  if (!candidate) return [];
+  const run = () => withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(),
+    paths: candidate.paths, env, timings: {}, waitForDependencies: false }, async ({ dir }) => {
+    await prepareManifestInputs(dir, repo, env);
+    return await candidate.run(dir);
   });
   return reuseParentVerdict
-    ? await reuseBundledManifestParent({ repo, git, tree, env, capturePaths, graph, args, reportParentCacheHit }, run)
+    ? await reuseBundledManifestParent({ repo, git, tree, env, capturePaths: candidate.paths,
+      graph: candidate.graph, args: candidate.args, reportParentCacheHit }, run)
     : await run();
 }
 
@@ -1008,6 +1029,22 @@ export async function checkCommitGeneratedOutputFreshness(options) {
 
 export async function prepareCommitGeneratedOutputFreshness({ repo, tree, paths, env, recordInputs, recordGeneratorVerdict,
   protocolParity, protocolOnly = false }) {
+  const prepared = await prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInputs, recordGeneratorVerdict,
+    protocolParity, protocolOnly });
+  return prepared ? () => withMountedCommitTree(prepared.context, async ({ dir }) => {
+    await prepareGeneratedOutputInputs(dir, env);
+    return await prepared.run(dir);
+  }) : () => [];
+}
+
+async function prepareGeneratedOutputInputs(dir, env) {
+  const featurePolicyWriter = join(dir, PROTOCOL_POLICY_INPUTS[0]);
+  const { writeEmbeddedFeaturePolicies } = await import(pathToFileURL(featurePolicyWriter).href);
+  await writeEmbeddedFeaturePolicies({ repoRoot: dir, env });
+}
+
+async function prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInputs, recordGeneratorVerdict,
+  protocolParity, protocolOnly = false }) {
   const git = gitAt(repo);
   const selected = selectGeneratedOutputChecks(paths, path => {
     recordInputs?.([path]);
@@ -1015,7 +1052,7 @@ export async function prepareCommitGeneratedOutputFreshness({ repo, tree, paths,
   });
   const { website, api, toolchain, dto, protocolExports, workflowStarters } = protocolOnly
     ? { protocolExports: selected.protocolExports } : selected;
-  if (!website && !api && !toolchain && !dto && !protocolExports && !workflowStarters) return () => [];
+  if (!website && !api && !toolchain && !dto && !protocolExports && !workflowStarters) return;
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
   const packages = treeWorkspacePackages(git, tree);
   const roots = ['@happier-dev/cli-common', '@happier-dev/protocol',
@@ -1034,13 +1071,10 @@ export async function prepareCommitGeneratedOutputFreshness({ repo, tree, paths,
   // Some candidate fixture trees lack optional root config. An absent checked output
   // is different: its producer must see the absence and return a drift finding.
   const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...capturePaths]).toString().split('\0').filter(Boolean);
-  const context = { repo, tree, installDir: repo, root: defaultRoot(), env, timings: {}, waitForDependencies: false };
-  return () => withMountedCommitTree({ ...context,
+  const context = { repo, tree, installDir: repo, root: defaultRoot(), env, timings: {}, waitForDependencies: false,
     paths: capturePaths.filter(path => tracked.some(file => file === path || file.startsWith(`${path}/`))),
-  }, async ({ dir }) => {
-    const featurePolicyWriter = join(dir, PROTOCOL_POLICY_INPUTS[0]);
-    const { writeEmbeddedFeaturePolicies } = await import(pathToFileURL(featurePolicyWriter).href);
-    await writeEmbeddedFeaturePolicies({ repoRoot: dir, env });
+  };
+  const run = async dir => {
     const run = (entry, args, options = {}) => probeRuntimeImport({ entrypoint: join(dir, entry),
       nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
       args, cwd: dir, env: treeEnvironment(dir, env), ...options,
@@ -1120,7 +1154,38 @@ export async function prepareCommitGeneratedOutputFreshness({ repo, tree, paths,
       }
     }
     return findings;
-  });
+  };
+  return { context, run };
+}
+
+/** Run the rolling freshness consumers in one candidate capture. Parent
+ * parity still opens only the separately selected parent inputs. */
+export async function checkRollingGeneratedFreshness({ repo, base, tree, paths, env, onCheck }) {
+  const git = gitAt(repo);
+  const manifestCheck = 'bundled plugin manifest freshness';
+  const generatedCheck = 'generated output freshness';
+  const manifest = await prepareBundledManifestCheck({ repo, git, tree, paths, env });
+  const generated = await prepareGeneratedOutputCheck({ repo, tree, paths, env });
+  async function check({ dir, readerEnv } = {}) {
+    if (manifest) {
+      await prepareManifestInputs(dir, repo, env);
+      const findings = await compareBundledManifestDrift(await manifest.run(dir), {
+        repo, git, base, paths, env: readerEnv,
+      });
+      if (findings.length) return { check: manifestCheck, findings };
+    }
+    onCheck?.(manifestCheck);
+    if (generated) {
+      if (!manifest) await prepareGeneratedOutputInputs(dir, env);
+      const findings = await generated.run(dir);
+      if (findings.length) return { check: generatedCheck, findings };
+    }
+    onCheck?.(generatedCheck);
+  }
+  if (!manifest && !generated) return await check();
+  return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(), env, timings: {},
+    waitForDependencies: false, paths: [...new Set([...(manifest?.paths ?? []), ...(generated?.context.paths ?? [])])],
+  }, check);
 }
 
 /* A passing group needs one disposable source tree for its selected entry loads. */

@@ -58,12 +58,19 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
   const { commitPrismaRuntimeImports } = await import('./commitPrismaRuntimeImports.mjs');
   const { commitImportCycles } = await import('./commitImportCycles.mjs');
   const { commitExtensionBoundaries } = await import('./commitExtensionBoundaries.mjs');
-  const { checkCommitGeneratedOutputFreshness, checkCommitBundledPluginManifestFreshness,
+  const { checkRollingGeneratedFreshness,
     touchesBundledPluginCompilerInputs } = await import('./commitTreeEntryLoads.mjs');
   const freshness = { repo, base, tree, env, paths: paths.map(row => row.path) };
   const scratch = cacheDir ?? mkdtempSync(join(tmpdir(), 'happier-post-commit-'));
   try {
-    const checks = [
+    const runChecks = async checks => {
+      for (const [check, run] of checks) {
+        const findings = await run();
+        if (findings.length) return refusal(check, findings);
+        onCheck?.(check);
+      }
+    };
+    const structural = await runChecks([
       ['UI style literal baseline', () => {
         const path = 'scripts/testing/lib/rawUiStyleBaseline.json';
         if (!paths.some(row => row.path === path && row.status === 'M')) return [];
@@ -79,8 +86,11 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
       ['eager import cycle', () => commitImportCycles({ repo, base, tree, readView, cacheDir: join(scratch, 'import-cycles') }).findings],
       ['plugin import boundary', () => commitExtensionBoundaries({ repo, base, tree }).findings],
       ['plugin manifests', async () => (await commitPluginManifests({ repo, base, tree, cacheDir: scratch })).findings],
-      ['bundled plugin manifest freshness', () => checkCommitBundledPluginManifestFreshness(freshness)],
-      ['generated output freshness', () => checkCommitGeneratedOutputFreshness(freshness)],
+    ]);
+    if (structural) return structural;
+    const freshnessFailure = await checkRollingGeneratedFreshness({ ...freshness, onCheck });
+    if (freshnessFailure) return refusal(freshnessFailure.check, freshnessFailure.findings);
+    return await runChecks([
       ['bundled plugin TypeScript', async () => {
         if (!touchesBundledPluginCompilerInputs(paths)) return [];
         const { commitTypeCoherenceFindings } = await import('./checkCommitTypeCoherence.mjs');
@@ -91,13 +101,7 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
         const { commitTypeCoherenceFindings } = await import('./checkCommitTypeCoherence.mjs');
         return await commitTypeCoherenceFindings({ repo, base, tree, env });
       }],
-    ];
-    for (const [check, run] of checks) {
-      const findings = await run();
-      if (findings.length) return refusal(check, findings);
-      onCheck?.(check);
-    }
-    return pass;
+    ]) ?? pass;
   } finally {
     if (!cacheDir) rmSync(scratch, { recursive: true, force: true });
   }
