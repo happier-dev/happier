@@ -9,6 +9,7 @@ import { createWorkspaceRouteMatcher } from '@/components/appShell/workspace/wor
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { installWebLayoutBridge } from '@/dev/testkit/render/measureWebLayout';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { installDemoBrowserStorage } from './demoStorage';
 
 const navigation = vi.hoisted(() => ({
@@ -145,6 +146,15 @@ function resolveRoute(file: string): { pathname: string; params: Record<string, 
     const scopeQualified = ['automations', 'deployments', 'machines', 'projects', 'session', 'teams', 'workflows'].includes(root)
         || (root === 'settings' && ['machines', 'teams'].includes(segments[1]));
     const params: Record<string, string> = scopeQualified ? { serverId: scope.serverId } : {};
+    if (key === 'session/[id]/message/[messageId]') {
+        const [message] = story.featuredTurn;
+        if (!message) throw new Error('The Demo message link requires a committed story message');
+        const href = buildScopedSessionRouteHref({ sessionId: story.featuredSessionId, serverId: scope.serverId, messageId: message.id });
+        const url = new URL(href, window.location.origin);
+        const match = matchRoute(url.pathname);
+        if (!match) throw new Error(`Demo message link ${url.pathname} is missing from the route inventory`);
+        return { pathname: url.pathname, params: { ...Object.fromEntries(url.searchParams), ...match.params } };
+    }
     if (key === 'projects/setup') {
         const [source] = story.projects.sources;
         const homeTarget = getServerProfileById(scope.serverId)?.serverIdentityId;
@@ -167,7 +177,6 @@ function resolveRoute(file: string): { pathname: string; params: Record<string, 
         serverId: key === 'settings/mcp/[serverId]' ? missingRecordId : scope.serverId,
         homeId: scope.serverId,
         sessionId: story.featuredSessionId,
-        messageId: story.featuredTurn[0]?.id,
         page: root === 'machines' || segments[1] === 'machines' ? 'vitals' : undefined,
         machineId: story.machines[0]?.id,
         poolId: story.machinePools[0]?.pool.id,
