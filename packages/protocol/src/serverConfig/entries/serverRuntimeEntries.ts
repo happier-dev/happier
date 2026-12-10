@@ -421,6 +421,17 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         group: 'database',
         description: 'Maximum active hosted database queries across this Home. Set this before enabling hosted SQL Data Views.',
     },
+    HAPPIER_GROWTH_WORKER_CONCURRENCY: {
+        type: 'int',
+        default: 5,
+        bounds: { min: 1 },
+        sensitivity: 'plain',
+        apply: 'restart',
+        editable: 'home',
+        section: 'server',
+        group: 'monitoring',
+        description: 'Maximum claimed Cloud Growth occurrences per worker process across crawls, Search Console syncs, and Social posts. The default follows the measured five-crawl tier for a 2 GiB worker.',
+    },
     METRICS_ENABLED: {
         type: 'boolean',
         default: true,

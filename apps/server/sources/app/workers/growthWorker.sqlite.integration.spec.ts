@@ -173,6 +173,43 @@ describe('Growth worker SQLite execution', () => {
         }).success).toBe(false);
     });
 
+    it('leaves due Cloud work unclaimed until a shared execution slot is free', async () => {
+        await worker.stop();
+        const held = deferred<void>();
+        let entered = 0;
+        vi.spyOn(http, 'request').mockImplementation(((options: http.RequestOptions, receive: (result: unknown) => void) => {
+            const request = Object.assign(new EventEmitter(), { end() {
+                entered++;
+                void held.promise.then(() => receive(Object.assign(Readable.from(
+                    options.path === '/' ? [Buffer.from('<title>Hosted</title>')] : []), {
+                    statusCode: options.path === '/' ? 200 : 404, headers: {},
+                })));
+            } });
+            return request;
+        }) as typeof http.request);
+        const runs: string[] = [];
+        for (let i = 0; i < 3; i++) {
+            const owner = await account('pro');
+            const { siteId } = await cloudSite(owner.id);
+            const automation = await savedSeoAutomation(owner.id, seoTarget(siteId));
+            runs.push((await startSeoRun(owner.id, automation.id)).id);
+        }
+        worker = execution.startGrowthWorker({ env: { ...env, HAPPIER_GROWTH_WORKER_CONCURRENCY: '2' } });
+        try {
+            await vi.waitFor(() => expect(entered).toBeGreaterThanOrEqual(2));
+            await new Promise(resolve => setTimeout(resolve, 100));
+            expect(entered).toBe(2);
+            expect(await db.automationRun.count({ where: { id: { in: runs }, state: 'queued' } })).toBe(1);
+        } finally {
+            held.resolve();
+        }
+        for (const id of runs) {
+            const run = await waitSeoRun(id);
+            expect(run.state, run.errorCode ?? 'none').toBe('succeeded');
+        }
+        expect(entered).toBeGreaterThanOrEqual(3);
+    });
+
     it('reserves the crawl ceiling before its first socket and settles the pages visited', async () => {
         const owner = await account('pro');
         const { store, siteId } = await cloudSite(owner.id);

@@ -1,6 +1,8 @@
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { HostedWorkerSecretPurposeV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
+import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
+import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { randomUUID } from 'node:crypto';
 
 import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudAutomationRun,
@@ -79,6 +81,7 @@ export function startGrowthWorker(options: { env?: NodeJS.ProcessEnv; redisEnabl
 
 function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
     const hostedAnalyticsService = createHostedAnalyticsService(env);
+    const concurrency = readServerConfig(env, SERVER_CONFIG.HAPPIER_GROWTH_WORKER_CONCURRENCY);
     const controller = new AbortController();
     const running = new Set<Promise<unknown>>();
     const { issueGrowthMediaDeliveryGrant, acquireMediaBody } = startHostedGrowthMediaDelivery(env);
@@ -297,6 +300,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
         do {
             dirty = false;
             while (!controller.signal.aborted) {
+                if (dueJobs.size >= concurrency) return;
                 const claim = await claimNextCloudAutomationRun({ workerId });
                 if (!claim || controller.signal.aborted) break;
                 const pending = executeDue(claim).catch((error: unknown) => {
