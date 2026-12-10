@@ -144,9 +144,9 @@ describe('createHappierMcpServer goal parity', () => {
   it('replaces the bound Session task list through MCP and preserves the provider goal', async () => {
     const sessionId = 'native-task-list-session';
     let metadata = createTestMetadata({
-      flavor: 'claude', machineId: 'machine-1', path: '/repo',
+      flavor: 'grok', machineId: 'machine-1', path: '/repo',
       sessionWorkStateV1: {
-        v: 1, backendId: 'claude', updatedAt: 1,
+        v: 1, backendId: 'grok', updatedAt: 1,
         items: [{ id: 'vendor-goal', kind: 'goal', origin: 'vendor', status: 'active', title: 'Ship', updatedAt: 1 }],
       },
     });
@@ -159,9 +159,9 @@ describe('createHappierMcpServer goal parity', () => {
       ...session,
       rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' }),
       getServerBinding: () => ({ serverId: 'test-home', serverUrl: 'https://test-home.example.test' }),
-      publishHappierSessionTasks: bindHappierSessionTasks({ session, occurrenceId: 'task-runner', agentId: 'claude', isCurrent: () => true }),
+      publishHappierSessionTasks: bindHappierSessionTasks({ session, occurrenceId: 'task-runner', agentId: 'grok', isCurrent: () => true }),
       getMetadataSnapshot: () => metadata,
-      getBackendTarget: () => ({ kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }),
+      getBackendTarget: () => ({ kind: 'backend', backendId: 'grok', sourceKind: 'built_in' }),
       getSessionRoleContext: () => goalSessionRoles(metadata),
       getCurrentSessionLocation: () => ({ machineId: 'machine-1', path: '/repo' }),
       getPermissionMode: () => 'default', getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,

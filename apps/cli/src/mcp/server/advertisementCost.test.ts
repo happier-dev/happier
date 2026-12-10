@@ -52,8 +52,8 @@ describe('Happier advertisement cost', () => {
   // Regression measurements, never runtime payload limits. Current wire values
   // protect lossless sharing; historical values protect catalog sectioning.
   it.each([
-    { surface: 'agent', count: 9, beforeBytes: 1_992_370 },
-    { surface: 'mcp', count: 9, beforeBytes: 140_584 },
+    { surface: 'agent', count: 11, beforeBytes: 1_992_370 },
+    { surface: 'mcp', count: 11, beforeBytes: 140_584 },
   ] as const)('keeps $surface advertisements sectioned at catalog scale', async ({ surface, count, beforeBytes }) => {
     const server = new McpServer({ name: 'advertisement-cost', version: '1' });
     registerHappierMcpBuiltInTools(server, {
@@ -99,8 +99,11 @@ describe('Happier advertisement cost', () => {
     } finally { await client.close(); await server.close(); }
   });
   it.each([
-    { family: 'native Session tools (including Pi)', count: 9, beforeBytes: 80_542, descriptors: () =>
+    { family: 'native Session tools (including Pi)', count: 11, beforeBytes: 80_542, descriptors: () =>
       resolveSessionNativeToolDescriptors({ accountSettings: {}, sessionId: 'cost-session',
+        memoryRecallGuidanceEnabled: false, sessionMemoryEnabled: true, isServerFeatureEnabled: () => true }) },
+    { family: 'Claude native Session tools (suppresses forbidden session_tasks_set)', count: 10, beforeBytes: 80_542, descriptors: () =>
+      resolveSessionNativeToolDescriptors({ accountSettings: {}, sessionId: 'cost-session', agentId: 'claude',
         memoryRecallGuidanceEnabled: false, sessionMemoryEnabled: true, isServerFeatureEnabled: () => true }) },
     { family: 'Codex native Voice function', count: 1, beforeBytes: 789_347, descriptors: () => [getVoiceActionFunctionTool()] },
   ])('keeps $family independent of full catalog grammar', ({ family, count, beforeBytes, descriptors }) => {

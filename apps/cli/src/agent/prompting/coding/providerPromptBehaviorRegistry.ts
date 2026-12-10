@@ -8,15 +8,21 @@ import { readSessionInputPromptUserTextV1, type HappierSessionTaskGuidanceV1 } f
  * Which plan the Session's Agent keeps, from its declared work-state sources: an Agent that publishes its own
  * todo/task list keeps that one; otherwise the Happier checklist when its tool is available. Todos disabled → none.
  */
+/** Whether the Agent declares its own native todo/task work-state source. */
+export function agentHasNativeTaskWorkStateSource(agentId: string | null | undefined): boolean {
+  const trimmed = typeof agentId === 'string' ? agentId.trim() : '';
+  if (!trimmed) return false;
+  const sources = readAgentSessionCapabilities(readCurrentAgentDefinition(trimmed))?.workStateSources ?? [];
+  return sources.some((source) => source.itemKinds.includes('todo') || source.itemKinds.includes('task'));
+}
+
 export function resolveCodingSessionTaskGuidance(args: Readonly<{
   agentId: string | null | undefined;
   disableTodos?: boolean;
   happierTasksToolAvailable: boolean;
 }>): HappierSessionTaskGuidanceV1 | undefined {
   if (args.disableTodos === true) return undefined;
-  const agentId = typeof args.agentId === 'string' ? args.agentId.trim() : '';
-  const sources = agentId ? readAgentSessionCapabilities(readCurrentAgentDefinition(agentId))?.workStateSources ?? [] : [];
-  if (sources.some((source) => source.itemKinds.includes('todo') || source.itemKinds.includes('task'))) return 'native_plan';
+  if (agentHasNativeTaskWorkStateSource(args.agentId)) return 'native_plan';
   return args.happierTasksToolAvailable ? 'happier_tasks' : undefined;
 }
 

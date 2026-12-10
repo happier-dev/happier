@@ -138,6 +138,13 @@ function resolveLiveClientBackendTarget(client: HappyMcpSessionClient): Persiste
   return client.getBackendTarget?.() ?? null;
 }
 
+function resolveLiveClientAgentId(client: HappyMcpSessionClient): string | null {
+  const target = resolveLiveClientBackendTarget(client);
+  if (target) return resolveExecutionRunPublicBackendId(target);
+  const flavor = client.getMetadataSnapshot?.()?.flavor;
+  return typeof flavor === 'string' && flavor.trim().length > 0 ? flavor.trim() : null;
+}
+
 function resolveLiveClientLocation(client: HappyMcpSessionClient): Readonly<{
   path?: string | null;
   host?: string | null;
@@ -368,6 +375,7 @@ function createHappierMcpToolRuntime(
     hasAuthenticatedRuntime: sessionCredentials !== null,
     authorityScope: opts?.authorityScope,
     sessionToolsBootstrap,
+    readAgentId: () => resolveLiveClientAgentId(client),
     readSessionMemoryEnabled: () => readSessionMemoryEnabledV1(client.getMetadataSnapshot?.()),
     readServerFeaturesSnapshot: () => client.getServerFeaturesSnapshot?.(),
   });

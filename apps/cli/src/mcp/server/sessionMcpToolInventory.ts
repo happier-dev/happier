@@ -4,6 +4,7 @@ import type { ActionId } from '@happier-dev/protocol';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { createHappierToolInventory } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { resolveSessionDefaultWorkspaceAddress } from '@/agent/tools/happierTools/actionToolContext';
+import { resolveExecutionRunPublicBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { getActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
@@ -200,6 +201,10 @@ export function createSessionMcpToolInventory(params: Readonly<{
     const readInputs = (pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[]) => {
         const location = params.client.getCurrentSessionLocation?.();
         const metadata = params.client.getMetadataSnapshot?.();
+        const backendTarget = params.client.getBackendTarget?.() ?? null;
+        const agentId = backendTarget
+            ? resolveExecutionRunPublicBackendId(backendTarget)
+            : (typeof metadata?.flavor === 'string' && metadata.flavor.trim().length > 0 ? metadata.flavor.trim() : null);
         const serverFeatures = params.client.getServerFeaturesSnapshot?.();
         const serverBinding = params.client.getServerBinding?.();
         const serverIdentityId = readServerIdentityIdFromFeaturesSnapshot(serverFeatures) ?? null;
@@ -225,6 +230,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
         return {
             actionsSettings: sessionActionSettings.getActionsSettings(),
             serverFeatures,
+            agentId,
             sessionMemoryEnabled: surface === 'voice' ? undefined : readSessionMemoryEnabledV1(metadata),
             happierToolsEnabled: params.happierToolsEnabled ?? isSessionHappierToolsEnabled(metadata),
             sessionToolsBootstrap: params.readSessionToolsBootstrap?.(),
@@ -244,7 +250,8 @@ export function createSessionMcpToolInventory(params: Readonly<{
     const areInputsEqual = (inputs: InventoryInputs): boolean => {
         if (!previous || !previousRaw) return false;
         if (
-            previous.sessionMemoryEnabled !== inputs.sessionMemoryEnabled
+            previous.agentId !== inputs.agentId
+            || previous.sessionMemoryEnabled !== inputs.sessionMemoryEnabled
             || previous.happierToolsEnabled !== inputs.happierToolsEnabled
             || previous.sessionToolsBootstrap !== inputs.sessionToolsBootstrap
             || previous.sessionMachineId !== inputs.sessionMachineId
@@ -306,6 +313,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
                 hasAuthenticatedRuntime: params.hasAuthenticatedRuntime,
                 authorityScope: params.authorityScope,
                 sessionToolsBootstrap: inputs.sessionToolsBootstrap,
+                readAgentId: () => inputs.agentId,
                 readSessionMemoryEnabled: () => inputs.sessionMemoryEnabled,
                 readServerFeaturesSnapshot: () => inputs.serverFeatures,
                 env,

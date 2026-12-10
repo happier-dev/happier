@@ -8,6 +8,8 @@ import { resolveCliFeatureDecisionEnvironment } from '@/features/featureDecision
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { SESSION_TASKS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { agentHasNativeTaskWorkStateSource } from '@/agent/prompting/coding/providerPromptBehaviorRegistry';
 import { isSessionToolsBootstrapAction } from '@/agent/tools/happierTools/actionToolCatalog';
 
 import {
@@ -72,6 +74,7 @@ export function createMcpActionEnablementWithServerFeatureAvailability(params: R
   authorityScope?: 'account' | 'session';
   /** Supplied only by a bound Session host; evaluated again for each call. */
   readSessionMemoryEnabled?: () => boolean;
+  readAgentId?: () => string | null | undefined;
   sessionToolsBootstrap?: boolean;
   readServerFeaturesSnapshot: () => CliServerFeaturesSnapshot | undefined;
   env?: NodeJS.ProcessEnv;
@@ -86,6 +89,9 @@ export function createMcpActionEnablementWithServerFeatureAvailability(params: R
     if (params.surface !== 'voice' && !isActionEnabledWithSessionMemory(id, params.readSessionMemoryEnabled?.())) return { enabled: false };
     if (!isEnabledByPolicy(id)) return { enabled: false };
     if (isSessionToolsBootstrapAction(id)) return { enabled: params.sessionToolsBootstrap === true };
+    if (id === SESSION_TASKS_SET_ACTION_ID_V1 && params.surface === 'agent' && agentHasNativeTaskWorkStateSource(params.readAgentId?.())) {
+      return { enabled: false };
+    }
     const featureId = getActionRequiredServerFeatureId(id);
     if (featureId === null) return { enabled: true };
     if (!params.hasAuthenticatedRuntime) return { enabled: false, authenticatedRuntime: false };

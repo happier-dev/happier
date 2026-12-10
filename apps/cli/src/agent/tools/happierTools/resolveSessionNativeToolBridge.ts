@@ -2,7 +2,9 @@ import { MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS } from '@happier-dev/protoco
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveEffectiveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/effectiveCodingPromptBehaviorV1';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { SESSION_TASKS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionId, ActionsSettingsV1, FeatureId, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
+import { agentHasNativeTaskWorkStateSource } from '@/agent/prompting/coding/providerPromptBehaviorRegistry';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type { AgentSessionNativeToolDescriptor } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -119,6 +121,7 @@ export function isSessionAgentChangeTitleToolAvailable(params: Omit<Parameters<t
 
 export function resolveSessionNativeToolDescriptors(params: Readonly<{
   surface?: 'agent' | 'voice';
+  agentId?: string | null;
   accountSettings: Readonly<Record<string, unknown>>;
   profileId?: string | null;
   codingPromptBehavior?: CodingPromptBehaviorV1 | null;
@@ -138,10 +141,15 @@ export function resolveSessionNativeToolDescriptors(params: Readonly<{
   const accountActionsSettings = resolveActionsSettingsWithEnvironmentOverride(params.accountSettings);
   const actionsSettings = createSessionActionSettingsView({ getActionsSettings: () => accountActionsSettings },
     () => null, params.surface).getActionsSettings();
-  const isActionEnabled = (actionId: ActionId) => isActionEnabledByActionsSettings(
-    actionId,
-    actionsSettings,
-    { surface: params.surface ?? 'agent', placement: null },
+  const resolvedSurface = params.surface ?? 'agent';
+  const suppressSessionTasks = resolvedSurface === 'agent' && agentHasNativeTaskWorkStateSource(params.agentId);
+  const isActionEnabled = (actionId: ActionId) => (
+    !(suppressSessionTasks && actionId === SESSION_TASKS_SET_ACTION_ID_V1)
+    && isActionEnabledByActionsSettings(
+      actionId,
+      actionsSettings,
+      { surface: resolvedSurface, placement: null },
+    )
   );
   const titleUpdatesEnabled = isSessionAgentToolAvailableWithSettings({
     toolName: 'change_title',
