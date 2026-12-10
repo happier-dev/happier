@@ -464,7 +464,20 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const showsGap = (bucket: HappierSeriesBucket) =>
     gapBucketIds?.has(bucket.id) ?? bucket.values.every(entry => entry.value === null);
   // Bars and stacked areas mark a not-recorded bucket on the baseline with the hatch, and the key names it (78 N10).
-  const marksGaps = props.variant === 'bar' || (props.variant === 'area' && props.series.filter(entry => !entry.overlay).length > 1);
+  let nonOverlaySeriesCount = 0;
+  const seriesIndexById = new Map<string, number>();
+  for (let i = 0; i < props.series.length; i += 1) {
+    const entry = props.series[i]!;
+    if (!entry.overlay) nonOverlaySeriesCount += 1;
+    if (!seriesIndexById.has(entry.id)) seriesIndexById.set(entry.id, i);
+  }
+  const hasMultipleNonOverlaySeries = nonOverlaySeriesCount > 1;
+  const bucketIndexById = new Map<string, number>();
+  for (let i = 0; i < geometry.buckets.length; i += 1) {
+    const bucket = geometry.buckets[i]!;
+    if (!bucketIndexById.has(bucket.id)) bucketIndexById.set(bucket.id, i);
+  }
+  const marksGaps = props.variant === 'bar' || (props.variant === 'area' && hasMultipleNonOverlaySeries);
   const gapKey = props.gapLabel && marksGaps && geometry.buckets.some(showsGap) ? props.gapLabel : null;
   const partialBuckets = props.variant === 'bar' && props.partialBucketIds?.length ? new Set(props.partialBucketIds) : undefined;
   const partialKey = props.partialLabel && partialBuckets
@@ -476,7 +489,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     formatValue: exactFormat ?? (props.formattedReadings ? props.valueFormatter : undefined) };
   const describe = (bucket: HappierSeriesBucket) => describeHappierSeriesBucket(props.mirrored
     ? { ...bucket, values: bucket.values.map((entry) => ({ ...entry, value: entry.value === null ? null : magnitude(entry.value) })) } : bucket, unknown, reading);
-  const selected = geometry.buckets.find((bucket) => bucket.id === selectedId) ?? null;
+  const selected = selectedId !== null ? geometry.buckets[bucketIndexById.get(selectedId) ?? -1] ?? null : null;
   const select = (id: string) => { setSelectedId(id); props.onSelect?.(id); };
   // A series without its own colour takes the accent's ordered ramp, spread so several read apart.
   // Unnamed series take the host's data accent (Usage's signature accent) and its ramp, the one palette data
@@ -541,9 +554,12 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     : [];
   const pairedScaleEnds = props.mirrored && geometry.min < 0 && geometry.max > 0;
   const shading = new Map((props.bucketShading ?? []).map(entry => [entry.bucketId, entry]));
-  const barRanges = props.variant === 'bar' ? (props.barRanges ?? []).filter(range => Number.isFinite(range.lower)
-    && Number.isFinite(range.upper) && range.lower < range.upper && range.lower >= geometry.min && range.upper <= geometry.max
-    && geometry.buckets.some(bucket => bucket.id === range.bucketId && bucket.values.every(entry => entry.value !== null))) : [];
+  const barRanges = props.variant === 'bar' ? (props.barRanges ?? []).filter(range => {
+    if (!(Number.isFinite(range.lower) && Number.isFinite(range.upper) && range.lower < range.upper && range.lower >= geometry.min && range.upper <= geometry.max)) return false;
+    const bucketIndex = bucketIndexById.get(range.bucketId);
+    if (bucketIndex === undefined) return false;
+    return geometry.buckets[bucketIndex]!.values.every(entry => entry.value !== null);
+  }) : [];
   const ranges = new Map(barRanges.map(range => [range.bucketId, range]));
   const threshold = props.threshold && Number.isFinite(props.threshold.value) ? props.threshold : null;
   const thresholdY = threshold ? Math.max(0, Math.min(height, plotTop + geometry.yAt(threshold.value))) : 0;
@@ -668,8 +684,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       ringsPoint && plotWidth > 0 && activeBucket.values.some(value => value.value !== null) ? POINT_RING_CONTROL : null]}><View /></HappierPressable>} /> : null;
 
   const bandPaths = props.variant !== 'line' || plotWidth <= 0 ? [] : (props.bands ?? []).flatMap((band) => {
-    const lowerIndex = props.series.findIndex((entry) => entry.id === band.lowerSeriesId);
-    const upperIndex = props.series.findIndex((entry) => entry.id === band.upperSeriesId);
+    const lowerIndex = seriesIndexById.get(band.lowerSeriesId) ?? -1;
+    const upperIndex = seriesIndexById.get(band.upperSeriesId) ?? -1;
     if (lowerIndex < 0 || upperIndex < 0) return [];
     const axis = props.series[lowerIndex]?.axis ?? 'left';
     if (axis !== (props.series[upperIndex]?.axis ?? 'left')) return [];
@@ -698,7 +714,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     // Missing points break the ribbon/stroke rather than silently becoming zero or bridging a gap. A stacked area
     // breaks at the buckets the bars mark not recorded (`showsGap`); one unread series inside a recorded bucket
     // already stacks as nothing, so its own ribbon thins to nothing there instead of splitting into specks.
-    const stackedArea = props.variant === 'area' && !entry.overlay && props.series.filter(other => !other.overlay).length > 1;
+    const stackedArea = props.variant === 'area' && !entry.overlay && hasMultipleNonOverlaySeries;
     const runs: number[][] = [];
     let run: number[] = [];
     geometry.buckets.forEach((bucket, index) => {
@@ -847,22 +863,37 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   // the start, trailing-aligned at the end, centred between, and below the dot when the dot is at the plot's top.
   const markLabelPx = 160;
   const placedMarks = props.variant === 'line' && plotWidth > 0 ? (props.marks ?? []).flatMap((mark) => {
-    const bucketIndex = geometry.buckets.findIndex((bucket) => bucket.id === mark.bucketId);
-    const seriesIndex = props.series.findIndex((entry) => entry.id === mark.seriesId);
+    const bucketIndex = bucketIndexById.get(mark.bucketId) ?? -1;
+    const seriesIndex = seriesIndexById.get(mark.seriesId) ?? -1;
     const value = bucketIndex < 0 || seriesIndex < 0 ? null : geometry.buckets[bucketIndex]!.values[seriesIndex]!;
     if (!value || value.value === null) return [];
     const x = geometry.xAt(bucketIndex);
     const y = plotTop + geometry.yAt(value.upper, props.series[seriesIndex]?.axis);
     // A mark on the last drawn point of a line that rose into it ("30% now"): other ink continues up and to the right
     // from that dot (a projection), so its label stands above-left of it instead of straddling the dot (C93-12).
-    const drawn = (bucket: (typeof geometry.buckets)[number] | undefined) => bucket?.values[seriesIndex]?.value ?? null;
-    const before = geometry.buckets.slice(0, bucketIndex).reverse().map(drawn).find((entry) => entry !== null);
-    const risingEnd = before != null && before <= value.value && !geometry.buckets.slice(bucketIndex + 1).some((bucket) => drawn(bucket) !== null);
+    let before: number | null = null;
+    for (let i = bucketIndex - 1; i >= 0; i -= 1) {
+      const candidate = geometry.buckets[i]?.values[seriesIndex]?.value ?? null;
+      if (candidate !== null) {
+        before = candidate;
+        break;
+      }
+    }
+    let hasDrawnAfter = false;
+    if (before !== null && before <= value.value) {
+      for (let i = bucketIndex + 1; i < geometry.buckets.length; i += 1) {
+        if ((geometry.buckets[i]?.values[seriesIndex]?.value ?? null) !== null) {
+          hasDrawnAfter = true;
+          break;
+        }
+      }
+    }
+    const risingEnd = before !== null && before <= value.value && !hasDrawnAfter;
     return [{ mark, x, y, risingEnd, color: value.color ?? color(seriesIndex) }];
   }) : [];
   // A line's datum is a point: keyboard focus rings that point, never the thin hit column around it (C93-8).
   const ringedPoints = ringsPoint && ringedId !== null && plotWidth > 0 ? (() => {
-    const index = denseLine ? geometry.plotOrder[activeIndex]?.index : geometry.buckets.findIndex(bucket => bucket.id === ringedId);
+    const index = denseLine ? geometry.plotOrder[activeIndex]?.index : (bucketIndexById.get(ringedId) ?? -1);
     if (index === undefined || index < 0) return [];
     return geometry.buckets[index]!.values.flatMap((value, seriesIndex) => value.value === null ? []
       : [{ key: value.seriesId, x: geometry.xAt(index), y: plotTop + geometry.yAt(value.upper, props.series[seriesIndex]?.axis) }]);
@@ -1105,12 +1136,17 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       <HappierText style={text.captionStrong}>{selected.label}{selected.annotation ? ` · ${selected.annotation}` : ''}</HappierText>
       {selected.values.map((entry) => <HappierText key={entry.seriesId} style={text.caption} tabularNumbers>{`${entry.label} · ${entry.value === null ? unknown : format(entry.value)}`}</HappierText>)}
     </View> : null}
-    {showLegend ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: HAPPIER_DATA_METRICS.blockGapPx, rowGap: HAPPIER_DATA_METRICS.axisGapPx, marginTop: HAPPIER_DATA_METRICS.blockGapPx }}>
+    {showLegend ? (() => {
+      const seenLegendLooks = new Set<string>();
+      const selectedSeriesSet = props.selectedSeriesIds?.length ? new Set(props.selectedSeriesIds) : null;
+      return <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: HAPPIER_DATA_METRICS.blockGapPx, rowGap: HAPPIER_DATA_METRICS.axisGapPx, marginTop: HAPPIER_DATA_METRICS.blockGapPx }}>
       {props.series.map((entry, index) => {
         // A legend keys looks: series drawn the same way under one name (many comparable lines) share one key.
-        const look = (candidate: typeof entry, at: number) => [candidate.label, color(at), candidate.lineStyle ?? '', candidate.fillPattern ?? ''].join('\u0000');
-        if (props.series.slice(0, index).some((earlier, at) => look(earlier, at) === look(entry, index))) return null;
-        const chosen = props.selectedSeriesIds?.includes(entry.id) === true;
+        const entryColor = color(index);
+        const look = `${entry.label}\u0000${entryColor}\u0000${entry.lineStyle ?? ''}\u0000${entry.fillPattern ?? ''}`;
+        if (seenLegendLooks.has(look)) return null;
+        seenLegendLooks.add(look);
+        const chosen = selectedSeriesSet?.has(entry.id) === true;
         const key = <>
           <View style={{ width: HAPPIER_DATA_METRICS.legendSwatchPx, height: HAPPIER_DATA_METRICS.legendSwatchPx, borderRadius: HAPPIER_DATA_METRICS.legendSwatchRadiusPx, overflow: 'hidden', backgroundColor: color(index) }}>
             {entry.fillPattern === 'hatch' ? <HatchSwatch ink={props.theme.colors.surface} /> : null}
@@ -1141,7 +1177,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         <HappierText style={text.caption}>{partialKey}</HappierText>
       </View> : null}
       {toggleInLegend ? valuesToggle : null}
-    </View> : null}
+    </View>;
+    })() : null}
     {props.summary ? <HappierText style={text.caption} tabularNumbers>{props.summary}</HappierText> : null}
     {valuesLabel && !toggleInLegend ? props.pending
       // The toggle's room is held, undrawn and inert, until there are values to open.

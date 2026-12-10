@@ -10,6 +10,7 @@ import { t } from '@/text';
 import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 
 type Actor = NonNullable<PromptDocInstructionWriteFacts['provenance']['changedBy']>;
+const EMPTY_USER_IDS: readonly string[] = Object.freeze([]);
 
 /**
  * An actor's display name through the existing identity owners: the signed-in Account's own profile,
@@ -18,6 +19,10 @@ type Actor = NonNullable<PromptDocInstructionWriteFacts['provenance']['changedBy
  */
 export function usePromptDocActorName(actor: Actor | undefined, serverId: string): string | null {
   const accountId = actor?.kind === 'person' ? actor.accountId : null;
+  const personScope = React.useMemo(
+    () => ({ profileScope: true as const, profile: true as const, users: accountId ? [accountId] : EMPTY_USER_IDS }),
+    [accountId],
+  );
   const personName = useStorage((state) => {
     if (!accountId) return null;
     const own = state.profileScope;
@@ -26,7 +31,7 @@ export function usePromptDocActorName(actor: Actor | undefined, serverId: string
     }
     const user = state.users[accountId];
     return user ? formatAccountDisplayName({ name: readAccountNameFromLegacyProfileV1(user), username: user.username }) : null;
-  });
+  }, personScope);
   const agentAddresses = React.useMemo(
     () => actor?.kind === 'agent' && actor.sessionId ? [{ sessionId: actor.sessionId, serverId }] : [],
     [actor, serverId],

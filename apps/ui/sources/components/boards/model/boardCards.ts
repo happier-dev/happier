@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { buildWorkBoardItemKeyV1, type BoardItemRefV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { WorkflowRunStateV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowTriggerSummaryInputV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -610,8 +611,7 @@ function isSameCardBody(a: BoardCardBody, b: BoardCardBody): boolean {
         }
         case 'task': {
             const other = b as Extract<BoardCardBody, { kind: 'task' }>;
-            if (a.item === other.item) return true;
-            return JSON.stringify(a.item) === JSON.stringify(other.item);
+            return sameStrictJsonValue(a.item, other.item, { omitUndefinedObjectMembers: true });
         }
     }
 }

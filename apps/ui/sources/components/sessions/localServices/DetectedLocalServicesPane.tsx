@@ -230,19 +230,22 @@ const stylesheet = StyleSheet.create((theme) => ({
  * already holds. The viewer's own services carry no byline, and an Account whose profile is not
  * known here gets none either: a name is never made from a bare id (R2a-F13).
  */
+const EMPTY_STARTER_NAMES: Readonly<Record<string, string | null>> = Object.freeze({});
 function useServiceStarterNames(rows: readonly ServiceRow[], viewerAccountId: string | null): Readonly<Record<string, string | null>> {
     const ids = React.useMemo(() => [...new Set(rows
         .map((row) => row.target.startedByAccountId)
         .filter((id): id is string => typeof id === 'string' && id.length > 0 && id !== viewerAccountId))].sort(),
     [rows, viewerAccountId]);
+    const usersScope = React.useMemo(() => ({ users: ids }), [ids]);
     return useStorage(useShallow(React.useCallback((state: ReturnType<ReturnType<typeof getStorage>['getState']>) => {
+        if (ids.length === 0) return EMPTY_STARTER_NAMES;
         const names: Record<string, string | null> = {};
         for (const id of ids) {
             const user = state.users[id];
             names[id] = user ? formatAccountDisplayName(user) : null;
         }
         return names;
-    }, [ids])));
+    }, [ids])), usersScope);
 }
 
 function sectionTitle(section: ServiceRowSection, machineName: string | null): string {

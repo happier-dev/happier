@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
   applyCollectionConditionEdit,
   buildCollectionWhoseField,
@@ -339,8 +340,9 @@ export function resolveSessionListBaseConditionFields(
   for (const field of sessionWorkFilterFields) {
     if (SESSION_LIST_LOCKED_CONDITION_FIELDS.has(field.id)) continue;
     if (
-      JSON.stringify(filter[field.id] ?? null) ===
-      JSON.stringify(base[field.id] ?? null)
+      sameStrictJsonValue(filter[field.id] ?? null, base[field.id] ?? null, {
+        omitUndefinedObjectMembers: true,
+      })
     )
       hidden.add(field.id);
   }

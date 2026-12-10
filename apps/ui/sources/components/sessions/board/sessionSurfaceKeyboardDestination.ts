@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { EntityDropDestination } from '@/components/ui/treeDragDrop';
 import { resolveSessionBoardKeyboardAnchor, type SessionBoardAnchoredMove } from './sessionBoardMoveStrategy';
 
@@ -21,7 +22,7 @@ export function resolveSessionSurfaceKeyboardRoute(input: Readonly<{
     }
     if (input.resolveLocal && (!selected || origin && activeGroup === group(origin))) return input.resolveLocal(intent, selected, destinations);
     const candidates = destinations.filter(destination => group(destination) === activeGroup);
-    const index = selected ? candidates.findIndex(candidate => candidate.targetId === selected.targetId && JSON.stringify(candidate.destination) === JSON.stringify(selected.destination)) : -1;
+    const index = selected ? candidates.findIndex(candidate => candidate.targetId === selected.targetId && sameStrictJsonValue(candidate.destination, selected.destination, { omitUndefinedObjectMembers: true })) : -1;
     return candidates[index + (intent === 'previous' ? -1 : 1)] ?? null;
 }
 

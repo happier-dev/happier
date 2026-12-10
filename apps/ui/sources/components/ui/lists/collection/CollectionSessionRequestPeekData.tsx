@@ -1,3 +1,4 @@
+import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import * as React from 'react';
 import type { Metadata } from '@happier-dev/session-core/state';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
@@ -57,8 +58,9 @@ function CurrentSessionRequest(props: Props & Readonly<{ loading: boolean; retry
     const metadata = source.useMetadata();
     const interaction = source.useInteraction();
     const activeServerId = useActiveServerSnapshot().serverId;
+    const sessionScope = React.useMemo(() => ({ sessions: [normalizeSessionId(props.request.sessionId)] }), [props.request.sessionId]);
     const session = useStorage(React.useCallback((state: StorageState) => selectHomeQualifiedSession(state,
-        props.request.sessionId, props.request.serverId, activeServerId), [activeServerId, props.request.serverId, props.request.sessionId]));
+        props.request.sessionId, props.request.serverId, activeServerId), [activeServerId, props.request.serverId, props.request.sessionId]), sessionScope);
     if (!session) return props.children({ kind: props.loading ? 'loading' : 'unavailable', retry: props.retry });
     if (session.access?.capabilities.readTranscript !== true
         || !isSessionContentReadable(readSessionContentAvailability(session))) return props.children({ kind: 'unavailable', retry: props.retry });

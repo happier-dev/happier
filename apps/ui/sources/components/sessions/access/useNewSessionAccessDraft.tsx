@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import * as React from 'react';
 import type { SessionInitialAccessDraftV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 
@@ -46,8 +47,7 @@ function sameAccessDraft(
     left: SessionInitialAccessDraftV1 | null,
     right: SessionInitialAccessDraftV1 | null,
 ): boolean {
-    if (left === right) return true;
-    return JSON.stringify(left) === JSON.stringify(right);
+    return sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
 }
 
 /**

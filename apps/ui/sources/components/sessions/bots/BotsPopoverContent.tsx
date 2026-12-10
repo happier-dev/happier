@@ -1,3 +1,6 @@
+import { areServerProfileIdentifiersEquivalent, listServerProfiles } from '@/sync/domains/server/serverProfiles';
+import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+const EMPTY_SCOPED_KEYS: readonly string[] = Object.freeze([]);
 import { projectSessionRowDetailFields, useSessionRowDisplay } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
@@ -290,19 +293,65 @@ function BotsRosterContent(props: Extract<BotsPopoverContentProps, { chooseSessi
     }
     return items;
   }, [expandedAddresses]);
+  const relationScope = React.useMemo(() => {
+    if (expandedBots.length === 0) return { sessionRelationsByServerId: EMPTY_SCOPED_KEYS };
+    const keys = new Set<string>();
+    const profiles = listServerProfiles();
+    for (const item of expandedBots) {
+      const raw = item.serverId;
+      if (!raw) continue;
+      keys.add(raw);
+      const canonical = resolveServerProfileScopeIdForIdentifier(raw);
+      if (canonical) keys.add(canonical);
+      for (const profile of profiles) {
+        if (areServerProfileIdentifiersEquivalent(profile.id, raw)) {
+          keys.add(profile.id);
+          if (profile.serverIdentityId) keys.add(profile.serverIdentityId);
+          for (const legacyId of profile.legacyServerIds ?? []) {
+            if (legacyId) keys.add(legacyId);
+          }
+        }
+      }
+    }
+    return { sessionRelationsByServerId: [...keys] };
+  }, [expandedBots]);
   const relationInputs = useStorage(useShallow(state => expandedBots.map(item => {
     const key = resolveSessionListHomeKey(state.sessionRelationsByServerId, item.serverId);
     return key ? state.sessionRelationsByServerId[key] ?? EMPTY_SESSION_RELATION_FACTS : EMPTY_SESSION_RELATION_FACTS;
-  })));
+  })), relationScope);
   const descendantItems = React.useMemo(() => expandedBots.flatMap((item, index) =>
     selectSessionReportIds(relationInputs[index]!, item.sessionId).map(sessionId => ({
       type: 'session' as const, serverId: item.serverId, sessionId,
     }))), [expandedBots, relationInputs]);
   // Exact current rows and hydrated bases remain separate from the topology memo.
+  const descendantScope = React.useMemo(() => {
+    if (descendantItems.length === 0) return { sessions: EMPTY_SCOPED_KEYS, sessionListRowsByServerId: EMPTY_SCOPED_KEYS };
+    const sessionIds = new Set<string>();
+    const homeKeys = new Set<string>();
+    const profiles = listServerProfiles();
+    for (const item of descendantItems) {
+      sessionIds.add(normalizeSessionId(item.sessionId));
+      const raw = item.serverId;
+      if (!raw) continue;
+      homeKeys.add(raw);
+      const canonical = resolveServerProfileScopeIdForIdentifier(raw);
+      if (canonical) homeKeys.add(canonical);
+      for (const profile of profiles) {
+        if (areServerProfileIdentifiersEquivalent(profile.id, raw)) {
+          homeKeys.add(profile.id);
+          if (profile.serverIdentityId) homeKeys.add(profile.serverIdentityId);
+          for (const legacyId of profile.legacyServerIds ?? []) {
+            if (legacyId) homeKeys.add(legacyId);
+          }
+        }
+      }
+    }
+    return { sessions: [...sessionIds], sessionListRowsByServerId: [...homeKeys] };
+  }, [descendantItems]);
   const descendantInputs = useStorage(useShallow(state => descendantItems.flatMap(item => {
     const input = readSessionRelationRecord(state.sessions, item.sessionId, item.serverId ?? null, state.sessionListRowsByServerId);
     return input ? [readSessionPresentationRecord(input), 'record' in input ? input.baseSession : undefined] : [undefined, undefined];
-  })));
+  })), descendantScope);
   const descendants = React.useMemo(() => {
     const records: Record<string, SessionRelationRecord> = {};
     descendantItems.forEach((item, index) => {

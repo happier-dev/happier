@@ -56,16 +56,17 @@ function selectMachineDisplayName(machine: Machine | null): string | null {
 /** The session facts a terminal's description needs, each selected as a primitive. */
 export function useSessionTerminalDescribeContext(sessionId: string, serverId: string | null): SessionTerminalDescribeContext {
     const useStore = getStorage();
+    const sessionScope = React.useMemo(() => ({ sessions: [sessionId] }), [sessionId]);
     const agentId = useStorage((state) => {
         const session = selectSession(state as never, sessionId, serverId);
         return session ? readSessionPresentationAgentId(session) : null;
-    });
-    const agentAsking = useStorage((state) => selectSessionAgentAsksInTerminal(selectSession(state as never, sessionId, serverId)));
+    }, sessionScope);
+    const agentAsking = useStorage((state) => selectSessionAgentAsksInTerminal(selectSession(state as never, sessionId, serverId)), sessionScope);
     const agentTerminalHost = useStorage((state) => {
         const session = selectSession(state as never, sessionId, serverId);
         const mode = session ? readSessionOwnerMetadataView(session)?.terminal?.mode : undefined;
         return typeof mode === 'string' && mode !== 'plain' ? mode : null;
-    });
+    }, sessionScope);
     const machineTarget = useSessionMachineTarget(sessionId, serverId);
     const sessionMachineId = machineTarget?.machineId ?? null;
     const sessionMachineName = useServerScopedMachine(serverId, sessionMachineId, selectMachineDisplayName);

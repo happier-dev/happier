@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SessionBoardItemUpsertInputV1Schema, type SessionBoardItemUpsertInputV1 } from '@happier-dev/protocol/sessions/board/actions';
 import { SessionSurfaceItemV1Schema, SessionSurfaceItemV1StoredSchema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
 
@@ -31,5 +32,5 @@ export function isSessionBoardUpsertIntentCommitted(input: Readonly<{
     // Reparse both semantic bodies through the same strict owner before comparing.
     const canonicalObserved = SessionSurfaceItemV1Schema.safeParse(observed.data);
     return expected.success && canonicalObserved.success
-        && JSON.stringify(canonicalObserved.data) === JSON.stringify(expected.data);
+        && sameStrictJsonValue(canonicalObserved.data, expected.data, { omitUndefinedObjectMembers: true });
 }

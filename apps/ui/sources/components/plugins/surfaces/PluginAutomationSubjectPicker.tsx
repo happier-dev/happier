@@ -1,3 +1,6 @@
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+const EMPTY_SCOPED_KEYS: readonly string[] = Object.freeze([]);
 import * as React from 'react';
 import type { AutomationSubjectPickerProps } from '@happier-dev/plugin-ui/components';
 import { HappierAutomationSubjectPicker } from '@happier-dev/plugin-ui/presentation';
@@ -23,9 +26,16 @@ export function PluginAutomationSubjectPicker(props: PluginAutomationSubjectPick
     const targetKey = getPluginSurfaceTargetAuthorityKey(props.target);
     const sessionId = props.target.kind === 'session' ? props.target.sessionId : null;
     const serverId = props.accountLifetime?.scope.serverId;
+    const sessionMachineScope = React.useMemo(() => {
+        if (!sessionId || !serverId) {
+            return { sessions: EMPTY_SCOPED_KEYS, sessionListRowsByServerId: EMPTY_SCOPED_KEYS, machineListByServerId: EMPTY_SCOPED_KEYS, machineListStatusByServerId: EMPTY_SCOPED_KEYS };
+        }
+        const homeKeys = [serverId, resolveServerProfileScopeIdForIdentifier(serverId)].filter(Boolean);
+        return { sessions: [normalizeSessionId(sessionId)], sessionListRowsByServerId: homeKeys, machineListByServerId: homeKeys, machineListStatusByServerId: homeKeys };
+    }, [serverId, sessionId]);
     const sessionMachineId = useStorage(React.useCallback(state => sessionId && serverId
         ? resolveMachineControlTargetForSessionFromState(state, { sessionId, serverId })?.machineId ?? null : null,
-    [sessionId, serverId]));
+    [sessionId, serverId]), sessionMachineScope);
     const checkout = props.target.kind === 'project' ? props.target.checkout
         : props.target.kind === 'services' ? props.target.project?.checkout : undefined;
     const actionTarget = props.context?.externalActionTarget;

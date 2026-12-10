@@ -9,13 +9,31 @@ export type ScmReviewedMarksRecordSource = Readonly<{
   subscribe: (listener: () => void) => () => void;
 }>;
 export function createScmReviewedMarksState(): ScmReviewedMarksState { return { status: 'idle', record: null, version: -1 }; }
+function areViewedFilesEqual(
+  left: ScmReviewedMarksRecord['viewedFiles'],
+  right: ScmReviewedMarksRecord['viewedFiles'],
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]!;
+    const b = right[i]!;
+    if (a === b) continue;
+    if (a.path !== b.path || a.changeKeys.length !== b.changeKeys.length) return false;
+    for (let j = 0; j < a.changeKeys.length; j += 1) {
+      if (a.changeKeys[j] !== b.changeKeys[j]) return false;
+    }
+  }
+  return true;
+}
+
 export function reconcileScmReviewedMarksState(current: ScmReviewedMarksState, next: ScmReviewedMarksState): ScmReviewedMarksState {
   if (next.status === 'ready' && next.version < current.version) return current;
   const equalRecord = current.record === next.record || (current.record !== null && next.record !== null
     && current.record.scopeId === next.record.scopeId
     && current.record.reviewedChangeKeys.length === next.record.reviewedChangeKeys.length
     && current.record.reviewedChangeKeys.every((key, index) => key === next.record?.reviewedChangeKeys[index])
-    && JSON.stringify(current.record.viewedFiles) === JSON.stringify(next.record.viewedFiles));
+    && areViewedFilesEqual(current.record.viewedFiles, next.record.viewedFiles));
   if (equalRecord && current.status === next.status && current.version === next.version && current.errorCode === next.errorCode) return current;
   return equalRecord ? { ...next, record: current.record } : next;
 }

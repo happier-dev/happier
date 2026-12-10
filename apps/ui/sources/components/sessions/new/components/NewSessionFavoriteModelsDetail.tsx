@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { buildTeamCredentialModelPickerSections, retainedTeamModelUnavailableReason } from '@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections';
 import type { NewSessionEngineOptionDetailProps } from './NewSessionEngineOptionDetail';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
@@ -166,8 +167,8 @@ function areFavoriteModelSnapshotsEqual(a: FavoriteModelSnapshot, b: FavoriteMod
     if (a.selectedValue !== b.selectedValue) return false;
     if (a.selectedLabel !== b.selectedLabel) return false;
     if (a.probe?.phase !== b.probe?.phase) return false;
-    if (JSON.stringify(a.projectionError) !== JSON.stringify(b.projectionError)) return false;
-    if (JSON.stringify(a.refreshFailures) !== JSON.stringify(b.refreshFailures)) return false;
+    if (!sameStrictJsonValue(a.projectionError, b.projectionError, { omitUndefinedObjectMembers: true })) return false;
+    if (!sameStrictJsonValue(a.refreshFailures, b.refreshFailures, { omitUndefinedObjectMembers: true })) return false;
     if (!areStringArraysEqual(a.favoriteValues, b.favoriteValues)) return false;
     if (!areStringArraysEqual(a.availableValues, b.availableValues)) return false;
     if (!areFavoriteModelMapsEqual(a.modelByValue, b.modelByValue)) return false;

@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SessionHumanPresenceSnapshotV1Schema, type SessionHumanPresenceViewerV1, type SessionHumanPresenceLocationV1 } from '@happier-dev/protocol/sessions';
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions/content';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
@@ -13,8 +14,8 @@ type PresenceLocation =
     | (SessionHumanPresenceLocationV1 & Readonly<{ sessionId?: never }>);
 
 export function humanPresenceLocationKey(location: PresenceLocation): string {
-    return JSON.stringify(location.discussionId === undefined
-        ? ['session', location.sessionId] : ['discussion', location.discussionId]);
+    return location.discussionId === undefined
+        ? `s:${location.sessionId}` : `d:${location.discussionId}`;
 }
 export type SessionHumanPresenceView = Readonly<{
     status: 'unsupported' | 'connecting' | 'live' | 'stale' | 'unavailable';
@@ -75,7 +76,7 @@ export function createSessionHumanPresenceStore() {
     return {
         read,
         subscribe(address: SessionHumanPresenceTarget, listener: () => void) {
-            const key = JSON.stringify([address.serverId, humanPresenceLocationKey(address)]);
+            const key = `${address.serverId.length}:${address.serverId}:${humanPresenceLocationKey(address)}`;
             const set = listeners.get(key) ?? new Set<() => void>();
             set.add(listener);
             listeners.set(key, set);
@@ -149,7 +150,7 @@ export function createSessionHumanPresenceStore() {
                     const next: SessionHumanPresenceView = { status: 'live', viewers, observedAt: snapshot.observedAt };
                     // The observation clock alone is no change: a heartbeat with the same viewers keeps the view.
                     if (previousView?.status === next.status
-                        && JSON.stringify(previousView.viewers) === JSON.stringify(next.viewers)) return;
+                        && sameStrictJsonValue(previousView.viewers, next.viewers, { omitUndefinedObjectMembers: true })) return;
                     notifyChanged(serverId, () => home.observations.set(key, next));
                 },
                 dispose() {

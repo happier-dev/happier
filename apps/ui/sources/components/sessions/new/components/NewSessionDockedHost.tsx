@@ -89,7 +89,7 @@ const DockPaneObserver = React.memo(function DockPaneObserver(props: Readonly<{
         update();
         // A page shown by this navigation lays out after it.
         const frame = requestAnimationFrame(update);
-        window.addEventListener('resize', update);
+        window.addEventListener('resize', update, { passive: true });
         return () => {
             cancelAnimationFrame(frame);
             window.removeEventListener('resize', update);

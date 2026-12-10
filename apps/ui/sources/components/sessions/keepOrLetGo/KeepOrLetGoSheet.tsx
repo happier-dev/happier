@@ -1,3 +1,5 @@
+import { areServerProfileIdentifiersEquivalent, listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import * as React from 'react';
 import { View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
@@ -95,12 +97,35 @@ const stylesheet = StyleSheet.create((theme) => ({
 }));
 
 /** The last thing the agent said, so a card is recognisable without opening it. Top two cards only. */
+function resolveLeavingHomeKeys(serverId: string): readonly string[] {
+    const keys = new Set<string>([serverId]);
+    const canonical = resolveServerProfileScopeIdForIdentifier(serverId);
+    if (canonical) keys.add(canonical);
+    for (const profile of listServerProfiles()) {
+        if (areServerProfileIdentifiersEquivalent(profile.id, serverId)) {
+            keys.add(profile.id);
+            if (profile.serverIdentityId) keys.add(profile.serverIdentityId);
+            for (const legacyId of profile.legacyServerIds ?? []) {
+                if (legacyId) keys.add(legacyId);
+            }
+        }
+    }
+    return [...keys];
+}
+
+const EMPTY_LEAVING_SCOPE_KEYS: readonly string[] = Object.freeze([]);
+
 const LeavingSessionPreview = React.memo(function LeavingSessionPreview({ sessionId, serverId }: Readonly<{ sessionId: string; serverId: string }>) {
+    const previewScope = React.useMemo(() => ({
+        profileScope: true as const,
+        sessions: [normalizeSessionId(sessionId)],
+        sessionListRowsByServerId: resolveLeavingHomeKeys(serverId),
+    }), [serverId, sessionId]);
     const { known, summary } = useStorage(useShallow((state: StorageState) => {
         const session = selectHomeQualifiedSession(state, sessionId, serverId, state.profileScope?.serverId);
         const row = readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId);
         return { known: Boolean(session ?? row), summary: session?.metadata?.summary?.text ?? row?.metadata?.summaryText ?? null };
-    }));
+    }), previewScope);
     React.useEffect(() => {
         if (known) return;
         // The list is paged, so an old leaving session may not be held yet: hydrate (fetch and
@@ -213,6 +238,25 @@ function useLeavingItems(view: LeavingSessionsView | null): readonly KeepStackIt
     // the array while they are unchanged, so unrelated store changes rebuild nothing, and the
     // metadata reads below run only when one of them changes.
     // Leaving sessions are old, so the list usually holds them as rows, not full sessions.
+    const leavingScope = React.useMemo(() => {
+        if (!view || view.sessions.length === 0) {
+            return {
+                profileScope: true as const,
+                sessions: EMPTY_LEAVING_SCOPE_KEYS,
+                sessionListRowsByServerId: EMPTY_LEAVING_SCOPE_KEYS,
+                machineListByServerId: EMPTY_LEAVING_SCOPE_KEYS,
+                machineListStatusByServerId: EMPTY_LEAVING_SCOPE_KEYS,
+            };
+        }
+        const homeKeys = resolveLeavingHomeKeys(view.serverId);
+        return {
+            profileScope: true as const,
+            sessions: view.sessions.map(({ id }) => normalizeSessionId(id)),
+            sessionListRowsByServerId: homeKeys,
+            machineListByServerId: homeKeys,
+            machineListStatusByServerId: homeKeys,
+        };
+    }, [view]);
     const sources = useStorage(useShallow((state: StorageState) => {
         if (!view) return [];
         const rows = readSessionListRowsForServerId(state.sessionListRowsByServerId, view.serverId);
@@ -222,7 +266,7 @@ function useLeavingItems(view: LeavingSessionsView | null): readonly KeepStackIt
             const machineId = (full ?? row)?.metadata?.machineId;
             return [full, row, machineId ? resolveServerScopedMachine(state, view.serverId, machineId) : null];
         });
-    }));
+    }), leavingScope);
     return React.useMemo(() => {
         if (!sessions) return [];
         const nowMs = Date.now();

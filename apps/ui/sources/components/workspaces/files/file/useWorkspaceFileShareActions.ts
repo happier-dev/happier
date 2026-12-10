@@ -1,3 +1,6 @@
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+const EMPTY_SCOPED_KEYS: readonly string[] = Object.freeze([]);
 import { useMemo } from 'react';
 import { Platform } from 'react-native';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
@@ -89,11 +92,18 @@ export function useWorkspaceFileShareActions(input: WorkspaceFileShareActionsInp
     const thisComputerMachineId = useThisComputerMachineId(undefined, sessionId !== null);
     const isLocalFile = thisComputerMachineId !== null && thisComputerMachineId === input.workspaceScope?.machineId;
     const serverId = input.workspaceScope?.serverId;
+    const sessionWorkspaceScope = useMemo(() => {
+        if (!isLocalFile || !sessionId || !serverId) {
+            return { sessions: EMPTY_SCOPED_KEYS, sessionListRowsByServerId: EMPTY_SCOPED_KEYS, machineListByServerId: EMPTY_SCOPED_KEYS, machineListStatusByServerId: EMPTY_SCOPED_KEYS };
+        }
+        const homeKeys = [serverId, resolveServerProfileScopeIdForIdentifier(serverId)].filter(Boolean);
+        return { sessions: [normalizeSessionId(sessionId)], sessionListRowsByServerId: homeKeys, machineListByServerId: homeKeys, machineListStatusByServerId: homeKeys };
+    }, [isLocalFile, serverId, sessionId]);
     const sessionWorkspaceRoot = useStorage(state => {
         if (!isLocalFile || !sessionId || !serverId) return null;
         const session = resolveMachineControlTargetForSessionFromState(state, { sessionId, serverId });
         return session?.machineId === thisComputerMachineId ? session.basePath : null;
-    });
+    }, sessionWorkspaceScope);
     const workspaceRoot = sessionWorkspaceRoot ? resolveAbsolutePath(sessionWorkspaceRoot, input.homeDir ?? undefined) : null;
     const originalFile = useMemo<OriginalFileActions | undefined>(() => {
         if (!workspaceRoot || !absolutePath) return undefined;

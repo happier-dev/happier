@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readScmSnapshotCounts } from '@/scm/refresh/scmEntriesDemand';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 
@@ -63,7 +64,7 @@ function isEntryEqual(a: SnapshotEntryComparable | undefined, b: SnapshotEntryCo
 }
 
 function areJsonComparableValuesEqual(a: unknown, b: unknown): boolean {
-    return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    return sameStrictJsonValue(a ?? null, b ?? null, { omitUndefinedObjectMembers: true });
 }
 
 function areSnapshotEntriesEqual(a: ScmWorkingSnapshot, b: ScmWorkingSnapshot): boolean {

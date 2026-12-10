@@ -73,19 +73,24 @@ export function createBoardSessionSourceProjection() {
             return refreshAt;
         } };
     };
-    return (state: State, refs: readonly BoardItemRefV1[]): BoardSessionSources => {
+    let previousDelta: SessionListRenderableDelta | undefined;
+    return (state: State, refs: readonly BoardItemRefV1[], suppliedDelta?: SessionListRenderableDelta): BoardSessionSources => {
+        if (refs.length === 0 && sources.length === 0) {
+            previousRefs = refs;
+            return sources;
+        }
         const sameSelection = refs === previousRefs;
         const sameLifecycle = previousState !== null
             && previousState.deletedSessionIds === state.deletedSessionIds
             && previousState.concurrentSessionListCacheByServerId === state.concurrentSessionListCacheByServerId
             && previousState.machineListStatusByServerId === state.machineListStatusByServerId;
-        const delta = state.sessionListRenderableDelta;
+        const delta = suppliedDelta !== undefined ? suppliedDelta : state.sessionListRenderableDelta;
         if (sameSelection && sameLifecycle && previousState) {
             if (previousState.sessionListRowsByServerId !== state.sessionListRowsByServerId) {
                 // The row writer's consecutive publication identifies all changed ids. Other writers,
                 // skipped publications and lifecycle changes fall back to the complete source read.
-                if (delta && previousState.sessionListRenderableDelta
-                    && delta.revision === previousState.sessionListRenderableDelta.revision + 1) {
+                if (delta && previousDelta
+                    && delta.revision === previousDelta.revision + 1) {
                     let next: BoardSessionSource[] | null = null;
                     let nextByKey: Map<string, BoardSessionSource> | null = null;
                     const keys: string[] = [];
@@ -108,10 +113,12 @@ export function createBoardSessionSourceProjection() {
                         sources = Object.assign(next, { byKey: previous, token: {}, changes: { previous: sources.token, keys } });
                     }
                     previousState = state;
+                    previousDelta = delta;
                     return sources;
                 }
             } else {
                 previousState = state;
+                previousDelta = delta;
                 return sources;
             }
         }
@@ -136,6 +143,7 @@ export function createBoardSessionSourceProjection() {
         }
         previous = next;
         previousState = state;
+        previousDelta = delta;
         previousRefs = refs;
         return sources;
     };

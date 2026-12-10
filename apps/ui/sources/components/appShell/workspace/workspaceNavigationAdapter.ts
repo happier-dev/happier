@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { CompactAppDestination, DestinationRef } from '../destinations/compactAppDestinationCatalog';
 import { hrefForDestinationRef, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
 import { createWorkspaceNavigationHistory, recordWorkspaceNavigation, stepWorkspaceNavigation, workspaceNavigationRestorationActions, type WorkspaceNavigationEntry } from './workspaceNavigationHistory';
@@ -507,9 +508,9 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
             const nextDetails = parseSessionPaneUrlState(target.params)?.details;
             const detailsProjection = sameSession && (
                 (current.target.kind === 'session' && target.kind === 'sessionDetails' && currentDetails !== undefined
-                    && JSON.stringify(currentDetails) === JSON.stringify(nextDetails))
+                    && sameStrictJsonValue(currentDetails, nextDetails, { omitUndefinedObjectMembers: true }))
                 || (current.target.kind === 'sessionDetails' && target.kind === 'session'
-                    && (nextDetails === undefined || JSON.stringify(currentDetails) === JSON.stringify(nextDetails)))
+                    && (nextDetails === undefined || sameStrictJsonValue(currentDetails, nextDetails, { omitUndefinedObjectMembers: true })))
                 // A File page can update its location without becoming a new resource. In particular,
                 // phone Track's line reveal and the page's route projection share the existing tab memory.
                 || (current.target.kind === 'sessionDetails' && target.kind === 'sessionDetails'

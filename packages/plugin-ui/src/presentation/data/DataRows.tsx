@@ -132,6 +132,12 @@ export function HappierDataRows(props: HappierDataRowsProps) {
     : resolveHappierDataShares([...amounts, props.proportionScale]).slice(0, amounts.length);
   const pending = pendingRowIndexes(props);
   const hasFactsLine = props.columns.some((_, index) => index > 0 && index !== proportionIndex && index !== trailingIndex);
+  const lineCellIndexes: number[] = [];
+  for (let index = 1; index < props.columns.length; index += 1) {
+    if (index !== proportionIndex && index !== trailingIndex && !props.columns[index]!.marks) {
+      lineCellIndexes.push(index);
+    }
+  }
   return (
     <View testID={props.testID} role="list" accessibilityLabel={props.label} {...(pending.length ? { 'aria-busy': true } : {})}
       style={{ gap: props.density === 'compact' ? props.theme.spacing.small : HAPPIER_DATA_METRICS.rowGapPx }}>
@@ -153,13 +159,16 @@ export function HappierDataRows(props: HappierDataRowsProps) {
       {props.rows.map((row, rowIndex) => {
         const mark = props.marks?.[rowIndex];
         const title = row[0] === undefined ? '' : formatHappierDataValue(row[0], text.locale);
-        const lineCells = props.columns
-          .map((column, index) => ({ column, index }))
-          .filter(({ column, index }) => index > 0 && index !== proportionIndex && index !== trailingIndex && !column.marks);
         const visibleValue = (value: HappierDataValue) => typeof value === 'number' && Number.isFinite(value) && props.valueFormatter
           ? props.valueFormatter(value) : formatHappierDataValue(value, text.locale);
-        const line = lineCells.map(({ index }) => row[index]).filter((value) => value !== undefined && value !== '')
-          .map((value) => visibleValue(value!)).join(' · ');
+        let line = '';
+        for (let i = 0; i < lineCellIndexes.length; i += 1) {
+          const value = row[lineCellIndexes[i]!];
+          if (value !== undefined && value !== '') {
+            const formatted = visibleValue(value);
+            line = line ? `${line} · ${formatted}` : formatted;
+          }
+        }
         const trailingValue = trailingIndex < 0 ? undefined : row[trailingIndex];
         const trailingInk = trailingValue === undefined || trailingValue === '' ? null
           : <HappierText style={text.strong} tabularNumbers numberOfLines={1}>{visibleValue(trailingValue)}</HappierText>;
@@ -319,10 +328,22 @@ export function HappierDataTable(props: HappierDataRowsProps) {
   // Figures read on their trailing edge with their header, in any column after the name: a money column beside a
   // word column left "$1.05" and "—" ragged (D309-5). A column of words keeps its leading edge; the last column keeps
   // the end, as before.
-  const figureColumns = new Set(props.columns.flatMap((_, index) => {
-    const cells = props.rows.map((row) => row[index]).filter((value) => value !== undefined && value !== null && value !== '');
-    return index > 0 && cells.length > 0 && cells.every((value) => typeof value === 'number' || FIGURE_INK.test(String(value))) ? [index] : [];
-  }));
+  const figureColumns = new Set<number>();
+  for (let index = 1; index < props.columns.length; index += 1) {
+    let hasValue = false;
+    let allFigures = true;
+    for (let r = 0; r < props.rows.length; r += 1) {
+      const value = props.rows[r]![index];
+      if (value === undefined || value === null || value === '') continue;
+      hasValue = true;
+      if (typeof value !== 'number' && !FIGURE_INK.test(String(value))) {
+        allFigures = false;
+        break;
+      }
+    }
+    if (hasValue && allFigures) figureColumns.add(index);
+  }
+  const proportionVisible = proportionIndex > 0 && visible.includes(proportionIndex);
   const align = (index: number, position: number) => (position > 0 && (index === lastVisible || figureColumns.has(index))
     ? { textAlign: 'right' as const } : {});
   const divider = { borderBottomWidth: 1, borderBottomColor: props.theme.colors.divider };
@@ -375,7 +396,7 @@ export function HappierDataTable(props: HappierDataRowsProps) {
       {props.rows.map((row, rowIndex) => {
         const datum = props.rowDatums?.[rowIndex];
         // Only a drawn proportion figure carries the row's exact reading as its own target; otherwise the row reads it.
-        const datumTarget = Boolean(datum) && proportionIndex > 0 && visible.includes(proportionIndex);
+        const datumTarget = Boolean(datum) && proportionVisible;
         const mark = props.marks?.[rowIndex];
         const lead = props.rowLeads?.[rowIndex];
         const trail = props.rowTrails?.[rowIndex];

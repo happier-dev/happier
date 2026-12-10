@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { AcpConfigOptionOverridesV1Schema, type AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { buildBackendTargetKeyV2, BackendTargetKeyV2Schema, parseBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2Input, type BackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -218,7 +219,7 @@ export function areRememberedEngineSelectionsEquivalent(
     right: RememberedEngineSelectionV1 | null | undefined,
 ): boolean {
     if (!left || !right) return left === right;
-    return JSON.stringify(left.modelSelection) === JSON.stringify(right.modelSelection)
+    return sameStrictJsonValue(left.modelSelection, right.modelSelection, { omitUndefinedObjectMembers: true })
         && (left.acpSessionModeId ?? null) === (right.acpSessionModeId ?? null)
-        && JSON.stringify(left.sessionConfigOptionOverrides ?? null) === JSON.stringify(right.sessionConfigOptionOverrides ?? null);
+        && sameStrictJsonValue(left.sessionConfigOptionOverrides ?? null, right.sessionConfigOptionOverrides ?? null, { omitUndefinedObjectMembers: true });
 }

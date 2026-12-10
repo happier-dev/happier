@@ -1826,7 +1826,7 @@ function readVisibleSessionListRowFacts(
     const { facts, status } = readSessionListRowWorkStatus(row, nowMs);
     const ordering = buildSessionListSessionOrderingKey({ item, row });
     return [
-        JSON.stringify(status), isSessionAwarenessContentReadableV1(facts.awareness.encryption ?? 'unknown'),
+        status, isSessionAwarenessContentReadableV1(facts.awareness.encryption ?? 'unknown'),
         ...readSessionListRowPlacementFacts({ session: row,
             sessionKey: normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey ?? '',
             standingPolicy: params.attentionPlacement?.standingPolicy, nowMs }),
@@ -1839,12 +1839,28 @@ function readVisibleSessionListRowFacts(
     ];
 }
 
+function areWorkStatusPresentationsEqual(
+    left: WorkStatusPresentation | null | undefined,
+    right: WorkStatusPresentation | null | undefined,
+): boolean {
+    if (left === right) return true;
+    if (!left || !right) return false;
+    return left.state === right.state
+        && left.bucket === right.bucket
+        && left.tone === right.tone
+        && left.attentionType === right.attentionType
+        && left.word === right.word
+        && left.glyph === right.glyph
+        && left.quietManualStanding === right.quietManualStanding
+        && left.informativeWord === right.informativeWord;
+}
+
 function isSameSessionMembershipEntry(left: SessionMembership | undefined, right: SessionMembership | undefined): boolean {
     if (left === right) return true;
     if (!left || !right) return false;
     return left.match === right.match && left.sourceKind === right.sourceKind && left.ordinary === right.ordinary
         && left.storageKind === right.storageKind
-        && (left.status === right.status || JSON.stringify(left.status ?? null) === JSON.stringify(right.status ?? null));
+        && areWorkStatusPresentationsEqual(left.status, right.status);
 }
 
 /**
@@ -1878,7 +1894,11 @@ export function keepVisibleSessionListProjectionForRowChanges(input: Readonly<{
         if (!before || !after) return false;
         const beforeFacts = readVisibleSessionListRowFacts(item, before, params, nowMs);
         const afterFacts = readVisibleSessionListRowFacts(item, after, params, nowMs);
-        return !beforeFacts.some((fact, index) => !Object.is(fact, afterFacts[index]));
+        if (!areWorkStatusPresentationsEqual(beforeFacts[0] as WorkStatusPresentation | null | undefined, afterFacts[0] as WorkStatusPresentation | null | undefined)) return false;
+        for (let i = 1; i < beforeFacts.length; i += 1) {
+            if (!Object.is(beforeFacts[i], afterFacts[i])) return false;
+        }
+        return true;
     };
     const sourceIndex = getSourceSessionIndex(params.source);
     const attentionIndex = getSourceSessionIndex(params.attentionSource);

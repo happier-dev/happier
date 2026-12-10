@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import * as React from 'react';
 
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -431,7 +432,7 @@ function canonicalItemsEqual(left: SessionSurfaceItemV1, right: SessionSurfaceIt
     const rightParsed = SessionSurfaceItemV1Schema.safeParse(right);
     return leftParsed.success
         && rightParsed.success
-        && JSON.stringify(leftParsed.data) === JSON.stringify(rightParsed.data);
+        && sameStrictJsonValue(leftParsed.data, rightParsed.data, { omitUndefinedObjectMembers: true });
 }
 
 /**

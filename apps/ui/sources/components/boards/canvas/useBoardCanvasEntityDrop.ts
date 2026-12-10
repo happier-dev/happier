@@ -102,7 +102,7 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
             if (Platform.OS !== 'web' || typeof window === 'undefined' || detachWindow) return;
             const modifier = (event: KeyboardEvent | DragEvent) => setShift(event.shiftKey);
             const blur = () => setShift(false);
-            window.addEventListener('scroll', refresh, { capture: true, passive: true }); window.addEventListener('resize', refresh);
+            window.addEventListener('scroll', refresh, { capture: true, passive: true }); window.addEventListener('resize', refresh, { passive: true });
             window.addEventListener('keydown', modifier); window.addEventListener('keyup', modifier); window.addEventListener('blur', blur);
             window.addEventListener('dragover', modifier, true); window.addEventListener('drop', modifier, true);
             detachWindow = () => {

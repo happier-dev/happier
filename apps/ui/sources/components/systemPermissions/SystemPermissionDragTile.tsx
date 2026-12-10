@@ -73,7 +73,7 @@ function useNativeBundleSlot(subject: NativePermissionBundleDragSubject, enabled
     React.useLayoutEffect(() => { if (enabled) measure(); });
     React.useEffect(() => {
         if (!enabled || typeof window === 'undefined') return;
-        window.addEventListener('resize', measure);
+        window.addEventListener('resize', measure, { passive: true });
         return () => {
             window.removeEventListener('resize', measure);
             sent.current = null;

@@ -1,3 +1,6 @@
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+const EMPTY_SCOPED_KEYS: readonly string[] = Object.freeze([]);
 import * as React from 'react';
 import { SESSION_PULL_REQUEST_LINKS_ACTION_ID_V1 } from '@happier-dev/channels-protocol/v1';
 import { isPluginError } from '@happier-dev/plugin-sdk';
@@ -35,8 +38,15 @@ export function useSessionWorkflowContext(sessionId: string | null, options: Rea
 }>): SessionWorkflowContextRead {
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const lifetime = options.accountLifetime === undefined ? activeLifetime : options.accountLifetime;
+    const machineScope = React.useMemo(() => {
+        if (sessionId === null || lifetime === null) {
+            return { sessions: EMPTY_SCOPED_KEYS, sessionListRowsByServerId: EMPTY_SCOPED_KEYS, machineListByServerId: EMPTY_SCOPED_KEYS, machineListStatusByServerId: EMPTY_SCOPED_KEYS };
+        }
+        const homeKeys = [lifetime.scope.serverId, resolveServerProfileScopeIdForIdentifier(lifetime.scope.serverId)].filter(Boolean);
+        return { sessions: [normalizeSessionId(sessionId)], sessionListRowsByServerId: homeKeys, machineListByServerId: homeKeys, machineListStatusByServerId: homeKeys };
+    }, [lifetime, sessionId]);
     const machineId = useStorage((state) => sessionId === null || lifetime === null ? null
-        : resolveMachineControlTargetForSessionFromState(state, { ...lifetime.scope, sessionId })?.machineId ?? null);
+        : resolveMachineControlTargetForSessionFromState(state, { ...lifetime.scope, sessionId })?.machineId ?? null, machineScope);
     const read = useWorkflowTriggerSets(sessionId === null ? null : { lifetimeSession: { sessionId } },
         options.accountLifetime, { demanded: options.demanded });
     // Account-lifetime schedules can write here without watching this Session; demand only while "Writes here" is expanded.

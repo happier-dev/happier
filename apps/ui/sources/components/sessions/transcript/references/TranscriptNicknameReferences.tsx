@@ -1,3 +1,4 @@
+import { areServerProfileIdentifiersEquivalent, listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { compareTranscriptMessagesOldestFirst } from '@happier-dev/session-core/messages';
@@ -138,10 +139,26 @@ function TranscriptNicknameProjection({ source, navigate, children }: Readonly<{
         return [true, readSessionPresentationAgentId(session), metadata?.codexSessionId ?? readExternalSessionLink(metadata)?.remoteSessionId ?? null] as const;
     }), ownSessionScope);
     const currentId = sessionKey(source.sessionId);
+    const relationScope = React.useMemo(() => {
+        if (!navigate || !serverId) return { sessionRelationsByServerId: NO_SCOPED_SESSION_IDS };
+        const keys = new Set<string>([serverId]);
+        const canonical = resolveServerProfileScopeIdForIdentifier(serverId);
+        if (canonical) keys.add(canonical);
+        for (const profile of listServerProfiles()) {
+            if (areServerProfileIdentifiersEquivalent(profile.id, serverId)) {
+                keys.add(profile.id);
+                if (profile.serverIdentityId) keys.add(profile.serverIdentityId);
+                for (const legacyId of profile.legacyServerIds ?? []) {
+                    if (legacyId) keys.add(legacyId);
+                }
+            }
+        }
+        return { sessionRelationsByServerId: [...keys] };
+    }, [navigate, serverId]);
     const relations = useStorage(state => {
         const home = navigate ? resolveSessionListHomeKey(state.sessionRelationsByServerId, serverId) : null;
         return home ? state.sessionRelationsByServerId[home] ?? EMPTY_SESSION_RELATION_FACTS : EMPTY_SESSION_RELATION_FACTS;
-    });
+    }, relationScope);
     const observer = React.useMemo(() => observeTranscriptNicknameSources(source.sessionId, rootThreadId, available,
         () => selectHomeQualifiedSession(getStorage().getState(), source.sessionId, serverId, activeServerId) !== null),
     [activeServerId, available, rootThreadId, serverId, source.sessionId]);

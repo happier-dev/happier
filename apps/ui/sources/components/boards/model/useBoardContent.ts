@@ -74,6 +74,28 @@ const NO_IDS: readonly string[] = Object.freeze([]);
 const NO_MACHINES: Readonly<Record<string, Machine[] | null>> = Object.freeze({});
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
 
+function resolveBoardHomeSubscriptionKeys(serverIds: readonly string[]): readonly string[] {
+    if (serverIds.length === 0) return NO_IDS;
+    const serverKeys = new Set<string>();
+    const profiles = listServerProfiles();
+    for (const raw of serverIds) {
+        if (!raw) continue;
+        serverKeys.add(raw);
+        const canonical = resolveServerProfileScopeIdForIdentifier(raw);
+        if (canonical) serverKeys.add(canonical);
+        for (const profile of profiles) {
+            if (areServerProfileIdentifiersEquivalent(profile.id, raw)) {
+                serverKeys.add(profile.id);
+                if (profile.serverIdentityId) serverKeys.add(profile.serverIdentityId);
+                for (const legacyId of profile.legacyServerIds ?? []) {
+                    if (legacyId) serverKeys.add(legacyId);
+                }
+            }
+        }
+    }
+    return serverKeys.size > 0 ? [...serverKeys] : NO_IDS;
+}
+
 function areBoardUndeterminedEqual(left: BoardUndeterminedMembership, right: BoardUndeterminedMembership): boolean {
     if (left === right) return true;
     if (left.count !== right.count || left.reasons.length !== right.reasons.length) return false;
@@ -97,12 +119,15 @@ export function useBoardAddSources(homes: BoardHomes): {
     const machineLists = useMachineListByServerId();
     const library = useWorkflowDefinitionLibrary();
     const runs = useWorkflowRunWindow('all');
-    const sessionsOpening = useStorage(state => homes.mountedServerIds.some(serverId => isSessionListHomeOpening(state, serverId)));
+    const homeKeys = React.useMemo(() => resolveBoardHomeSubscriptionKeys(homes.mountedServerIds), [homes.mountedServerIds]);
+    const openingScope = React.useMemo(() => ({ concurrentSessionListCacheByServerId: homeKeys }), [homeKeys]);
+    const machinesLoadingScope = React.useMemo(() => ({ machineListByServerId: homeKeys, machineListStatusByServerId: homeKeys }), [homeKeys]);
+    const sessionsOpening = useStorage(state => homes.mountedServerIds.some(serverId => isSessionListHomeOpening(state, serverId)), openingScope);
     const machinesLoading = useStorage(state => homes.mountedServerIds.some(serverId => {
         const inventory = resolveServerScopedMachineInventory<Machine>({ serverId, activeServerId: '', activeMachines: [],
             machineListByServerId: state.machineListByServerId, machineListStatusByServerId: state.machineListStatusByServerId });
         return inventory.status === 'loading' || inventory.machines === null && inventory.status !== 'error' && inventory.status !== 'signedOut';
-    }));
+    }), machinesLoadingScope);
     return { rowsByServerId, machineLists, library, runs, loading: {
         sessions: sessionsOpening,
         workflows: homes.activeServerId !== null && (library.status === 'loading' || library.loadingMore),
@@ -111,8 +136,12 @@ export function useBoardAddSources(homes: BoardHomes): {
     } };
 }
 
-function useBoardMachineLists(enabled: boolean) {
-    return useStorage((state) => enabled ? state.machineListByServerId : NO_MACHINES);
+function useBoardMachineLists(enabled: boolean, mountedServerIds: readonly string[]) {
+    const scope = React.useMemo(
+        () => ({ machineListByServerId: enabled ? resolveBoardHomeSubscriptionKeys(mountedServerIds) : NO_IDS }),
+        [enabled, mountedServerIds],
+    );
+    return useStorage((state) => enabled ? state.machineListByServerId : NO_MACHINES, scope);
 }
 
 type BoardWorkflowEntry = Readonly<{
@@ -228,7 +257,11 @@ function useRunningRefs(enabled: boolean, activeServerId: string | null, needsYo
 }
 
 function useMachineRefs(enabled: boolean, homes: BoardHomes, machineLists: Readonly<Record<string, Machine[] | null>>) {
-    const statuses = useStorage(state => enabled ? state.machineListStatusByServerId : null);
+    const statusScope = React.useMemo(
+        () => ({ machineListStatusByServerId: enabled ? resolveBoardHomeSubscriptionKeys(homes.mountedServerIds) : NO_IDS }),
+        [enabled, homes.mountedServerIds],
+    );
+    const statuses = useStorage(state => enabled ? state.machineListStatusByServerId : null, statusScope);
     const bindings = useServerCredentialAccountScopeBindings(enabled ? homes.mountedServerIds : NO_IDS);
     const selectionKey = JSON.stringify(homes.mountedServerIds);
     const credentialScopeKey = JSON.stringify([...bindings].map(([id, binding]) => [id, binding.accountId, binding.revision, binding.isCurrent()]));
@@ -545,7 +578,7 @@ export function useBoardMembership(board: WorkBoardV1, homes: BoardHomes, enable
     const shared = useBoardMembershipState(board, homes, enabled, needsYouOnly);
     const readsSources = shared.readsSources;
     const sections = new Set(board.source.sections ?? []);
-    const machineLists = useBoardMachineLists(readsSources && sections.has('my_machines'));
+    const machineLists = useBoardMachineLists(readsSources && sections.has('my_machines'), homes.mountedServerIds);
     const needsYou = useNeedsYouRefs(readsSources && boardReadsNeedsYou(board), homes.activeServerId);
     const running = useRunningRefs(readsSources && sections.has('running'), homes.activeServerId, needsYouOnly);
     const myMachines = useMachineRefs(readsSources && sections.has('my_machines'), homes, machineLists);
@@ -632,7 +665,22 @@ function useBoardFacts(membership: BoardMembership, homes: BoardHomes, enabled =
     const sessionRefs = React.useMemo(() => sessionMembers.map(member => member.ref), [sessionMembers]);
     // One narrow selector retains the last settled source during a re-read. The Account lifetime
     // and demanded refs bound its continuity; another Account can never inherit it.
-    const sessionSources = useStorage(useShallow(state => projectSessions(state, sessionRefs)));
+    const sessionSourceScope = React.useMemo(() => {
+        if (sessionRefs.length === 0) {
+            return {
+                sessionListRowsByServerId: NO_IDS,
+                concurrentSessionListCacheByServerId: NO_IDS,
+                machineListStatusByServerId: NO_IDS,
+            };
+        }
+        const keys = resolveBoardHomeSubscriptionKeys(sessionRefs.map(ref => ref.qualifiedId.serverId));
+        return {
+            sessionListRowsByServerId: keys,
+            concurrentSessionListCacheByServerId: keys,
+            machineListStatusByServerId: keys,
+        };
+    }, [sessionRefs]);
+    const sessionSources = useStorage(useShallow(state => projectSessions(state, sessionRefs, getStorage().getState().sessionListRenderableDelta)), sessionSourceScope);
     // Machine counts read the already-loaded rows of the mounted Homes, only when a machine is on the board.
     const machineSessionProjection = React.useMemo(() => createBoardMachineSessionProjection(), [lifetime]);
     // Admit at the canonical selector, before React can batch two writer publications. Its

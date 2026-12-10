@@ -589,7 +589,7 @@ function createStepMotionStage(
         document.addEventListener('click', click, true);
         document.addEventListener('keydown', key, true);
         document.addEventListener('beforeinput', settle, true);
-        window.addEventListener('resize', settle);
+        window.addEventListener('resize', settle, { passive: true });
         return () => {
             document.removeEventListener('pointerdown', pointer, true);
             document.removeEventListener('pointercancel', cancelPointer, true);

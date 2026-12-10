@@ -64,7 +64,11 @@ function createMembershipState(board: WorkBoardV1, homes: BoardHomes) {
                 && previous.taskItemsComplete === membership.taskItemsComplete
                 && previous.representedSessionKeys === membership.representedSessionKeys
                 && previous.undetermined.count === membership.undetermined.count
-                && JSON.stringify(previous.undetermined.reasons) === JSON.stringify(membership.undetermined.reasons)) return;
+                && previous.undetermined.reasons.length === membership.undetermined.reasons.length
+                && previous.undetermined.reasons.every((reason, index) => {
+                    const other = membership.undetermined.reasons[index];
+                    return other !== undefined && reason.kind === other.kind && reason.reason === other.reason && reason.count === other.count;
+                })) return;
             snapshot = { ...snapshot, membership };
             notify();
         },

@@ -1,3 +1,6 @@
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+const EMPTY_SCOPED_KEYS: readonly string[] = Object.freeze([]);
 import * as React from 'react';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { useStorage } from '@/sync/domains/state/storage';
@@ -24,8 +27,18 @@ export function useWorkflowActionCatalogScope(scope: AuthoringComposerScope | un
     const enabled = options.enabled !== false && options.accountLifetime !== null;
     const sessionId = scope?.kind === 'session' ? scope.sessionId : null;
     const serverId = scope?.serverId ?? options.accountLifetime?.scope.serverId;
+    const sessionMachineScope = React.useMemo(() => {
+        if (!enabled || sessionId === null) {
+            return { sessions: EMPTY_SCOPED_KEYS, sessionListRowsByServerId: EMPTY_SCOPED_KEYS, machineListByServerId: EMPTY_SCOPED_KEYS, machineListStatusByServerId: EMPTY_SCOPED_KEYS };
+        }
+        const homeKeys = serverId ? [serverId, resolveServerProfileScopeIdForIdentifier(serverId)].filter(Boolean) : [];
+        return {
+            sessions: [normalizeSessionId(sessionId)],
+            ...(homeKeys.length > 0 ? { sessionListRowsByServerId: homeKeys, machineListByServerId: homeKeys, machineListStatusByServerId: homeKeys } : {}),
+        };
+    }, [enabled, serverId, sessionId]);
     const sessionMachineId = useStorage(React.useCallback((state) => !enabled || sessionId === null ? null
-        : resolveMachineControlTargetForSessionFromState(state, serverId ? { sessionId, serverId } : sessionId)?.machineId ?? null, [enabled, sessionId, serverId]));
+        : resolveMachineControlTargetForSessionFromState(state, serverId ? { sessionId, serverId } : sessionId)?.machineId ?? null, [enabled, sessionId, serverId]), sessionMachineScope);
     const machineId = scope?.kind === 'machine' ? scope.machineId : sessionMachineId;
     return { machineId, sessionId, serverId, enabled, accountLifetime: options.accountLifetime };
 }

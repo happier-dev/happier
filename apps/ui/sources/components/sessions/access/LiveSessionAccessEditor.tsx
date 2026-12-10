@@ -1,3 +1,4 @@
+import { areServerProfileIdentifiersEquivalent, listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import * as React from 'react';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -16,10 +17,26 @@ import { useSessionViewShellSession } from '@/components/sessions/shell/sessionV
 function ScopedEditor(props: Readonly<{scope:ServerAccountScope;sessionId:string;presentation:SessionAccessEditorPresentation;onRequestClose?:()=>void;onOpenFullSurface?:(handoff:SessionCollaborationHandoff)=>void;testID?:string}>) {
     // The composer host holds no exact snapshot; the canonical Home-scoped row is
     // its projection of this Session. A missing row leaves the layout unknown.
+    const rowScope = React.useMemo(() => {
+        const serverId = props.scope.serverId;
+        const keys = new Set<string>([serverId]);
+        const canonical = resolveServerProfileScopeIdForIdentifier(serverId);
+        if (canonical) keys.add(canonical);
+        for (const profile of listServerProfiles()) {
+            if (areServerProfileIdentifiersEquivalent(profile.id, serverId)) {
+                keys.add(profile.id);
+                if (profile.serverIdentityId) keys.add(profile.serverIdentityId);
+                for (const legacyId of profile.legacyServerIds ?? []) {
+                    if (legacyId) keys.add(legacyId);
+                }
+            }
+        }
+        return { sessionListRowsByServerId: [...keys] };
+    }, [props.scope.serverId]);
     const metadataLayoutVersion=useStorage((state)=>{
         const row=readSessionListRowForServerId(state.sessionListRowsByServerId,props.scope.serverId,props.sessionId);
         return row?readSessionMetadataLayoutVersion(row.metadataLayoutVersion):null;
-    });
+    }, rowScope);
     const controller=useLiveSessionAccessEditorController({scope:props.scope,sessionId:props.sessionId,metadataLayoutVersion});
     const session = useSessionViewShellSession(props.sessionId, props.scope.serverId);
     return <SessionAccessEditor {...controller} presentation={props.presentation} onRequestClose={props.onRequestClose}

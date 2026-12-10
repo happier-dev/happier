@@ -33,7 +33,7 @@ function syncClockWindowListeners(clock: DragSessionBoundsClock): void {
     if (shouldListen && !clock.detachWindow) {
         const bump = () => { clock.epoch += 1; };
         window.addEventListener('scroll', bump, { capture: true, passive: true });
-        window.addEventListener('resize', bump);
+        window.addEventListener('resize', bump, { passive: true });
         clock.detachWindow = () => {
             window.removeEventListener('scroll', bump, true);
             window.removeEventListener('resize', bump);

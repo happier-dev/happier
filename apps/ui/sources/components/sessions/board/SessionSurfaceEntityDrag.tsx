@@ -187,7 +187,7 @@ export function useSessionSurfaceGeometryRefresh(refresh: () => void) {
             const active = runtime.getSnapshot().phase !== 'idle';
             if (active && !detach) {
                 window.addEventListener('scroll', refresh, { capture: true, passive: true });
-                window.addEventListener('resize', refresh);
+                window.addEventListener('resize', refresh, { passive: true });
                 detach = () => {
                     window.removeEventListener('scroll', refresh, { capture: true });
                     window.removeEventListener('resize', refresh);

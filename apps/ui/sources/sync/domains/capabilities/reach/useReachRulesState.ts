@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import * as React from 'react';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ReachRulesV1 } from '@happier-dev/protocol/reach/reachRuleV1';
@@ -51,7 +52,7 @@ export function createReachRulesController(source: ReachRulesSource, execute: Ex
     const publish = (current: State, operation = false) => {
         const next = project(current);
         if (operation) current.publishOptimistic?.(current.pending.length ? next : null);
-        const sameRules = JSON.stringify(next) === JSON.stringify(current.rules);
+        const sameRules = sameStrictJsonValue(next, current.rules, { omitUndefinedObjectMembers: true });
         if (sameRules && snapshot.revision === current.revision) return;
         if (!sameRules) current.rules = next;
         snapshot = { rules: current.rules, revision: current.revision };

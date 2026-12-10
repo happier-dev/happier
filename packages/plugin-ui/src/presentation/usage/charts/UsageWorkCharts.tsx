@@ -14,7 +14,14 @@ import {
 } from './chartKit.js';
 import type { UsagePlanetSlot } from './usagePlanetSlot.js';
 
-const agentOf = (agents: readonly UsageChartAgent[], id: string | null) => id === null ? undefined : agents.find((agent) => agent.id === id);
+function indexAgentsById(agents: readonly UsageChartAgent[]): ReadonlyMap<string, UsageChartAgent> {
+  const map = new Map<string, UsageChartAgent>();
+  for (let i = 0; i < agents.length; i += 1) {
+    const agent = agents[i]!;
+    if (!map.has(agent.id)) map.set(agent.id, agent);
+  }
+  return map;
+}
 
 /* ═════ Your planet (new body): a data portrait, each visual property a labelled figure ═════ */
 
@@ -151,21 +158,39 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
   // Only the Agents someone steered or answered from a phone get a lane; the busy rest fold into one line, and the values
   // keep every Agent (USAGE-ACCEPT 1121 #5: sixteen flat lanes for one steered Agent).
   const steered = (row: UsageSteeringTideModel['rows'][number]) => (row.steers ?? 0) > 0 || (row.phoneAnswers ?? 0) > 0;
-  const rows = props.model.rows.some(steered) ? props.model.rows.filter(steered) : props.model.rows;
-  const folded = props.model.rows.filter((row) => !rows.includes(row));
+  const steeredRows: UsageSteeringTideModel['rows'][number][] = [];
+  const unsteeredRows: UsageSteeringTideModel['rows'][number][] = [];
+  for (let i = 0; i < props.model.rows.length; i += 1) {
+    const row = props.model.rows[i]!;
+    if (steered(row)) steeredRows.push(row);
+    else unsteeredRows.push(row);
+  }
+  const rows = steeredRows.length > 0 ? steeredRows : props.model.rows;
+  const folded = steeredRows.length > 0 ? unsteeredRows : [];
   const rowHeight = phone ? 46 : 52;
   const height = rows.length * rowHeight + 22;
   const hasRate = rows.some(row => row.perBusyHour !== null);
   const hasPhoneAnswers = rows.some(row => row.phoneAnswers !== null);
   const hasPhoneValues = hasPhoneAnswers || props.model.rows.some(row => row.phoneAnswersByHour.some(value => value !== null));
   const figuresWidth = phone || (!hasRate && !hasPhoneAnswers) ? 0 : 300;
-  const name = (id: string | null) => agentOf(props.agents, id)?.shortName ?? agentOf(props.agents, id)?.name ?? (id ?? props.labels.unknownAgent);
+  const agentsById = indexAgentsById(props.agents);
+  const name = (id: string | null) => {
+    const agent = id === null ? undefined : agentsById.get(id);
+    return agent?.shortName ?? agent?.name ?? (id ?? props.labels.unknownAgent);
+  };
   const laneName = (row: UsageSteeringTideModel['rows'][number]) => {
     const agent = name(row.agentId);
     return row.perBusyHour === null && row.steers !== null ? `${agent} · ${props.labels.detail(row.steers, null)}` : agent;
   };
-  const colour = (id: string | null) => agentOf(props.agents, id)?.color ?? ink.neutral;
-  const max = Math.max(1, ...rows.flatMap((row) => row.steersByHour.filter((value): value is number => value !== null)));
+  const colour = (id: string | null) => (id === null ? undefined : agentsById.get(id))?.color ?? ink.neutral;
+  let max = 1;
+  for (let i = 0; i < rows.length; i += 1) {
+    const hours = rows[i]!.steersByHour;
+    for (let h = 0; h < hours.length; h += 1) {
+      const value = hours[h];
+      if (value !== null && value !== undefined && value > max) max = value;
+    }
+  }
   const chartWidth = width === null ? 0 : figuresWidth > 0 ? width - figuresWidth - 24 : width;
   const axis = phone ? 0 : 98;
   const plot = chartWidth - axis;
@@ -349,7 +374,11 @@ export function UsageRunLength(props: UsageRunLengthProps) {
     return Array.from({ length: count }, (_, at) => sorted[Math.floor((at + 0.5) / count * sorted.length)]!);
   }), [rows, galaxy]);
   const height = galaxy ? 184 : rows.length * rowHeight + 24;
-  const name = (id: string | null) => agentOf(props.agents, id)?.shortName ?? agentOf(props.agents, id)?.name ?? (id ?? props.labels.unknownAgent);
+  const agentsById = indexAgentsById(props.agents);
+  const name = (id: string | null) => {
+    const agent = id === null ? undefined : agentsById.get(id);
+    return agent?.shortName ?? agent?.name ?? (id ?? props.labels.unknownAgent);
+  };
   // Names keep a left column and median, p90 and count a right one at every width (the lab's anatomy); a narrow card
   // trims both columns to what its own labels need, so the distribution never sits under text.
   const narrow = width !== null && width < 460;
@@ -361,7 +390,7 @@ export function UsageRunLength(props: UsageRunLengthProps) {
   // Each row states its median alone (82B): its p90 and closed-turn count open from the median mark, so the right column
   // only needs the median's width.
   const right = Math.min(narrow ? 84 : 96, Math.max(48, Math.ceil(Math.max(0, ...rows.map((row) => textWidth(props.labels.duration(row.medianMs), svgText.styles.body.fontSize))) + 10)));
-  const colour = (id: string | null) => agentOf(props.agents, id)?.color ?? ink.neutral;
+  const colour = (id: string | null) => (id === null ? undefined : agentsById.get(id))?.color ?? ink.neutral;
   const exactDuration = (ms: number) => formatHappierDataValueWithPrecision(`${formatHappierDataValue(ms, svgText.styles.locale)} ms`, props.labels.duration(ms));
   const coverage = props.labels.coverage;
   const excluded = coverage ? [
@@ -455,7 +484,7 @@ export function UsageRunLength(props: UsageRunLengthProps) {
     <UsageChartValues reading={reading} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
       hasRows={rows.length > 0}
       table={() => ({ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.medianColumn }, { label: props.labels.values.p90Column }, { label: props.labels.values.samplesColumn }, { label: `${props.label} (ms)` }],
-        rows: rows.map((row) => [agentOf(props.agents, row.agentId)?.name ?? name(row.agentId), exactDuration(row.medianMs), exactDuration(row.p90Ms),
+        rows: rows.map((row) => [(row.agentId === null ? undefined : agentsById.get(row.agentId))?.name ?? name(row.agentId), exactDuration(row.medianMs), exactDuration(row.p90Ms),
           props.labels.values.formatCount(row.samples), row.durationsMs.join(', ')] as const) })} />
   </UsageChartColumn>;
 }

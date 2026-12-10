@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -47,7 +48,7 @@ function scopeCacheKey(scope?: ServerAccountScope | null): string {
 }
 
 function areJsonValuesEqual(a: unknown, b: unknown): boolean {
-    return JSON.stringify(a) === JSON.stringify(b);
+    return sameStrictJsonValue(a, b, { omitUndefinedObjectMembers: true });
 }
 
 function normalizeOwnerId(value: string): string | null {

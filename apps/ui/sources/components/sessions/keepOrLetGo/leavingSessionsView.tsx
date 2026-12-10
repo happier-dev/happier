@@ -37,6 +37,7 @@ export type LeavingSessionsView = Readonly<{
 const LeavingSessionsViewContext = React.createContext<LeavingSessionsView | null>(null);
 
 const EMPTY_SESSIONS: readonly LeavingSession[] = Object.freeze([]);
+const EMPTY_PIN_KEYS: readonly string[] = Object.freeze([]);
 const selectEntry = (entry: LeavingSessionsEntry) => entry;
 
 /**
@@ -82,10 +83,15 @@ function useLeavingSessionsViewValue(enabled: boolean): LeavingSessionsView | nu
     const data = entry.status === 'ready' || entry.status === 'loading' ? entry.data : null;
     const sessions = data?.sessions ?? EMPTY_SESSIONS;
     const serverId = entry.serverId;
+    const pinScope = React.useMemo(() => ({
+        sessionOrganizationPinsBySessionKey: sessions.length === 0
+            ? EMPTY_PIN_KEYS
+            : sessions.map((session) => buildSessionOrganizationServerKey(serverId, session.id)),
+    }), [serverId, sessions]);
     const pinnedKey = useStorage(React.useCallback(
         (state: StorageState) => selectPinnedLeavingKey(state, serverId, sessions),
         [serverId, sessions],
-    ));
+    ), pinScope);
     return React.useMemo(
         () => (enabled ? projectLeavingSessionsView(serverId, data, pinnedKey) : null),
         [data, enabled, pinnedKey, serverId],

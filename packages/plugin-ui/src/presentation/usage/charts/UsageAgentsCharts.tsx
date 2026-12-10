@@ -17,10 +17,26 @@ import type { UsagePlanetSlot } from './usagePlanetSlot.js';
 import { placeUsageOrbitLabels, usageOrbitAngles } from './usageOrbitLabelLayout.js';
 
 type AgentsProps = UsageChartBaseProps & Readonly<{ agents: readonly UsageChartAgent[] }>;
-const agentOf = (agents: readonly UsageChartAgent[], id: string | null) => agents.find((agent) => agent.id === id);
+function indexAgentsById(agents: readonly UsageChartAgent[]): ReadonlyMap<string, UsageChartAgent> {
+  const map = new Map<string, UsageChartAgent>();
+  for (let i = 0; i < agents.length; i += 1) {
+    const agent = agents[i]!;
+    if (!map.has(agent.id)) map.set(agent.id, agent);
+  }
+  return map;
+}
+const agentOfMap = (agentsById: ReadonlyMap<string, UsageChartAgent>, id: string | null) => (id === null ? undefined : agentsById.get(id));
 /** An Agent's display name; a member the owner could not attribute is the host's neutral, localized Unknown. */
-const shortName = (agents: readonly UsageChartAgent[], id: string | null, unknown: string) => id === null ? unknown : agentOf(agents, id)?.shortName ?? agentOf(agents, id)?.name ?? id;
-const fullName = (agents: readonly UsageChartAgent[], id: string | null, unknown: string) => id === null ? unknown : agentOf(agents, id)?.name ?? id;
+const shortNameFromMap = (agentsById: ReadonlyMap<string, UsageChartAgent>, id: string | null, unknown: string) => {
+  if (id === null) return unknown;
+  const agent = agentsById.get(id);
+  return agent?.shortName ?? agent?.name ?? id;
+};
+const fullNameFromMap = (agentsById: ReadonlyMap<string, UsageChartAgent>, id: string | null, unknown: string) => {
+  if (id === null) return unknown;
+  return agentsById.get(id)?.name ?? id;
+};
+const agentKey = (id: string | null) => (id === null ? 'null' : `id:${id}`);
 const exactPercent = (share: number) => formatHappierDataExactShare(share);
 
 /* ═════ Score (new body): the selected week, a staff line per Agent, one tick per busy hour ═════ */
@@ -66,9 +82,10 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
   const svgText = useUsageChartSvgText(props.theme);
   const phone = width !== null && width < 560;
   const dayCount = props.model.dayCount ?? 7;
-  const colour = (id: string | null) => agentOf(props.agents, id)?.color ?? ink.neutral;
-  const own = props.model.rows.map((row): ScoreRow => ({ key: JSON.stringify(row.agentId), name: shortName(props.agents, row.agentId, props.labels.unknownAgent),
-    full: fullName(props.agents, row.agentId, props.labels.unknownAgent), color: colour(row.agentId), hours: row.hours }));
+  const agentsById = indexAgentsById(props.agents);
+  const colour = (id: string | null) => agentOfMap(agentsById, id)?.color ?? ink.neutral;
+  const own = props.model.rows.map((row): ScoreRow => ({ key: agentKey(row.agentId), name: shortNameFromMap(agentsById, row.agentId, props.labels.unknownAgent),
+    full: fullNameFromMap(agentsById, row.agentId, props.labels.unknownAgent), color: colour(row.agentId), hours: row.hours }));
   // A large cast keeps its busiest Agents in owner order; the rest share one Other row whose hour is their combined agent
   // time (20 + 30 min reads as 50 min, as the key's "agent time in the hour" says), never the busiest member alone.
   const rows = (() => {
@@ -76,10 +93,21 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
     const lead = new Set(own.map((row, index) => ({ index, total: busyTotal(row.hours) })).sort((a, b) => b.total - a.total || a.index - b.index)
       .slice(0, SCORE_LEADERS).map((entry) => entry.index));
     const rest = own.filter((_, index) => !lead.has(index));
-    const days = Math.max(...rest.map((row) => row.hours.length));
+    let days = 0;
+    for (let i = 0; i < rest.length; i += 1) {
+      if (rest[i]!.hours.length > days) days = rest[i]!.hours.length;
+    }
     const hours = Array.from({ length: days }, (_, day) => Array.from({ length: 24 }, (_, hour) => {
-      const read = rest.map((row) => row.hours[day]?.[hour]).filter((minutes): minutes is number => minutes !== null && minutes !== undefined);
-      return read.length ? read.reduce((sum, minutes) => sum + minutes, 0) : null;
+      let sum = 0;
+      let hasValue = false;
+      for (let i = 0; i < rest.length; i += 1) {
+        const minutes = rest[i]!.hours[day]?.[hour];
+        if (minutes !== null && minutes !== undefined) {
+          sum += minutes;
+          hasValue = true;
+        }
+      }
+      return hasValue ? sum : null;
     }));
     return [...own.filter((_, index) => lead.has(index)), { key: 'other', name: props.labels.other, full: props.labels.other, color: ink.neutral, hours }];
   })();
@@ -201,10 +229,11 @@ export function UsageOrbit(props: AgentsProps & Readonly<{ model: readonly Usage
   const other = props.labels.other;
   const known: (Readonly<{ agentId: string | null; share: number; other?: true }>)[] = other && ranked.length > ORBIT_LEADERS + 1
     ? [...ranked.slice(0, ORBIT_LEADERS), { agentId: null, share: ranked.slice(ORBIT_LEADERS).reduce((sum, entry) => sum + entry.share, 0), other: true }] : ranked;
-  const nameOf = (entry: (typeof known)[number]) => entry.other ? other! : shortName(props.agents, entry.agentId, props.labels.unknownAgent);
-  const fullOf = (entry: (typeof known)[number]) => entry.other ? other! : fullName(props.agents, entry.agentId, props.labels.unknownAgent);
-  const colourOf = (entry: (typeof known)[number]) => entry.other ? ink.neutral : agentOf(props.agents, entry.agentId)?.color ?? ink.neutral;
-  const keyOf = (entry: (typeof known)[number]) => entry.other ? 'other' : JSON.stringify(entry.agentId);
+  const agentsById = indexAgentsById(props.agents);
+  const nameOf = (entry: (typeof known)[number]) => entry.other ? other! : shortNameFromMap(agentsById, entry.agentId, props.labels.unknownAgent);
+  const fullOf = (entry: (typeof known)[number]) => entry.other ? other! : fullNameFromMap(agentsById, entry.agentId, props.labels.unknownAgent);
+  const colourOf = (entry: (typeof known)[number]) => entry.other ? ink.neutral : agentOfMap(agentsById, entry.agentId)?.color ?? ink.neutral;
+  const keyOf = (entry: (typeof known)[number]) => entry.other ? 'other' : agentKey(entry.agentId);
   const unknown = props.model.filter((entry) => entry.share === null);
   // One or two planets need fewer orbits: the drawing keeps the lab's room without a tall empty card.
   const small = known.length <= 2;
@@ -238,7 +267,7 @@ export function UsageOrbit(props: AgentsProps & Readonly<{ model: readonly Usage
             {known.map((_, index) => <Ellipse key={`o${index}`} cx={cx} cy={cy} rx={r1(rx0 + index * step)} ry={r1((rx0 + index * step) * aspect)} stroke={ink.grid} strokeWidth={1} fill="none" />)}
             {placed.map(({ entry, x, y, radius }) => <Circle key={keyOf(entry)} cx={r1(x)} cy={r1(y)} r={r1(radius)} fill={colourOf(entry)} />)}
             {placed.map(({ entry, text, at, anchor }, index) => svgText.draw({ x: at, y: labelY[index]!, anchor, tone: 'secondary', size: 'body', halo: props.paint.paper, text }, `l${index}-${keyOf(entry)}`))}
-            {unknown.length ? svgText.draw({ x: width, y: height - 4, anchor: 'end', text: props.labels.unknown(unknown.map((entry) => shortName(props.agents, entry.agentId, props.labels.unknownAgent)).join(', ')) }) : null}
+            {unknown.length ? svgText.draw({ x: width, y: height - 4, anchor: 'end', text: props.labels.unknown(unknown.map((entry) => shortNameFromMap(agentsById, entry.agentId, props.labels.unknownAgent)).join(', ')) }) : null}
           </Svg>
           {placed.map(({ entry, x, y, radius }) => <ChartMark key={keyOf(entry)} testID={`${props.testID}.agent.${entry.other ? 'other' : entry.agentId}`}
             datum={{ keyboard: false, label: `${props.label} · ${fullOf(entry)}`, value: exactPercent(entry.share), color: colourOf(entry) }}
@@ -252,7 +281,7 @@ export function UsageOrbit(props: AgentsProps & Readonly<{ model: readonly Usage
     <UsageChartValues theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
       hasRows={props.model.length > 0}
       table={() => ({ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.shareColumn }],
-        rows: props.model.map(entry => [fullName(props.agents, entry.agentId, props.labels.unknownAgent), entry.share === null
+        rows: props.model.map(entry => [fullNameFromMap(agentsById, entry.agentId, props.labels.unknownAgent), entry.share === null
           ? formatHappierDataValue(null, undefined, props.labels.values.unknownLabel) : exactPercent(entry.share)]) })} />
   </UsageChartColumn>;
 }
@@ -266,17 +295,20 @@ export function UsageCrew(props: AgentsProps & Readonly<{ model: readonly UsageA
   const svgText = useUsageChartSvgText(props.theme);
   const text = svgText.styles;
   const compact = width !== null && width < 380;
+  const agentsById = indexAgentsById(props.agents);
   return <View testID={props.testID} onLayout={onLayout} accessibilityLabel={props.label} style={{ minWidth: 0 }}>
     {props.model.map((entry, index) => {
-      const agent = agentOf(props.agents, entry.agentId);
-      return <View key={JSON.stringify(entry.agentId)} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 9,
+      const agent = agentOfMap(agentsById, entry.agentId);
+      const displayFullName = entry.agentId === null ? props.labels.unknownAgent : agent?.name ?? entry.agentId;
+      const displayShortName = entry.agentId === null ? props.labels.unknownAgent : agent?.shortName ?? agent?.name ?? entry.agentId;
+      return <View key={agentKey(entry.agentId)} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 9,
         borderTopWidth: index === 0 ? 0 : 1, borderColor: ink.grid }}>
         <View style={{ width: 18, alignItems: 'center' }}>{entry.agentId === null
           ? <View style={{ width: 8, height: 8, borderRadius: 4, borderWidth: 1.2, borderColor: ink.neutral }} />
           // A host without identity marks (the cold server page) keeps the Agent's colour in the slot.
           : agent?.mark ?? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: agent?.color ?? ink.neutral }} />}</View>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <HappierText style={text.strong} numberOfLines={1}>{compact ? shortName(props.agents, entry.agentId, props.labels.unknownAgent) : fullName(props.agents, entry.agentId, props.labels.unknownAgent)}</HappierText>
+          <HappierText style={text.strong} numberOfLines={1}>{compact ? displayShortName : displayFullName}</HappierText>
           {/* The short word at rest keeps the row one line and its share level with its bar; the long reason is the share's press detail (82E N4). */}
           {entry.share !== null && entry.coverage ? <HappierText style={text.caption} numberOfLines={1} testID={props.testID ? `${props.testID}.coverage.${entry.agentId}` : undefined}>{entry.coverage.short}</HappierText> : null}
         </View>
@@ -287,7 +319,7 @@ export function UsageCrew(props: AgentsProps & Readonly<{ model: readonly UsageA
             name's line, above its bar and days, whenever a coverage word made the row two lines (82F N4). Its own column keeps
             it the share's height, centred with the bar. */}
         {entry.share !== null ? <View>
-          <ChartDatum datum={{ label: `${props.label} · ${fullName(props.agents, entry.agentId, props.labels.unknownAgent)}`, value: exactPercent(entry.share),
+          <ChartDatum datum={{ label: `${props.label} · ${displayFullName}`, value: exactPercent(entry.share),
             subtitle: entry.coverage?.long, color: agent?.color ?? ink.neutral }} testID={`${props.testID}.agent.${entry.agentId}`}>
             <HappierText tabularNumbers style={{ ...text.strong, minWidth: 40, textAlign: 'right' }}>{props.labels.percent(entry.share)}</HappierText>
           </ChartDatum>
@@ -335,11 +367,7 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
   const { weeks, coverage } = props.model;
   const { totalColumn, formatTotal } = props.labels.values;
   const showTotals = props.model.width === 'amount' && totalColumn !== undefined && formatTotal !== undefined;
-  const agentsById = new Map<string, UsageChartAgent>();
-  for (let i = 0; i < props.agents.length; i += 1) {
-    const agent = props.agents[i]!;
-    if (!agentsById.has(agent.id)) agentsById.set(agent.id, agent);
-  }
+  const agentsById = indexAgentsById(props.agents);
   const shortNameFast = (id: string | null) => id === null ? props.labels.unknownAgent : agentsById.get(id)?.shortName ?? agentsById.get(id)?.name ?? id;
   const fullNameFast = (id: string | null) => id === null ? props.labels.unknownAgent : agentsById.get(id)?.name ?? id;
   const qualify = (value: string) => coverage ? `${value} · ${coverage.short}` : value;
@@ -627,6 +655,7 @@ export function UsageShipped(props: AgentsProps & Readonly<{ model: UsageShipped
   const spineInk = props.paint.accent;
   const mix = `usage-shipped-mix-${useId().replace(/[^a-zA-Z0-9_-]/gu, '')}`;
   const byAgent = model.mode === 'weeks' && props.labels.colourBy === 'agent';
+  const agentsById = byAgent ? indexAgentsById(props.agents) : null;
   const counts = new Map<string, number>();
   if (byAgent) for (const week of model.weeks) for (const spine of week.spines) counts.set(spine, (counts.get(spine) ?? 0) + 1);
   const weeklyCounts = model.mode === 'weeks' && !byAgent ? model.weeks.map(week => week.spines.length).filter(count => count > 0) : [];
@@ -678,11 +707,11 @@ export function UsageShipped(props: AgentsProps & Readonly<{ model: UsageShipped
             const weekInk = accent(week.spines.length);
             week.spines.forEach((spine, j) => {
               const h = unit * (0.8 + ((index * 7 + j * 3) % 5) * 0.06) * 3.2;
-              const color = byAgent ? agentOf(props.agents, spine)?.color ?? ink.neutral : weekInk;
+              const color = byAgent ? agentsById?.get(spine)?.color ?? ink.neutral : weekInk;
               out.push(<Rect key={`${index}-${j}`} x={x + j * pitch} y={r1(bottom - h)} width={w} height={r1(h)} rx={1}
                 fill={byAgent && spine === 'mixed' ? `url(#${mix})` : color} />);
               hits.push({ key: `spine-${index}-${j}`, testID: props.testID ? `${props.testID}.spine.${index}.${j}` : undefined,
-                datum: { keyboard: false, placement: 'top', label: `${props.label} · ${byAgent ? `${props.labels.week(week.start)} · ${spine === 'mixed' ? props.labels.mixed : agentOf(props.agents, spine)?.name ?? spine}` : props.labels.week(week.start)}`,
+                datum: { keyboard: false, placement: 'top', label: `${props.label} · ${byAgent ? `${props.labels.week(week.start)} · ${spine === 'mixed' ? props.labels.mixed : agentsById?.get(spine)?.name ?? spine}` : props.labels.week(week.start)}`,
                   value: props.labels.countLine(1), color }, bounds: { x: x + j * pitch, y: bottom - h, width: w, height: h } });
             });
             if (index % 3 === 0) out.push(svgText.draw({ x, y: height - 3, text: props.labels.week(week.start) }, `w${index}`));
@@ -705,7 +734,7 @@ export function UsageShipped(props: AgentsProps & Readonly<{ model: UsageShipped
       table={() => ({ columns: [{ label: props.labels.values.weekColumn }, { label: props.labels.values.countColumn }],
         rows: model.mode === 'count' ? [[props.label, props.labels.countLine(model.total)]] : [
           ...model.weeks.flatMap(week => week.spines.map(spine => [byAgent
-            ? `${props.labels.week(week.start)} · ${spine === 'mixed' ? props.labels.mixed : agentOf(props.agents, spine)?.name ?? spine}`
+            ? `${props.labels.week(week.start)} · ${spine === 'mixed' ? props.labels.mixed : agentsById?.get(spine)?.name ?? spine}`
             : props.labels.week(week.start), props.labels.countLine(1)])),
           ...(model.undated > 0 ? [[props.labels.noMergeDate, props.labels.countLine(model.undated)]] : []),
         ] })} />
@@ -750,7 +779,8 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
   const height = crowded ? (phone ? 380 : 360) : phone ? 340 : 330;
   const slots = phone ? [[0.32, 0.3], [0.74, 0.4], [0.3, 0.78], [0.72, 0.82], [0.12, 0.56], [0.86, 0.14], [0.55, 0.6]]
     : [[0.34, 0.4], [0.68, 0.38], [0.5, 0.8], [0.14, 0.74], [0.88, 0.78], [0.12, 0.2], [0.9, 0.16]];
-  const colour = (id: string | null) => agentOf(props.agents, id)?.color ?? ink.neutral;
+  const agentsById = indexAgentsById(props.agents);
+  const colour = (id: string | null) => agentOfMap(agentsById, id)?.color ?? ink.neutral;
   const keyItems: UsageChartKeyItem[] = props.model.edges ? (['session', 'run', 'native'] as const).map((kind) => ({ id: kind, label: props.labels.kinds[kind],
     swatch: { kind: 'line' as const, color: ink.text, dashed: kind === 'run', dotted: kind === 'native' } })) : [];
   return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
@@ -761,13 +791,28 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
           return [width / 2 + Math.cos(angle) * width * 0.38, height * 0.46 + Math.sin(angle) * height * 0.36] as const;
         };
         const position = new Map(nodes.map((node, index) => [node.agentId, crowded ? ring(index) : [slots[index]![0]! * width, slots[index]![1]! * height] as const]));
-        const radius = (id: string | null) => (9 + Math.sqrt(nodes.find((node) => node.agentId === id)?.share ?? 0.02) * (phone ? 22 : 30)) * scale;
+        const radiusScale = phone ? 22 : 30;
+        const defaultRadius = (9 + Math.sqrt(0.02) * radiusScale) * scale;
+        const radiusByAgentId = new Map<string | null, number>();
+        for (let i = 0; i < nodes.length; i += 1) {
+          const node = nodes[i]!;
+          if (!radiusByAgentId.has(node.agentId)) {
+            radiusByAgentId.set(node.agentId, (9 + Math.sqrt(node.share ?? 0.02) * radiusScale) * scale);
+          }
+        }
+        const radius = (id: string | null) => radiusByAgentId.get(id) ?? defaultRadius;
         const edges = (props.model.edges ?? []).filter((edge) => position.has(edge.from) && position.has(edge.to));
+        const directedEdgeCounts = new Map<string, number>();
+        for (let i = 0; i < edges.length; i += 1) {
+          const edge = edges[i]!;
+          const pairKey = `${edge.from}\u0000${edge.to}`;
+          directedEdgeCounts.set(pairKey, (directedEdgeCounts.get(pairKey) ?? 0) + 1);
+        }
         const edgeMarks: ReactNode[] = [];
         // A crowded ring on a phone has no room under each planet: names sit beside their planet facing the
         // centre, kept inside the drawing, and the Orbit's label owner moves any that would touch down a line.
         const fontSize = svgText.styles.body.fontSize ?? 13;
-        const nameOf = (id: string | null) => shortName(props.agents, id, props.labels.unknownAgent);
+        const nameOf = (id: string | null) => shortNameFromMap(agentsById, id, props.labels.unknownAgent);
         const besideLabels = phone && crowded ? (() => {
           const boxes = nodes.map((node) => {
             const [x, y] = position.get(node.agentId)!, r = radius(node.agentId), text = nameOf(node.agentId);
@@ -780,12 +825,12 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
         })() : null;
         return <>
           <Svg width={width} height={height}>
-            <Defs>{nodes.map((node) => <Marker key={JSON.stringify(node.agentId)} id={`${markerId}-arrow-${node.agentId}`} viewBox="0 0 8 8" refX={7} refY={4} markerWidth={9} markerHeight={9}
+            <Defs>{nodes.map((node) => <Marker key={agentKey(node.agentId)} id={`${markerId}-arrow-${node.agentId}`} viewBox="0 0 8 8" refX={7} refY={4} markerWidth={9} markerHeight={9}
               markerUnits="userSpaceOnUse" orient="auto-start-reverse"><Path d="M0,0L8,4L0,8Z" fill={colour(node.agentId)} /></Marker>)}</Defs>
             {edges.map((edge, index) => {
               const stroke = 1 + Math.sqrt(edge.count) * 0.28;
               const [x1, y1] = position.get(edge.from)!, [x2, y2] = position.get(edge.to)!;
-              const datum = { keyboard: false, label: `${props.label} · ${fullName(props.agents, edge.from, props.labels.unknownAgent)} → ${fullName(props.agents, edge.to, props.labels.unknownAgent)} · ${props.labels.kinds[edge.kind]}`,
+              const datum = { keyboard: false, label: `${props.label} · ${fullNameFromMap(agentsById, edge.from, props.labels.unknownAgent)} → ${fullNameFromMap(agentsById, edge.to, props.labels.unknownAgent)} · ${props.labels.kinds[edge.kind]}`,
                 value: formatHappierDataValue(edge.count), color: colour(edge.from) };
               const countWidth = formatHappierDataValue(edge.count).length * (svgText.styles.body.fontSize ?? 13) * 0.7;
               const countHeight = (svgText.styles.body.fontSize ?? 13) * 1.5;
@@ -802,8 +847,8 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
                 </G>;
               }
               const dx = x2 - x1, dy = y2 - y1, length = Math.hypot(dx, dy) || 1, ux = dx / length, uy = dy / length;
-              const twin = edges.some((other) => other !== edge && other.from === edge.from && other.to === edge.to);
-              const back = edges.some((other) => other.from === edge.to && other.to === edge.from);
+              const twin = (directedEdgeCounts.get(`${edge.from}\u0000${edge.to}`) ?? 0) > 1;
+              const back = directedEdgeCounts.has(`${edge.to}\u0000${edge.from}`);
               const bend = twin ? (edge.kind === 'session' ? -40 : 0) : back ? -40 : 14;
               const sx = x1 + ux * (radius(edge.from) + 4), sy = y1 + uy * (radius(edge.from) + 4), tx = x2 - ux * (radius(edge.to) + 7), ty = y2 - uy * (radius(edge.to) + 7);
               const mx = (sx + tx) / 2 - uy * bend, my = (sy + ty) / 2 + ux * bend;
@@ -828,7 +873,7 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
           {nodes.map((node) => {
             const [x, y] = position.get(node.agentId)!, r = radius(node.agentId);
             return <ChartMark key={`datum-${node.agentId}`} testID={`${props.testID}.node.${node.agentId}`}
-              datum={{ keyboard: false, label: `${props.label} · ${fullName(props.agents, node.agentId, props.labels.unknownAgent)}`, value: node.share === null ? unknown : exactPercent(node.share), color: colour(node.agentId) }}
+              datum={{ keyboard: false, label: `${props.label} · ${fullNameFromMap(agentsById, node.agentId, props.labels.unknownAgent)}`, value: node.share === null ? unknown : exactPercent(node.share), color: colour(node.agentId) }}
               bounds={{ x: x - r, y: y - r, width: r * 2, height: r * 2 }} />;
           })}
           {props.renderPlanet ? nodes.map((node) => {
@@ -848,8 +893,8 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
       hasRows={props.model.nodes.length > 0 || (props.model.edges?.length ?? 0) > 0}
       table={() => ({ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.shareColumn },
         { label: props.labels.values.kindColumn }, { label: props.labels.values.countColumn }], rows: [
-          ...props.model.nodes.map(node => [fullName(props.agents, node.agentId, props.labels.unknownAgent), node.share === null ? unknown : exactPercent(node.share), '', '']),
-          ...(props.model.edges ?? []).map(edge => [`${fullName(props.agents, edge.from, props.labels.unknownAgent)} → ${fullName(props.agents, edge.to, props.labels.unknownAgent)}`,
+          ...props.model.nodes.map(node => [fullNameFromMap(agentsById, node.agentId, props.labels.unknownAgent), node.share === null ? unknown : exactPercent(node.share), '', '']),
+          ...(props.model.edges ?? []).map(edge => [`${fullNameFromMap(agentsById, edge.from, props.labels.unknownAgent)} → ${fullNameFromMap(agentsById, edge.to, props.labels.unknownAgent)}`,
             '', props.labels.kinds[edge.kind], formatHappierDataValue(edge.count)]),
         ] })} />
   </UsageChartColumn>;

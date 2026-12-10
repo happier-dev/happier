@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { buildExistingSessionCapabilitiesActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
@@ -128,7 +129,7 @@ export function useSessionCapabilities(sessionId: string, suppliedMetadata?: unk
     const { preview, status, error, refresh, demandPreview } = useSessionCapabilitiesQuery(sessionId, binding);
     const publish = React.useCallback((current: State) => {
         const selection = current.pending.reduce((value, op) => setSessionCapabilitySelectionItemV1(value, op.kind, op.id, op.state), current.written);
-        if (JSON.stringify(selection) === JSON.stringify(current.selection)) return;
+        if (sameStrictJsonValue(selection, current.selection, { omitUndefinedObjectMembers: true })) return;
         current.selection = selection;
         if (owner.current === current && current.mounted) render(value => value + 1);
     }, []);
