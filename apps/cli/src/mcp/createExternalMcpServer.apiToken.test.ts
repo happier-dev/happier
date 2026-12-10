@@ -97,7 +97,8 @@ describe('createExternalMcpServer with an API token', () => {
     try {
       await mcp.connect(serverTransport);
       await client.connect(clientTransport);
-      const response = await client.callTool({ name: 'action_execute', arguments: { actionId, input, machineId } });
+      const response = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+        arguments: { actionId, input, machineId } }));
       expect(response.isError, JSON.stringify(response)).not.toBe(true);
       const text = response.content.find(content => content.type === 'text');
       expect(text?.type === 'text' ? JSON.parse(text.text) : null).toEqual(receipt);
