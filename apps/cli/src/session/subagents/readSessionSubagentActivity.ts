@@ -5,7 +5,7 @@ import { resolveAgentActivityEntryAgentHandle } from '@happier-dev/protocol/sess
 import { readSessionAgentActivityHeadlineFromMetadata } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { resolveSessionMessageRouteId, type Message } from '@happier-dev/session-core/messages';
 import { normalizeRawMessages } from '@happier-dev/session-core/raw';
-import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import { deriveAgentActivityEntries, deriveSubAgentSidechainSubagents, resolveSessionSubagentActivityHandle, toLocalAgentActivityEntry } from '@happier-dev/session-core/transcript';
 
 import type { StoredCredentials } from '@/persistence';
@@ -110,10 +110,11 @@ export function createSessionSubagentActivityReads(params: Readonly<{
                 .find(candidate => candidate.id === message.id) : null;
             const detail = updated?.kind === 'tool-call' ? updated : message;
             const { name, input, result: output } = detail.tool;
+            const childMessages = sidechainId ? projectSidechainMessages(result.state, sidechainId) : detail.children;
             return { ...row, detail: {
                 sidechainId,
                 tool: { name, input: input ?? null, ...(output === undefined ? {} : { result: output }) },
-                messages: detail.children.map(projectChildMessage),
+                messages: childMessages.map(projectChildMessage),
                 nextBeforeSeq: detailPage?.nextBeforeSeq ?? null,
             } };
         }),
