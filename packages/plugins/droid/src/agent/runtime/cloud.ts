@@ -1,5 +1,6 @@
 import { isPluginError, isRecord, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
+  createCloudTurnRuntime,
   publishAgentSessionInputCustody,
   readNonBlankOpaqueIdentifier,
   type AgentSessionOpenRequest,
@@ -13,8 +14,6 @@ import {
 import { FACTORY_CLOUD_ORIGIN, FACTORY_CLOUD_PURPOSE, readFactoryWorkspace } from '../../connectedAccounts/cloudIdentity.js';
 
 type Target = { kind: 'environment'; environmentId: string } | { kind: 'computer'; computerId: string } | { kind: 'session'; sessionId: string };
-type EventInput<Event = AgentSessionRuntimeEvent> = Event extends AgentSessionRuntimeEvent
-  ? Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'> : never;
 type TerminalTurn = Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' }>;
 
 function issue(code: string, message: string): PluginDiagnosticData {
@@ -89,10 +88,8 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   if (!authorization) throw new PluginError({ code: 'connected_account_materialization_missing', message: 'The selected Factory Cloud key is unavailable.' });
   const headers = { authorization, Accept: 'application/json' };
 
-  const lifetime = new AbortController();
-  const signalFor = (signal?: AbortSignal) => AbortSignal.any([lifetime.signal, context.signal, ...(signal ? [signal] : [])]);
-  const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
-  let sequence = 0;
+  const cloudTurn = createCloudTurnRuntime(request, context.signal);
+  const { emit, stamp, signalFor } = cloudTurn;
   let sessionId = identifier(retained) ? retained : null;
   let computerId: string | null = null;
   let active: {
@@ -100,11 +97,6 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   } | null = null;
   let sending = false;
   let custodyUnknown = false;
-  const stamp = () => ({ sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: Date.now() });
-  const emit = (event: EventInput) => {
-    const stamped = { ...event, ...stamp() };
-    for (const listener of listeners) listener(stamped);
-  };
 
   async function call(path: string, signal: AbortSignal, payload?: { target: Target; prompt: string }): Promise<unknown> {
     const response = await context.services.http.request({ url: `${FACTORY_CLOUD_ORIGIN}/api/v0${path}`,
@@ -120,33 +112,13 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
 
   return {
     runtimeDescriptorV1: descriptor,
-    nativeGoalControlsSupported: false,
-    inFlightSteerSupported: false,
-    skillsDelivered: false,
-    functionToolsDelivered: false,
-    runtimeCapabilities: {
-      localControl: null, sessionStorage: null, tools: null, handoff: null,
-      executionRun: { supported: false },
-      backend: { session: { media: { acceptsImageInput: { supported: false } } } },
-      sessionCapabilities: { sessionListing: 'unsupported', sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
-        sessionRollback: { conversation: 'unsupported' }, compaction: null, usageReporting: 'unsupported' },
-    },
-    watch(listener) { listeners.add(listener); return { dispose() { listeners.delete(listener); } }; },
-    dispose() { lifetime.abort(); listeners.clear(); },
+    ...cloudTurn.runtime,
     async send(input, options) {
       const signal = signalFor(options?.signal);
-      const reject = (diagnostic: PluginDiagnosticData) => {
-        publishAgentSessionInputCustody(input, { kind: 'rejected', diagnostic, retryable: false }, emit);
-        return { status: 'rejected' as const, diagnostic, retryable: false };
-      };
-      if (signal.aborted || input.delivery.kind === 'steer' || input.input.structuredInput !== undefined || input.input.outputSchema !== undefined || !input.input.text.trim()) {
-        return reject(issue('provider_request_rejected', 'Factory Cloud accepts ordinary text between turns.'));
-      }
-      const intent = input.causalPermissionAuthority?.admittedPermissionCeiling ?? request.configuration?.permissionIntent.value;
-      if ((intent && intent !== 'default' && intent !== 'yolo') || input.causalPermissionAuthority?.sourceAuthority
-        || (request.machineAllowedPermissionIntents && !request.machineAllowedPermissionIntents.includes('yolo'))) {
-        return reject(issue('factory_cloud_permission_unsupported', 'Factory Cloud Execute cannot apply the selected permission policy.'));
-      }
+      const reject = (diagnostic: PluginDiagnosticData) => cloudTurn.reject(input, diagnostic);
+      const refusal = cloudTurn.readTurnRefusal(input, signal,
+        issue('provider_request_rejected', 'Factory Cloud accepts ordinary text between turns.'));
+      if (refusal) return reject(refusal);
       if (custodyUnknown || sending || (active && !active.terminalTurn)) return reject(issue('turn_in_progress', 'Check the current turn in Factory before sending another message.'));
       const target: Target | null = sessionId ? { kind: 'session', sessionId } : workspace?.kind === 'environment'
         ? { kind: 'environment', environmentId: workspace.id }
@@ -200,7 +172,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         const { messages, nextCursor } = readMessages(await call(`${path}/messages?${query}`, signal));
         const events: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' }>[] = [];
         const append = (messageId: string, text: string) => {
-          events.push({ ...stamp(), kind: 'transcript-message-committed', messageId, role: 'assistant', text });
+          events.push(stamp({ kind: 'transcript-message-committed', messageId, role: 'assistant', text } as const));
         };
         // Happier already records admitted input. The vendor user row is used to correlate the reply.
         for (const { id, role, text } of messages) if (role === 'assistant' && text) append(id, text);
@@ -238,7 +210,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
           unfinishedTurn.replyTime = replyTime;
           if (!held && status.status === 'idle' && promptTime !== null && replyTime !== null && replyTime > promptTime) {
             // Keep the proof available if the host retries required durable transcript publication.
-            unfinishedTurn.terminalTurn = { ...stamp(), kind: 'turn-complete', turnId: unfinishedTurn.turnId };
+            unfinishedTurn.terminalTurn = stamp({ kind: 'turn-complete', turnId: unfinishedTurn.turnId } as const);
           }
         }
         return { status: 'replay', events, nextCursor, ...(turn === active && turn?.terminalTurn ? { terminalTurn: turn.terminalTurn } : {}) };

@@ -1,10 +1,10 @@
 import { isPluginError, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
+  createCloudTurnRuntime,
   publishAgentSessionInputCustody,
   type AgentSessionOpenRequest,
   type AgentSessionRuntime,
   type AgentSessionRuntimeContext,
-  type AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isSuccessfulProcessResult } from '@happier-dev/plugin-sdk/exec';
 
@@ -12,8 +12,6 @@ import { CODEX_CLOUD_EXEC_ENVIRONMENT_FLAG, CODEX_CLOUD_EXEC_FLAG, CODEX_CLOUD_E
 import { readCodexCloudThreadId } from '../../../protocol/runtimeDescriptorV1.js';
 import { isExecLaunchRefusal } from './runtime.js';
 
-type RuntimeEventInput<Event = AgentSessionRuntimeEvent> = Event extends AgentSessionRuntimeEvent
-  ? Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'> : never;
 
 type CloudSessionTarget =
   | { kind: 'new'; savedEnvironmentId?: string }
@@ -95,42 +93,12 @@ export function createCodexCloudSession(
   initialTarget: CloudSessionTarget,
 ): AgentSessionRuntime {
   let target = initialTarget;
-  const lifetime = new AbortController();
-  const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
-  let sequence = 0;
-  const emit = (event: RuntimeEventInput) => {
-    const published = { ...event, sequence: ++sequence, sessionId: request.sessionId, emittedAtMs: Date.now() };
-    for (const listener of listeners) listener(published);
-  };
+  const turn = createCloudTurnRuntime(request, context.signal);
+  const { emit } = turn;
 
   return {
     ...(request.runtimeDescriptorV1 ? { runtimeDescriptorV1: request.runtimeDescriptorV1 } : {}),
-    nativeGoalControlsSupported: false,
-    inFlightSteerSupported: false,
-    skillsDelivered: false,
-    functionToolsDelivered: false,
-    runtimeCapabilities: {
-      localControl: null,
-      sessionStorage: null,
-      tools: null,
-      handoff: null,
-      executionRun: { supported: false },
-      backend: { session: { media: { acceptsImageInput: { supported: false } } } },
-      sessionCapabilities: {
-        sessionListing: 'unsupported',
-        sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
-        sessionRollback: { conversation: 'unsupported' },
-        compaction: null,
-        usageReporting: 'unsupported',
-      },
-    },
-    watch(listener) {
-      listeners.add(listener);
-      return { dispose() { listeners.delete(listener); } };
-    },
-    dispose() {
-      lifetime.abort();
-    },
+    ...turn.runtime,
     async cancel() {
       return { status: 'unsupported' };
     },
@@ -141,16 +109,12 @@ export function createCodexCloudSession(
       };
     },
     async send(input, options) {
-      const signal = AbortSignal.any([context.signal, lifetime.signal, ...(options?.signal ? [options.signal] : [])]);
+      const signal = turn.signalFor(options?.signal);
       const { turnId } = input.delivery;
-      const reject = (issue: PluginDiagnosticData) => {
-        publishAgentSessionInputCustody(input, { kind: 'rejected', diagnostic: issue, retryable: false }, emit);
-        return { status: 'rejected' as const, diagnostic: issue, retryable: false };
-      };
-      if (signal.aborted || input.delivery.kind === 'steer' || input.causalPermissionAuthority
-        || input.input.structuredInput !== undefined || input.input.outputSchema !== undefined || !input.input.text.trim()) {
-        return reject(diagnostic('provider_request_rejected', 'Codex Cloud requires ordinary text under the original conversation policy.'));
-      }
+      const reject = (issue: PluginDiagnosticData) => turn.reject(input, issue);
+      const refusal = turn.readTurnRefusal(input, signal,
+        diagnostic('provider_request_rejected', 'Codex Cloud requires ordinary text under the original conversation policy.'));
+      if (refusal) return reject(refusal);
       const { exec, logger } = context.services;
       let tool: Awaited<ReturnType<typeof exec.systemTools.resolve>>;
       try {

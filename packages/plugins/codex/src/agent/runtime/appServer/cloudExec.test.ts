@@ -115,7 +115,9 @@ describe('Codex Cloud Session Exec boundary', () => {
       ...fixture.request, cwd: '/checkout', sessionDirectoryKind: 'path', kind: 'create',
       runtimeDescriptorV1: runtimeDescriptorV1!,
     });
-    const send = session.send(input);
+    const send = session.send({ ...input, causalPermissionAuthority: {
+      kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo',
+    } });
     await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
     expect(fixture.spawn.mock.calls[0]?.[0]).toMatchObject({
       cwd: '/checkout', args: ['exec', '--cloud', '--json', '--skip-git-repo-check', '-'],

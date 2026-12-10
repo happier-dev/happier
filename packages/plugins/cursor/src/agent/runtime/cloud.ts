@@ -1,10 +1,10 @@
 import { isPluginError, isRecord, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
+  createCloudTurnRuntime,
   publishAgentSessionInputCustody,
   type AgentSessionOpenRequest,
   type AgentSessionRuntime,
   type AgentSessionRuntimeContext,
-  type AgentSessionRuntimeEvent,
   type RuntimeDescriptorV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
@@ -15,8 +15,6 @@ import { AGENT_DEFINITION } from '../definition.js';
 import { cursorCloudAgentPath, readCursorCloudRun } from '../externalSessions/cloudApi.js';
 import { readCursorCloudFrames } from './cloudStream.js';
 
-type RuntimeEventInput<Event = AgentSessionRuntimeEvent> = Event extends AgentSessionRuntimeEvent
-  ? Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'> : never;
 type TerminalRun = Readonly<{ status: string; text?: string; git?: unknown }>;
 
 const encoder = new TextEncoder();
@@ -89,18 +87,10 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     throw new PluginError({ code: 'cursor_cloud_target_invalid', message: 'Select a saved Cursor Cloud environment or an existing Cursor Cloud Agent.' });
   }
   const { http, logger } = context.services;
-  const lifetime = new AbortController();
-  const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
-  let sequence = 0;
+  const turn = createCloudTurnRuntime(request, context.signal, 'supported');
+  const { emit, stamp } = turn;
   let running = false;
   let latestRun: { path: string; id: string; turnId: string; agentId: string; complete: boolean; recovered: boolean } | undefined;
-
-  const stamp = <Event extends RuntimeEventInput>(event: Event) =>
-    ({ ...event, sequence: ++sequence, sessionId: request.sessionId, emittedAtMs: Date.now() });
-  const emit = (event: RuntimeEventInput) => {
-    const published = stamp(event);
-    for (const listener of listeners) listener(published);
-  };
 
   async function json(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>) {
     const input: HttpRequest = { url: CURSOR_CLOUD_ORIGIN + path, method, redirect: 'error', credentialBinding: requestBinding(method),
@@ -118,25 +108,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
 
   return {
     ...(request.runtimeDescriptorV1 ? { runtimeDescriptorV1: request.runtimeDescriptorV1 } : {}),
-    inFlightSteerSupported: false,
-    nativeGoalControlsSupported: false,
-    skillsDelivered: false,
-    functionToolsDelivered: false,
-    runtimeCapabilities: {
-      localControl: null, sessionStorage: null, tools: null, handoff: null, executionRun: { supported: false },
-      backend: { session: { media: { acceptsImageInput: { supported: false } } } },
-      sessionCapabilities: {
-        sessionListing: 'unsupported', sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
-        sessionRollback: { conversation: 'unsupported' }, compaction: null, usageReporting: 'supported',
-      },
-    },
-    watch(listener) {
-      listeners.add(listener);
-      return { dispose() { listeners.delete(listener); } };
-    },
-    dispose() {
-      lifetime.abort();
-    },
+    ...turn.runtime,
     async readCloudTranscript({ after, signal }) {
       const run = latestRun;
       if (!run || run.complete) return { status: 'replay', events: [], nextCursor: after };
@@ -146,7 +118,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       const unavailable = () => ({ status: 'unavailable' as const, diagnostic: problem('cursor_cloud_observation_gap',
         'Some Cursor Cloud updates are unavailable. Open the Agent in Cursor for its full history.') });
       try {
-        const raw = await json('GET', run.path, AbortSignal.any([signal, lifetime.signal, context.signal]));
+        const raw = await json('GET', run.path, turn.signalFor(signal));
         const current = readCursorCloudRun(raw, run.agentId);
         if (!current || current.id !== run.id || !terminalStatuses.has(current.status)
           || typeof current.result !== 'string' || !current.result) return unavailable();
@@ -159,17 +131,13 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       }
     },
     async send(input, options) {
-      const signal = AbortSignal.any([context.signal, lifetime.signal, ...(options?.signal ? [options.signal] : [])]);
+      const signal = turn.signalFor(options?.signal);
       const { turnId } = input.delivery;
-      const reject = (issue: PluginDiagnosticData) => {
-        publishAgentSessionInputCustody(input, { kind: 'rejected', diagnostic: issue, retryable: false }, emit);
-        return { status: 'rejected' as const, diagnostic: issue, retryable: false };
-      };
+      const reject = (issue: PluginDiagnosticData) => turn.reject(input, issue);
       if (running) return reject(problem('turn_in_progress', 'Cursor Cloud is working on the previous turn.'));
-      if (signal.aborted || input.delivery.kind === 'steer' || input.causalPermissionAuthority
-        || input.input.structuredInput !== undefined || input.input.outputSchema !== undefined || !input.input.text.trim()) {
-        return reject(problem('provider_request_rejected', 'Cursor Cloud requires an ordinary text message.'));
-      }
+      const refusal = turn.readTurnRefusal(input, signal,
+        problem('provider_request_rejected', 'Cursor Cloud requires an ordinary text message.'));
+      if (refusal) return reject(refusal);
 
       running = true;
       let submitted = false;

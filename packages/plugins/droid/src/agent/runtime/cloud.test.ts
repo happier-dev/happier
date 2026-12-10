@@ -83,7 +83,15 @@ describe('Factory hosted Droid Session', () => {
     session.watch(event => events.push(event));
     try {
       expect(factory.request).not.toHaveBeenCalled();
-      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+      await expect(session.send({ ...input, causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default',
+      } })).resolves.toMatchObject({
+        status: 'rejected', diagnostic: { code: 'cloud_permission_policy_unsupported' }, retryable: false,
+      });
+      expect(factory.request).not.toHaveBeenCalled();
+      await expect(session.send({ ...input, causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo',
+      } })).resolves.toEqual({ status: 'admitted' });
       expect(factory.request).toHaveBeenCalledTimes(1);
       expect(events).toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId: 'factory-session' }));
       await expect(session.readCloudTranscript?.({ after: null, signal })).resolves.toMatchObject({ status: 'replay',

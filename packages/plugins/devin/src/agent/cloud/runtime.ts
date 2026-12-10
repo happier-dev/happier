@@ -3,11 +3,11 @@ import { createHash } from 'node:crypto';
 import { isPluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
+    createCloudTurnRuntime,
     publishAgentSessionInputCustody,
     type AgentRuntime,
     type AgentRuntimeFactory,
     type AgentSessionRuntime,
-    type AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { createDevinRestSessionClient, DEVIN_REST_ORIGIN } from './rest.js';
@@ -16,8 +16,6 @@ import {
     readDevinCloudDescriptor, readDevinCloudEnvironment,
 } from './selection.js';
 
-type RuntimeEventInput<Event = AgentSessionRuntimeEvent> = Event extends AgentSessionRuntimeEvent
-    ? Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'> : never;
 type RestSession = Awaited<ReturnType<ReturnType<typeof createDevinRestSessionClient>['read']>>;
 
 const issue = (code: string, message: string): PluginDiagnosticData => ({ code, message, severity: 'error' });
@@ -73,51 +71,20 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
             }
 
             const client = createDevinRestSessionClient({ orgId: environment.organizationId, http: context.services.http, headers: material.headers });
-            const lifetime = new AbortController();
-            const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
+            const turn = createCloudTurnRuntime(request, context.signal);
+            const { emit } = turn;
             let providerSessionId = request.kind === 'resume' ? request.providerSessionId : null;
-            let sequence = 0;
             let activeTurnId: string | null = null;
-
-            function emit(event: RuntimeEventInput) {
-                const published = { ...event, sequence: ++sequence, sessionId: request.sessionId, emittedAtMs: Date.now() };
-                for (const listener of listeners) listener(published);
-            }
 
             return {
                 runtimeDescriptorV1: buildDevinCloudDescriptor(environment),
-                skillsDelivered: false,
-                functionToolsDelivered: false,
-                inFlightSteerSupported: false,
-                nativeGoalControlsSupported: false,
-                runtimeCapabilities: {
-                    localControl: null,
-                    sessionStorage: null,
-                    tools: null,
-                    handoff: null,
-                    executionRun: { supported: false },
-                    backend: { session: { media: { acceptsImageInput: { supported: false } } } },
-                    sessionCapabilities: {
-                        sessionListing: 'unsupported', compaction: null,
-                        sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
-                        sessionRollback: { conversation: 'unsupported' }, usageReporting: 'unsupported',
-                    },
-                },
-                watch(listener) {
-                    listeners.add(listener);
-                    return { dispose() { listeners.delete(listener); } };
-                },
-                dispose() { lifetime.abort(); },
+                ...turn.runtime,
                 async send(input, options) {
-                    const signal = AbortSignal.any([context.signal, lifetime.signal, ...(options?.signal ? [options.signal] : [])]);
-                    const reject = (diagnostic: PluginDiagnosticData) => {
-                        publishAgentSessionInputCustody(input, { kind: 'rejected', diagnostic, retryable: false }, emit);
-                        return { status: 'rejected' as const, diagnostic, retryable: false };
-                    };
-                    if (signal.aborted || input.delivery.kind === 'steer' || input.causalPermissionAuthority?.sourceAuthority
-                        || input.input.structuredInput !== undefined || input.input.outputSchema !== undefined || !input.input.text.trim()) {
-                        return reject(issue('provider_request_rejected', 'Devin Cloud requires a text message in the admitted Session.'));
-                    }
+                    const signal = turn.signalFor(options?.signal);
+                    const reject = (diagnostic: PluginDiagnosticData) => turn.reject(input, diagnostic);
+                    const refusal = turn.readTurnRefusal(input, signal,
+                        issue('provider_request_rejected', 'Devin Cloud requires a text message in the admitted Session.'));
+                    if (refusal) return reject(refusal);
                     try {
                         const session = providerSessionId
                             ? await client.send(providerSessionId, input.input.text, signal)
@@ -145,7 +112,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                     if (!providerSessionId) return { status: 'replay', events: [], nextCursor: after };
                     const sessionId = providerSessionId;
                     const observedTurnId = activeTurnId;
-                    const signal = AbortSignal.any([context.signal, lifetime.signal, demand]);
+                    const signal = turn.signalFor(demand);
                     try {
                         const [session, page] = await Promise.all([
                             client.read(sessionId, signal),
