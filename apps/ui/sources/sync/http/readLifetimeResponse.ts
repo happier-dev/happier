@@ -23,6 +23,7 @@ export type ResponseBodyChunk = ResponseBody extends ReadableStream<infer Chunk>
 type ReactNativeFormData = Awaited<ReturnType<globalThis.Response['formData']>>;
 type ResponseFormData = globalThis.FormData & ReactNativeFormData;
 type BodyState = { stream: ResponseBody; used: boolean };
+const sharedTextDecoder = new TextDecoder();
 
 function trackBody(body: ResponseBody): BodyState {
     let reader: ReadableStreamDefaultReader<ResponseBodyChunk> | undefined;
@@ -94,6 +95,15 @@ class ReadLifetimeResponse implements Response {
                 length += chunk.value.byteLength;
             }
         } finally { reader.releaseLock(); }
+        if (chunks.length === 1) {
+            const only = chunks[0]!;
+            if (only.buffer instanceof ArrayBuffer) {
+                if (only.byteOffset === 0 && only.byteLength === only.buffer.byteLength) {
+                    return only.buffer;
+                }
+                return only.buffer.slice(only.byteOffset, only.byteOffset + only.byteLength);
+            }
+        }
         const bytes = new Uint8Array(length);
         let offset = 0;
         for (const chunk of chunks) {
@@ -104,7 +114,7 @@ class ReadLifetimeResponse implements Response {
     }
 
     async bytes(): Promise<Uint8Array<ArrayBuffer>> { return new Uint8Array(await this.arrayBuffer()); }
-    async text(): Promise<string> { return new TextDecoder().decode(await this.arrayBuffer()); }
+    async text(): Promise<string> { return sharedTextDecoder.decode(await this.arrayBuffer()); }
     async json(): Promise<unknown> { return JSON.parse(await this.text()); }
     async blob(): Promise<Blob> {
         return new Response(await this.arrayBuffer(), { headers: this.headers }).blob();

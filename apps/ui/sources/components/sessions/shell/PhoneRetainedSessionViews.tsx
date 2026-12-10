@@ -116,7 +116,7 @@ export function PhoneRetainedSessionViews(props: Readonly<{ address: SessionAddr
     // A mounted Session view keeps its transcript protected from retention eviction, so the hidden ones follow
     // the web tabs' recent-view bound (`retainedSessionLayers.ts`).
     const [keepCount] = React.useState(readRetainedSessionLayerKeepCount);
-    const presentedOrder = React.useRef(new Map<string, number>());
+    const [presentedOrder] = React.useState(() => ({ current: new Map<string, number>() }));
     const presentationClock = React.useRef(0);
     if (presentedOrder.current.get(currentKey) !== presentationClock.current) {
         presentedOrder.current.set(currentKey, ++presentationClock.current);

@@ -430,12 +430,18 @@ export function useSessionListRenderModels(input: Readonly<{
             ),
         )
     ), [input.rowSubscriptionKeys, listItems, rowRetentionByKey]);
-    const reachabilityRenderableCacheByKeyRef = React.useRef<SessionListRetainedRenderableCache<SessionListReachabilityRenderable>>(new Map());
-    const sessionReachabilitySummaryCacheRef = React.useRef(createSessionListReachabilitySummaryCache());
-    const credentialRetirementsByServerIdRef = React.useRef(new Map<string, Readonly<{
-        binding: ServerCredentialAccountScopeBinding;
-        dispose(): void;
-    }>>());
+    const [reachabilityRenderableCacheByKeyRef] = React.useState(() => ({
+        current: new Map() as SessionListRetainedRenderableCache<SessionListReachabilityRenderable>,
+    }));
+    const [sessionReachabilitySummaryCacheRef] = React.useState(() => ({
+        current: createSessionListReachabilitySummaryCache(),
+    }));
+    const [credentialRetirementsByServerIdRef] = React.useState(() => ({
+        current: new Map<string, Readonly<{
+            binding: ServerCredentialAccountScopeBinding;
+            dispose(): void;
+        }>>(),
+    }));
     React.useLayoutEffect(() => {
         for (const [serverId, retirement] of credentialRetirementsByServerIdRef.current) {
             const binding = audience.credentialBindingsByServerId.get(serverId);

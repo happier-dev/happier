@@ -21,6 +21,8 @@ import {
 } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
 
+const sharedFatalUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
 function parseComposerControlResourceState(
     snapshot: PluginUiResourceSnapshot | null,
 ): ComposerControlStateV1 | null {
@@ -32,7 +34,7 @@ function parseComposerControlResourceState(
     if (value.bytes.byteLength > MAX_COMPOSER_CONTROL_STATE_RESOURCE_BYTES_V1) return null;
 
     try {
-        const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(value.bytes));
+        const parsed = JSON.parse(sharedFatalUtf8Decoder.decode(value.bytes));
         const result = ComposerControlStateV1Schema.safeParse(parsed);
         return result.success ? result.data : null;
     } catch {

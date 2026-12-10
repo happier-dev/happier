@@ -60,8 +60,24 @@ export const PileBar = React.memo(function PileBar(
   const motion = useMotionPreferences();
   const visible = props.bar.kind !== 'hidden' || props.recovery != null;
   // The first item rises from the bottom edge (12 px + opacity, 240 ms); the last leaves faster (160 ms).
-  const rise = React.useRef(new Animated.Value(visible ? 1 : 0)).current;
+  const [rise] = React.useState(() => new Animated.Value(visible ? 1 : 0));
   const [mounted, setMounted] = React.useState(visible);
+  const motionStyle = React.useMemo(
+    () => [
+      {
+        opacity: rise,
+        transform: [
+          {
+            translateY: rise.interpolate({
+              inputRange: [0, 1],
+              outputRange: [12, 0],
+            }),
+          },
+        ],
+      },
+    ],
+    [rise],
+  );
   React.useEffect(() => {
     if (visible) setMounted(true);
     if (motion.reduceMotion) {
@@ -182,19 +198,6 @@ export const PileBar = React.memo(function PileBar(
     </View>
   );
   const card = props.placement === 'card';
-  const motionStyle = [
-    {
-      opacity: rise,
-      transform: [
-        {
-          translateY: rise.interpolate({
-            inputRange: [0, 1],
-            outputRange: [12, 0],
-          }),
-        },
-      ],
-    },
-  ];
   const a11y = {
     accessibilityRole: bar.kind === 'ready' ? undefined : ('summary' as const),
     accessibilityLiveRegion: 'polite' as const,

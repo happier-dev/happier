@@ -87,7 +87,7 @@ export function ApiTokenRevealDone(props: Readonly<{
     reducedMotion: boolean;
     onClose: () => void;
 }>) {
-    const progress = React.useRef(new Animated.Value(props.reducedMotion ? 1 : 0)).current;
+    const [progress] = React.useState(() => new Animated.Value(props.reducedMotion ? 1 : 0));
     const [revealed, setRevealed] = React.useState(props.reducedMotion);
 
     React.useEffect(() => {
@@ -116,21 +116,26 @@ export function ApiTokenRevealDone(props: Readonly<{
         };
     }, [progress, props.reducedMotion, props.revealKey]);
 
+    const doneStyle = React.useMemo(
+        () => ({
+            opacity: progress,
+            transform: props.reducedMotion ? [] : [{
+                translateY: progress.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [stepMotion.translatePx, 0],
+                }),
+            }],
+        }),
+        [progress, props.reducedMotion],
+    );
+
     return (
         <Animated.View
             testID="settings-api-tokens-reveal-stage-done"
             pointerEvents={revealed ? 'auto' : 'none'}
             accessibilityElementsHidden={!revealed}
             importantForAccessibility={revealed ? 'auto' : 'no-hide-descendants'}
-            style={{
-                opacity: progress,
-                transform: props.reducedMotion ? [] : [{
-                    translateY: progress.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [stepMotion.translatePx, 0],
-                    }),
-                }],
-            }}
+            style={doneStyle}
         >
             <RoundButton
                 size="normal"
@@ -150,10 +155,10 @@ function ApiTokenRevealStages(props: Readonly<{
     warning: React.ReactNode;
     secret: React.ReactNode;
 }>) {
-    const successProgress = React.useRef(new Animated.Value(props.reducedMotion ? 1 : 0)).current;
-    const warningProgress = React.useRef(new Animated.Value(props.reducedMotion ? 1 : 0)).current;
-    const secretProgress = React.useRef(new Animated.Value(props.reducedMotion ? 1 : 0)).current;
-    const reducedOpacity = React.useRef(new Animated.Value(props.reducedMotion ? 0 : 1)).current;
+    const [successProgress] = React.useState(() => new Animated.Value(props.reducedMotion ? 1 : 0));
+    const [warningProgress] = React.useState(() => new Animated.Value(props.reducedMotion ? 1 : 0));
+    const [secretProgress] = React.useState(() => new Animated.Value(props.reducedMotion ? 1 : 0));
+    const [reducedOpacity] = React.useState(() => new Animated.Value(props.reducedMotion ? 0 : 1));
     const activeAnimationRef = React.useRef<Animated.CompositeAnimation | null>(null);
 
     React.useEffect(() => {
@@ -196,9 +201,27 @@ function ApiTokenRevealStages(props: Readonly<{
         };
     }, [props.reducedMotion, props.revealKey, reducedOpacity, secretProgress, successProgress, warningProgress]);
 
+    const reducedFadeStyle = React.useMemo(() => ({ gap: 18, opacity: reducedOpacity }), [reducedOpacity]);
+    const stageStyles = React.useMemo(() => {
+        const build = (progress: Animated.Value) => ({
+            opacity: progress,
+            transform: [{
+                translateY: progress.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [stepMotion.translatePx, 0],
+                }),
+            }],
+        });
+        return {
+            success: build(successProgress),
+            secret: build(secretProgress),
+            warning: build(warningProgress),
+        };
+    }, [secretProgress, successProgress, warningProgress]);
+
     if (props.reducedMotion) {
         return (
-            <Animated.View testID="settings-api-tokens-reveal-reduced-fade" style={{ gap: 18, opacity: reducedOpacity }}>
+            <Animated.View testID="settings-api-tokens-reveal-reduced-fade" style={reducedFadeStyle}>
                 {props.success}
                 {props.secret}
                 {props.warning}
@@ -206,25 +229,15 @@ function ApiTokenRevealStages(props: Readonly<{
         );
     }
 
-    const stageStyle = (progress: Animated.Value) => ({
-        opacity: progress,
-        transform: [{
-            translateY: progress.interpolate({
-                inputRange: [0, 1],
-                outputRange: [stepMotion.translatePx, 0],
-            }),
-        }],
-    });
-
     return (
         <View testID="settings-api-tokens-reveal-stages" style={{ gap: 18 }}>
-            <Animated.View testID="settings-api-tokens-reveal-stage-success" style={stageStyle(successProgress)}>
+            <Animated.View testID="settings-api-tokens-reveal-stage-success" style={stageStyles.success}>
                 {props.success}
             </Animated.View>
-            <Animated.View testID="settings-api-tokens-reveal-stage-secret" style={stageStyle(secretProgress)}>
+            <Animated.View testID="settings-api-tokens-reveal-stage-secret" style={stageStyles.secret}>
                 {props.secret}
             </Animated.View>
-            <Animated.View testID="settings-api-tokens-reveal-stage-warning" style={stageStyle(warningProgress)}>
+            <Animated.View testID="settings-api-tokens-reveal-stage-warning" style={stageStyles.warning}>
                 {props.warning}
             </Animated.View>
         </View>

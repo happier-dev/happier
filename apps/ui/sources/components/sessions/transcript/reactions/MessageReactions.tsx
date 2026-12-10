@@ -9,7 +9,7 @@ import {
   formatExpressionFallbackV1,
   type PackAssetExpressionRefV1,
 } from '@happier-dev/protocol/expressions/expressionRefV1';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@/encryption/base64';
 import {
   HAPPIER_PAGE_METRICS,
   HappierPressable,

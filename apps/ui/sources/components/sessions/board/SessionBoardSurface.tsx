@@ -545,7 +545,7 @@ function emptyBoardActions(
  */
 function BoardItemArrival(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
     const reducedMotion = useReducedMotionPreference();
-    const progress = React.useRef(new Animated.Value(0)).current;
+    const [progress] = React.useState(() => new Animated.Value(0));
     React.useEffect(() => {
         const timing = resolveInPlaceMorphTiming(reducedMotion);
         const animation = Animated.timing(progress, {
@@ -557,15 +557,17 @@ function BoardItemArrival(props: Readonly<{ children: React.ReactNode }>): React
         animation.start();
         return () => animation.stop();
     }, [progress, reducedMotion]);
+    const arrivalStyle = React.useMemo(
+        () => ({
+            opacity: progress,
+            ...(reducedMotion ? {} : {
+                transform: [{ scale: progress.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }) }],
+            }),
+        }),
+        [progress, reducedMotion],
+    );
     return (
-        <Animated.View
-            style={{
-                opacity: progress,
-                ...(reducedMotion ? {} : {
-                    transform: [{ scale: progress.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }) }],
-                }),
-            }}
-        >
+        <Animated.View style={arrivalStyle}>
             {props.children}
         </Animated.View>
     );
@@ -606,12 +608,12 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
     const bodyWindow = React.useSyncExternalStore(widgetViewport.subscribe, widgetViewport.getWindow, widgetViewport.getWindow);
     const [renamingViewId, setRenamingViewId] = React.useState<string | null>(null);
     const [mobileQuery, setMobileQuery] = React.useState('');
-    const placementRects = React.useRef(new Map<string, SessionBoardItemRect>());
+    const [placementRects] = React.useState(() => ({ current: new Map<string, SessionBoardItemRect>() }));
     // The title each mounted card shows, published by the card itself; drag descriptions read it, never a stored title or id.
-    const displayTitles = React.useRef(new Map<string, string>());
+    const [displayTitles] = React.useState(() => ({ current: new Map<string, string>() }));
     // Recovered rows live in their own section below the grid, so their rects are measured
     // against that section's origin rather than the grid's.
-    const recoveredRects = React.useRef(new Map<string, SessionBoardItemRect>());
+    const [recoveredRects] = React.useState(() => ({ current: new Map<string, SessionBoardItemRect>() }));
     const recoveredSectionY = React.useRef(0);
     const recoveredRowsY = React.useRef(0);
     const [geometryRevision, setGeometryRevision] = React.useState(0);
@@ -651,7 +653,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
         origin.current = y;
         setGeometryRevision((revision) => revision + 1);
     }, []);
-    const viewRects = React.useRef(new Map<string, SessionBoardItemRect>());
+    const [viewRects] = React.useState(() => ({ current: new Map<string, SessionBoardItemRect>() }));
     const viewsRowY = React.useRef(0);
     const viewsHorizontalOffset = React.useRef(0);
     const scrollViewportY = React.useRef(0);

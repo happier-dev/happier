@@ -312,6 +312,7 @@ function NativeSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
     const { layers, completeExit } = useSoftSlideLayers(props);
     const transitionRunRef = React.useRef(0);
     const timeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const activeAnimationRef = React.useRef<Animated.CompositeAnimation | null>(null);
     const exitLayer = layers.exit;
 
     React.useEffect(() => {
@@ -320,6 +321,8 @@ function NativeSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
                 clearTimeout(timeoutRef.current);
                 timeoutRef.current = null;
             }
+            activeAnimationRef.current?.stop();
+            activeAnimationRef.current = null;
         };
     }, []);
 
@@ -339,7 +342,8 @@ function NativeSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
         transitionRunRef.current += 1;
         const transitionRun = transitionRunRef.current;
 
-        Animated.parallel([
+        activeAnimationRef.current?.stop();
+        const animation = Animated.parallel([
             Animated.timing(enterProgress, {
                 toValue: 1,
                 duration: enterMs,
@@ -352,7 +356,9 @@ function NativeSoftSlideTransitionFrame(props: SoftSlideTransitionFrameProps) {
                 easing: transitionTokens.easingExit,
                 useNativeDriver: USE_NATIVE_DRIVER,
             }),
-        ]).start();
+        ]);
+        activeAnimationRef.current = animation;
+        animation.start();
 
         timeoutRef.current = setTimeout(() => {
             timeoutRef.current = null;

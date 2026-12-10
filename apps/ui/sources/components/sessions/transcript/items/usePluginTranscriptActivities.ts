@@ -39,12 +39,14 @@ function sortProfiles(profiles: readonly ActivityProfile[]): ActivityProfile[] {
     ));
 }
 
+const sharedFatalUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
 function readSnapshot(bytes: Uint8Array, contentType: string) {
     if (!isPluginTranscriptActivityContentTypeV1(contentType)) return null;
     try {
         if (bytes.byteLength > MAX_PLUGIN_TRANSCRIPT_ACTIVITY_RESOURCE_BYTES_V1) return null;
         const parsed = PluginTranscriptActivityResourceSnapshotV1Schema.safeParse(
-            JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)),
+            JSON.parse(sharedFatalUtf8Decoder.decode(bytes)),
         );
         return parsed.success ? parsed.data : null;
     } catch {

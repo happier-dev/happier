@@ -1,5 +1,5 @@
 import { randomBytes } from 'tweetnacl';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getAgentCore, resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
 import { buildCommittedLaunchMetadata, generateConnectedServiceMaterializationIdentityV1 } from '@happier-dev/agents/session/state/metadataWriters';
 import { sealSessionStoredContent } from '@happier-dev/sync-client';

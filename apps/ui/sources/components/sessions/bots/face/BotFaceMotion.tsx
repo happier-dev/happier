@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View, type ViewStyle } from 'react-native';
-import Animated, { runOnJS, useAnimatedStyle, useFrameCallback, useSharedValue, withTiming, type FrameInfo } from 'react-native-reanimated';
+import Animated, { cancelAnimation, runOnJS, useAnimatedStyle, useFrameCallback, useSharedValue, withTiming, type FrameInfo } from 'react-native-reanimated';
 import type { BotMotion } from '@happier-dev/protocol/account/settings/accountSettings';
 
 import { createSessionFinishedRippleObserver } from '@/components/atmosphere/sessionFinishedRippleObserver';
@@ -252,6 +252,7 @@ export function BotFaceMotion(props: Readonly<{
       if (fade) restingFade.set(withTiming(1, { duration: botFaceMotionTokens.stillCrossFadeMs }));
     }
   }, [activityEligible, id, observe, presented, props.completedAt, props.failedAt, props.mood, reaction, restingFade, start]);
+  React.useEffect(() => () => { cancelAnimation(restingFade); }, [restingFade]);
   /**
    * R10 A: an eligible Lively or Reactions-only face registers its brain with the shared attention clock while it is
    * visible; leaving eligibility releases it and the face rests at its list pose. The brain reads the mood through

@@ -2,6 +2,8 @@
  * Reads one bounded JSON metadata response without trusting Content-Length.
  * Byte charging happens before UTF-8 decoding and JSON parsing.
  */
+const sharedFatalUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
 export async function decodeBoundedJsonResponse(
     response: Response,
     maxUtf8Bytes: number,
@@ -36,14 +38,19 @@ export async function decodeBoundedJsonResponse(
         reader.releaseLock();
     }
 
-    const encoded = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-        encoded.set(chunk, offset);
-        offset += chunk.byteLength;
+    let encoded: Uint8Array;
+    if (chunks.length === 1) {
+        encoded = chunks[0]!;
+    } else {
+        encoded = new Uint8Array(totalBytes);
+        let offset = 0;
+        for (const chunk of chunks) {
+            encoded.set(chunk, offset);
+            offset += chunk.byteLength;
+        }
     }
     try {
-        return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(encoded));
+        return JSON.parse(sharedFatalUtf8Decoder.decode(encoded));
     } catch {
         return null;
     }

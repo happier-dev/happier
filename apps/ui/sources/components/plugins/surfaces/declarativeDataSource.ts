@@ -60,6 +60,8 @@ export type DeclarativeDataSourceProjection = Readonly<{
     digest?: string;
 }>;
 
+const sharedFatalUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
 /** Decode only admitted Resource bytes; the incumbent store owns all reads and retirement. */
 export function projectDeclarativeDataResourceSnapshot(
     node: PluginDeclarativeDataNodeV1,
@@ -73,7 +75,7 @@ export function projectDeclarativeDataResourceSnapshot(
         ...(resource?.error?.code ? { errorCode: resource.error.code } : {}) };
     try {
         if (resource.value.contentType !== 'application/json') throw new Error('declarative_data_content_type_invalid');
-        const output: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(resource.value.bytes));
+        const output: unknown = JSON.parse(sharedFatalUtf8Decoder.decode(resource.value.bytes));
         return { node: freezePluginDeclarativeDataNodeV1(node, output), freshness: resource.freshness, pending: resource.pending,
             digest: resource.digest, ...(resource.error?.code ? { errorCode: resource.error.code } : {}) };
     } catch {

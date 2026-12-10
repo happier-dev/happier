@@ -221,10 +221,10 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
     const inputTagRef = React.useRef<number | null>(null);
     const caretRectRef = React.useRef<CaretRect | null>(null);
     const lastHeightRef = React.useRef<number | null>(null);
-    const caretListenersRef = React.useRef(new Set<() => void>());
+    const [caretListenersRef] = React.useState(() => ({ current: new Set<() => void>() }));
     // Native undo retains attachment/span identity; opaque JS owner bindings stay on this side of the bridge.
-    const bindingsRef = React.useRef(new Map<string, ComposerEditorReference>());
-    const historyRef = React.useRef({ id: 0, scope: props.attachmentDropScope, effects: new Map<number, ComposerEditorHistoryEffect>() });
+    const [bindingsRef] = React.useState(() => ({ current: new Map<string, ComposerEditorReference>() }));
+    const [historyRef] = React.useState(() => ({ current: { id: 0, scope: props.attachmentDropScope, effects: new Map<number, ComposerEditorHistoryEffect>() } }));
     if (historyRef.current.scope !== props.attachmentDropScope) {
         historyRef.current.scope = props.attachmentDropScope;
         historyRef.current.effects.clear();

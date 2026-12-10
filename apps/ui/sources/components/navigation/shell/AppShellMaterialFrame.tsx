@@ -243,7 +243,7 @@ export function AppShellMaterialFrame(props: Readonly<{
     const [titleMoreHost, setTitleMoreHost] = React.useState<HTMLElement | null>(null);
     const attachTitleMoreHost = React.useCallback((node: unknown) => setTitleMoreHost(node as HTMLElement | null), []);
     const contentSheet = React.useRef<View>(null);
-    const sheetLayoutListeners = React.useRef(new Set<() => void>());
+    const [sheetLayoutListeners] = React.useState(() => ({ current: new Set<() => void>() }));
     const subscribeSheetLayout = React.useCallback((listener: () => void) => {
         sheetLayoutListeners.current.add(listener);
         return () => { sheetLayoutListeners.current.delete(listener); };

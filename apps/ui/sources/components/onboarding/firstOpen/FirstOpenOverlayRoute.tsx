@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Animated, StyleSheet } from 'react-native';
+import { Animated, Platform, StyleSheet } from 'react-native';
 
 import type { GlyphSurfaceReadiness, GlyphSurfaceWarmup } from '@/components/atmosphere/glyph/glyphSurfaceTypes';
 import type { WelcomeEntryViewModel } from '@/components/onboarding/preAuth/WelcomeEntryView';
@@ -46,7 +46,7 @@ export function FirstOpenOverlayRoute() {
         setSettling(true);
         prepared?.Presentation.skipFirstOpenDestination();
         void invokeDesktopHost('desktop_first_open_swap').then(() => {
-            const animation = Animated.timing(opacity, { toValue: 0, duration: 250, useNativeDriver: false });
+            const animation = Animated.timing(opacity, { toValue: 0, duration: 250, useNativeDriver: Platform.OS !== 'web' });
             fade.current = animation;
             animation.start(({ finished }) => { if (finished) close(); });
         }, close);

@@ -1,6 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import {
     PluginUiArtifactDigestV1Schema,
     type PluginUiArtifactDigestV1,

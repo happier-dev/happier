@@ -22,6 +22,15 @@ import { SessionCockpitBottomChromeHeightContext, useSessionCockpitBottomChromeH
 
 export type BottomPanePresentation = ResolvedBottomPanePresentation;
 
+const HIDDEN_BOTTOM_PANE_STYLE = Object.freeze({
+    position: 'absolute' as const,
+    bottom: 0,
+    height: 0,
+    opacity: 0,
+    zIndex: -1,
+    overflow: 'hidden' as const,
+});
+
 export type MultiPaneHostWithBottomProps = MultiPaneHostProps & Readonly<{
     bottomPane: React.ReactNode | null;
     bottomPresentation: BottomPanePresentation;
@@ -62,6 +71,80 @@ export const MultiPaneHostWithBottom = React.memo((props: MultiPaneHostWithBotto
     const renderedBottomPane = bottomPresence.node;
     const isBottomOverlayPresented = bottomPresentation === 'overlay' && bottomPresence.present;
     const bottomRegionVisible = bottomPresence.present && bottomPresentation !== 'hidden';
+    const overlayTranslateY = React.useMemo(
+        () => bottomPresence.progress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [Math.max(24, bottomDockHeightPx), 0],
+        }),
+        [bottomDockHeightPx, bottomPresence.progress],
+    );
+    const dockHeight = React.useMemo(
+        () => bottomPresence.progress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0, bottomDockHeightPx],
+        }),
+        [bottomDockHeightPx, bottomPresence.progress],
+    );
+    const dockTranslateY = React.useMemo(
+        () => bottomPresence.progress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [12, 0],
+        }),
+        [bottomPresence.progress],
+    );
+    const bottomContainerStyle = React.useMemo(
+        () => (
+            bottomPresentation === 'hidden'
+                ? HIDDEN_BOTTOM_PANE_STYLE
+                : bottomPresentation === 'overlay'
+                ? {
+                    position: 'absolute' as const,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    zIndex: overlayZIndexBase + 1,
+                    backgroundColor: 'transparent',
+                    borderTopWidth: 1,
+                    borderTopColor: theme.colors.border.default,
+                    // The sheet clips the content; on the web the overlay leaves its resize seam open so the
+                    // handle's target reaches above the top edge.
+                    overflow: (Platform.OS === 'web' ? 'visible' : 'hidden') as 'visible' | 'hidden',
+                    transform: [{ translateY: overlayTranslateY }],
+                    opacity: bottomPresence.progress,
+                }
+                : {
+                    position: 'relative' as const,
+                    alignSelf: 'stretch' as const,
+                    width: '100%' as const,
+                    height: dockHeight,
+                    overflow: 'hidden' as const,
+                    opacity: bottomPresence.progress,
+                    transform: [{ translateY: dockTranslateY }],
+                }
+        ),
+        [
+            bottomPresentation,
+            bottomPresence.progress,
+            dockHeight,
+            dockTranslateY,
+            overlayTranslateY,
+            overlayZIndexBase,
+            theme.colors.border.default,
+        ],
+    );
+    const bottomScrimAnimatedStyle = React.useMemo(
+        () => ({
+            position: 'absolute' as const,
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            zIndex: overlayZIndexBase,
+            backgroundColor: theme.dark ? 'rgba(0,0,0,0.35)' : 'rgba(0,0,0,0.18)',
+            opacity: bottomPresence.progress,
+        }),
+        [bottomPresence.progress, overlayZIndexBase, theme.dark],
+    );
     const bottomRegionFocus = usePaneRegionFocusBoundary('bottom', bottomRegionVisible);
     // A docked bottom pane takes the page's bottom edge, so the phone's floating tab bar covers it and
     // not the panes above it: those clear no bar, and the docked pane keeps the clearance.
@@ -123,54 +206,7 @@ export const MultiPaneHostWithBottom = React.memo((props: MultiPaneHostWithBotto
                             ? { inert: true, 'aria-hidden': true as const }
                             : { accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const }),
                     } : {})}
-                    style={
-                        bottomPresentation === 'hidden'
-                            ? { position: 'absolute', bottom: 0, height: 0, opacity: 0, zIndex: -1, overflow: 'hidden' }
-                            : bottomPresentation === 'overlay'
-                            ? {
-                                position: 'absolute',
-                                left: 0,
-                                right: 0,
-                                bottom: 0,
-                                zIndex: overlayZIndexBase + 1,
-                                backgroundColor: 'transparent',
-                                borderTopWidth: 1,
-                                borderTopColor: theme.colors.border.default,
-                                // The sheet clips the content; on the web the overlay leaves its resize seam open so the
-                                // handle's target reaches above the top edge.
-                                overflow: Platform.OS === 'web' ? 'visible' : 'hidden',
-                                transform: [{
-                                    translateY: bottomPresence.progress.interpolate({
-                                        inputRange: [0, 1],
-                                        outputRange: [Math.max(24, bottomDockHeightPx), 0],
-                                    }),
-                                }],
-                                opacity: bottomPresence.progress.interpolate({
-                                    inputRange: [0, 1],
-                                    outputRange: [0, 1],
-                                }),
-                            }
-                            : {
-                                position: 'relative',
-                                alignSelf: 'stretch',
-                                width: '100%',
-                                height: bottomPresence.progress.interpolate({
-                                    inputRange: [0, 1],
-                                    outputRange: [0, bottomDockHeightPx],
-                                }),
-                                overflow: 'hidden',
-                                opacity: bottomPresence.progress.interpolate({
-                                    inputRange: [0, 1],
-                                    outputRange: [0, 1],
-                                }),
-                                transform: [{
-                                    translateY: bottomPresence.progress.interpolate({
-                                        inputRange: [0, 1],
-                                        outputRange: [12, 0],
-                                    }),
-                                }],
-                            }
-                    }
+                    style={bottomContainerStyle}
                     >
                         <ResizableDockedPaneVertical
                         testID={bottomPresentation === 'overlay' ? 'multi-pane-bottom-overlay-pane' : 'multi-pane-bottom-dock'}
@@ -213,19 +249,7 @@ export const MultiPaneHostWithBottom = React.memo((props: MultiPaneHostWithBotto
                         accessibilityRole="button"
                         accessibilityLabel={t('ui.modalPane.dismiss', { pane: bottomModalLabel })}
                         onPress={bottomPresence.requestClose}
-                        animatedStyle={{
-                            position: 'absolute',
-                            top: 0,
-                            right: 0,
-                            bottom: 0,
-                            left: 0,
-                            zIndex: overlayZIndexBase,
-                            backgroundColor: theme.dark ? 'rgba(0,0,0,0.35)' : 'rgba(0,0,0,0.18)',
-                            opacity: bottomPresence.progress.interpolate({
-                                inputRange: [0, 1],
-                                outputRange: [0, 1],
-                            }),
-                        }}
+                        animatedStyle={bottomScrimAnimatedStyle}
                     />
 
                 </>

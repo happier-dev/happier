@@ -1,5 +1,5 @@
 import React from 'react';
-import { Canvas, Rect, Path, RoundedRect, DiffRect, rrect, rect, Group } from '@shopify/react-native-skia';
+import { Canvas, Path, RoundedRect, DiffRect, rrect, rect, Group } from '@shopify/react-native-skia';
 import { createQRMatrix, QR_PAPER_COLOR } from './qrMatrix';
 
 // Check if point is in a locator pattern area
@@ -13,18 +13,10 @@ function isInLocatorPattern(x: number, y: number, matrixSize: number): boolean {
     return false;
 }
 
-// Generate path string for rectangle with selective rounded corners
+// Generate compact subpath string for a rectangle with selective rounded corners
 function getRectPath(x: number, y: number, w: number, h: number,
     tlr: number, trr: number, brr: number, blr: number): string {
-    return `M ${x} ${y + tlr}
-            A ${tlr} ${tlr} 0 0 1 ${x + tlr} ${y}
-            L ${x + w - trr} ${y}
-            A ${trr} ${trr} 0 0 1 ${x + w} ${y + trr}
-            L ${x + w} ${y + h - brr}
-            A ${brr} ${brr} 0 0 1 ${x + w - brr} ${y + h}
-            L ${x + blr} ${y + h}
-            A ${blr} ${blr} 0 0 1 ${x} ${y + h - blr}
-            Z`;
+    return `M ${x} ${y + tlr} A ${tlr} ${tlr} 0 0 1 ${x + tlr} ${y} L ${x + w - trr} ${y} A ${trr} ${trr} 0 0 1 ${x + w} ${y + trr} L ${x + w} ${y + h - brr} A ${brr} ${brr} 0 0 1 ${x + w - brr} ${y + h} L ${x + blr} ${y + h} A ${blr} ${blr} 0 0 1 ${x} ${y + h - blr} Z`;
 }
 
 interface QRCodeProps {
@@ -61,11 +53,14 @@ export const QRCode = React.memo((props: QRCodeProps) => {
     // Calculate module size
     const moduleSize = size / (qrMatrix.size + margin);
 
-    // Generate modules with rounded corners
-    const modules = React.useMemo(() => {
-        const elements: React.ReactElement[] = [];
+    // Merge all QR modules into a single compound Skia Path to avoid mounting hundreds of per-module Skia nodes.
+    const modulesPath = React.useMemo(() => {
+        const subpaths: string[] = [];
+        const cornerRadius = Math.min(moduleSize / 3, size * 0.01);
+        const span = moduleSize + 1; // Slight overlap to avoid gaps
 
         for (let y = 0; y < qrMatrix.size; y++) {
+            const top = y * moduleSize - 0.5;
             for (let x = 0; x < qrMatrix.size; x++) {
                 // Skip locator pattern areas
                 if (isInLocatorPattern(x, y, qrMatrix.size)) continue;
@@ -74,7 +69,6 @@ export const QRCode = React.memo((props: QRCodeProps) => {
 
                 if (neighbors.current) {
                     let tlr = 0, trr = 0, brr = 0, blr = 0;
-                    const cornerRadius = Math.min(moduleSize / 3, size * 0.01);
 
                     // Calculate rounded corners based on neighbors
                     if (!neighbors.top && !neighbors.left) tlr = cornerRadius;    // top-left
@@ -82,47 +76,42 @@ export const QRCode = React.memo((props: QRCodeProps) => {
                     if (!neighbors.bottom && !neighbors.left) trr = cornerRadius; // top-right (when no bottom and no left)
                     if (!neighbors.bottom && !neighbors.right) brr = cornerRadius; // bottom-right
 
-                    // Use Path if any corner is rounded
+                    const left = x * moduleSize - 0.5;
                     if (tlr || trr || brr || blr) {
-                        const path = getRectPath(
-                            x * moduleSize - 0.5,
-                            y * moduleSize - 0.5,
-                            moduleSize + 1,  // Slight overlap to avoid gaps
-                            moduleSize + 1,
-                            tlr, trr, brr, blr
-                        );
-
-                        elements.push(
-                            <Path
-                                key={`${x}-${y}`}
-                                path={path}
-                                color={foregroundColor}
-                            />
-                        );
+                        subpaths.push(getRectPath(left, top, span, span, tlr, trr, brr, blr));
                     } else {
-                        // Use simple Rect for modules with no rounded corners
-                        elements.push(
-                            <Rect
-                                key={`${x}-${y}`}
-                                x={x * moduleSize - 0.5}
-                                y={y * moduleSize - 0.5}
-                                width={moduleSize + 1}
-                                height={moduleSize + 1}
-                                color={foregroundColor}
-                            />
-                        );
+                        subpaths.push(`M ${left} ${top} h ${span} v ${span} h ${-span} Z`);
                     }
                 }
             }
         }
 
-        return elements;
-    }, [qrMatrix, moduleSize, foregroundColor]);
+        return subpaths.join(' ');
+    }, [qrMatrix, moduleSize, size]);
 
     const baseRadius = 0.5;
+    const canvasStyle = React.useMemo(() => ({ width: size, height: size }), [size]);
+    const groupTransform = React.useMemo(
+        () => [{ translateX: moduleSize * margin / 2 }, { translateY: moduleSize * margin / 2 }],
+        [moduleSize, margin],
+    );
+    const locators = React.useMemo(() => {
+        const innerR = moduleSize * baseRadius;
+        const outerR = moduleSize * (baseRadius + 1);
+        const farOffset = (qrMatrix.size - 7) * moduleSize;
+        const farInner = (qrMatrix.size - 7 + 1) * moduleSize;
+        return {
+            topLeftInner: rrect(rect(moduleSize, moduleSize, 5 * moduleSize, 5 * moduleSize), innerR, innerR),
+            topLeftOuter: rrect(rect(0, 0, 7 * moduleSize, 7 * moduleSize), outerR, outerR),
+            topRightInner: rrect(rect(farInner, moduleSize, 5 * moduleSize, 5 * moduleSize), innerR, innerR),
+            topRightOuter: rrect(rect(farOffset, 0, 7 * moduleSize, 7 * moduleSize), outerR, outerR),
+            bottomLeftInner: rrect(rect(moduleSize, farInner, 5 * moduleSize, 5 * moduleSize), innerR, innerR),
+            bottomLeftOuter: rrect(rect(0, farOffset, 7 * moduleSize, 7 * moduleSize), outerR, outerR),
+        };
+    }, [qrMatrix.size, moduleSize]);
 
     return (
-        <Canvas style={{ width: size, height: size }}>
+        <Canvas style={canvasStyle}>
             {/* Background */}
             <RoundedRect
                 x={0}
@@ -133,14 +122,14 @@ export const QRCode = React.memo((props: QRCodeProps) => {
                 r={moduleSize * baseRadius * 3}
             />
 
-            <Group transform={[{ translateX: moduleSize * margin / 2 }, { translateY: moduleSize * margin / 2 }]}>
+            <Group transform={groupTransform}>
                 {/* QR modules with rounded corners */}
-                {modules}
+                {modulesPath.length > 0 ? <Path path={modulesPath} color={foregroundColor} /> : null}
 
                 {/* Top-left locator pattern */}
                 <DiffRect
-                    inner={rrect(rect(moduleSize, moduleSize, 5 * moduleSize, 5 * moduleSize), moduleSize * baseRadius, moduleSize * baseRadius)}
-                    outer={rrect(rect(0, 0, 7 * moduleSize, 7 * moduleSize), moduleSize * (baseRadius + 1), moduleSize * (baseRadius + 1))}
+                    inner={locators.topLeftInner}
+                    outer={locators.topLeftOuter}
                     color={foregroundColor}
                 />
                 <RoundedRect
@@ -154,8 +143,8 @@ export const QRCode = React.memo((props: QRCodeProps) => {
 
                 {/* Top-right locator pattern */}
                 <DiffRect
-                    inner={rrect(rect((qrMatrix.size - 7 + 1) * moduleSize, moduleSize, 5 * moduleSize, 5 * moduleSize), moduleSize * baseRadius, moduleSize * baseRadius)}
-                    outer={rrect(rect((qrMatrix.size - 7) * moduleSize, 0, 7 * moduleSize, 7 * moduleSize), moduleSize * (baseRadius + 1), moduleSize * (baseRadius + 1))}
+                    inner={locators.topRightInner}
+                    outer={locators.topRightOuter}
                     color={foregroundColor}
                 />
                 <RoundedRect
@@ -169,8 +158,8 @@ export const QRCode = React.memo((props: QRCodeProps) => {
 
                 {/* Bottom-left locator pattern */}
                 <DiffRect
-                    inner={rrect(rect(moduleSize, (qrMatrix.size - 7 + 1) * moduleSize, 5 * moduleSize, 5 * moduleSize), moduleSize * baseRadius, moduleSize * baseRadius)}
-                    outer={rrect(rect(0, (qrMatrix.size - 7) * moduleSize, 7 * moduleSize, 7 * moduleSize), moduleSize * (baseRadius + 1), moduleSize * (baseRadius + 1))}
+                    inner={locators.bottomLeftInner}
+                    outer={locators.bottomLeftOuter}
                     color={foregroundColor}
                 />
                 <RoundedRect

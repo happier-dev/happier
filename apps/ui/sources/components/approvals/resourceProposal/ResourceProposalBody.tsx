@@ -159,9 +159,23 @@ const ProposalRow = React.memo(function ProposalRow(
   const { row } = props;
   const [revealLoss, setRevealLoss] = React.useState(false);
   // Arrival (lab AM): rows fill top to bottom once, opacity + 4 px, 160 ms each, 40 ms apart.
-  const arrival = React.useRef(
-    new Animated.Value(props.arrive && !motion.reduceMotion ? 0 : 1),
-  ).current;
+  const [arrival] = React.useState(
+    () => new Animated.Value(props.arrive && !motion.reduceMotion ? 0 : 1),
+  );
+  const arrivalStyle = React.useMemo(
+    () => ({
+      opacity: arrival,
+      transform: [
+        {
+          translateY: arrival.interpolate({
+            inputRange: [0, 1],
+            outputRange: [4, 0],
+          }),
+        },
+      ],
+    }),
+    [arrival],
+  );
   React.useEffect(() => {
     if (!props.arrive || motion.reduceMotion) return;
     const animation = Animated.timing(arrival, {
@@ -261,19 +275,7 @@ const ProposalRow = React.memo(function ProposalRow(
     verdict: chip.label,
   });
   return (
-    <Animated.View
-      style={{
-        opacity: arrival,
-        transform: [
-          {
-            translateY: arrival.interpolate({
-              inputRange: [0, 1],
-              outputRange: [4, 0],
-            }),
-          },
-        ],
-      }}
-    >
+    <Animated.View style={arrivalStyle}>
       <Item
         testID={`resource-proposal-item-${row.item.key}`}
         title={title}

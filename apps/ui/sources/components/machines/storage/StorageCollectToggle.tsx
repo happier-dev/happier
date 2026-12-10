@@ -56,16 +56,24 @@ export const StorageCollectToggle = React.memo(function StorageCollectToggle(
   }>,
 ) {
   const motion = useMotionPreferences();
-  const press = React.useRef(new Animated.Value(1)).current;
-  const animate = (to: number) => {
+  const [press] = React.useState(() => new Animated.Value(1));
+  const activeAnimationRef = React.useRef<Animated.CompositeAnimation | null>(null);
+  React.useEffect(() => () => {
+    activeAnimationRef.current?.stop();
+    activeAnimationRef.current = null;
+  }, []);
+  const animate = React.useCallback((to: number) => {
     if (motion.reduceMotion) return;
-    Animated.timing(press, {
+    activeAnimationRef.current?.stop();
+    const animation = Animated.timing(press, {
       toValue: to,
       duration: 120,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
-    }).start();
-  };
+    });
+    activeAnimationRef.current = animation;
+    animation.start();
+  }, [motion.reduceMotion, press]);
   if (props.state === null || props.state === 'none')
     return (
       <View

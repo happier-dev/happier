@@ -155,7 +155,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     const viewportBoundsRef = React.useRef<WindowBounds | null>(null);
     const scrollOffsetYRef = React.useRef(0);
     const carryRef = React.useRef<SessionListCarry | null>(null);
-    const measuredRowRefsRef = React.useRef(new Map<string, TreeDropMeasurableRef>());
+    const [measuredRowRefsRef] = React.useState(() => ({ current: new Map<string, TreeDropMeasurableRef>() }));
 
     const noopScrollToOffset = React.useCallback(() => {}, []);
     const scrollToOffset = input.scrollToOffset ?? noopScrollToOffset;

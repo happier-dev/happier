@@ -9,11 +9,17 @@ export const Shaker = React.memo(React.forwardRef<ShakeInstance, ViewProps>((pro
     const { style, ...rest } = props;
     const baseRef = React.useRef<View>(null);
     const [shakeValue] = React.useState(() => new Animated.Value(0));
+    const activeAnimationRef = React.useRef<Animated.CompositeAnimation | null>(null);
+    React.useEffect(() => () => {
+        activeAnimationRef.current?.stop();
+        activeAnimationRef.current = null;
+    }, []);
     React.useImperativeHandle(ref, () => ({
         shake: () => {
-            let offsets = shakeKeyframes();
-            let duration = 300;
-            let animations: Animated.CompositeAnimation[] = [];
+            activeAnimationRef.current?.stop();
+            const offsets = shakeKeyframes();
+            const duration = 300;
+            const animations: Animated.CompositeAnimation[] = [];
             for (let i = 0; i < offsets.length; i++) {
                 animations.push(Animated.timing(shakeValue, {
                     toValue: offsets[i],
@@ -21,11 +27,17 @@ export const Shaker = React.memo(React.forwardRef<ShakeInstance, ViewProps>((pro
                     useNativeDriver: Platform.OS !== 'web'
                 }));
             }
-            Animated.sequence(animations).start();
+            const animation = Animated.sequence(animations);
+            activeAnimationRef.current = animation;
+            animation.start();
         }
-    }));
+    }), [shakeValue]);
+    const shakeStyle = React.useMemo(
+        () => [{ transform: [{ translateX: shakeValue }] }, style],
+        [shakeValue, style],
+    );
     return (
-        <Animated.View ref={baseRef} style={[{ transform: [{ translateX: shakeValue }] }, style]} {...rest} />
+        <Animated.View ref={baseRef} style={shakeStyle} {...rest} />
     );
 }));
 

@@ -48,7 +48,12 @@ export function PhoneSelectionActionBarFrame(props: React.PropsWithChildren<Read
     travels?: boolean;
 }>>) {
     const reducedMotion = useReducedMotionPreference();
-    const travel = React.useRef(new Animated.Value(0)).current;
+    const [travel] = React.useState(() => new Animated.Value(0));
+    const activeAnimationRef = React.useRef<Animated.CompositeAnimation | null>(null);
+    React.useEffect(() => () => {
+        activeAnimationRef.current?.stop();
+        activeAnimationRef.current = null;
+    }, []);
     const placedTopRef = React.useRef<number | null>(null);
     const travelFromRef = React.useRef<number | null>(null);
     const placedActiveRef = React.useRef(props.active);
@@ -62,14 +67,21 @@ export function PhoneSelectionActionBarFrame(props: React.PropsWithChildren<Read
         travelFromRef.current = null;
         placedTopRef.current = y;
         if (from === null || reducedMotion || from === y) return;
+        activeAnimationRef.current?.stop();
         travel.setValue(from - y);
-        Animated.timing(travel, {
+        const animation = Animated.timing(travel, {
             toValue: 0,
             duration: motionTokens.durationMs.base,
             easing: motionTokens.easing.standard,
             useNativeDriver: Platform.OS !== 'web',
-        }).start();
+        });
+        activeAnimationRef.current = animation;
+        animation.start();
     }, [reducedMotion, travel]);
+    const capsuleStyle = React.useMemo(
+        () => ({ width: '100%' as const, transform: [{ translateY: travel }] }),
+        [travel],
+    );
     // Each mount (the seat's, the slot's) reads its place as it attaches, before the first paint, so the capsule never
     // shows at its new place before it travels there. Native reads it once laid out.
     const attachCapsule = React.useCallback((node: View | null) => {
@@ -84,7 +96,7 @@ export function PhoneSelectionActionBarFrame(props: React.PropsWithChildren<Read
     }, [place]);
     const capsule = props.travels === true ? (
         <Animated.View ref={attachCapsule} onLayout={onCapsuleLayout} pointerEvents="box-none"
-            style={{ width: '100%', transform: [{ translateY: travel }] }}>
+            style={capsuleStyle}>
             {props.children}
         </Animated.View>
     ) : props.children;

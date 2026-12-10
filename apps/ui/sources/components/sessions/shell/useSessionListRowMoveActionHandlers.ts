@@ -57,7 +57,7 @@ export function useSessionListRowMoveActionHandlers(
 ): (request: SessionRowMoveActionRequest) => SessionRowMoveActionHandlers {
     const dependenciesRef = React.useRef(dependencies);
     dependenciesRef.current = dependencies;
-    const handlersByRowIdRef = React.useRef(new Map<string, SessionRowMoveActionEntry>());
+    const [handlersByRowIdRef] = React.useState(() => ({ current: new Map<string, SessionRowMoveActionEntry>() }));
 
     return React.useCallback((request: SessionRowMoveActionRequest): SessionRowMoveActionHandlers => {
         const rowId = request.sourceRowId;

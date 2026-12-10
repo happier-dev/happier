@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { BotTemplateContentV1, BotTemplateSkillV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64 } from '@/encryption/base64';
 import { readSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { extractFrontMatter } from '@/components/ui/markdown/editor/core/eligibility/markdownFrontmatter';
@@ -50,18 +50,24 @@ export function BotTemplateInstructions(props: Readonly<{ children: React.ReactN
     </BotTemplateDisclosure></ItemGroup>;
 }
 
+const sharedTextDecoder = new TextDecoder();
+
 /** Decode carried bytes only while the person is inspecting this file. */
 export function BotTemplateFilePreview(props: Readonly<{
     file: Pick<SkillFile, 'path' | 'contentKind' | 'contentBase64'>; testID: string; onDownload?: () => void }>) {
     const isActive = useLayoutPresentationActive();
     const bytes = React.useMemo(() => decodeBase64(props.file.contentBase64), [props.file.contentBase64]);
+    const decodedText = React.useMemo(
+        () => (props.file.contentKind === 'utf8' ? sharedTextDecoder.decode(bytes) : null),
+        [bytes, props.file.contentKind],
+    );
     const viewer = React.useMemo(() => resolveFileViewerKind({ path: props.file.path,
         isBinaryContent: props.file.contentKind === 'binary', head: bytes }), [bytes, props.file.path, props.file.contentKind]);
     const source = React.useMemo(() => ({ enabled: isActive,
         source: { kind: 'bytes' as const, bytes, name: props.file.path }, mimeType: viewer.mimeType,
     }), [bytes, isActive, props.file.path, viewer.mimeType]);
-    if (props.file.contentKind === 'utf8') return <>
-        <CodeBlockView code={new TextDecoder().decode(bytes)} wrap showHeaderRow={false} />
+    if (decodedText !== null) return <>
+        <CodeBlockView code={decodedText} wrap showHeaderRow={false} />
         {props.onDownload ? <SectionActionButton title={t('botTemplateRecipient.download')} icon="download"
             testID={`${props.testID}:download`} onPress={props.onDownload} /> : null}
     </>;

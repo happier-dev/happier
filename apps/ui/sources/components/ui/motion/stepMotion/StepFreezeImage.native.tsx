@@ -26,16 +26,26 @@ export function StepFreezeImage({ freeze, opacity, durationMs, delayMs, onCleare
         animation.start(({ finished }) => { if (finished) setVisible(false); });
         return () => animation.stop();
     }, [progress, visibleDuration, delayMs, visible, onCleared]);
+    const animatedStyle = React.useMemo(() => {
+        if (clearFrame <= 0) {
+            return { position: 'absolute' as const, left: x, top: y, width, height, opacity: 0 };
+        }
+        const visibleOpacity = opacity.slice(0, clearFrame + 1);
+        return {
+            position: 'absolute' as const,
+            left: x,
+            top: y,
+            width,
+            height,
+            opacity: progress.interpolate({
+                inputRange: visibleOpacity.map((_, index) => index / clearFrame),
+                outputRange: visibleOpacity,
+            }),
+        };
+    }, [clearFrame, height, opacity, progress, width, x, y]);
     const image = freeze.image;
     if (!image || !visible) return null;
-    const visibleOpacity = opacity.slice(0, clearFrame + 1);
-    return <Animated.View pointerEvents="none" style={{
-        position: 'absolute', left: x, top: y, width, height,
-        opacity: progress.interpolate({
-            inputRange: visibleOpacity.map((_, index) => index / clearFrame),
-            outputRange: visibleOpacity,
-        }),
-    }}>
+    return <Animated.View pointerEvents="none" style={animatedStyle}>
         <Canvas style={StyleSheet.absoluteFill}><Image image={image} x={0} y={0} width={width} height={height} fit="fill" /></Canvas>
     </Animated.View>;
 }

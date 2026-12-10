@@ -296,10 +296,12 @@ function SessionListRouteRetentionRelease(props: Readonly<{
         }),
         [props.corpusStorage, props.retentionIdentity, props.viewContextKey],
     );
-    const routeEntriesRef = React.useRef(new Map<string, Readonly<{
-        paneIdentity: typeof props.retentionIdentity;
-        scrollRetentionKey: string;
-    }>>());
+    const [routeEntriesRef] = React.useState(() => ({
+        current: new Map<string, Readonly<{
+            paneIdentity: typeof props.retentionIdentity;
+            scrollRetentionKey: string;
+        }>>(),
+    }));
     const routeEntryKey = JSON.stringify([
         props.retentionIdentity.storageKind,
         props.retentionIdentity.pathname ?? '/',
