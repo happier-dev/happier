@@ -2,6 +2,7 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import type { MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities';
 import { createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 const network = await installSessionOpsNetworkBoundary();
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -34,16 +35,15 @@ it.each(['mcp_server', 'skill'] as const)('%s includes offline machines and Proj
     await setActiveServerId(home.id);
     const scope = { serverId: home.serverIdentityId, accountId: 'reach-projection-account' };
     const online = createMachineFixture({ id: 'online', active: true, activeAt: Date.now() });
-    const offline = createMachineFixture({ id: 'offline', active: false, activeAt: 1 });
+    const offline = createMachineFixture({ id: 'offline', active: false, activeAt: 1, presenceProtocolVersion: 1 });
     for (const machine of [online, offline]) {
         machine.metadata = { ...machine.metadata!, agentInventory: { checkedAt: 2, installedAgentIds: ['codex', 'gemini'] } };
     }
-    storage.setState({ settingsScope: scope, profileScope: scope, machines: { online, offline },
+    storage.setState({ settingsScope: scope, profileScope: scope,
         projectAccountRows: { scope, status: 'ready', coverage: 'complete', workspaceRefs: [
             { id: 'checkout-a', serverId: scope.serverId, machineId: 'online', rootPath: '/repo', projectKey: 'shared-project', createdAtMs: 1 },
-        ], relationships: [], organizations: [], revisionsByPhysicalKey: {} },
-        machineListByServerId: { [scope.serverId]: [online, offline] }, machineListStatusByServerId: { [scope.serverId]: 'idle' } });
-    storage.getState().applyMachines([online, offline], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+        ], relationships: [], organizations: [], revisionsByPhysicalKey: {} } });
+    await publishMachineInventoryForTest(scope, [online, offline]);
     applyMcpServerCatalogSnapshot(scope, { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: {
         v: 1, servers: [{ id: 'server', name: 'server', transport: 'stdio', stdio: { command: 'server', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }],
         bindings: [{ id: 'on', serverId: 'server', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 },
