@@ -371,6 +371,7 @@ describe('sessionRpcWithServerScope', () => {
       authorization: { kind: 'session.write', sessionId: 'session-1' },
       timeoutMs: null,
       // Ordinary calls carry a diagnostic-only trace id (f3e31f32da).
+      requestOrigin: expect.any(String),
       traceId: expect.any(String),
     });
     expect(fakeSocket.disconnect).toHaveBeenCalledTimes(1);
@@ -541,6 +542,7 @@ describe('sessionRpcWithServerScope', () => {
       method: 'session-1:method-test',
       params: { value: 4 },
       timeoutMs: 5000,
+      requestOrigin: expect.any(String),
       traceId: expect.any(String),
     });
     expect(fakeSocket.disconnect).toHaveBeenCalledTimes(1);
@@ -671,6 +673,7 @@ describe('sessionRpcWithServerScope', () => {
       method: 'session-1:method-test',
       params: { value: 5 },
       timeoutMs: 5000,
+      requestOrigin: expect.any(String),
       traceId: expect.any(String),
     });
     expect(fakeSocket.disconnect).toHaveBeenCalledTimes(1);
@@ -791,6 +794,7 @@ describe('sessionRpcWithServerScope', () => {
       method: 'session-1:method-test',
       params: expect.any(String),
       timeoutMs: 5000,
+      requestOrigin: expect.any(String),
       traceId: expect.any(String),
     });
     expect(fakeSocket.disconnect).toHaveBeenCalledTimes(1);
@@ -961,6 +965,7 @@ describe('sessionRpcWithServerScope', () => {
       method: 'session-1:method-test',
       params: { value: 3 },
       timeoutMs: 5000,
+      requestOrigin: expect.any(String),
       traceId: expect.any(String),
     });
     expect(fakeSocket.disconnect).toHaveBeenCalledTimes(1);
@@ -1012,6 +1017,7 @@ describe('sessionRpcWithServerScope', () => {
       params: { id: 'permission-b', approved: true },
       authorization: { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE, sessionId: 'session-1' },
       timeoutMs: 5000,
+      requestOrigin: expect.any(String),
       traceId: expect.any(String),
     });
   });
