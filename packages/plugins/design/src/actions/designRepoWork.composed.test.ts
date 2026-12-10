@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { computeSha256HexDigest, type JsonValue } from '@happier-dev/plugin-sdk';
-import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { isExternalActionResultWithinResponseEnvelopeLimitV1, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 
@@ -15,6 +15,7 @@ import { projectDesignTokensCss } from '../artifacts/designSystemV1.js';
 import { decodeDesignRepoManifest, encodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
 import { DesignWorkV1Schema, editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import * as design from '../manifest.js';
+import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { readRepoDesignEditor } from '../ui/repoDesignEditor.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { DesignRepoListResultSchema, DesignRepoReadResultSchema } from './designRepoContracts.js';
@@ -569,5 +570,137 @@ it('routes public listRepo through the real repoList daemon handler for empty an
         expect(Object.keys(populated as Record<string, unknown>)).toEqual(['works']);
     } finally {
         await kit.dispose();
+    }
+});
+
+it('transfers a 20 MiB repo media asset through the chunked carrier within the public Action envelope limit without reading undemanded assets', async () => {
+    const io = await checkout();
+    const largeBytes = new Uint8Array(20 * 1024 * 1024);
+    for (let i = 0; i < largeBytes.length; i += 4096) largeBytes[i] = (i >>> 12) & 0xff;
+    const largeImage = createDesignPackageAssetV1('image/png', largeBytes);
+    const unused = createDesignPackageAssetV1('image/png', new Uint8Array(64 * 1024).fill(9));
+    const largeWork = DesignWorkV1Schema.parse({
+        ...work,
+        assets: [largeImage.assetId, unused.assetId],
+        frames: Object.fromEntries(Object.entries(work.frames).map(([id, frame]) => [id, {
+            ...frame,
+            layerTree: {
+                ...frame.layerTree,
+                nodes: {
+                    ...frame.layerTree.nodes,
+                    image: { kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: { alt: 'Hero' }, styles: {}, assetId: largeImage.assetId },
+                },
+            },
+        }])),
+    });
+    await copyDesignWorkToRepo(io.port, { ref, title: 'Large media', work: largeWork, media: { assets: [largeImage, unused] } });
+    const manifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
+
+    const daemon = await createPluginTestkit({
+        manifest: design.manifest,
+        module: design,
+        services: { worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined, admitCheckout: async () => io.port } },
+    });
+    const publicResponses: JsonValue[] = [];
+    const accountScope = { serverId: 'home', accountId: 'designer' };
+    const actions: ActionsService = {
+        async execute(id, input) {
+            if (typeof id === 'object' && id.localId === DESIGN_ACTION_IDS.repoRead) {
+                const res = await daemon.invokeAction(DESIGN_ACTION_IDS.repoRead, input, { surface: 'plugin' });
+                expect(isExternalActionResultWithinResponseEnvelopeLimitV1(res)).toBe(true);
+                return res;
+            }
+            throw new Error(`Unexpected action ${JSON.stringify(id)}`);
+        },
+    };
+    const storage = { account: { kv: { async get() { return null; } } } } as import('@happier-dev/plugin-sdk/storage').StorageService;
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+    try {
+        io.reads.length = 0;
+        const opened = await readRepoDesignEditor(async (id, inputs) => {
+            const res = await account.invokeAction(id, inputs, { surface: 'ui', accountScope });
+            expect(isExternalActionResultWithinResponseEnvelopeLimitV1(res)).toBe(true);
+            publicResponses.push(res);
+            return res;
+        }, ref, new AbortController().signal);
+        // Initial read + chunk reads all stayed under the 24 MB envelope ceiling.
+        expect(publicResponses.length).toBeGreaterThanOrEqual(2);
+        const recovered = opened.media?.assets.get(largeImage.assetId)?.bytes;
+        expect(recovered?.length).toBe(largeBytes.length);
+        expect(computeSha256HexDigest(recovered!)).toBe(computeSha256HexDigest(largeBytes));
+        // Undemanded asset was never read from disk.
+        expect(io.reads.flat()).not.toContain(folder + manifest.assets[unused.assetId]!.file);
+    } finally {
+        await account.dispose();
+        await daemon.dispose();
+    }
+});
+
+it('unifies linked repo CSS Light/Dark theme modes across tokens/read, resolveDesignRenderScene, and tokens/set when local themeModes are empty', async () => {
+    const io = await checkout();
+    await writeFile(join(root, 'DESIGN.md'), '# Tokens\n');
+    await writeFile(join(root, 'tokens.css'), projectDesignTokensCss([
+        { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#112233' } },
+        { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': '#ddeeff' } },
+    ]));
+    await copyDesignWorkToRepo(io.port, { ref, title: 'Linked modes', work: { ...work, themeModes: [] }, media: { assets: [image] } });
+    const manifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
+    await writeFile(join(root, ref.path), encodeDesignRepoManifest({
+        ...manifest,
+        designSystemRef: { kind: 'repo', designMdPath: 'DESIGN.md', tokensCssPath: 'tokens.css' },
+    }));
+
+    const daemon = await createPluginTestkit({
+        manifest: design.manifest,
+        module: design,
+        services: { worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined, admitCheckout: async () => io.port } },
+    });
+    const accountScope = { serverId: 'home', accountId: 'designer' };
+    const actions: ActionsService = {
+        async execute(id, input) {
+            if (typeof id === 'object' && (id.localId === DESIGN_ACTION_IDS.repoRead || id.localId === DESIGN_ACTION_IDS.repoSave)) {
+                return daemon.invokeAction(id.localId, input, { surface: 'plugin' });
+            }
+            throw new Error(`Unexpected action ${JSON.stringify(id)}`);
+        },
+    };
+    const storage = { account: { kv: { async get() { return null; } } } } as import('@happier-dev/plugin-sdk/storage').StorageService;
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+    try {
+        const readTokens = await account.invokeAction(DESIGN_ACTION_IDS.tokens, { ref }, { surface: 'cli', accountScope }) as {
+            modes: Array<{ id: string; tokens: Record<string, string> }>;
+        };
+        expect(readTokens.modes.map(m => m.id)).toEqual(['light', 'dark']);
+
+        const opened = await readRepoDesignEditor((id, inputs) => account.invokeAction(id, inputs,
+            { surface: 'ui', accountScope }), ref, new AbortController().signal);
+        const frame = opened.work.frames.Frame!;
+        const darkScene = resolveDesignRenderScene(opened.work, {
+            frameId: 'Frame', frameRevision: frame.frameRevision, modeId: 'dark',
+        }, opened.breakpointProjection, opened.repoTokenModes);
+        expect(darkScene.ok).toBe(true);
+        if (darkScene.ok) {
+            expect(darkScene.tokens?.['--sc-ink']).toBe('#ddeeff');
+        }
+
+        await account.invokeAction(DESIGN_ACTION_IDS.setTokens, {
+            ref,
+            repoSaveBasis: opened.repoSaveBasis,
+            modeId: 'dark',
+            tokens: { '--sc-ink': '#ffffff' },
+        }, { surface: 'cli', accountScope });
+
+        const reopened = await readRepoDesignEditor((id, inputs) => account.invokeAction(id, inputs,
+            { surface: 'ui', accountScope }), ref, new AbortController().signal);
+        const updatedDark = resolveDesignRenderScene(reopened.work, {
+            frameId: 'Frame', frameRevision: reopened.work.frames.Frame!.frameRevision, modeId: 'dark',
+        }, reopened.breakpointProjection, reopened.repoTokenModes);
+        expect(updatedDark.ok).toBe(true);
+        if (updatedDark.ok) {
+            expect(updatedDark.tokens?.['--sc-ink']).toBe('#ffffff');
+        }
+    } finally {
+        await account.dispose();
+        await daemon.dispose();
     }
 });

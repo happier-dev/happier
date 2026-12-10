@@ -7,6 +7,7 @@ import { readWorkflowValuePathV1, type WorkflowValueReference } from '@happier-d
 import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { compareWorkflowAuthoredOccurrenceOrderV1, createWorkflowAuthoredOccurrenceLocatorV1,
   type WorkflowAuthoredOccurrencePositionV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { readWorkflowEngineChoiceV1, resolveWorkflowEngineSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
 import type { WorkflowJsonValue } from './input';
 import { materializeWorkflowContainerResult } from './workflowContainerResult';
@@ -37,6 +38,36 @@ function enclosingSpec(block: WorkflowBlock): unknown {
 
 function sameAuthoredValue(left: unknown, right: unknown): boolean {
   return sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
+}
+
+function selectedWorkflowRole(params: Readonly<{
+  definition: WorkflowDefinitionV1;
+  block: WorkflowBlock;
+  inputs?: Inputs;
+  itemValue?: WorkflowJsonValue;
+}>): NonNullable<WorkflowDefinitionV1['roles']>[number] | undefined {
+  if (!('execution' in params.block)) return undefined;
+  const choice = readWorkflowEngineChoiceV1(params.definition.defaults, params.block.execution);
+  if (!choice) return undefined;
+  let roleId: string | undefined;
+  if ('roleId' in choice) {
+    roleId = choice.roleId;
+  } else if (choice.kind === 'input' && params.inputs) {
+    const resolved = resolveWorkflowEngineSelectionV1({
+      defaults: params.definition.defaults,
+      step: params.block.execution,
+      inputs: params.inputs,
+    });
+    if (resolved && 'role' in resolved) roleId = resolved.role;
+  } else if (choice.kind === 'item' && params.itemValue !== undefined) {
+    const resolved = resolveWorkflowEngineSelectionV1({
+      defaults: params.definition.defaults,
+      step: params.block.execution,
+      itemValue: params.itemValue,
+    });
+    if (resolved && 'role' in resolved) roleId = resolved.role;
+  }
+  return roleId ? params.definition.roles?.find(role => role.roleId === roleId) : undefined;
 }
 
 function compareCapturedInputs(params: Readonly<{
@@ -164,6 +195,27 @@ export function prepareWorkflowExecutionSeed(params: Readonly<{
         || !overridden && (!sameAuthoredValue(old.definition.defaults, next.definition.defaults)
         || !sameAuthoredValue(position === 'enclosing' ? enclosingSpec(old.block) : old.block,
           position === 'enclosing' ? enclosingSpec(next.block) : next.block))) return invalidCut();
+      if (!overridden && position === 'before') {
+        let oldRole: ReturnType<typeof selectedWorkflowRole>;
+        let nextRole: ReturnType<typeof selectedWorkflowRole>;
+        try {
+          oldRole = selectedWorkflowRole({
+            definition: old.definition,
+            block: old.block,
+            inputs: old.definition === source.definition ? source.inputs : undefined,
+            itemValue: progress.frame?.item?.value,
+          });
+          nextRole = selectedWorkflowRole({
+            definition: next.definition,
+            block: next.block,
+            inputs: next.definition === params.definition ? params.inputs : undefined,
+            itemValue: progress.frame?.item?.value,
+          });
+        } catch {
+          return invalidCut();
+        }
+        if (!sameAuthoredValue(oldRole, nextRole)) return invalidCut();
+      }
       if (!overridden && old.definition === source.definition) {
         compareCapturedInputs({ block: old.block, previous: source.inputs, current: params.inputs,
           previousEvents: source.triggerEventValues, currentEvents: params.triggerEventValues });

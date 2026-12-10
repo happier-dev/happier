@@ -59,7 +59,7 @@ import {
   type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import type { connectMountedDesignRender } from '../render/mountedDesignRender.js';
-import { DEFAULT_DESIGN_RENDER_MODE } from '../render/resolveDesignRenderScene.js';
+import { DEFAULT_DESIGN_RENDER_MODE, designWorkWithEffectiveTokens } from '../render/resolveDesignRenderScene.js';
 import {
   DesignCanvasEditor,
   type DesignEditOptions,
@@ -245,6 +245,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let copyingToRepo: 'editing' | 'saving' | undefined;
   let copyingToHome = false;
   let displayBasis: DesignWorkV1 | undefined;
+  let displayRepoTokenModes: typeof repoTokenModes;
   let displayWork = work;
   const resolveAsset = designImageResolver(() => media?.assets);
   const readFonts = () => media?.fontFaces.flatMap(face => {
@@ -1055,8 +1056,33 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   const librarySave = { destinations: libraryDestinations, onSave: saveToLibrary };
 
-  /** Fill's Create: one `template/apply` makes a new Work from the version shown; the page opens it. */
+  /** Fill's Create: one `template/apply` makes a new Artifact Work or updates a repo Work in place. */
   async function createFromTemplate(request: DesignFillCreateRequest) {
+    if (repo) {
+      try {
+        await enqueue(async () => {
+          const result = await input.executeAction(DESIGN_ACTION_IDS.templateApply, {
+            ...mutationBasis(),
+            title: request.title,
+            rows: request.rows as unknown as JsonValue,
+            output: 'combined',
+            ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
+          }, options);
+          if (awaitingApproval(result, 'design')) return;
+          acceptMutation(result);
+          if (committed) {
+            work = committed;
+            title = request.title;
+            repo.failure = undefined;
+            render();
+          }
+          if (root && !input.signal.aborted) input.onStatus(`Updated ${request.title}.`);
+        });
+      } catch (error) {
+        if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The design could not be updated.'));
+      }
+      return;
+    }
     const { ref, revision } = artifactBasis();
     try {
       const result = await input.executeAction(DESIGN_ACTION_IDS.templateApply, {
@@ -1214,9 +1240,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   };
 
   function render() {
-    if (displayBasis !== work) {
+    if (displayBasis !== work || displayRepoTokenModes !== repoTokenModes) {
       displayBasis = work;
-      displayWork = designWorkWithEffectiveViewports(work, breakpointProjection);
+      displayRepoTokenModes = repoTokenModes;
+      displayWork = designWorkWithEffectiveTokens(
+        designWorkWithEffectiveViewports(work, breakpointProjection),
+        repoTokenModes,
+      );
     }
     if (!projected) {
       const projection = Array.from(discussions.values(), discussion => discussion.projection);
@@ -1293,7 +1323,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             /> } : {})}
             canEdit={editable()}
             sideChatDocked={input.appearanceSource ? input.appearanceSource.current().sideChatDocked : Boolean(input.sideChatDocked)}
-            {...(artifact && !input.readOnly && !input.frozenPreview ? { fill: fillControls() } : {})}
+            {...((artifact || (repo && editable() && canWrite())) && !input.readOnly && !input.frozenPreview ? { fill: fillControls() } : {})}
             {...(artifact && editable() && canWrite() ? {
               library: {
                 behind: behindLibraries(),

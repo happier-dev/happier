@@ -11,7 +11,9 @@ import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, RegistryI
 import { decodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import {
-    decodeDesignRepoActionMedia, encodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
+    decodeDesignRepoActionMedia, encodeDesignRepoActionMedia, encodeDesignRepoActionMediaForEnvelope, resolveDesignRepoActionMedia,
+    DesignRepoActionMediaSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
+    DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
     DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
     type DesignRepoRef, type DesignRepoSaveBasis,
 } from './designRepoContracts.js';
@@ -101,7 +103,12 @@ async function openRepoWork(context: PluginAccountActionContext, target: DesignR
         ...(options?.repoSaveBasis ? { repoSaveBasis: options.repoSaveBasis } : {}),
         ...(options?.verifyAllObserved === undefined ? {} : { verifyAllObserved: options.verifyAllObserved }),
     }));
-    return { ...repo, media: media && decodeDesignRepoActionMedia(media), header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: repo.title } };
+    const resolvedMedia = media
+        ? await resolveDesignRepoActionMedia(media, async assetChunk => DesignRepoAssetChunkResultSchema.parse(
+            await executeRepoAction(context, ids.repoRead, target.machineId, { ref: target, assetChunk }),
+        ))
+        : undefined;
+    return { ...repo, media: resolvedMedia, header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: repo.title } };
 }
 
 export async function openRepoWorkOnDaemon(context: PluginInvocationContext, target: DesignRepoRef, repoSaveBasis: DesignRepoSaveBasis) {
@@ -555,7 +562,16 @@ export const designActions = {
         return { ...saved, ref: { serverId, artifactId: saved.artifactId } };
     }, { surfaces: [...copySurfaces] }),
     [ids.read]: {
-        ...action(ids.read, 'Read Design work', z.strictObject({ ref, revision: revision.optional(), includeAssets: DesignRepoAssetDemandSchema.optional() }), false, async (input, context): Promise<JsonValue> => {
+        ...action(ids.read, 'Read Design work', z.strictObject({
+            ref, revision: revision.optional(), includeAssets: DesignRepoAssetDemandSchema.optional(),
+            assetChunk: DesignRepoAssetChunkRequestSchema.optional(),
+        }), false, async (input, context): Promise<JsonValue> => {
+            if (input.assetChunk) {
+                if (input.ref.kind !== 'repo') fail('design_invalid_edit', 'Asset chunk transfer is only supported for repository Works.');
+                return DesignRepoAssetChunkResultSchema.parse(await executeRepoAction(
+                    context, ids.repoRead, input.ref.machineId, { ref: input.ref, assetChunk: input.assetChunk },
+                ));
+            }
             const preferences = readDesignSettings(context);
             // The Work read may fail first. Keep its failure and let breakpoint resolution surface any preferences failure.
             void preferences.catch(() => undefined);
@@ -565,17 +581,22 @@ export const designActions = {
             const { breakpoints, personalBreakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis, preferences);
             if ('repoSaveBasis' in basis) {
                 const { ref, title, header, repoSaveBasis, diagnostics, designSystemRef, media, repoTokenModes } = basis;
-                return { ref, title, header, repoSaveBasis, diagnostics, work, breakpoints: [...new Set([...breakpoints, ...personalBreakpoints])],
+                const baseResult: Record<string, JsonValue> = {
+                    ref, title, header, repoSaveBasis, diagnostics, work, breakpoints: [...new Set([...breakpoints, ...personalBreakpoints])],
                     breakpointProjection: { breakpoints: [...breakpoints], personalBreakpoints: [...personalBreakpoints] },
                     ...(designSystemRef ? { designSystemRef } : {}),
                     ...(repoTokenModes ? { repoTokenModes } : {}),
-                    ...(media ? { media: encodeRepoMedia(media) } : {}) };
+                };
+                return {
+                    ...baseResult,
+                    ...(media ? { media: encodeDesignRepoActionMediaForEnvelope(baseResult, { assets: media.assets.values(), fontFaces: media.fontFaces }) } : {}),
+                };
             }
             const { artifact } = basis;
             return { artifactId: artifact.artifactId, revision: input.revision ?? artifact.revision, header: artifact.header, work,
                 breakpoints: [...new Set([...breakpoints, ...personalBreakpoints])] };
         }, { settings: true }),
-        resultSchema: { type: 'object', properties: { work: { type: 'object' } }, required: ['work'] } satisfies PluginJsonSchema,
+        resultSchema: { type: 'object' } satisfies PluginJsonSchema,
     },
     [ids.update]: action(ids.update, 'Update Design work', z.strictObject({
         ...mutation, title: z.string().min(1).optional(), breakpoints: z.optional(z.nullable(DesignBreakpointsV1Schema)),
@@ -725,8 +746,11 @@ export const designActions = {
         ...mutation, modeId: designId, tokens: DesignTokensV1Schema,
     }), true, async (input, context) => {
         if (input.ref.kind === 'repo') {
-            const basis = await readMutation(context, { ...input, ref: input.ref }, { includeAssets: false });
-            return save(context, basis, setDesignWorkModeTokens(basis.work, input.modeId, input.tokens, nextWorkRevision(basis)));
+            const basis = await readMutation(context, { ...input, ref: input.ref }, { includeAssets: false, verifyAllObserved: true });
+            const effectiveWork = basis.work.themeModes.some(mode => mode.id === input.modeId)
+                ? basis.work
+                : designWorkWithEffectiveTokens(basis.work, basis.repoTokenModes);
+            return save(context, basis, setDesignWorkModeTokens(effectiveWork, input.modeId, input.tokens, nextWorkRevision(basis)));
         }
         if (!input.expectedRevision || input.repoSaveBasis) fail('design_invalid_edit', 'Read the Artifact to get its revision.');
         if (input.ref.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');

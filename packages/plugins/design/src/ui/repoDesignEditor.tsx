@@ -1,7 +1,7 @@
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import {
-  DESIGN_REPO_DIRECTORY, decodeDesignRepoActionMedia, DesignRepoWorkReadResultSchema, DesignRepoRefSchema,
-  type DesignRepoMarkupDiagnostic, type DesignRepoRef, type DesignRepoSaveBasis,
+  DESIGN_REPO_DIRECTORY, DesignRepoAssetChunkResultSchema, DesignRepoWorkReadResultSchema, DesignRepoRefSchema,
+  resolveDesignRepoActionMedia, type DesignRepoMarkupDiagnostic, type DesignRepoRef, type DesignRepoSaveBasis,
 } from '../actions/designRepoContracts.js';
 import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
@@ -15,7 +15,7 @@ export type DesignRepoEditorOpened = Readonly<{
   repoSaveBasis: DesignRepoSaveBasis;
   diagnostics: readonly DesignRepoMarkupDiagnostic[];
   repoTokenModes?: readonly DesignTokenModeV1[];
-  media?: ReturnType<typeof decodeDesignRepoActionMedia>;
+  media?: Awaited<ReturnType<typeof resolveDesignRepoActionMedia>>;
   breakpointProjection: DesignBreakpointProjection;
   canEdit: boolean;
 }>;
@@ -27,11 +27,16 @@ export async function readRepoDesignEditor(
 ): Promise<DesignRepoEditorOpened> {
   const result = await executeAction(DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }, { signal });
   const { header, media, breakpoints, breakpointProjection, work, diagnostics, repoSaveBasis, repoTokenModes } = DesignRepoWorkReadResultSchema.parse(result);
+  const resolvedMedia = media
+    ? await resolveDesignRepoActionMedia(media, async assetChunk => DesignRepoAssetChunkResultSchema.parse(
+        await executeAction(DESIGN_ACTION_IDS.read, { ref, assetChunk }, { signal }),
+      ))
+    : undefined;
   return {
     ref, title: header.title, work, diagnostics, repoSaveBasis,
     canEdit: true,
     ...(repoTokenModes ? { repoTokenModes } : {}),
-    ...(media ? { media: decodeDesignRepoActionMedia(media) } : {}),
+    ...(resolvedMedia ? { media: resolvedMedia } : {}),
     breakpointProjection: breakpointProjection ?? { breakpoints, personalBreakpoints: [] },
   };
 }

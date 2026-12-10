@@ -3521,13 +3521,12 @@ function trySettleStaleSessionAttentionPrecheck(params: Readonly<{
   const resultRecord = params.result && typeof params.result === 'object' && !Array.isArray(params.result)
     ? params.result as Record<string, unknown>
     : null;
-  if (!resultRecord || !Array.isArray(resultRecord.pendingRequests)) {
-    return;
-  }
-  const pendingRequests = resultRecord.pendingRequests.filter(
-    (candidate): candidate is SessionAttentionPendingRequestRefV1 =>
-      Boolean(candidate) && typeof candidate === 'object' && typeof (candidate as { requestId?: unknown }).requestId === 'string',
-  );
+  const pendingRequests = resultRecord && Array.isArray(resultRecord.pendingRequests)
+    ? resultRecord.pendingRequests.filter(
+        (candidate): candidate is SessionAttentionPendingRequestRefV1 =>
+          Boolean(candidate) && typeof candidate === 'object' && typeof (candidate as { requestId?: unknown }).requestId === 'string',
+      )
+    : null;
   const currentness = checkSessionAttentionRequestCurrentnessV1({
     requestId: evidence.requestId,
     sourceTurnId: evidence.sourceTurnId,
@@ -3536,7 +3535,11 @@ function trySettleStaleSessionAttentionPrecheck(params: Readonly<{
   if (!currentness.current) {
     throw new WorkflowFinishNoWorkTermination(
       currentness.settlement.reason,
-      currentness.settlement.detail ?? 'Session attention request already resolved or superseded',
+      currentness.settlement.detail ?? (
+        currentness.settlement.reason === 'source_unavailable'
+          ? 'Session pending requests are unavailable'
+          : 'Session attention request already resolved or superseded'
+      ),
     );
   }
 }

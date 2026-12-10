@@ -345,7 +345,12 @@ describe('built-in workflow catalog', () => {
       kind: 'code',
       id: 'check',
     });
-    const gate = triage?.definition.blocks[2];
+    expect(triage?.definition.blocks.find((block) => block.id === 'gate-source-unavailable')).toMatchObject({
+      kind: 'if',
+      id: 'gate-source-unavailable',
+      then: [expect.objectContaining({ kind: 'finish', id: 'finish-source-unavailable', outcome: 'source_unavailable' })],
+    });
+    const gate = triage?.definition.blocks.find((block) => block.id === 'gate');
     const act = gate?.kind === 'if' ? gate.otherwise?.[1] : undefined;
     expect(act?.kind === 'if' ? act.then?.[1] : undefined).toMatchObject({
       kind: 'finish',

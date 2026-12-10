@@ -1613,4 +1613,80 @@ describe('Studio editing commands', () => {
         expect(f.confirm).toHaveBeenCalledTimes(5);
     });
 
+    it('exposes linked repo Light/Dark mode switching and Fill controls for parameterized repo-backed Works', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const lifetime = new AbortController();
+        const ref = { kind: 'repo' as const, workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/launch/work.json' };
+        const baseWork = createPricingWork();
+        const work = DesignWorkV1Schema.parse({
+            ...baseWork,
+            themeModes: [],
+            parameters: [{ key: 'headline', label: 'Headline', kind: 'text', defaultValue: 'Launch' }],
+        });
+        const repoSaveBasis = {
+            manifestHash: 'a'.repeat(64),
+            files: { 'frames/pricing.html': '1'.repeat(64) },
+        };
+        const updatedBasis = {
+            manifestHash: 'b'.repeat(64),
+            files: { 'frames/pricing.html': '2'.repeat(64) },
+        };
+        const repoTokenModes = [
+            { id: 'light', name: 'Light', kind: 'light' as const, tokens: { '--bg': '#ffffff' } },
+            { id: 'dark', name: 'Dark', kind: 'dark' as const, tokens: { '--bg': '#111111' } },
+        ];
+        const executeAction = vi.fn(async (id: string) => {
+            if (id === DESIGN_ACTION_IDS.templateApply) {
+                return {
+                    work,
+                    repoSaveBasis: updatedBasis,
+                    frameRevisions: {},
+                    works: [{ ref, title: 'Pricing', frames: [] }],
+                };
+            }
+            return {};
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort();
+            host.remove();
+            vi.unstubAllGlobals();
+        });
+        await act(async () => {
+            detach = mountDesignEditor({
+                element: host,
+                executeAction,
+                signal: lifetime.signal,
+                serverId: 'home',
+                chrome: 'studio',
+                onStatus() {},
+                opened: {
+                    ref,
+                    repoSaveBasis,
+                    work,
+                    title: 'Pricing',
+                    canEdit: true,
+                    diagnostics: [],
+                    repoTokenModes,
+                    breakpointProjection: { breakpoints: [1440, 390], personalBreakpoints: [] },
+                },
+            });
+        });
+
+        // Linked repo Light/Dark modes appear in the Studio ModeSwitch even when local work.themeModes is empty.
+        const modeGroup = host.querySelector('[role="radiogroup"][aria-label="Mode"]');
+        expect(modeGroup).not.toBeNull();
+        expect(modeGroup?.querySelector('button[aria-label="Light"]')).not.toBeNull();
+        expect(modeGroup?.querySelector('button[aria-label="Dark"]')).not.toBeNull();
+
+        // Fill button is available for parameterized repo-backed Works (not Artifact-only).
+        const fillButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
+            button => button.textContent?.trim() === 'Fill',
+        );
+        expect(fillButton).toBeDefined();
+    });
+
 });

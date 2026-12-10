@@ -108,8 +108,12 @@ export function buildLifecycleCause(params: Readonly<{
     triggerRevision: number;
     definition: ReturnType<typeof decodeAutomationSessionLifecycleConfiguration>["definition"];
     occurrence: SessionLifecycleOccurrence;
+    sourceProjectId?: string | null;
 }>) {
     const { occurrence } = params;
+    const normalizedSourceProjectId = typeof params.sourceProjectId === "string" && params.sourceProjectId.trim().length > 0
+        ? params.sourceProjectId.trim()
+        : undefined;
     const cause = AutomationRunCauseSchema.parse({
         kind: "trigger",
         triggerId: params.triggerId,
@@ -133,6 +137,9 @@ export function buildLifecycleCause(params: Readonly<{
                     requestKind: occurrence.requestKind,
                     ...(occurrence.facts?.attentionKind !== undefined
                         ? { attentionKind: occurrence.facts.attentionKind }
+                        : {}),
+                    ...(normalizedSourceProjectId !== undefined
+                        ? { sourceProjectId: normalizedSourceProjectId }
                         : {}),
                 }
                 : {}),
@@ -248,12 +255,14 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
             const providerLimitAdmissions = providerLimitOccurrence !== null && providerLimitRows.length > 0
                 ? await admitSessionLifecycleCandidatesTx({
                     ...params, tx, accountId, occurrence: providerLimitOccurrence, rows: providerLimitRows,
+                    sourceProjectId: params.sourceSession.projectKey,
                     resolvedOriginRunId: params.sourceTurnFacts?.initiator === "workflow"
                         ? params.sourceTurnFacts.workflowInvocation?.runId ?? null : null,
                 }) : [];
             if (!admitPrimary) return providerLimitAdmissions;
             const primaryAdmissions = await admitSessionLifecycleCandidatesTx({
                 ...params, tx, accountId, occurrence, resolvedOriginRunId, rows: accountRows,
+                sourceProjectId: params.sourceSession.projectKey,
             });
             return [...providerLimitAdmissions, ...primaryAdmissions];
         };
@@ -352,6 +361,7 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
     tx: Tx;
     accountId: string;
     occurrence: SessionLifecycleOccurrence;
+    sourceProjectId?: string | null;
     resolvedOriginRunId?: string | null;
     rows: readonly SessionLifecycleCandidateRow[];
     presetPoolSelections?: SessionLifecyclePoolSelections;
@@ -424,6 +434,7 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
             triggerRevision: row.revision,
             definition,
             occurrence,
+            sourceProjectId: params.sourceProjectId,
         });
         matched.push({ row, stored, scoped, cause });
     }

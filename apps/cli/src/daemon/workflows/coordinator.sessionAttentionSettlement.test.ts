@@ -3,6 +3,7 @@ import {
   ApprovalProfileV1Schema,
   AutomationRunCauseSchema,
   createActionExecutor,
+  projectSessionSummaryV1,
 } from '@happier-dev/protocol';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
@@ -172,8 +173,8 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
 
     for (const scenario of [
       { name: 'human-resolved', pendingRequests: [] },
-      { name: 'missing-turnId', pendingRequests: [{ requestId: 'req-1', requestKind: 'user_action' }] },
-      { name: 'mismatched-turnId', pendingRequests: [{ requestId: 'req-1', turnId: 'turn-2', requestKind: 'user_action' }] },
+      { name: 'missing-turnId', pendingRequests: [{ requestId: 'req-1', kind: 'user_action', tool: 'AskUserQuestion' }] },
+      { name: 'mismatched-turnId', pendingRequests: [{ requestId: 'req-1', turnId: 'turn-2', kind: 'user_action', tool: 'AskUserQuestion' }] },
     ]) {
       let classifierCalls = 0;
       const store = createInMemoryWorkflowCoordinatorStore();
@@ -204,8 +205,17 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
                     run: async () => ({
                       ok: true as const,
                       result: {
-                        sessionId: 'sess-1',
-                        status: 'waiting_for_input',
+                        session: projectSessionSummaryV1({
+                          row: {
+                            id: 'sess-1',
+                            active: true,
+                            activeAt: 2000,
+                            createdAt: 1000,
+                            updatedAt: 2000,
+                          },
+                          metadata: null,
+                          encryption: null,
+                        }),
                         pendingRequests: scenario.pendingRequests,
                       },
                     }),
@@ -253,16 +263,103 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
         skippedReason: 'stale',
       });
     }
+
+    // Unopenable / unavailable session status (pendingRequests: null) must settle as
+    // skipped/source_unavailable (never coerced to empty list -> false stale).
+    let unavailableClassifierCalls = 0;
+    const unavailableStore = createInMemoryWorkflowCoordinatorStore();
+    const unavailableCoordinator = createTestWorkflowCoordinator({
+      store: unavailableStore,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
+      }),
+      executeStep: async () => {
+        unavailableClassifierCalls += 1;
+        return { kind: 'completed', result: { disposition: 'abstain', reason: 'must not run' } };
+      },
+      action: {
+        buildContext: async (ctx) => ({
+          surface: 'agent',
+          authority: 'account_automation',
+          workflowRunId: ctx.runId,
+          workflowAuthorization: ctx.authorization,
+        } as never),
+        observeRun: async () => { throw new Error('unused'); },
+        executor: {
+          prepare: async (actionId: string) => {
+            if (actionId === 'session.status.get') {
+              return {
+                kind: 'ready' as const,
+                invocation: {
+                  run: async () => ({
+                    ok: true as const,
+                    result: {
+                      session: projectSessionSummaryV1({
+                        row: {
+                          id: 'sess-1',
+                          active: true,
+                          activeAt: 2000,
+                          createdAt: 1000,
+                          updatedAt: 2000,
+                        },
+                        metadata: null,
+                        encryption: null,
+                      }),
+                      pendingRequests: null,
+                    },
+                  }),
+                },
+              };
+            }
+            return {
+              kind: 'ready' as const,
+              invocation: { run: async () => ({ ok: true as const, result: null }) },
+            };
+          },
+        } as never,
+      },
+    });
+    const unavailableDefinition = {
+      ...triage!.definition,
+      defaults: { ...triage!.definition.defaults, agentTarget },
+      blocks: triage!.definition.blocks.map((block) =>
+        block.kind === 'if' && block.id === 'gate' && block.otherwise
+          ? {
+              ...block,
+              otherwise: block.otherwise.map((inner) =>
+                inner.kind === 'step' && inner.id === 'triage'
+                  ? { ...inner, execution: { ...inner.execution, roleId: undefined, agentTarget } }
+                  : inner,
+              ),
+            }
+          : block,
+      ),
+    };
+    const unavailableOutcome = await unavailableCoordinator.run({
+      runId: 'w4-precheck-unavailable',
+      inputs: { sourceSessionId: 'sess-1', requestId: 'req-1', sourceTurnId: 'turn-1' },
+      automationCause: attentionCause,
+      definition: unavailableDefinition,
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+    expect(unavailableClassifierCalls).toBe(0);
+    expect(unavailableOutcome).toMatchObject({
+      state: 'skipped',
+      reason: 'source_unavailable',
+      skippedReason: 'source_unavailable',
+    });
   });
 
-  it('W4: buildWorkflowActionContext supplies sessionAttentionProjectId so allowedProjectIds profiles auto-allow matching projects and ask on other projects', async () => {
-    const attentionCause = AutomationRunCauseSchema.parse({
+  it('W4: buildWorkflowActionContext sources sessionAttentionProjectId from source Session cause, never execution workspaceRefId', async () => {
+    const buildCause = (sourceProjectId?: string) => AutomationRunCauseSchema.parse({
       kind: 'trigger',
       triggerId: 'trig-att-proj',
       triggerRevision: 1,
       triggerKind: 'sessionLifecycle',
-        occurrenceKey: 'A'.repeat(43),
-        occurredAt: 3000,
+      occurrenceKey: 'A'.repeat(43),
+      occurredAt: 3000,
       evidence: {
         event: 'userActionRequired',
         sourceSessionId: 'sess-1',
@@ -270,6 +367,7 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
         requestId: 'req-1',
         requestKind: 'user_action',
         attentionKind: 'decision',
+        ...(sourceProjectId !== undefined ? { sourceProjectId } : {}),
         policy: { kind: 'everyMatch' },
       },
     });
@@ -307,23 +405,32 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
       answers: [{ question: 'Proceed?', values: ['Yes'] }],
     };
 
-    // Matching project: workspaceRefId='proj-allowed' -> produces sessionAttentionProjectId='proj-allowed' -> auto-executes!
+    const origin = {
+      kind: 'direct' as const,
+      originSessionId: 'sess-1',
+      authenticatedStarterV1: {
+        requestRef: 'req-ref-1',
+        requester: { serverId: 'server-1', accountId: 'acct-requester' },
+      },
+    };
+
+    // Matching source Session project even when execution workspaceRefId differs -> auto-executes!
     const allowedContext = {
       ...buildWorkflowActionContext({
         runId: 'run-proj-allowed',
         authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
-        automationCause: attentionCause,
-        workspace: { machineId: 'machine-1', workspaceRefId: 'proj-allowed' },
+        origin,
+        automationCause: buildCause('proj-allowed'),
+        workspace: { machineId: 'machine-1', workspaceRefId: 'workspace-other' },
       }),
       runtimeAccountId: 'acct-requester',
       expectedAccountId: 'acct-requester',
       serverId: 'server-1',
       serverIdentityId: 'server-1',
+      approvalProfileId: profile.id,
       approvalProfile: {
-        id: profile.id,
         profile,
-        version: 1,
-        source: 'account' as const,
+        resolution: { status: 'available' as const, requestedId: profile.id },
       },
     };
     expect(allowedContext.sessionAttentionProjectId).toBe('proj-allowed');
@@ -333,33 +440,62 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     expect(answeredCount).toBe(1);
     expect(approvalsCreated).toBe(0);
 
-    // Different project: workspaceRefId='proj-other' -> produces sessionAttentionProjectId='proj-other' -> requires approval!
-    const otherContext = {
+    // Source Session in proj-other while execution workspaceRefId is proj-allowed -> MUST require approval!
+    const otherSourceContext = {
       ...buildWorkflowActionContext({
         runId: 'run-proj-other',
         authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
-        automationCause: attentionCause,
-        workspace: { machineId: 'machine-1', workspaceRefId: 'proj-other' },
+        origin,
+        automationCause: buildCause('proj-other'),
+        workspace: { machineId: 'machine-1', workspaceRefId: 'proj-allowed' },
       }),
       runtimeAccountId: 'acct-requester',
       expectedAccountId: 'acct-requester',
       serverId: 'server-1',
       serverIdentityId: 'server-1',
+      approvalProfileId: profile.id,
       approvalProfile: {
-        id: profile.id,
         profile,
-        version: 1,
-        source: 'account' as const,
+        resolution: { status: 'available' as const, requestedId: profile.id },
       },
     };
-    expect(otherContext.sessionAttentionProjectId).toBe('proj-other');
+    expect(otherSourceContext.sessionAttentionProjectId).toBe('proj-other');
 
-    const otherResult = await executor.execute('session.user_action.answer', baseInput, otherContext);
-    expect(otherResult).toMatchObject({
+    const otherResult = await executor.execute('session.user_action.answer', baseInput, otherSourceContext);
+    expect(otherResult, JSON.stringify(otherResult)).toMatchObject({
       ok: true,
       result: { kind: 'approval_request_created', actionId: 'session.user_action.answer' },
     });
     expect(answeredCount).toBe(1);
     expect(approvalsCreated).toBe(1);
+
+    // Missing sourceProjectId while execution workspaceRefId is proj-allowed -> fails closed to approval!
+    const missingSourceContext = {
+      ...buildWorkflowActionContext({
+        runId: 'run-proj-missing',
+        authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+        origin,
+        automationCause: buildCause(),
+        workspace: { machineId: 'machine-1', workspaceRefId: 'proj-allowed' },
+      }),
+      runtimeAccountId: 'acct-requester',
+      expectedAccountId: 'acct-requester',
+      serverId: 'server-1',
+      serverIdentityId: 'server-1',
+      approvalProfileId: profile.id,
+      approvalProfile: {
+        profile,
+        resolution: { status: 'available' as const, requestedId: profile.id },
+      },
+    };
+    expect(missingSourceContext.sessionAttentionProjectId).toBeUndefined();
+
+    const missingResult = await executor.execute('session.user_action.answer', baseInput, missingSourceContext);
+    expect(missingResult, JSON.stringify(missingResult)).toMatchObject({
+      ok: true,
+      result: { kind: 'approval_request_created', actionId: 'session.user_action.answer' },
+    });
+    expect(answeredCount).toBe(1);
+    expect(approvalsCreated).toBe(2);
   });
 });

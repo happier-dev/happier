@@ -1,6 +1,6 @@
 import { computeSha256HexDigest, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { createPortablePathCollisionRegistry, isPortableRelativePath } from '@happier-dev/plugin-sdk/protocol';
 
 import {
@@ -13,7 +13,9 @@ import {
 import { collectDesignSceneAssetIds, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { readDeclaredDesignTokens } from '../sources/extractDesignEvidence.js';
 import {
-    DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DesignRepoRefSchema, type DesignRepoAssetDemand, type DesignRepoRef, type DesignRepoSaveBasis, type DesignRepoSaveResult,
+    DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoRefSchema,
+    type DesignRepoAssetChunkRequest, type DesignRepoAssetChunkResult, type DesignRepoAssetDemand,
+    type DesignRepoRef, type DesignRepoSaveBasis, type DesignRepoSaveResult,
 } from './designRepoContracts.js';
 
 type AdmitCheckout = NonNullable<NonNullable<PluginInvocationContext['services']['worktreeEnvironment']>['admitCheckout']>;
@@ -154,6 +156,33 @@ export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: Desi
     return { ref, title: manifest.title, work, diagnostics, media, designSystemRef: manifest.designSystemRef,
         ...(repoTokenModes ? { repoTokenModes } : {}),
         repoSaveBasis: { manifestHash, files: Object.fromEntries(hashes), ...(systemFiles ? { systemFiles } : {}) } };
+}
+
+export async function readDesignRepoAssetChunk(
+    checkout: DesignRepoCheckout,
+    ref: DesignRepoRef,
+    request: DesignRepoAssetChunkRequest,
+): Promise<DesignRepoAssetChunkResult> {
+    const { value: manifest } = await readManifest(checkout, ref);
+    const entry = Object.hasOwn(manifest.assets, request.assetId) ? manifest.assets[request.assetId] : undefined;
+    if (!entry) return missing(`assets/${request.assetId}`);
+    const [raw] = await checkout.readFiles([folderPath(ref) + entry.file]);
+    if (raw === undefined) return missing(entry.file);
+    const actualHash = computeSha256HexDigest(raw);
+    if (actualHash !== request.expectedHash) return conflict(entry.file);
+    if (request.offset > raw.length) {
+        return fail('design_invalid_edit', 'Requested media offset exceeds the asset size.');
+    }
+    const clampedLength = Math.min(request.length, DESIGN_REPO_MEDIA_CHUNK_BYTES);
+    const end = Math.min(raw.length, request.offset + clampedLength);
+    return {
+        assetId: request.assetId,
+        mime: entry.mime,
+        offset: request.offset,
+        sizeBytes: raw.length,
+        sha256: actualHash,
+        base64: encodeBase64(raw.subarray(request.offset, end)),
+    };
 }
 
 export async function listDesignRepoWorks(checkout: DesignRepoCheckout, address: CheckoutAddress) {

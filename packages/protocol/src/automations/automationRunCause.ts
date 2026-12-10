@@ -109,6 +109,7 @@ const AutomationSessionLifecycleRunCauseSchema = lazyZodSchema(() => z.strictObj
       requestId: IDENTIFIER_SCHEMA,
       requestKind: AutomationSessionLifecycleRequestKindSchema,
       attentionKind: zMini.optional(AutomationSessionLifecycleAttentionKindSchema),
+      sourceProjectId: zMini.optional(IDENTIFIER_SCHEMA),
       policy: AutomationSessionLifecyclePolicySnapshotSchema,
     }),
     z.strictObject({
@@ -212,6 +213,7 @@ export type AutomationRunCause = Readonly<
       requestId: string;
       requestKind: AutomationSessionLifecycleRequestKind;
       attentionKind?: AutomationSessionLifecycleAttentionKind;
+      sourceProjectId?: string;
       policy: AutomationSessionLifecyclePolicySnapshot;
     }> | Readonly<{
       event: AutomationSessionLifecycleSignalEvent;
@@ -292,6 +294,7 @@ export type AutomationRunCauseDeclarationV1 = Readonly<
       requestId: string;
       requestKind: 'permission' | 'user_action';
       attentionKind?: 'decision' | 'approval' | 'blocked';
+      sourceProjectId?: string;
       policy:
         | Readonly<{ kind: 'currentTurn' }>
         | Readonly<{ kind: 'firstMatch' }>

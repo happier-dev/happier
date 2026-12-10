@@ -7,11 +7,13 @@ import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { designActionJsonSchema } from './designActions.js';
 import {
-    decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
-    DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema, encodeDesignRepoActionMedia,
+    decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
+    DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
+    DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
+    encodeDesignRepoActionMediaForEnvelope,
 } from './designRepoContracts.js';
 import {
-    admitDesignRepoCheckout, copyDesignWorkToRepo, listDesignRepoWorks, openDesignRepoWork, saveDesignRepoWork,
+    admitDesignRepoCheckout, copyDesignWorkToRepo, listDesignRepoWorks, openDesignRepoWork, readDesignRepoAssetChunk, saveDesignRepoWork,
 } from './designRepoWork.js';
 import { designCheckoutAccess } from './designSourceActions.js';
 
@@ -33,7 +35,8 @@ function daemonAction<Input extends z.core.$ZodType>(title: string, access: 'rea
 
 const repoWorkInput = { ref: DesignRepoRefSchema, work: DesignWorkV1Schema, media: DesignRepoActionMediaSchema.optional() };
 const readInput = z.strictObject({ ref: DesignRepoRefSchema, includeAssets: DesignRepoAssetDemandSchema.optional(),
-    repoSaveBasis: DesignRepoSaveBasisSchema.optional(), verifyAllObserved: z.boolean().optional() });
+    repoSaveBasis: DesignRepoSaveBasisSchema.optional(), verifyAllObserved: z.boolean().optional(),
+    assetChunk: DesignRepoAssetChunkRequestSchema.optional() });
 const saveInput = z.strictObject({
     ...repoWorkInput, before: DesignWorkV1Schema, title: z.string().optional(), repoSaveBasis: DesignRepoSaveBasisSchema,
     confirmUnsupportedMarkup: z.boolean().optional(),
@@ -46,12 +49,19 @@ function decodeMedia(input: z.infer<typeof DesignRepoActionMediaSchema>) {
 }
 
 export const designRepoActions = {
-    [DESIGN_ACTION_IDS.repoRead]: daemonAction('Read Design from checkout', 'read', readInput, DesignRepoReadResultSchema,
-        async ({ ref, ...options }, context) => {
+    [DESIGN_ACTION_IDS.repoRead]: daemonAction('Read Design from checkout', 'read', readInput,
+        z.union([DesignRepoReadResultSchema, DesignRepoAssetChunkResultSchema]),
+        async ({ ref, assetChunk, ...options }, context) => {
             const checkout = await admitDesignRepoCheckout(context, ref, 'read');
+            if (assetChunk) {
+                return readDesignRepoAssetChunk(checkout, ref, assetChunk);
+            }
             const { media, designSystemRef, ...opened } = await openDesignRepoWork(checkout, ref, options);
-            return { ...opened, ...(designSystemRef ? { designSystemRef } : {}),
-                ...(media ? { media: encodeDesignRepoActionMedia({ assets: media.assets.values(), fontFaces: media.fontFaces }) } : {}) };
+            const base = { ...opened, ...(designSystemRef ? { designSystemRef } : {}) };
+            return {
+                ...base,
+                ...(media ? { media: encodeDesignRepoActionMediaForEnvelope(base, { assets: media.assets.values(), fontFaces: media.fontFaces }) } : {}),
+            };
         }),
     [DESIGN_ACTION_IDS.repoSave]: daemonAction('Save Design to checkout', 'write', saveInput, DesignRepoSaveResultSchema,
         async ({ media, ...input }, context) => {

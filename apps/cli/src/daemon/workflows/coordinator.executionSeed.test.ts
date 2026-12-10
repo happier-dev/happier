@@ -198,4 +198,61 @@ describe('occurrence-seeded workflow execution', () => {
     expect(calls).toEqual([['second', scope, ['right only']]]);
     expect(store.list().filter(row => row.blockKind === 'workflow').map(row => row.blockId)).toEqual(['right']);
   });
+
+  it('refuses upstream reuse when the selected workflow-local Role changes, while ignoring unrelated Role edits', async () => {
+    const reviewer = {
+      roleId: 'local-reviewer',
+      name: 'Local Reviewer',
+      instructions: 'Check unit tests carefully.',
+      runsAs: { kind: 'session' as const },
+    };
+    const writer = {
+      roleId: 'local-writer',
+      name: 'Local Writer',
+      instructions: 'Draft the summary.',
+      runsAs: { kind: 'session' as const },
+    };
+    const workflow: WorkflowDefinitionV1 = {
+      ...definition([
+        { ...step('first'), execution: { conversation: { kind: 'fresh' }, roleId: 'local-reviewer' } },
+        { ...step('second', [{ ...previous }]), execution: { conversation: { kind: 'fresh' }, roleId: 'local-writer' } },
+      ]),
+      roles: [reviewer, writer],
+    };
+    const source = await sourceFacts(workflow, {});
+    const sourceAttemptId = source.facts.find(row => row.progress.invocationPath.blockId === 'second')!.index.id;
+
+    // Editing an unrelated downstream Role keeps upstream reuse valid.
+    const editedUnrelated: WorkflowDefinitionV1 = {
+      ...workflow,
+      roles: [reviewer, { ...writer, instructions: 'Draft a shorter summary.' }],
+    };
+    const unrelatedCalls: unknown[] = [];
+    const unrelatedTarget = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      unrelatedCalls.push([step.id, input.values]);
+      return { kind: 'completed', result: 'reused-ok' };
+    });
+    await expect(unrelatedTarget.run({
+      runId: targetRunId,
+      inputs: {},
+      definition: editedUnrelated,
+      executionSeed: { kind: 'replay', fromOccurrencePath: secondPath, source: { ...source, sourceAttemptId } },
+    })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(unrelatedCalls).toEqual([['second', ['first']]]);
+
+    // Editing the upstream step's selected Role instructions invalidates the cut before admitting effects.
+    const editedUpstreamRole: WorkflowDefinitionV1 = {
+      ...workflow,
+      roles: [{ ...reviewer, instructions: 'Check security boundaries instead.' }, writer],
+    };
+    const refusedTarget = coordinator(undefined, async () => ({ kind: 'completed', result: 'should not execute' }));
+    await expect(refusedTarget.run({
+      runId: targetRunId,
+      inputs: {},
+      definition: editedUpstreamRole,
+      executionSeed: { kind: 'replay', fromOccurrencePath: secondPath, source: { ...source, sourceAttemptId } },
+    })).resolves.toEqual({ state: 'failed', reason: 'workflow_seed_cut_invalid' });
+    expect(refusedTarget.store.list()).toEqual([]);
+  });
 });

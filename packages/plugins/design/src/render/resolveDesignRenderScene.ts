@@ -38,10 +38,12 @@ export function resolveDesignRenderScene(work: DesignWorkV1, target: SceneTarget
     if (!viewport || (frame.viewportId !== undefined && frame.viewportId !== viewport.id)) {
         return { ok: false, code: 'design_viewport_unavailable' } as const;
     }
-    const modeId = target.modeId ?? frame.modeId ?? work.themeModes[0]?.id ?? DEFAULT_DESIGN_RENDER_MODE;
-    const mode = work.themeModes.find(value => value.id === modeId);
-    if (!mode && (work.themeModes.length > 0 || modeId !== DEFAULT_DESIGN_RENDER_MODE)) {
+    const modes = projectDesignSceneTokenModes(work, repoTokenModes);
+    const modeId = target.modeId ?? frame.modeId ?? modes[0]?.id ?? DEFAULT_DESIGN_RENDER_MODE;
+    const mode = modes.find(value => value.id === modeId)
+        ?? (work.themeModes.length === 0 && modeId === DEFAULT_DESIGN_RENDER_MODE ? modes[0] : undefined);
+    if (!mode && (modes.length > 0 || modeId !== DEFAULT_DESIGN_RENDER_MODE)) {
         return { ok: false, code: 'design_mode_unavailable' } as const;
     }
-    return { ok: true, frame, viewport: { width: viewport.width, height: viewport.height }, tokens: resolveDesignSceneTokens(mode, repoTokenModes) } as const;
+    return { ok: true, frame, viewport: { width: viewport.width, height: viewport.height }, tokens: mode?.tokens ?? resolveDesignSceneTokens(mode, repoTokenModes) } as const;
 }

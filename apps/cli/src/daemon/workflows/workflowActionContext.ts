@@ -46,11 +46,16 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const attribution = execution.origin?.actionRequestAttributionV1 ?? (starter && originSessionId
     ? { ...starter, persona: { serverId: starter.requester.serverId, sessionId: originSessionId }, origin: null }
     : undefined);
+  const causeSourceProjectId = execution.automationCause?.kind === 'trigger'
+    && execution.automationCause.triggerKind === 'sessionLifecycle'
+    && execution.automationCause.evidence.event === 'userActionRequired'
+    && typeof execution.automationCause.evidence.sourceProjectId === 'string'
+    && execution.automationCause.evidence.sourceProjectId.trim().length > 0
+    ? execution.automationCause.evidence.sourceProjectId.trim()
+    : undefined;
   const sessionAttentionProjectId = execution.sessionAttentionProjectId !== undefined
     ? execution.sessionAttentionProjectId
-    : typeof execution.workspace?.workspaceRefId === 'string' && execution.workspace.workspaceRefId.trim().length > 0
-      ? execution.workspace.workspaceRefId.trim()
-      : undefined;
+    : causeSourceProjectId;
   return {
     surface: 'agent' as const,
     authority: 'account_automation' as const,
