@@ -16,7 +16,7 @@ import { executeExternalAction } from './executeExternalAction';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { ApiMachineClient } from '@/api/apiMachine';
 import * as installationStore from '@/daemon/identity/store';
-import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
 import { createMachineSetupAction, createMachineSetupPlanAction } from '@/machines/setup/machineSetupAction';
 import { configuration } from '@/configuration';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
@@ -64,6 +64,7 @@ it.each([false, true])('continues normal UI Create confirmation without a review
     }), requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), resolveRequestAuthHttpPort: () => 43123,
     createRedactionLease: () => ({ add() {}, close() {} }) });
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    additionalPluginIds: ['happier.agent.codex'],
     credentials: installedCredentials, accountActionCredentials: installedCredentials, requesterCredentials: installedCredentials,
     externalActionAccountId: 'requester', ordinaryAccountSession: true, homeServerIdentityId: homeId,
     machineAccess: { custodianAccountId: 'requester', role: 'manage' }, managedProviderOperationAuthority: providerAuthority,
@@ -116,7 +117,13 @@ it.each([false, true])('continues normal UI Create confirmation without a review
         happyHomeDir: h.f.directory, happyCliVersion: 'test', setup: { version: 1, revision: 3, sources, exclusions: [] } } }, undefined,
       { resolveCurrentServerIdentityId: () => homeId });
     Reflect.set(machine, 'socket', createApiSessionSocketStub({ connected: true,
-      emit: (event, args) => observePublication('guest', event, args) }));
+      emit: (event, args) => observePublication('guest', event, args),
+      emitWithAck: (event, payload) => {
+        if (event !== 'machine-update-metadata') return resolveApiSessionSocketDefaultAck(event, payload);
+        if (!payload || typeof payload !== 'object' || !('expectedVersion' in payload)
+          || typeof payload.expectedVersion !== 'number' || !('metadata' in payload)) throw new Error('Invalid Machine metadata write');
+        return { result: 'success', version: payload.expectedVersion + 1, metadata: payload.metadata };
+      } }));
     machine.setRPCHandlers({ spawnSession: unavailable, stopSession: async () => true, requestShutdown() {} });
     return machine;
   });
@@ -148,7 +155,7 @@ it.each([false, true])('continues normal UI Create confirmation without a review
         const result = await createMachineSetupAction({ apiMachine: guestMachine, machineId: 'guest', homeId, installation: guestInstallation })({ ...request, input: target });
         const terminals = guestMachine.getFiniteTerminalSessions();
         nativeTerminalOutcomes.push(...(terminals?.list().map(terminal => ({ ...terminal,
-          output: terminals.read({ terminalId: terminal.terminalId, cursor: 0, maxBytes: 4096, maxEvents: 20 }),
+          output: terminals.readBytes({ terminalId: terminal.terminalId, byteOffset: 0, maxBytes: 4096, maxChunks: 20 }),
         })) ?? []));
         return result;
       },
