@@ -1,4 +1,4 @@
-import { readSessionStateFieldFromMetadata } from '@happier-dev/agents';
+import { readSessionStateFieldFromMetadata } from '@happier-dev/agents/session/state/bindings/publishField';
 import type { SessionMetadata } from '@happier-dev/protocol';
 
 /** Guard facts carry authored titles; localized untitled copy belongs to the presenter. */

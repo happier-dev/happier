@@ -1,16 +1,13 @@
 import { stripVTControlCharacters } from 'node:util';
 import { APPROVAL_REQUEST_GET_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { SecretRequestPublicInputV1Schema } from '@happier-dev/protocol/actions/actionSpecs';
-import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
+import { SecretRequestPublicInputV1Schema } from '@happier-dev/protocol/actions/specs/secretRequests';
 import type { PrivateSecretChoiceV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { formatSavedSecretCatalogFingerprintV1, parseSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { continueDaemonPrivateActionInputs } from '@/daemon/controlClient';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { readDaemonState, type StoredCredentials } from '@/persistence';
 import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
@@ -20,7 +17,10 @@ type SavedChoice = Extract<PrivateSecretChoiceV1, { kind: 'saved' }>;
 const terminal = (value: string) => stripVTControlCharacters(value).replace(/[\p{Cc}]/gu, ' ');
 
 export async function readPendingSessionSecretApproval(artifactId: string, readAction: ReadAction) {
-  const read = await readAction(APPROVAL_REQUEST_GET_ACTION_ID_V1, { artifactId });
+  const [read, { ApprovalRequestGetResultV1Schema }] = await Promise.all([
+    readAction(APPROVAL_REQUEST_GET_ACTION_ID_V1, { artifactId }),
+    import('@happier-dev/protocol/approvals/approvalRequestPublicRead'),
+  ]);
   const approval = ApprovalRequestGetResultV1Schema.safeParse(read.ok ? read.result : null);
   const request = approval.data?.request;
   return request?.v === 2 && request.status === 'open' && request.actionId === SECRET_REQUEST_ACTION_ID_V1
@@ -71,6 +71,10 @@ export async function tryAnswerLocalSessionSecretRequest(input: Readonly<{
   if (origin.machineId !== machineId || origin.accountId !== readAccountIdFromToken(input.credentials.token) || !origin.serverId) return null;
   const reviewed = SecretRequestPublicInputV1Schema.safeParse(request.actionArgs);
   if (!reviewed.success) return null;
+  const [{ fetchAccountEncryptionCurrentness }, { continueDaemonPrivateActionInputs }] = await Promise.all([
+    import('@/api/client/accountEncryptionCurrentness'),
+    import('@/daemon/controlClient'),
+  ]);
   const mode = await fetchAccountEncryptionCurrentness({ token: input.credentials.token, credentials: input.credentials,
     serverBaseUrl: input.serverBaseUrl, signal: input.signal });
   console.error(terminal(reviewed.data.purpose));

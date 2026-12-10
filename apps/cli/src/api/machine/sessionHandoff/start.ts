@@ -1,4 +1,4 @@
-import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
+import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents/session/controls/vendorHandoffPolicy';
 import { logger } from '@/ui/logger';
 import { isActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveSessionHandoffLocalDirectory } from '../../../session/handoff/paths/sessionHandoffPathNormalization';

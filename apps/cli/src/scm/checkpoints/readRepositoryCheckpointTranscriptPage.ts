@@ -1,9 +1,7 @@
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
-import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/specs/session/transcript';
 import type { StoredCredentials } from '@/persistence';
-import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
-import { openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
+
 import type { TurnChangeSet } from '@happier-dev/protocol';
 
 export type RepositoryCheckpointTranscriptEvidence = Readonly<{
@@ -27,6 +25,15 @@ export function createRepositoryCheckpointTranscriptPageReader(input: Readonly<{
     signal?: AbortSignal;
 }>): ReadRepositoryCheckpointTranscriptPage {
     return async ({ sessionId, afterSeq }) => {
+        const [
+            { resolveSessionTransportContext },
+            { fetchEncryptedTranscriptMessagesPage },
+            { openSessionMessageContent },
+        ] = await Promise.all([
+            import('@/session/services/resolveSessionTransportContext'),
+            import('@/session/replay/fetchEncryptedTranscriptMessages'),
+            import('@/session/transport/encryption/sessionEncryptionContext'),
+        ]);
         const target = await resolveSessionTransportContext({ reason: 'session-content', ...input, idOrPrefix: sessionId });
         if (!target.ok || target.sessionId !== sessionId) throw new Error(target.ok ? 'Checkpoint transcript resolved a different session' : target.code);
         const page = await fetchEncryptedTranscriptMessagesPage({ token: input.credentials.token, sessionId,

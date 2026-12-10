@@ -248,10 +248,13 @@ export const railwayOAuthMode: Extract<ConnectedAccountAuthenticationModeRuntime
 export async function railwayOAuthStatus(context: ConnectedAccountReadContext, options?: { signal?: AbortSignal }): Promise<ConnectedAccountHealthResult> {
   const signal = signalOf(context, options);
   try {
-    const expiresAt = Number(await context.credentials.get('expiresAtMs', { signal }));
+    const [expiresAtRaw, token] = await Promise.all([
+      context.credentials.get('expiresAtMs', { signal }),
+      context.credentials.get('token', { signal }),
+    ]);
+    const expiresAt = Number(expiresAtRaw);
     if (!Number.isSafeInteger(expiresAt) || expiresAt <= 0) return { ...reconnect, status: 'reconnectRequired' };
     if (expiresAt <= Date.now()) return { status: 'expired' };
-    const token = await context.credentials.get('token', { signal });
     if (!text(token)) return { ...reconnect, status: 'reconnectRequired' };
     const workspaceId = context.configuration.values.workspaceId;
     return connected(await identify(context, token, signal), text(workspaceId) ? workspaceId : null, expiresAt);

@@ -1,4 +1,4 @@
-import { PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES, PLUGIN_PUBLICATION_GITHUB_PLUGIN_ID, pluginPublicationReviewedChildren, type PluginPublicationGithubInput, type PluginPublicationGithubResult, type PluginPublicationGithubInspection } from '@happier-dev/protocol/actions/actionSpecs';
+import { PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES, PLUGIN_PUBLICATION_GITHUB_PLUGIN_ID, pluginPublicationReviewedChildren, type PluginPublicationGithubInput, type PluginPublicationGithubResult, type PluginPublicationGithubInspection } from '@happier-dev/protocol/actions/specs/pluginPublication';
 import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { ScmCommitCreateResponseSchema, ScmRemoteResponseSchema, ScmStatusSnapshotResponseSchema, ScmHostingRepositoryDescribePublishTargetsResponseSchema, ScmHostingRepositoryPublishResponseSchema, ScmHostingRepositorySummarySchema } from '@happier-dev/protocol/scm';

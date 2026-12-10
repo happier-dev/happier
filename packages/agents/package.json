@@ -285,6 +285,36 @@
       "happier-source": "./src/connectedServices/sessionOptions.ts",
       "types": "./dist/connectedServices/sessionOptions.d.ts",
       "default": "./dist/connectedServices/sessionOptions.js"
+    },
+    "./sessions/replay/happierReplayPrompt": {
+      "happier-source": "./src/sessions/replay/happierReplayPrompt.ts",
+      "types": "./dist/sessions/replay/happierReplayPrompt.d.ts",
+      "default": "./dist/sessions/replay/happierReplayPrompt.js"
+    },
+    "./session/controls/vendorHandoffPolicy": {
+      "happier-source": "./src/session/controls/vendorHandoffPolicy.ts",
+      "types": "./dist/session/controls/vendorHandoffPolicy.d.ts",
+      "default": "./dist/session/controls/vendorHandoffPolicy.js"
+    },
+    "./resolveAgentIdFromFlavor": {
+      "happier-source": "./src/resolveAgentIdFromFlavor.ts",
+      "types": "./dist/resolveAgentIdFromFlavor.d.ts",
+      "default": "./dist/resolveAgentIdFromFlavor.js"
+    },
+    "./connectedServices/usageProviderOwnership": {
+      "happier-source": "./src/connectedServices/usageProviderOwnership.ts",
+      "types": "./dist/connectedServices/usageProviderOwnership.d.ts",
+      "default": "./dist/connectedServices/usageProviderOwnership.js"
+    },
+    "./session/state/bindings/publishField": {
+      "happier-source": "./src/session/state/bindings/publishField.ts",
+      "types": "./dist/session/state/bindings/publishField.d.ts",
+      "default": "./dist/session/state/bindings/publishField.js"
+    },
+    "./session/controls/sessionCapabilities": {
+      "happier-source": "./src/session/controls/sessionCapabilities.ts",
+      "types": "./dist/session/controls/sessionCapabilities.d.ts",
+      "default": "./dist/session/controls/sessionCapabilities.js"
     }
   },
   "files": [

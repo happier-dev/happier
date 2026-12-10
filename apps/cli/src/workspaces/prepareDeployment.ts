@@ -1,15 +1,13 @@
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/specs/session/messages';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { DeploymentPrepareResultV1Schema, type DeploymentPrepareInputV1 } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
-import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { StoredCredentials } from '@/persistence';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
@@ -65,10 +63,14 @@ export function createPrepareDeployment(host: PrepareHost): NonNullable<ActionEx
         const target = { kind: 'machine' as const, machineId: workspace.machineId };
         const authentication = readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: true })?.provenance.kind;
         const serverIdentityId = context.serverIdentityId ?? host.serverIdentityId;
-        const invocation = authentication === 'account' || authentication === 'terminal'
-          ? projectExternalActionRequesterInvocationV1({ actionId: 'deployments.prepare', context,
-            account: { accountId: context.runtimeAccountId, serverId: context.serverId,
-              ...(serverIdentityId ? { serverIdentityId } : {}) }, target, authentication: { kind: authentication } }) : null;
+        if (authentication !== 'account' && authentication !== 'terminal') return fail('admission_unavailable');
+        const [{ projectExternalActionRequesterInvocationV1 }, { dispatchOriginalAccountAction }] = await Promise.all([
+          import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1'),
+          import('@/api/externalActionExecutionAuthorization'),
+        ]);
+        const invocation = projectExternalActionRequesterInvocationV1({ actionId: 'deployments.prepare', context,
+          account: { accountId: context.runtimeAccountId, serverId: context.serverId,
+            ...(serverIdentityId ? { serverIdentityId } : {}) }, target, authentication: { kind: authentication } });
         if (!invocation) return fail('admission_unavailable');
         const routed = await dispatchOriginalAccountAction({ actionId: 'deployments.prepare', input,
           target, requestId: context.actionRequestId,

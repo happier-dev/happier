@@ -1,7 +1,7 @@
 import { chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 
-import { parse, stringify, TomlError, type TomlTable, type TomlValue } from 'smol-toml';
+import type { TomlTable, TomlValue } from 'smol-toml';
 import type { AgentConnectedAccountSharedStateFileMergeV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { linkDirectoryChildren, resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
 
@@ -371,11 +371,13 @@ function isConnectedServiceSharedStateLinkUnavailableError(error: unknown): erro
   return code === 'state_symlink_unavailable';
 }
 
-function parseConnectedServiceTomlConfig(content: string, configPath: string): TomlTable {
+type SmolTomlModule = typeof import('smol-toml');
+
+function parseConnectedServiceTomlConfig(toml: SmolTomlModule, content: string, configPath: string): TomlTable {
   try {
-    return parse(content, { integersAsBigInt: 'asNeeded' });
+    return toml.parse(content, { integersAsBigInt: 'asNeeded' });
   } catch (error) {
-    if (!(error instanceof TomlError)) throw error;
+    if (!(error instanceof toml.TomlError)) throw error;
     // Parser messages and codeblocks contain nearby config values. Retain only
     // safe classification and location metadata when reporting the file error.
     throw new Error(`Invalid TOML in ${configPath} (line ${error.line}, column ${error.column})`, {
@@ -423,8 +425,11 @@ async function buildDescriptorCopyTransformByEntry(
 ): Promise<Readonly<Record<string, (content: string) => string>>> {
   const transforms: Record<string, (content: string) => string> = {};
   const effectiveRoot = resolve(input.previousMaterializedRoot ?? input.target.targetMaterializedRoot);
-  for (const transform of input.descriptor.transforms ?? []) {
+  const descriptorTransforms = input.descriptor.transforms ?? [];
+  const toml = descriptorTransforms.length > 0 ? await import('smol-toml') : null;
+  for (const transform of descriptorTransforms) {
     if (transform.kind !== 'rewrite_toml') throw new Error(`Unsupported connected-service descriptor transform kind: ${transform.kind}`);
+    const tomlModule = toml!;
     const retained: Array<Readonly<{ path: readonly string[]; entries: TomlTable }>> = [];
     const rules = (transform.spec.preserveTableEntries ?? []).map((rule) => {
       const entryPath = resolve(effectiveRoot, rule.keyPrefixEntry);
@@ -445,7 +450,7 @@ async function buildDescriptorCopyTransformByEntry(
         if ((await lstat(previousPath)).isFile()) {
           const content = await readFile(previousPath, 'utf8');
           try {
-            previous = parseConnectedServiceTomlConfig(content, previousPath);
+            previous = parseConnectedServiceTomlConfig(tomlModule, content, previousPath);
           } catch (error) {
             diagnostics.push({ code: 'profile_config_invalid', severity: 'warning',
               providerId: input.descriptor.providerId, entryName: transform.entry });
@@ -466,7 +471,7 @@ async function buildDescriptorCopyTransformByEntry(
       }
     }
     transforms[transform.entry] = (content) => {
-      const config = parseConnectedServiceTomlConfig(content, resolve(input.nativeSourceContext.sourceRoot, transform.entry));
+      const config = parseConnectedServiceTomlConfig(tomlModule, content, resolve(input.nativeSourceContext.sourceRoot, transform.entry));
       for (const [key, value] of Object.entries(transform.spec.setStringValues)) {
         if (key.trim()) config[key] = value;
       }
@@ -492,7 +497,7 @@ async function buildDescriptorCopyTransformByEntry(
         }
       }
       for (const retainedTable of retained) mergeTableEntries(config, retainedTable.path, retainedTable.entries);
-      return stringify(config);
+      return tomlModule.stringify(config);
     };
   }
   return transforms;

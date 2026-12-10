@@ -11,7 +11,7 @@ import type { AcpConfigOptionOverridesV1, BackendTargetRefV2, ConnectedServiceBi
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { readPersistedProviderResumeState } from '@/providers/lifecycle/readPersistedResumeSelection';
-import { readSessionStateFieldFromMetadata } from '@happier-dev/agents';
+import { readSessionStateFieldFromMetadata } from '@happier-dev/agents/session/state/bindings/publishField';
 import { resolveInheritedApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionMetadataConnectedServiceBindings } from '@happier-dev/agents/runtime/identity/session-metadata';

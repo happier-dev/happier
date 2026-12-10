@@ -3,8 +3,8 @@ import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from '.
 import { DaemonLspApplyResponseSchema, DaemonLspQueryResponseSchema, DaemonLspRestartResponseSchema } from '@happier-dev/protocol/machines/languageIntelligence';
 import { DaemonWorkspaceFileExecResultSchema, DaemonWorkspaceFileSearchResponseSchema } from '@happier-dev/protocol/machines/workspaceFiles';
 import { DaemonWorkspaceFileReplacePreviewResponseSchema } from '@happier-dev/protocol/machines/workspaceFiles';
-import { WorkspaceFilesReplaceActionOutputSchema } from '@happier-dev/protocol/actions/actionSpecs';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { WorkspaceFilesReplaceActionOutputSchema } from '@happier-dev/protocol/actions/specs/workspaceFiles';
+import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import type { resolveFilesystemTransferCustodyFailure } from '../filesystemTransferCustody';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -39,7 +39,7 @@ export function createCliFilesystemActionDeps(
       if (!await isMachineActionServerScopeCurrent({ serverId: context.serverId, machineId, context, signal: context.signal })) {
         return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
       }
-      const method = getActionSpec(actionId).bindings?.rpcMethod;
+      const method = (await loadActionSpecAsync(actionId))?.bindings?.rpcMethod;
       if (!method) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
       // Semantic RPCs re-enter the daemon's canonical Action admission owner.
       // Preserve signed requester provenance and the exact captured target/root.

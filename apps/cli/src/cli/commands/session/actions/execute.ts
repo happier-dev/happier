@@ -2,37 +2,29 @@ import chalk from 'chalk';
 import { randomUUID } from 'node:crypto';
 
 import type { StoredCredentials } from '@/persistence';
-import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-import { enrichCliActionApprovalContext } from '@/session/actions/enrichCliActionApprovalContext';
-import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
-import { readSessionOwnerLocality, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
-import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { hasFlag, readCommandPositionals, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
 import { SESSION_HELP_LINES } from '@/cli/commands/session/shared/sessionCommandUsage';
 import { assertSessionCommandArguments } from '@/cli/commands/session/shared/assertSessionCommandArguments';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionId, ActionExecutorContext } from '@happier-dev/protocol';
-import { getActionContextualDefaults } from '@happier-dev/protocol/actions/actionSpecs';
-import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
 import { configuration } from '@/configuration';
 import { formatCliActionFailureText, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import {
   resolveServerHttpBaseUrl,
   runWithServerHttpBaseUrl,
 } from '@/api/client/serverHttpBaseUrl';
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { cmd, fail } from '@happier-dev/cli-common/output';
 
 type CliActionExecutorLike = Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>;
 
-function withResolvedSessionInput(actionId: string, input: unknown, sessionId: string): unknown {
-  if (
-    getActionContextualDefaults(actionId, input)?.sessionId !== 'current_session'
-    || !input
-    || typeof input !== 'object'
-    || Array.isArray(input)
-  ) {
+async function withResolvedSessionInput(actionId: string, input: unknown, sessionId: string): Promise<unknown> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const { getActionContextualDefaults } = await import('@happier-dev/protocol/actions/actionSpecs');
+  if (getActionContextualDefaults(actionId, input)?.sessionId !== 'current_session') {
     return input;
   }
   return { ...input, sessionId };
@@ -120,6 +112,7 @@ export async function cmdSessionActionsExecute(
   let executor: CliActionExecutorLike;
   let approvalContext: ActionExecutorContext = { serverId };
   if (usesApiToken) {
+    const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
     // A PAT intentionally carries no Account E2EE material. Resolve only the
     // selector through the public Action transport, then let the daemon that
     // owns the Session execute the requested Action through that same adapter.
@@ -143,6 +136,23 @@ export async function cmdSessionActionsExecute(
     sessionId = sessionTarget.sessionId;
     executor = patExecutor;
   } else {
+    const [
+      { createCliActionExecutorFromCredentials },
+      { enrichCliActionApprovalContext },
+      { createDaemonApprovalExecutionOriginCurrentnessFromCredentials },
+      { readSessionOwnerLocality, tryDecryptSessionOwnerMetadataView },
+      { resolveSessionTransportContext },
+      { ensureCliActionPolicySettings },
+      { fetchServerFeaturesSnapshot },
+    ] = await Promise.all([
+      import('@/session/actions/createCliActionExecutorFromCredentials'),
+      import('@/session/actions/enrichCliActionApprovalContext'),
+      import('@/daemon/externalActions/daemonExternalActionTargetResolver'),
+      import('@/session/transport/encryption/sessionEncryptionContext'),
+      import('@/session/services/resolveSessionTransportContext'),
+      import('@/session/actions/ensureCliActionPolicySettings'),
+      import('@/features/serverFeaturesClient'),
+    ]);
     await runWithServerHttpBaseUrl(
       serverHttpBaseUrl,
       async () => await ensureCliActionPolicySettings(credentials),
@@ -200,7 +210,7 @@ export async function cmdSessionActionsExecute(
       isApprovalExecutionOriginCurrent,
     });
   }
-  const input = withResolvedSessionInput(
+  const input = await withResolvedSessionInput(
     actionId,
     parseInputJsonOrThrow(readFlagValue(argv, '--input-json')),
     sessionId,

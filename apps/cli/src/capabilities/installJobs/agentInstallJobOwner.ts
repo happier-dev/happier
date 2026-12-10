@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { resolveCanonicalAgentIdFromFlavor } from '@happier-dev/agents';
+import { resolveCanonicalAgentIdFromFlavor } from '@happier-dev/agents/resolveAgentIdFromFlavor';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import { ExecFileTerminationError } from '@happier-dev/cli-common/process';
 import type { installAgentCliForRuntime } from '@happier-dev/cli-common/agents';

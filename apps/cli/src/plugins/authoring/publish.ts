@@ -4,16 +4,15 @@ import { join } from 'node:path';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { PLUGIN_PUBLICATION_BOT_TEMPLATE_CHILD_ROLE, pluginPublicationReviewedChildren } from '@happier-dev/protocol/actions/actionSpecs';
+import { PLUGIN_PUBLICATION_BOT_TEMPLATE_CHILD_ROLE, pluginPublicationReviewedChildren } from '@happier-dev/protocol/actions/specs/pluginPublication';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type {
   PluginPublicationEffectResult, PluginPublicationMetadata, PluginPublicationPrepared,
   PluginPublishInspectActionInput, PluginPublishInspectResult, PluginPublishPrepareActionInput,
   PluginPublishPrepareResult, PluginPublishActionInput, PluginPublishResult,
   PluginPublishStatusActionInput, PluginPublishStatusResult,
-} from '@happier-dev/protocol/actions/actionSpecs';
+} from '@happier-dev/protocol/actions/specs/pluginPublication';
 import semver from 'semver';
-import * as tar from 'tar';
 
 import { packLocalPlugin } from '../packaging/pack';
 import { createNpmRegistryHttpsClient } from '../distribution/npm/httpsClient';
@@ -135,6 +134,7 @@ async function withCandidate<T>(input: PluginPublishPrepareActionInput, options:
     const files: PluginPublicationPrepared['files'] = [];
     const contents = new Map<string, string>();
     // Project the actual package sent to npm, including the pack owner's generated metadata.
+    const tar = await import('tar');
     await tar.list({ file: packed.archivePath, async onEntry(entry) {
       if (entry.type !== 'File') return;
       const path = entry.path.replace(/^package\//, '');

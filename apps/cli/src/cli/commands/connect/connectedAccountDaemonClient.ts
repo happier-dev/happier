@@ -14,23 +14,21 @@ import {
 } from '@/api/machine/rpcHandlers.connectedAccounts';
 import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
 import { randomUUID } from 'node:crypto';
-import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
-import { resolveAccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
+import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import type { resolveAccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION,
   CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import type { ActionExecuteResult, ActionExecutorContext, PluginContributionIdentityV1, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
 import { listQualifiedConnectedAccountsV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { CliApprovalRequestedHandler } from '@/session/actions/approvals/deferredResult';
-import {
+import type {
   callMachineRpc as callMachineRpcRuntime,
 } from '@/session/transport/rpc/machineRpc';
 
@@ -71,7 +69,6 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
   if (params.machineId !== undefined && !machineId) {
     throw new Error('Connected-account daemon client requires a machine id');
   }
-  const callMachineRpc = params.callMachineRpc ?? callMachineRpcRuntime;
   const authority = resolveInvocationAuthority({
     credential: hasStoredSessionCredentialProvenance(params.credentials) ? 'terminal' : 'api_token', surface: 'cli',
   });
@@ -82,6 +79,17 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
   const readRegistry = () => {
     lifetime.signal.throwIfAborted();
     registry ??= runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+      const [
+        { ensureCliActionPolicySettings },
+        { resolveAccountExecutionRuntime },
+        { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken },
+        { createInvocationSavedSecretOperationContextV1 },
+      ] = await Promise.all([
+        import('@/session/actions/ensureCliActionPolicySettings'),
+        import('@/plugins/runtime/accountExecutionRuntime'),
+        import('@/settings/accountSettings/activeAccountSettingsSnapshot'),
+        import('@/settings/secrets/savedSecretOperationContext'),
+      ]);
       await ensureCliActionPolicySettings(params.credentials, serverHttpBaseUrl);
       const snapshot = getActiveAccountSettingsSnapshot();
       if (!snapshot) throw new Error('saved_secret_account_snapshot_unavailable');
@@ -101,7 +109,10 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
   const executeAction = async (actionId: ActionId, input: unknown, signal = params.signal): Promise<ActionExecuteResult> => {
     lifetime.signal.throwIfAborted();
     if (!executor) {
-      const owner = await readRegistry();
+      const [owner, { createCliActionExecutorFromCredentials }] = await Promise.all([
+        readRegistry(),
+        import('@/session/actions/createCliActionExecutorFromCredentials'),
+      ]);
       const host = owner.connectedAccountAuthenticationHost;
       if (!host) throw createActionExecuteFailureError({ ok: false, errorCode: 'connected_account_service_unavailable', error: 'connected_account_service_unavailable' });
       const executorOptions = { credentials: params.credentials, savedSecretOperationContext,
@@ -110,12 +121,13 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
         ...(machineId ? { machineId } : {}) };
       const nativeExecutor = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createCliActionExecutorFromCredentials({
         ...executorOptions, connectedAccountAuthenticationHost: host }));
-      const executeHostedAction = (id: ActionId, operands: unknown, context: ActionExecutorContext | undefined,
+      const executeHostedAction = async (id: ActionId, operands: unknown, context: ActionExecutorContext | undefined,
         selectedHost: typeof host) => {
         const invocationSignal = context?.signal ?? lifetime.signal;
         // The human CLI keeps private completion in this live invocation,
         // including when its native producer is reached through Home.
-        const hostActionApprovalLifetime = getActionSpec(id).approvalResultCustody === 'live_only'
+        const spec = await loadActionSpecAsync(id);
+        const hostActionApprovalLifetime = spec?.approvalResultCustody === 'live_only'
           ? { actionId: id, signal: invocationSignal, surface: 'cli' as const } : undefined;
         return createCliActionExecutorFromCredentials({ ...executorOptions, connectedAccountAuthenticationHost: selectedHost,
           ...(hostActionApprovalLifetime ? { hostActionApprovalLifetime } : {}),
@@ -124,7 +136,9 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
       };
       executor = { execute: async (id, operands, context) => {
         const routed = await host.executeAction(id, operands, context, executeHostedAction);
-        return routed.matched ? routed.result : authority === 'present_user' && getActionSpec(id).approvalResultCustody === 'live_only'
+        if (routed.matched) return routed.result;
+        const spec = authority === 'present_user' ? await loadActionSpecAsync(id) : undefined;
+        return spec?.approvalResultCustody === 'live_only'
           ? executeHostedAction(id, operands, context, host) : nativeExecutor.execute(id, operands, context);
       } };
     }
@@ -193,11 +207,14 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
       }
       if (normalized.operation === 'listPendingAttempts') return readDiagnosticResponse(ConnectedAccountDaemonControlResponseSchema.parse(
         await execute('connectedServices.authentication.pending.list', { service: normalized.service, ...(machineId ? { machineId } : {}) })));
-      const native = async (target: string, nativeCommand: ConnectedAccountDaemonControlCommand) => readDiagnosticResponse(ConnectedAccountDaemonControlResponseSchema.parse(await callMachineRpc({
-        credentials: params.credentials, machineId: target, method: CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
-        request: ConnectedAccountControlCommandRequestSchema.parse({ v: 1, machineId: target, command: nativeCommand }),
-        ...(params.signal ? { signal: params.signal } : {}),
-      })));
+      const native = async (target: string, nativeCommand: ConnectedAccountDaemonControlCommand) => {
+        const callMachineRpc = params.callMachineRpc ?? (await import('@/session/transport/rpc/machineRpc')).callMachineRpc;
+        return readDiagnosticResponse(ConnectedAccountDaemonControlResponseSchema.parse(await callMachineRpc({
+          credentials: params.credentials, machineId: target, method: CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
+          request: ConnectedAccountControlCommandRequestSchema.parse({ v: 1, machineId: target, command: nativeCommand }),
+          ...(params.signal ? { signal: params.signal } : {}),
+        })));
+      };
       if (!params.actionExecutor) {
         const host = (await readRegistry()).connectedAccountAuthenticationHost;
         if (!host) throw createActionExecuteFailureError({ ok: false, errorCode: 'connected_account_service_unavailable', error: 'connected_account_service_unavailable' });

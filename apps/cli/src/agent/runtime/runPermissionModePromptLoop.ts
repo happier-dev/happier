@@ -52,7 +52,8 @@ import {
   isNextTurnContextQueuedPrompt,
   readFollowWakeQueuePrefix,
 } from '@/agent/runtime/permissions/queuedPrompt';
-import { fitHappierReplaySeedWithinTotalBudget, isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/agents';
+import { fitHappierReplaySeedWithinTotalBudget } from '@happier-dev/agents/sessions/replay/happierReplayPrompt';
+import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
 
 import { configuration } from '@/configuration';
 import {

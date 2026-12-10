@@ -4,7 +4,7 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { parsePluginHostActionInvocation } from '@happier-dev/plugin-sdk/actions';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/pluginActionSurface';
 import { actionInputIssueFailure, actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { z } from 'zod/mini';

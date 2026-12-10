@@ -14,7 +14,7 @@ import { parseBuiltInLegacyProviderAccountUsageSnapshotV1 } from '@happier-dev/p
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readBuiltInLegacyConnectedServiceIdForQualifiedService } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServiceUsageSourceV1, ProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1, QualifiedConnectedServiceUsageSourceV4, QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol';
-import { isConnectedServiceUsageProviderCompatible } from '@happier-dev/agents';
+import { isConnectedServiceUsageProviderCompatible } from '@happier-dev/agents/connectedServices/usageProviderOwnership';
 
 import {
   ConnectedServiceStoredContentUnavailableError,

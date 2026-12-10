@@ -215,20 +215,20 @@ async function stage(
   identity: Identity | null,
   signal: AbortSignal,
 ) {
-  for (const [key, value] of Object.entries({
-    refreshToken: grant.refreshToken,
-    expiresAtMs: String(grant.expiresAtMs),
-    oauthClientId: clientId,
-    ...(identity
-      ? {
-          subject: identity.subject,
-          ...(identity.email ? { email: identity.email } : {}),
-        }
-      : {}),
-  })) {
-    signal.throwIfAborted();
-    await store.set(key, value, { signal });
-  }
+  signal.throwIfAborted();
+  await Promise.all(
+    Object.entries({
+      refreshToken: grant.refreshToken,
+      expiresAtMs: String(grant.expiresAtMs),
+      oauthClientId: clientId,
+      ...(identity
+        ? {
+            subject: identity.subject,
+            ...(identity.email ? { email: identity.email } : {}),
+          }
+        : {}),
+    }).map(([key, value]) => store.set(key, value, { signal })),
+  );
   signal.throwIfAborted();
 }
 
@@ -388,10 +388,14 @@ export const vercelOAuthMode: Extract<
         buildOAuthAuthorizationCodeForm(input, clientId),
         signal,
       );
-      const identity = await identify(context, grant.token, signal);
+      const identifyPromise = identify(context, grant.token, signal);
+      identifyPromise.catch(() => {});
       if (context.configuration.values.teamId === undefined) {
         // Never a default team: only teams this grant can read are offered; the grant stays in this attempt's custody.
-        const chosen = await chooseGrantedTeam(grant.token, context, signal);
+        const chosenPromise = chooseGrantedTeam(grant.token, context, signal);
+        chosenPromise.catch(() => {});
+        const identity = await identifyPromise;
+        const chosen = await chosenPromise;
         if (chosen.status !== 'chosen' && chosen.status !== 'configurationRequired')
           return signedIn(chosen, identity);
         const staged = await stageToken(context, grant.token, signal);
@@ -408,13 +412,16 @@ export const vercelOAuthMode: Extract<
         if (offered?.status === 'configurationRequired') return offered;
         return signedIn(offered ?? chosen.result, identity);
       }
-      const result = await probe(
+      const probePromise = probe(
         grant.token,
         scopeOf(context),
         context,
         signal,
         true,
       );
+      probePromise.catch(() => {});
+      const identity = await identifyPromise;
+      const result = await probePromise;
       if (result.status !== 'connected') return signedIn(result, identity);
       const staged = await stageToken(context, grant.token, signal);
       if (staged) return staged;
@@ -485,12 +492,12 @@ export async function vercelOAuthStatus(
         reconnect('Reconnect Vercel to restore this sign-in.'),
       );
     if (expiresAt <= Date.now()) return { status: 'expired' };
-    const identity = await retainedIdentity(context.credentials, signal);
-    const result = signedIn(
-      await probe(token, scopeOf(context), context, signal, true),
-      identity,
-      expiresAt,
-    );
+    const identityPromise = retainedIdentity(context.credentials, signal);
+    const probePromise = probe(token, scopeOf(context), context, signal, true);
+    identityPromise.catch(() => {});
+    probePromise.catch(() => {});
+    const identity = await identityPromise;
+    const result = signedIn(await probePromise, identity, expiresAt);
     if (result.status === 'connected') return result;
     return {
       status: result.status === 'rejected' ? 'reconnectRequired' : 'unavailable',
@@ -514,13 +521,28 @@ export async function refreshVercelOAuth(
   const signal = signalOf(context, options?.signal);
   signal.throwIfAborted();
   try {
-    const clientId = await retainedClientId(context, context.credentials, signal);
-    const refresh = await context.credentials.get('refreshToken', { signal });
+    if (context.configuration.target.modeId !== 'oauth')
+      throw new OAuthFailure(reconnect());
+    const [clientId, refresh, subject, email] = await Promise.all([
+      context.credentials.get('oauthClientId', { signal }),
+      context.credentials.get('refreshToken', { signal }),
+      context.credentials.get('subject', { signal }),
+      context.credentials.get('email', { signal }),
+    ]);
+    signal.throwIfAborted();
+    if (!validToken(clientId))
+      throw new OAuthFailure(
+        reconnect('Reconnect Vercel to restore the sign-in client.'),
+      );
     if (!validToken(refresh))
       throw new OAuthFailure(
         reconnect('Reconnect Vercel to restore offline access.'),
       );
-    const identity = await retainedIdentity(context.credentials, signal);
+    if (!validToken(subject))
+      throw new OAuthFailure(
+        reconnect('Reconnect Vercel to restore this sign-in.'),
+      );
+    const identity: Identity = { subject, email };
     const grant = await exchange(
       context,
       new URLSearchParams({
@@ -531,9 +553,11 @@ export async function refreshVercelOAuth(
       signal,
       refresh,
     );
-    await context.stagedCredentials.set('token', grant.token, { signal });
-    await stage(context.stagedCredentials, grant, clientId, null, signal);
-    await context.stagedCredentials.delete(projectChoiceKey, { signal });
+    await Promise.all([
+      context.stagedCredentials.set('token', grant.token, { signal }),
+      stage(context.stagedCredentials, grant, clientId, null, signal),
+      context.stagedCredentials.delete(projectChoiceKey, { signal }),
+    ]);
     const scope = scopeOf(context);
     return {
       status: 'connected',
@@ -568,8 +592,17 @@ export async function revokeVercelOAuth(
     ),
   };
   try {
-    const clientId = await retainedClientId(context, context.credentials, signal);
-    const token = await context.credentials.get('refreshToken', { signal });
+    if (context.configuration.target.modeId !== 'oauth')
+      throw new OAuthFailure(reconnect());
+    const [clientId, token] = await Promise.all([
+      context.credentials.get('oauthClientId', { signal }),
+      context.credentials.get('refreshToken', { signal }),
+    ]);
+    signal.throwIfAborted();
+    if (!validToken(clientId))
+      throw new OAuthFailure(
+        reconnect('Reconnect Vercel to restore the sign-in client.'),
+      );
     if (!validToken(token)) return manual;
     const response = await requestOAuthEndpoint(context.services.http, revokeUrl, signal, {
       form: new URLSearchParams({

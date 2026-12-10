@@ -1,4 +1,5 @@
-import { readDeclaredVendorHandoffRefusal, resolveAgentIdFromSessionMetadata, VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
+import { readDeclaredVendorHandoffRefusal, VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents/session/controls/vendorHandoffPolicy';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { normalizeSessionHandoffWorkspaceRootPath } from '@happier-dev/protocol/sessions/control/handoff/workspaceTransferSourcePathSafety';
 import { resolveSessionHandoffSourceMachine } from '@happier-dev/protocol/sessions/control/handoff/resolveSourceMachine';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';

@@ -26,7 +26,8 @@ import type { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugin
 import { isStoredScmReviewEvidenceAction, type bindScmActionToSessionWorkspace, type isRetainedScmReviewAction } from '@/scm/actions/placement';
 import { resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/socketRpc';
 import type { ActionExecutorDeps, ActionExecutorContext, ScmComparisonCaptureInput, ScmDiffSummaryGenerateInput } from '@happier-dev/protocol';
-import { getActionSpec, requiresExplicitScmMachineTarget } from '@happier-dev/protocol/actions/actionSpecs';
+import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
+import { requiresExplicitScmMachineTarget } from '@happier-dev/protocol/actions/scmGitActionSpecs';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isOriginalAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -276,7 +277,7 @@ export function createSessionBoundScmAction(
       const cwd = normalizeStringValue(actionId === 'scm.repository.clone'
         ? inputRecord.destinationParentPath
         : inputRecord.cwd);
-      const method = getActionSpec(actionId).bindings?.rpcMethod;
+      const method = (await loadActionSpecAsync(actionId))?.bindings?.rpcMethod;
       if (!machineId || (!machineInventory && !cwd) || !method) {
         return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
       }
@@ -523,7 +524,7 @@ export function createSessionBoundScmAction(
       if (!sessionMachineId) return { ok: false, errorCode: 'machine_not_selected', error: 'machine_not_selected' };
       const accessLevel = transport.rawSession.effectiveAccess?.level;
       return await executeMachineScmAction(sessionMachineId, sessionBoundInput,
-        context.rpcSessionAuthorization ?? (resolveSocketRpcSessionAuthorization(getActionSpec(actionId).bindings?.rpcMethod ?? '')
+        context.rpcSessionAuthorization ?? (resolveSocketRpcSessionAuthorization((await loadActionSpecAsync(actionId))?.bindings?.rpcMethod ?? '')
           ? { kind: 'session.write', sessionId: transport.sessionId } : undefined), workingDirectory,
         accessLevel === 'edit' || accessLevel === 'owner' ? { sessionId: transport.sessionId, access: accessLevel } : undefined);
     }

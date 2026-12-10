@@ -1,6 +1,7 @@
-import { PluginScaffoldUiModeSchema, PluginScaffoldTemplateSchema, PluginPublishInspectActionInputSchema,
-  PluginPublishPrepareActionInputSchema, PluginPublishActionInputSchema, PluginPublishStatusActionInputSchema,
-  PluginGitPreviewActionInputSchema, PluginLogsReadActionInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { PluginScaffoldUiModeSchema, PluginScaffoldTemplateSchema, PluginGitPreviewActionInputSchema,
+  PluginLogsReadActionInputSchema } from '@happier-dev/protocol/actions/specs/pluginDevelopment';
+import { PluginPublishInspectActionInputSchema, PluginPublishPrepareActionInputSchema,
+  PluginPublishActionInputSchema, PluginPublishStatusActionInputSchema } from '@happier-dev/protocol/actions/specs/pluginPublication';
 import type { ActionExecutorContext, PluginDevLoopActionIdV1 } from '@happier-dev/protocol';
 import { PluginGitInstallSourceSchema } from '@happier-dev/protocol/plugins/source-spec';
 

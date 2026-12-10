@@ -163,7 +163,7 @@ export async function unmountInstalledNodeModules({ sourceModules, targetModules
     if (error.code === 'ENOENT') return [];
     throw error;
   });
-  for (const entry of entries) {
+  await Promise.all(entries.map(async entry => {
     const target = join(targetModules, entry.name);
     if (entry.isSymbolicLink()) {
       const link = resolve(dirname(target), await readlink(target));
@@ -171,7 +171,7 @@ export async function unmountInstalledNodeModules({ sourceModules, targetModules
     } else if (entry.isDirectory()) {
       await unmountInstalledNodeModules({ sourceModules: join(installedModules, entry.name), targetModules: target });
     }
-  }
+  }));
 }
 
 export async function mountInstalledNodeModules({ sourceModules, targetModules, excludedNames = [] }) {
@@ -190,15 +190,19 @@ export async function mountInstalledNodeModules({ sourceModules, targetModules, 
   // Readiness authenticates the install's own input tree. Copying it into a
   // capture can trigger pnpm refresh there when the captured inputs differ.
   const readinessMarker = basename(resolveDependencyRefreshMarkerPath(dirname(installedModules)));
-  for (const entry of entries) {
-    if (entry.name === '.pnpm-task-run-state-v1' || entry.name === readinessMarker || excludedNames.includes(entry.name)) continue;
+  const activeEntries = entries.filter(entry =>
+    entry.name !== '.pnpm-task-run-state-v1' && entry.name !== readinessMarker && !excludedNames.includes(entry.name),
+  );
+  await Promise.all(activeEntries.map(async entry => {
     const source = join(installedModules, entry.name);
     const target = join(targetModules, entry.name);
-    const info = entry.isSymbolicLink() ? await stat(source) : entry;
-    const captured = await lstat(target).catch(error => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
+    const [info, captured] = await Promise.all([
+      entry.isSymbolicLink() ? stat(source) : Promise.resolve(entry),
+      lstat(target).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      }),
+    ]);
     if (captured?.isFile() && info.isDirectory()) {
       await unlink(target);
     } else if (captured) {
@@ -207,7 +211,7 @@ export async function mountInstalledNodeModules({ sourceModules, targetModules, 
       if (captured.isDirectory() && info.isDirectory()) {
         await mountInstalledNodeModules({ sourceModules: source, targetModules: target });
       }
-      continue;
+      return;
     }
     if (info.isDirectory()) {
       await symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir');
@@ -219,7 +223,7 @@ export async function mountInstalledNodeModules({ sourceModules, targetModules, 
       // Keep mutable metadata files such as .modules.yaml private.
       await copyFile(source, target);
     }
-  }
+  }));
 }
 
 /**
@@ -230,11 +234,17 @@ export async function mountInstalledNodeModules({ sourceModules, targetModules, 
  */
 export async function mountCapturedWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs, capturedFiles = [], capturedOnly = false, modulesViewDir = captureDir }) {
   const workspaces = new Map();
-  for (const dir of workspaceDirs) {
+  const capturedMetadata = await Promise.all(workspaceDirs.map(async dir => {
     const capturedDir = join(captureDir, dir);
-    const metadata = JSON.parse(await readFile(join(capturedDir, 'package.json'), 'utf8'));
+    const [raw, resolvedDir] = await Promise.all([
+      readFile(join(capturedDir, 'package.json'), 'utf8'),
+      capturedOnly ? realpath(capturedDir) : Promise.resolve(capturedDir),
+    ]);
+    return { metadata: JSON.parse(raw), resolvedDir };
+  }));
+  for (const { metadata, resolvedDir } of capturedMetadata) {
     if (typeof metadata.name === 'string' && metadata.name.startsWith('@happier-dev/')) {
-      workspaces.set(metadata.name, capturedOnly ? await realpath(capturedDir) : capturedDir);
+      workspaces.set(metadata.name, resolvedDir);
     }
   }
   // Copied build tooling has workspace imports beyond the package build graph.
@@ -266,17 +276,20 @@ export async function mountCapturedWorkspaceDependencies({ sourceDir, captureDir
     const excludedNames = capturedOnly ? ['@happier-dev', '.cache', '.vite', '.vite-temp'] : ['@happier-dev'];
     await mountInstalledNodeModules({ sourceModules, targetModules: modules, excludedNames });
     await mkdir(join(modules, '@happier-dev'), { recursive: true });
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
     const installedWorkspaces = capturedOnly ? [] : await readdir(join(sourceModules, '@happier-dev')).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
-    for (const name of installedWorkspaces) if (!workspaces.has(`@happier-dev/${name}`)) {
-      await symlink(join(sourceModules, '@happier-dev', name), join(modules, '@happier-dev', name), process.platform === 'win32' ? 'junction' : 'dir');
-    }
-    for (const [name, capturedDir] of workspaces) {
-      const target = join(modules, name);
-      // Generation can temporarily remove borrowed tool links, while the
-      // separately mounted captured workspace aliases remain in place.
-      if (capturedOnly && await realpath(target).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error)) === capturedDir) continue;
-      await symlink(capturedDir, target, process.platform === 'win32' ? 'junction' : 'dir');
-    }
+    await Promise.all([
+      ...installedWorkspaces
+        .filter(name => !workspaces.has(`@happier-dev/${name}`))
+        .map(name => symlink(join(sourceModules, '@happier-dev', name), join(modules, '@happier-dev', name), linkType)),
+      ...[...workspaces.entries()].map(async ([name, capturedDir]) => {
+        const target = join(modules, name);
+        // Generation can temporarily remove borrowed tool links, while the
+        // separately mounted captured workspace aliases remain in place.
+        if (capturedOnly && await realpath(target).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error)) === capturedDir) return;
+        await symlink(capturedDir, target, linkType);
+      }),
+    ]);
   }
 }
 

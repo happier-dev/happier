@@ -38,19 +38,21 @@ export async function pruneStackRunnerLogs({
     if (error?.code === 'ENOENT') return [];
     throw error;
   });
-  const candidates = [];
+  const matchedEntries = [];
   for (const entry of entries) {
     if (!entry.isFile()) continue;
     const match = RUNNER_LOG_NAME.exec(entry.name);
     if (!match) continue;
-    const path = resolve(logsDir, entry.name);
+    matchedEntries.push({ path: resolve(logsDir, entry.name), sequence: Number(match[1]) });
+  }
+  const statted = await Promise.all(matchedEntries.map(async ({ path, sequence }) => {
     const fileStat = await stat(path).catch((error) => {
       if (error?.code === 'ENOENT') return null;
       throw error;
     });
-    if (!fileStat) continue;
-    candidates.push({ path, sequence: Number(match[1]), size: fileStat.size });
-  }
+    return fileStat ? { path, sequence, size: fileStat.size } : null;
+  }));
+  const candidates = statted.filter(Boolean);
   candidates.sort((left, right) => right.sequence - left.sequence || left.path.localeCompare(right.path));
 
   const historyLimit = positiveInteger(keepCount, DEFAULT_KEEP_COUNT);
@@ -70,8 +72,10 @@ export async function pruneStackRunnerLogs({
       keptPaths.push(candidate.path);
       continue;
     }
-    await rm(candidate.path, { force: true });
     removedPaths.push(candidate.path);
+  }
+  if (removedPaths.length) {
+    await Promise.all(removedPaths.map((path) => rm(path, { force: true })));
   }
 
   return { keptPaths, removedPaths };
