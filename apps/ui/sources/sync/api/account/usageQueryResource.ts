@@ -4326,7 +4326,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         // while quota is watched, including host reads without a Plans widget.
         const needsMetadata = scope && keys.size > 0 && readQuotaFeatureDecision(sharedContext, scope)?.state === 'enabled'
             && [...listeners.values()].some(watched => watched.readsAllowance && watched.queries.length > 0);
-        if (needsMetadata && !unobserveMetadata) unobserveMetadata = observeConnectedMetadataCatalog(lifetime.scope);
+        if (needsMetadata && !unobserveMetadata) unobserveMetadata = observeConnectedMetadataCatalog(lifetime.scope, 'presentation');
         else if (!needsMetadata && unobserveMetadata) { unobserveMetadata(); unobserveMetadata = undefined; }
         for (const [key, dispose] of qualifiedUnwatches) {
             if (!keys.has(key)) { dispose(); qualifiedUnwatches.delete(key); }

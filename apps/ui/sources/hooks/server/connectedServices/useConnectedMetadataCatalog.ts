@@ -24,6 +24,7 @@ export function useConnectedMetadataCatalog<T>(requestedScope?: ServerAccountSco
     }, [scope, selector]);
     const snapshot = React.useSyncExternalStore(subscribeConnectedMetadataCatalog, read, read);
     const enabled = options?.enabled !== false;
-    React.useEffect(() => scope && enabled ? observeConnectedMetadataCatalog(scope) : undefined, [scope, enabled]);
+    const demand = selector === selectConnectedMetadataLabels ? 'presentation' : 'all';
+    React.useEffect(() => scope && enabled ? observeConnectedMetadataCatalog(scope, demand) : undefined, [scope, enabled, demand]);
     return snapshot;
 }

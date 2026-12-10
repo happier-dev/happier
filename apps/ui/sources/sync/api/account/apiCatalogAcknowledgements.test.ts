@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -21,6 +21,40 @@ const { applySavedSecretCatalogPage, getSavedSecretCatalogSnapshot } = await imp
 const { getRemoteHostCatalogSnapshot } = await import('@/sync/store/settings/remoteHostCatalogSnapshot');
 
 describe('catalog mutation acknowledgement', () => {
+    it('serves a presentation observer without reading acknowledgements, then supplies a full observer', async () => {
+        const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const reads: string[] = [];
+        const account = await restoreServerAccountForTest({ serverUrl: 'https://catalog-labels.example.test',
+            accountId: 'account-catalog-labels', request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: 'account-catalog-labels' });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 || path === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1) {
+                    reads.push(path);
+                    return Response.json({ status: 'present', revision: 4, content: { t: 'plain', v: { v: 1, entries: [] } } });
+                }
+                return createEmptyAccountBootstrapHttpResponse(path, init) ?? Response.json({ error: 'not_found' }, { status: 404 });
+            } });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
+        const { observeConnectedMetadataCatalog } = await import('@/sync/engine/settings/connectedMetadataCatalogEngine');
+        const context = await captureLazyActionAccountContext(account.home.id);
+        const scope = context.accountLifetime.scope;
+        let stopLabels: (() => void) | undefined;
+        let stopFull: (() => void) | undefined;
+        try {
+            await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
+            retainAccountSettingsRawSnapshot(scope, 7, {});
+            stopLabels = observeConnectedMetadataCatalog(scope, 'presentation');
+            await vi.waitFor(() => expect(getConnectedMetadataCatalog(scope).presentationRevision).toBe(4));
+            expect(reads).toEqual([CONNECTED_PRESENTATION_ROWS_ROUTE_V1]);
+            stopFull = observeConnectedMetadataCatalog(scope);
+            await vi.waitFor(() => expect(getConnectedMetadataCatalog(scope).acknowledgementsRevision).toBe(4));
+            expect(reads.filter(route => route === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1)).toHaveLength(1);
+        } finally { stopFull?.(); stopLabels?.(); context.dispose(); await account.dispose(); }
+    });
+
     it('serves a finite metadata read and leaves legacy Settings maintenance to the first observer', async () => {
         const { profileDefaults } = await import('@/sync/domains/profiles/profile');
         const { useStorage } = await import('@/sync/domains/state/storageStore');

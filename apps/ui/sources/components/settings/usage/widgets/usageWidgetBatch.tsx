@@ -68,7 +68,7 @@ const USAGE_WIDGET_DEMAND = {
   usage_projections: { includeAccounting: false, includeQuota: true, includeQuotaHistory: true, includeSessionEvidence: false, includeWorkEvidence: false },
   usage_resets: { includeAccounting: false, includeQuota: true, includeQuotaHistory: true, includeSessionEvidence: false, includeWorkEvidence: false },
   // Plan fit also renders the recorded-week projection, whose producer consumes calendar activity.
-  usage_plan_fit: { includeActivity: true, includeQuota: true, includeQuotaHistory: true, includeSessionEvidence: false, includeWorkEvidence: false },
+  usage_plan_fit: { includeActivity: true, activityResolution: 'calendar', includeQuota: true, includeQuotaHistory: true, includeSessionEvidence: false, includeWorkEvidence: false },
   usage_project_ledger: { includeSessionEvidence: false, includeWorkEvidence: true },
   usage_session_value: { includeSessionEvidence: false, includeWorkEvidence: true },
   usage_outcomes: { includeSessionEvidence: false, includeWorkEvidence: true },
@@ -94,7 +94,7 @@ const USAGE_WIDGET_DEMAND = {
   usage_machines: { includeAccounting: false, includeSessionEvidence: false, includeWorkEvidence: false },
   usage_projects: { includeAccounting: false, includeSessionEvidence: false, includeWorkEvidence: false },
 } satisfies Record<UsageQueryWidgetId, Readonly<Pick<UsageQuery, 'includeSessionEvidence' | 'includeWorkEvidence'> & Partial<Pick<UsageQuery,
-  'includeAccounting' | 'includeCoach' | 'includeQuota' | 'includeQuotaHistory' | 'includeTranscriptEvidence' | 'includeSeries' | 'includeInsights' | 'includeActivity' | 'includeComparison'
+  'includeAccounting' | 'includeCoach' | 'includeQuota' | 'includeQuotaHistory' | 'includeTranscriptEvidence' | 'includeSeries' | 'includeInsights' | 'includeActivity' | 'activityResolution' | 'includeComparison'
   | 'includeLeaders' | 'includeModelTimeline' | 'includeEngineTimeline' | 'includeMessageStats' | 'workProjection' | 'deferUnconvertedTranscripts'>>>>;
 
 export function isUsageQueryWidget(id: string): id is UsageQueryWidgetId {
@@ -375,7 +375,7 @@ export function resolveUsageWidgetQuery(
     const { metric, ...queryClauses } = clauses;
     if (metric !== undefined && effective.has('metric')) resolvedInput.metric = metric;
     const { style, colourBy: _colourBy, day: _day, ...queryInput } = resolvedInput;
-    // Activity consumers need both calendar and weekday/hour facts, irrespective of partial route read clauses.
+    // Widget demand owns activity resolution, irrespective of partial route read clauses.
     // Direct usage.query callers retain their explicit includeActivity/activityResolution semantics.
     const singleSession = typeof input.session === 'string' && input.session.length > 0
       || Array.isArray(input.session) && input.session.length === 1;

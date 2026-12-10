@@ -33,6 +33,7 @@ export type ConnectedMetadataSourceTransferV1 = Readonly<{
 }>;
 export type ConnectedMetadataLoadInputV1 = Readonly<{
     mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; signal?: AbortSignal;
+    presentationOnly?: boolean;
     readPresentationRow(): Promise<z.infer<typeof ConnectedPresentationRowReadResponseV1Schema>>;
     readAcknowledgementsRow(): Promise<z.infer<typeof ConnectedAcknowledgementsRowReadResponseV1Schema>>;
     transfer?: ConnectedMetadataSourceTransferV1;
@@ -52,13 +53,16 @@ function transportFailureReason(error: unknown): string {
     return error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.length > 0
         ? error.code : 'unreachable';
 }
+async function readRow<T>(read: () => Promise<T>): Promise<T | RowTransportFailure> {
+    try { return await read(); }
+    catch (error) { return { status: 'transport-unavailable', reason: transportFailureReason(error) }; }
+}
 async function readRows(input: ConnectedMetadataLoadInputV1, observed: Partial<MetadataRows> = {}): Promise<MetadataRows> {
-    const [presentation, acknowledgements] = await Promise.allSettled([
-        observed.presentation ?? input.readPresentationRow(),
-        observed.acknowledgements ?? input.readAcknowledgementsRow(),
+    const [presentation, acknowledgements] = await Promise.all([
+        observed.presentation ?? readRow(() => input.readPresentationRow()),
+        observed.acknowledgements ?? readRow(() => input.readAcknowledgementsRow()),
     ]);
-    return { presentation: presentation.status === 'fulfilled' ? presentation.value : { status: 'transport-unavailable' as const, reason: transportFailureReason(presentation.reason) },
-        acknowledgements: acknowledgements.status === 'fulfilled' ? acknowledgements.value : { status: 'transport-unavailable' as const, reason: transportFailureReason(acknowledgements.reason) } };
+    return { presentation, acknowledgements };
 }
 function presentationSnapshot(input: ConnectedMetadataLoadInputV1, row: PresentationRead | RowTransportFailure): ConnectedPresentationCatalogSnapshotV1 {
     if (row.status === 'transport-unavailable') return { status: 'unavailable', reason: row.reason };
@@ -91,7 +95,19 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
     if (input.signal?.aborted) return unavailable('cancelled');
     if (input.mode === 'plain' && input.material !== null) return unavailable('account-mode-mismatch');
     if (input.mode === 'e2ee' && input.material === null) return unavailable('encryption-material-unavailable');
-    let rows = await readRows(input);
+    let rows: MetadataRows;
+    if (input.presentationOnly && (!input.transfer || input.transfer.needsSourceCleanup?.() === false)) {
+        const presentation = await readRow(() => input.readPresentationRow());
+        if (input.signal?.aborted) return unavailable('cancelled');
+        // A missing destination may still require the admitted Settings transfer.
+        // Without maintenance, the presentation status suffices even for absence.
+        if (presentation.status !== 'absent' || !input.transfer) {
+            return { presentation: presentationSnapshot(input, presentation), acknowledgements: { status: 'loading' } };
+        }
+        rows = await readRows(input, { presentation });
+    } else {
+        rows = await readRows(input);
+    }
     if (input.signal?.aborted) return unavailable('cancelled');
     let catalog: ConnectedMetadataCatalogV1 = { presentation: presentationSnapshot(input, rows.presentation),
         acknowledgements: acknowledgementSnapshot(input, rows.acknowledgements) };

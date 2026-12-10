@@ -202,7 +202,7 @@ function writeAcknowledgements(context: ConnectedMetadataAccountContext, input: 
 }
 type Publication = Readonly<{ onReady?: (projection: ConnectedMetadataCatalogV1, isCurrent: () => boolean) => void; hasPendingCleanup?: () => boolean;
     /** This Account's previous read left its source or history cleanup pending. */
-    sourceCleanupPending?: boolean; mayMaintain?: () => boolean }>;
+    sourceCleanupPending?: boolean; mayMaintain?: () => boolean; presentationOnly?: boolean }>;
 export async function readConnectedMetadataCatalogInContext(context: ConnectedMetadataAccountContext, signal?: AbortSignal,
     publication?: Publication, maintenance = true): Promise<ConnectedMetadataCatalogV1> {
     return readConnectedMetadataCatalog(context, signal, publication, maintenance);
@@ -227,7 +227,7 @@ async function readConnectedMetadataCatalog(context: ConnectedMetadataAccountCon
             onReady(catalog, context.accountLifetime.isCurrent);
             disclosed = catalog;
         } : undefined;
-        const result = await loadConnectedMetadataCatalogV1({ mode, material, signal,
+        const result = await loadConnectedMetadataCatalogV1({ mode, material, signal, presentationOnly: publication?.presentationOnly,
         readPresentationRow: () => apiReadConnectedPresentationRow(captured, signal),
         readAcknowledgementsRow: () => apiReadConnectedAcknowledgementsRow(captured, signal),
         hasPendingCleanup: publication?.hasPendingCleanup,

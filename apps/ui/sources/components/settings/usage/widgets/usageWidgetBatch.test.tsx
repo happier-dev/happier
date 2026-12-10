@@ -32,6 +32,7 @@ import {
   useUsageWidgetModel,
   useUsageWidgetPageHasCoverageDetail,
   buildUsageWidgetQueryPlan,
+  resolveUsageWidgetQuery,
 } from './usageWidgetBatch';
 import { useUsageWidgetQueryModel, type UsageWidgetBodyModel, type UsageWidgetSliceProjection } from '../useUsageWidgetResource';
 import { readUsageWidgetQueryOverrides, resolveUsageWidgetPageInitialQuery } from '../usageWidgetPageContext';
@@ -2110,4 +2111,12 @@ describe('Usage page batch', () => {
     expect(home.httpRequests.filter(request => request.path === '/v2/usage/query'
       || request.path === '/v2/sessions/read-batch' || request.path.endsWith('/messages'))).toHaveLength(0);
   });
+});
+it('requests calendar activity for Plan Fit and pending reset work only for Resets', () => {
+    const planFit = resolveUsageWidgetQuery({}, {}, 'usage_plan_fit', false)?.query;
+    const projections = resolveUsageWidgetQuery({}, {}, 'usage_projections', false)?.query;
+    const resets = resolveUsageWidgetQuery({}, {}, 'usage_resets', false)?.query;
+    expect([planFit, projections, resets].filter(query => query && query.includeQuota !== false && query.includeQuotaPendingWork !== false)).toEqual([resets]);
+    expect(planFit?.includeActivity).toBe(true);
+    expect(Number(planFit?.activityResolution !== 'calendar')).toBe(0);
 });

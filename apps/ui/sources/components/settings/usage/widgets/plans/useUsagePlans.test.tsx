@@ -38,6 +38,7 @@ import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection
 import { advanceConnectedAccountDescriptorProjectionState, createConnectedAccountDescriptorProjectionLoadingState } from '@/sync/domains/connectedServices/connectedAccountDescriptorProjection';
 import { getConnectedServiceRegistrySnapshot, readConnectedServiceDeclaredCapabilities } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { retainAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 
 let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 afterEach(async () => { standardCleanup(); clearMachineRequestReachabilityForTest(); retireActiveServerAccountScopeLifetime(); await home?.dispose(); home = undefined; });
@@ -58,6 +59,7 @@ it('reads Connected Metadata only once there is an admitted pool to name on Home
   publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
   const scope = { serverId: server.id, accountId: profile.id };
   storage.setState({ profileScope: scope, settingsScope: scope, profile });
+  retainAccountSettingsRawSnapshot(scope, 1, {});
   const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
   const query = normalizeUsageQuery({});
   let slice = resolveUsagePageAggregation({ queries: [query], sources: [] }, bundledUsageModelPriceCatalog).results[0]!;
@@ -85,7 +87,7 @@ it('reads Connected Metadata only once there is an admitted pool to name on Home
       state: {}, members: [], activeConnectedAccountId: null, createdAt: 1, updatedAt: 1 });
     await act(async () => storage.getState().applyProfile({ ...profile, connectedAccountGroupsV4: [group] }));
     await expect.poll(() => hook.getCurrent().projection.pools[0]?.name).toBe('Named pool');
-    expect(metadataReads()).toEqual([CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1]);
+    expect(metadataReads()).toEqual([CONNECTED_PRESENTATION_ROWS_ROUTE_V1]);
   } finally { await hook.unmount(); }
 });
 
