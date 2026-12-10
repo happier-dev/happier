@@ -153,7 +153,7 @@ const EventMapSchema = lazyZodSchema(() => z.pipe((<I extends z.core.$ZodType, O
 
 export const AttentionDeliveryChannelConfigSchema = lazyZodSchema(() => z.catch(z.looseObject({
     enabled: z._default(z.boolean(), true),
-    events: z._default(EventMapSchema, {}),
+    events: z._default(EventMapSchema, EventMapSchema.parse({})),
     quietHoursBehavior: z.catch(z.optional(AttentionQuietHoursBehaviorSchema), undefined),
     previewBehavior: z.catch(z.optional(AttentionPreviewBehaviorSchema), undefined),
     soundId: z.catch(z.optional(z.string().check(z.trim(), z.minLength(1))), undefined),

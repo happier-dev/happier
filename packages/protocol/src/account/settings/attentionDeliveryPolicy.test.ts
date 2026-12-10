@@ -8,6 +8,7 @@ import {
   type ResolveAttentionDeliveryPolicyDecisionParams,
 } from './attentionDeliveryPolicy.js';
 import { parseAccountSettings, resolveAttentionDecision } from './attentionDeliveryPolicy.testkit.js';
+import { readAccountAttentionDeliveryPolicy } from './attentionPolicyIngress.js';
 import {
   resolveAttentionDeliveryPolicyDecision,
   resolveAttentionDeliveryPreviewBehavior,
@@ -136,6 +137,13 @@ describe('attentionDeliveryPolicyV1 resolver', () => {
     for (const eventId of REMOTE_ALERT_ATTENTION_DELIVERY_EVENT_IDS) {
       expect(DEFAULT_ATTENTION_DELIVERY_POLICY_V1.events[eventId]).toEqual({ enabled: true });
       expect(DEFAULT_ATTENTION_DELIVERY_POLICY_V1.channels.expo_push.events[eventId]).toEqual({ enabled: true });
+    }
+  });
+
+  it('completes every event of a channel that was stored without an events map', () => {
+    const policy = readAccountAttentionDeliveryPolicy({ attentionDeliveryPolicyV1: { v: 1, channels: { expo_push: { enabled: true } } } });
+    for (const eventId of REMOTE_ALERT_ATTENTION_DELIVERY_EVENT_IDS) {
+      expect(policy.channels.expo_push.events[eventId]).toEqual({ enabled: true });
     }
   });
 
