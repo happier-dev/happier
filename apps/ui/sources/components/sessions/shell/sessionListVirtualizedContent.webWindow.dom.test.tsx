@@ -366,17 +366,20 @@ describe('session list web window while row and header heights change', () => {
         ...createPlainSessionByIdResponseFixture(session).session, viewer: createSessionOwnerViewerFixture(session),
       })), nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false });
       if (['/v2/sessions/active', '/v2/sessions/attention'].includes(path)) return Response.json({ sessions: [], nextCursor: null, hasNext: false });
+      if (sessions.some(session => path === `/v2/sessions/${session.id}/messages`)) {
+        return Response.json({ messages: [], hasMore: false });
+      }
       return createEmptyAccountBootstrapHttpResponse(path, init) ?? http.request(input, init);
     } });
-    function CurrentList(props: Readonly<{ interactive: boolean }>) {
-      const state = useSessionListViewState('all', { pathname: '/', surfaceOwnership: { interactive: props.interactive } });
+    function CurrentList(props: Readonly<{ interactive: boolean; pathname: string }>) {
+      const state = useSessionListViewState('all', { pathname: props.pathname, surfaceOwnership: { interactive: props.interactive } });
       return <KeyboardAwareScreen {...(state.keyboardZoneProps as Record<string, unknown>)}>
         <input aria-label="Session search" />
         <span>{state.nodes.length}</span>
       </KeyboardAwareScreen>;
     }
-    const render = (interactive: boolean) => <InjectedAuthProvider credentials={account.credentials}>
-      <InboxSummaryProvider><AppPaneProvider><CommandPaletteProvider><CurrentList interactive={interactive} /></CommandPaletteProvider></AppPaneProvider></InboxSummaryProvider>
+    const render = (interactive: boolean, pathname = '/') => <InjectedAuthProvider credentials={account.credentials}>
+      <InboxSummaryProvider><AppPaneProvider><CommandPaletteProvider><CurrentList interactive={interactive} pathname={pathname} /></CommandPaletteProvider></AppPaneProvider></InboxSummaryProvider>
     </InjectedAuthProvider>;
     try {
       await storage.getState().activateSettingsScope({ serverId, accountId: 'u1' });
@@ -395,9 +398,18 @@ describe('session list web window while row and header heights change', () => {
       vi.mocked(router.navigate).mockClear();
       await act(async () => { zone.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true })); });
       await settle();
+      expect(router.navigate).not.toHaveBeenCalled();
+      await act(async () => { zone.dispatchEvent(new KeyboardEvent('keyup', { key: 'Alt', bubbles: true })); });
+      await settle();
       const firstRoute = vi.mocked(router.navigate).mock.calls.at(-1)?.[0];
       expect(firstRoute).toEqual(expect.stringMatching(/\/session\/keyboard-(first|second)\?/));
+      const openedSessionPath = new URL(String(firstRoute), 'https://keyboard-list.test').pathname;
+      await act(async () => root.render(render(true, openedSessionPath)));
+      await settle();
       await act(async () => { zone.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true })); });
+      await settle();
+      expect(router.navigate).toHaveBeenCalledTimes(1);
+      await act(async () => { zone.dispatchEvent(new KeyboardEvent('keyup', { key: 'Alt', bubbles: true })); });
       await settle();
       const secondRoute = vi.mocked(router.navigate).mock.calls.at(-1)?.[0];
       expect(secondRoute).toEqual(expect.stringMatching(/\/session\/keyboard-(first|second)\?/));
