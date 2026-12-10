@@ -39,9 +39,10 @@ import {
   type HomeEconomicsMonth,
 } from './homeEconomicsStatement';
 import { HomeEconomicsAccounts } from './HomeEconomicsAccounts';
+import { HomeEconomicsFixedCosts } from './HomeEconomicsFixedCosts';
 import { HomeEconomicsRates } from './HomeEconomicsRates';
 
-type EconomicsTab = 'overview' | 'accounts' | 'rates';
+type EconomicsTab = 'overview' | 'accounts' | 'fixed' | 'rates';
 
 type PeriodState = Readonly<{
   status: 'loading' | 'settled';
@@ -221,6 +222,7 @@ const EconomicsBody = React.memo(function EconomicsBody(
           tabs={[
             { id: 'overview', label: t('homeGovernance.economics.overviewTab') },
             { id: 'accounts', label: t('homeGovernance.economics.accountsTab') },
+            { id: 'fixed', label: t('homeGovernance.economics.fixedCosts') },
             { id: 'rates', label: t('homeGovernance.economics.ratesTab') },
           ]}
           activeTabId={tab}
@@ -230,6 +232,7 @@ const EconomicsBody = React.memo(function EconomicsBody(
       </ItemGroup>
       {tab === 'overview' ? <EconomicsStatement month={month} statement={buildHomeEconomicsStatement(read.period)} /> : null}
       {tab === 'accounts' ? <HomeEconomicsAccounts context={context} month={month} renderPeriod={renderAccountPeriod} /> : null}
+      {tab === 'fixed' ? <HomeEconomicsFixedCosts context={context} month={month} onChanged={retry} /> : null}
       {tab === 'rates' ? <HomeEconomicsRates context={context} /> : null}
     </>
   );

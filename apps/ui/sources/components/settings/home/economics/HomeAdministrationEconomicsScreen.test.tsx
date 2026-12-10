@@ -26,12 +26,18 @@ installSettingsViewCommonModuleMocks({
     useNavigation: () => ({ setOptions: vi.fn() }),
     useLocalSearchParams: () => ({}),
   }),
+  modal: async () =>
+    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+      renderCustomModals: true,
+      confirmResult: true,
+    }).module,
 });
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { resetServerFeaturesClientForTests } =
   await import('@/sync/api/capabilities/serverFeaturesClient');
+const { Modal, ModalProvider } = await import('@/modal');
 const { HomeAdministrationEconomicsScreen } =
   await import('./HomeAdministrationEconomicsScreen');
 
@@ -104,8 +110,18 @@ async function renderEconomics(serverId: string) {
     await import('@/sync/engine/home/governance/homeGovernanceEngine');
   resetHomeGovernanceEngineForTests();
   return renderScreen(
-    <HomeAdministrationEconomicsScreen serverId={serverId} nowMs={NOW} />,
+    <ModalProvider>
+      <HomeAdministrationEconomicsScreen serverId={serverId} nowMs={NOW} />
+    </ModalProvider>,
   );
+}
+
+/** The field's own input: its testID also marks the wrapper that draws it. */
+function typeInto(screen: Awaited<ReturnType<typeof renderEconomics>>, testID: string, text: string) {
+  screen.tree.root
+    .findAllByProps({ testID })
+    .find((node) => typeof node.props.onChangeText === 'function')!
+    .props.onChangeText(text);
 }
 
 const ids = (screen: Awaited<ReturnType<typeof renderEconomics>>) =>
@@ -120,6 +136,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  Modal.hideAll();
   standardCleanup();
 });
 
@@ -152,6 +169,56 @@ describe('HomeAdministrationEconomicsScreen', () => {
     });
     expect(harness.requestsFor(applyPath).map(request => request.input))
       .toEqual([{ expectedVersion: 1, rates: { ...rates, storageUsdPerGiBMonth: 4.5 } }]);
+  });
+
+  it('lets an owner add and remove the month’s fixed costs, and re-reads the statement after each (C-COR-4)', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    const readPath = '/v1/home/economics/fixed-costs/read';
+    const applyPath = '/v1/home/economics/fixed-costs/apply';
+    harness.answer(home, readPath, { body: { entries: [
+      { id: 'hosting-1', monthKey: '2027-06', category: 'Hosting', amountCents: 328_635, currency: 'usd' },
+    ] } });
+    harness.answer(home, applyPath, { body: { changed: true } });
+    const screen = await renderEconomics(home);
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-tab:fixed');
+    });
+    await act(async () => screen.findByTestId('home-economics-tab:fixed').props.onPress());
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-fixed-cost:hosting-1');
+    });
+    expect(harness.requestsFor(readPath).map(request => request.input)).toEqual([{ monthKey: '2027-06' }]);
+    const periodReads = harness.requestsFor(PERIOD_PATH).length;
+
+    await act(async () => screen.findByTestId('home-economics-fixed-cost-add').props.onPress());
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-fixed-cost-body');
+    });
+    await act(async () => typeInto(screen, 'home-economics-fixed-cost-name', 'Domains'));
+    await act(async () => typeInto(screen, 'home-economics-fixed-cost-amount', '12.50'));
+    await act(async () => screen.findByTestId('home-economics-fixed-cost-save').props.onPress());
+    await waitForHomeGovernance(() => {
+      expect(harness.requestsFor(applyPath)).toHaveLength(1);
+    });
+    expect(harness.requestsFor(applyPath)[0]!.input).toEqual({
+      operation: 'set',
+      entry: { id: expect.any(String), monthKey: '2027-06', category: 'Domains', amountCents: 1250, currency: 'usd' },
+    });
+    await waitForHomeGovernance(() => {
+      expect(harness.requestsFor(readPath)).toHaveLength(2);
+      expect(harness.requestsFor(PERIOD_PATH).length).toBeGreaterThan(periodReads);
+    });
+
+    await act(async () => screen.findByTestId('home-economics-fixed-cost:hosting-1').props.onPress());
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-fixed-cost-remove');
+    });
+    await act(async () => screen.findByTestId('home-economics-fixed-cost-remove').props.onPress());
+    await waitForHomeGovernance(() => {
+      expect(harness.requestsFor(applyPath)).toHaveLength(2);
+    });
+    expect(harness.requestsFor(applyPath)[1]!.input).toEqual({ operation: 'remove', id: 'hosting-1' });
   });
 
   it('reads the month for the selected account only when its drill-down opens', async () => {
