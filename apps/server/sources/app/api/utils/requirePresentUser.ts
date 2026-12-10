@@ -33,17 +33,6 @@ export function isPresentUserAuthTokenKind(authTokenKind: unknown): boolean {
     return authTokenKind === "account" || authTokenKind === "terminal";
 }
 
-/** Account Security changes require a sign-in without a verified Machine binding. */
-export async function requireAccountSecurityMutation(
-    request: AuthenticatedRouteRequest & Readonly<{ authMachineId?: string | null }>,
-    reply: AuthenticatedRouteReply,
-): Promise<unknown> {
-    if (hasVerifiedMachineBinding(request.authMachineId)) {
-        return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
-    }
-    return requirePresentUser(request, reply);
-}
-
 /**
  * Admits only a person-class credential: an Account (app) or terminal (CLI
  * login) credential, whatever its per-invocation authority. An

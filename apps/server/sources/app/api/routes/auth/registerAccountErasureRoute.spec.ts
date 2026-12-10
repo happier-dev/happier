@@ -210,7 +210,7 @@ describe("registerAccountErasureRoute", () => {
         await db.uploadedFile.create({ data: { accountId: "blob-owner", path: "retained-public-file" } });
         const remove = vi.spyOn(blobFiles, "deletePublicFile").mockRejectedValue(new Error("Storage unavailable"));
         const token = await auth.createToken("blob-owner", undefined, {
-            signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+            signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user",
         });
         await withAuthenticatedTestApp(app => {
             app.decorate("disconnectAccountSockets", () => {});

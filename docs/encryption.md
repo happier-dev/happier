@@ -6341,6 +6341,10 @@ without an installation key requires re-pairing.
   requires an interactive sign-in with present-user authority. A sign-in bound to
   a current Full Machine can approve. A Restricted Machine receives the typed
   `present_user_required` refusal, as do calls made with automation authority.
+- Account Security changes such as recovery-key rotation, password changes,
+  encryption migration and API-token issuance require a current unbound Account
+  app sign-in with present-user authority. Home returns `present_user_required`
+  for Machine-bound, terminal, legacy and automation credentials on these writes.
 - An unbound Account app sign-in can read or save `cloudMachineDefaultAccess`
   using `GET` or `PUT /v1/account/cloud-machine-default-access`. The stored
   preference starts at Full and applies to eligible newly enrolled cloud

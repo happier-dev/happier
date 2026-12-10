@@ -16,7 +16,7 @@ import { AccountRecipientKeyUnavailableError } from "@happier-dev/protocol/teams
 
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { requireAccountSecurityMutation } from "@/app/api/utils/requirePresentUser";
+import { requireNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
 import { verifyRequestPrincipal } from "@/app/api/utils/verifyRequestPrincipal";
 import { auth, ApiTokenOperationError } from "@/app/auth/auth";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
@@ -556,7 +556,7 @@ function renderMcpOAuthConsentHtml(params: Readonly<{
                         if (typeof request.headers.authorization === "string" && request.headers.authorization.length > 0) {
                             await app.authenticate(request, reply);
                             if (reply.sent) return;
-                            await requireAccountSecurityMutation(request, reply);
+                            await requireNonMachinePresentUserSignIn(request, reply);
                             return;
                         }
                         const rawBody = request.body as { consent_token?: unknown } | undefined;

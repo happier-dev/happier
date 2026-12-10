@@ -87,7 +87,7 @@ describe("authRoutes (Account erasure) (integration)", () => {
 
     it("confirms erasure of a fresh Account with no Teams or Machines", async () => {
         const account = await createE2eeAccount();
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user" });
         const app = createTestApp();
         try {
             const response = await app.inject({
@@ -238,7 +238,7 @@ describe("authRoutes (Account erasure) (integration)", () => {
             data: { id: "account-erasure-machine", accountId: account.id, metadata: "fixture" },
         });
         const [signedToken, pat] = await Promise.all([
-            auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" }),
+            auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user" }),
             auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Automation cannot erase Accounts") }),
         ]);
         const app = createTestApp();

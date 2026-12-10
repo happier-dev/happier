@@ -1,7 +1,6 @@
 import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessRequestV1Schema, AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokenIntrospectionConnectionFailureV1Schema, AccountApiTokenIntrospectionSubjectFailureV1Schema, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokenChildCreateRequestV1Schema, AccountApiTokenChildRevokeRequestV1Schema, AccountApiTokenSelfV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { z } from "zod/mini";
 import { AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateHttpInputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
-import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { db } from '@/storage/db';
 
 import {
@@ -13,7 +12,7 @@ import {
 } from "@/app/auth/auth";
 import {
     PresentUserRequiredResponseSchema,
-    requireAccountSecurityMutation,
+    requireNonMachinePresentUserSignIn,
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -56,7 +55,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
         ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
         {
             config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
-            preHandler: [app.authenticate, requireAccountSecurityMutation],
+            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
             attachValidation: true,
             schema: {
                 body: AccountApiTokensCreateHttpInputV1Schema,
@@ -72,12 +71,8 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             if (request.validationError) {
                 return await reply.code(400).send({ error: "invalid_request" });
             }
-            // A direct terminal sign-in can carry automation authority itself.
-            // The execution proof and invocation ceiling identify delegation here.
-            if (request.body.encryption?.access.v === 2 && (
-                request.externalActionExecutionAuthorized
-                || request.headers[AUTHORITY_CEILING_HEADER_V1] === "account_automation"
-            )) {
+            // V2 content-key export additionally requires a direct request.
+            if (request.body.encryption?.access.v === 2 && request.externalActionExecutionAuthorized) {
                 return await reply.code(403).send({ error: "credential_scope_denied" });
             }
 
@@ -265,7 +260,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
 
     app.post(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
-        preHandler: [app.authenticate, requireAccountSecurityMutation], attachValidation: true,
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn], attachValidation: true,
         schema: { body: AccountApiTokensUpdateHttpInputV1Schema, response: {
             200: AccountApiTokensUpdateActionOutputV1Schema, 400: AccountApiTokensServerErrorV1Schema,
             401: AccountApiTokenIntrospectionSubjectFailureV1Schema, 403: z.union([PresentUserRequiredResponseSchema, AccountApiTokensServerErrorV1Schema]),

@@ -81,7 +81,7 @@ function createTestApp() {
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     typed.decorate(
         "authenticate",
-        async (request: { headers: Record<string, unknown>; userId?: string; authAuthority?: "present_user"; authTokenKind?: "account" }, reply: any) => {
+        async (request: { headers: Record<string, unknown>; userId?: string; authAuthority?: "present_user"; authTokenKind?: "account"; authMachineId?: null; authTokenLegacy?: false }, reply: any) => {
             const accountId = request.headers["x-test-user-id"];
             if (typeof accountId !== "string" || accountId.length === 0) {
                 return reply.code(401).send({ error: "Unauthorized" });
@@ -89,6 +89,8 @@ function createTestApp() {
             request.userId = accountId;
             request.authAuthority = "present_user";
             request.authTokenKind = "account";
+            request.authMachineId = null;
+            request.authTokenLegacy = false;
         },
     );
     enableErrorHandlers(typed);

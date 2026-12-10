@@ -134,7 +134,7 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
             data: { publicKey: "sign-out-everywhere-owner" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
         const pat = await auth.createApiToken({
             accountId: account.id,
             tokenId: crypto.randomUUID(),
@@ -182,24 +182,31 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
         }
     });
 
-    it("does not let a PAT or caller-supplied Account id invoke sign out everywhere", async () => {
+    it("refuses a PAT, unbound terminal, or caller-supplied Account id for sign out everywhere", async () => {
         const account = await db.account.create({
             data: { publicKey: "sign-out-everywhere-present-user" },
             select: { id: true },
         });
-        const [signedToken, pat] = await Promise.all([
-            auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" }),
+        const [signedToken, pat, unboundTerminal] = await Promise.all([
+            auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" }),
             auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Automation cannot sign out") }),
+            auth.createToken(account.id, undefined, { signIn: "new", kind: "terminal", authority: "account_automation" }),
         ]);
         const app = createTestApp();
         await app.ready();
 
         try {
-            const [automationResponse, retargetResponse] = await Promise.all([
+            const [automationResponse, terminalResponse, retargetResponse] = await Promise.all([
                 app.inject({
                     method: "POST",
                     url: SIGN_OUT_EVERYWHERE_PATH,
                     headers: { authorization: `Bearer ${pat.token}` },
+                    payload: { revokeApiTokens: true },
+                }),
+                app.inject({
+                    method: "POST",
+                    url: SIGN_OUT_EVERYWHERE_PATH,
+                    headers: { authorization: `Bearer ${unboundTerminal}` },
                     payload: { revokeApiTokens: true },
                 }),
                 app.inject({
@@ -212,6 +219,8 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
 
             expect(automationResponse.statusCode).toBe(403);
             expect(automationResponse.json()).toEqual({ error: "present_user_required" });
+            expect(terminalResponse.statusCode).toBe(403);
+            expect(terminalResponse.json()).toEqual({ error: "present_user_required" });
             expect(retargetResponse.statusCode).toBe(400);
             expect(retargetResponse.json()).toEqual({ error: "invalid_request" });
             await expect(db.account.findUniqueOrThrow({
@@ -225,7 +234,7 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
 
     it("lets a Machine sign out itself while preserving the Account and its other sign-ins", async () => {
         const account = await db.account.create({ data: { publicKey: "machine-account-security", encryptionMode: "plain" } });
-        const ownerToken = await auth.createToken(account.id, undefined, { signIn: "new", kind: "terminal", authority: "account_automation" });
+        const ownerToken = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
         const machineToken = await auth.createToken(account.id, undefined, { signIn: "new", kind: "terminal", authority: "account_automation" });
         const ownerSignIn = (await auth.verifyToken(ownerToken))?.signIn;
         const machineSignIn = (await auth.verifyToken(machineToken))?.signIn;
@@ -309,7 +318,7 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
             },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
         const session = await db.session.create({
             data: { accountId: account.id, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain" },
         });

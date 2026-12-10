@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { PRESENT_USER_REQUIRED_ERROR, requirePresentUser } from "./requirePresentUser";
+import { PRESENT_USER_REQUIRED_ERROR, requireNonMachinePresentUserSignIn, requirePresentUser } from "./requirePresentUser";
 
 function createReply() {
     const send = vi.fn((payload: unknown) => payload);
@@ -34,5 +34,28 @@ describe("requirePresentUser", () => {
             });
             expect(rejected.code).toHaveBeenCalledWith(403);
         }
+    });
+});
+
+describe("Account Security writes", () => {
+    const interactive = {
+        authTokenKind: "account", authAuthority: "present_user", authTokenLegacy: false, authMachineId: null,
+    };
+
+    it("admits a current interactive Account sign-in without a Machine binding", async () => {
+        const { reply } = createReply();
+        await expect(requireNonMachinePresentUserSignIn(interactive, reply)).resolves.toBeUndefined();
+    });
+
+    it.each([
+        { ...interactive, authAuthority: "account_automation" },
+        { ...interactive, authMachineId: "bound-machine" },
+        { ...interactive, authMachineId: undefined },
+        { ...interactive, authTokenLegacy: true },
+        { ...interactive, authTokenKind: "terminal", authAuthority: "account_automation" },
+    ])("refuses Account Security writes outside an interactive app sign-in (%j)", async (request) => {
+        const { code, reply } = createReply();
+        await expect(requireNonMachinePresentUserSignIn(request, reply)).resolves.toEqual({ error: PRESENT_USER_REQUIRED_ERROR });
+        expect(code).toHaveBeenCalledWith(403);
     });
 });

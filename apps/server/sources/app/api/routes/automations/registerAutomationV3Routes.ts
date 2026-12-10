@@ -92,7 +92,7 @@ import {
     retryBlockedAutomationReplyHandoff,
 } from "@/app/automations/automationReplyHandoffService";
 import type { AutomationListItem, AutomationPatchInput, AutomationRunItem } from "@/app/automations/automationTypes";
-import { requireAccountSecurityMutation, requirePresentUser } from "../../utils/requirePresentUser";
+import { requireNonMachinePresentUserSignIn, requirePresentUser } from "../../utils/requirePresentUser";
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
@@ -369,7 +369,7 @@ export function registerAutomationV3Routes(
 
     const preHandlerForAutomationArming = (request: FastifyRequest<{ Body?: { restrictedArmingGrant?: unknown; termsAcceptance?: unknown } | null }>, reply: FastifyReply) =>
         request.body?.restrictedArmingGrant !== undefined || request.body?.termsAcceptance !== undefined
-            ? requireAccountSecurityMutation(request, reply)
+            ? requireNonMachinePresentUserSignIn(request, reply)
             : requirePresentUser(request, reply);
 
     app.post("/v3/automations", {

@@ -15,7 +15,7 @@ import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWrit
 import { type Fastify } from "../../types";
 import { auth } from "@/app/auth/auth";
 import { z } from "zod/mini";
-import { requireAccountSecurityMutation, requirePresentUser, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
+import { requireNonMachinePresentUserSignIn, requirePresentUser, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
 import { listAccountSignIns, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { eventRouter } from "@/app/events/eventRouter";
 import { completeAccountContentRootUpgradeInTx, readAccountUpgradeBlockingMachineIdsInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
@@ -36,7 +36,7 @@ async function revoke(accountId: string, signInId: string): Promise<boolean> {
 /** Lists and revokes sign-ins for the Account admitted by the request credential. */
 export function registerAccountSignInRoutes(app: Fastify): void {
     const preHandler = [app.authenticate, requirePresentUser];
-    const revokeOtherSignIns = [app.authenticate, requireAccountSecurityMutation];
+    const revokeOtherSignIns = [app.authenticate, requireNonMachinePresentUserSignIn];
     app.post(ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, {
         preHandler,
         schema: {

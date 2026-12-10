@@ -183,7 +183,7 @@ describe("native password public-owner provider contract", () => {
         const password = "password mutation snapshot fixture";
         const credential = { v: 1, kind: "plain_password_hash",
             hash: await hashPasswordMaterial(new TextEncoder().encode(password)) } as const;
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user" });
         const app = createApp();
         await app.ready();
         const routeSelects = (measured: Awaited<ReturnType<typeof captureSqlTelemetry>>) =>
@@ -386,7 +386,7 @@ describe("native password public-owner provider contract", () => {
                 cipher: { algorithm: "aes256gcm", nonce: field(12), ciphertext: field(48) } },
         } : { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode(password)) };
         await db.accountPasswordCredential.create({ data: { accountId: account.id, credential } });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user" });
         const changedEmail = `${randomUUID()}@changed-contention.example.test`;
         const verification = change === "email" ? await inTx(tx => issueNativeAuthOneTimeOperationInTx(tx, {
             v: 1, purpose: "verify_native_email", normalizedEmail: changedEmail,
@@ -548,7 +548,7 @@ describe("native password public-owner provider contract", () => {
         const [first, second] = await Promise.all([attempt(2), attempt(3)]);
         expect(first.challengeId).not.toBe(second.challengeId);
 
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user" });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);

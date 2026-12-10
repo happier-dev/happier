@@ -83,7 +83,7 @@ import {
 } from "@/app/kv/migrateAccountJsonKvEncryptionInTx";
 import {
     PresentUserRequiredResponseSchema,
-    requireAccountSecurityMutation,
+    requireNonMachinePresentUserSignIn,
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
 import {
@@ -694,7 +694,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
     app.post(
         "/v1/account/encryption/migrate/transition/prepare",
         {
-            preHandler: [app.authenticate, requireAccountSecurityMutation],
+            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
             schema: {
                 body: AccountEncryptionMigrateTransitionPrepareRequestSchema,
                 response: {
@@ -741,7 +741,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
     app.post(
         "/v1/account/encryption/migrate/transition/authorize",
         {
-            preHandler: [app.authenticate, requireAccountSecurityMutation],
+            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
             schema: {
                 body: AccountEncryptionMigrateTransitionAuthorizeRequestSchema,
                 response: {
@@ -824,7 +824,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
     app.post(
         "/v1/account/encryption/migrate/transition/collections/stage",
         {
-            preHandler: [app.authenticate, requireAccountSecurityMutation],
+            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
             schema: {
                 body: AccountEncryptionMigrateCollectionStageBatchRequestSchema,
                 response: {
@@ -869,7 +869,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
     app.post(
         "/v1/account/encryption/migrate/transition/cancel",
         {
-            preHandler: [app.authenticate, requireAccountSecurityMutation],
+            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
             schema: {
                 body: AccountEncryptionMigrateTransitionCancelRequestSchema,
                 response: {
@@ -905,7 +905,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
     app.post(
         "/v1/account/encryption/migrate/transition/activate",
         {
-            preHandler: [app.authenticate, requireAccountSecurityMutation],
+            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
             schema: {
                 body: AccountEncryptionMigrateTransitionActivateRequestSchema,
                 response: {
@@ -946,7 +946,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
     );
 
     app.post("/v1/account/encryption/migrate", {
-        preHandler: [app.authenticate, requireAccountSecurityMutation],
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: {
             body: AccountEncryptionMigrateRequestSchema,
             response: {

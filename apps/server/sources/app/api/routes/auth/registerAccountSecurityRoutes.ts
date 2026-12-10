@@ -4,7 +4,7 @@ import { createPasswordCredentialTargetDigestV1, createPasswordCredentialMutatio
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { parseAccountPasswordCredentialV1, type AccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 
-import { requireAccountSecurityMutation } from "@/app/api/utils/requirePresentUser";
+import { requireNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { eventRouter } from "@/app/events/eventRouter";
@@ -108,7 +108,7 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
     resolveApplicationLinkTarget?: ResolveAuthEmailApplicationLinkTarget;
 }> = {}): void {
     if (typeof app.authenticate !== "function") throw new Error("Account Security routes require app.authenticate");
-    const authenticated = [app.authenticate, requireAccountSecurityMutation];
+    const authenticated = [app.authenticate, requireNonMachinePresentUserSignIn];
     const authEmailDelivery = params.authEmailDelivery ?? createHomeAuthEmailDelivery();
     const resolveApplicationLinkTarget = params.resolveApplicationLinkTarget
         ?? (async () => ({ applicationOrigin: null, homeTarget: null, serverId: null }));

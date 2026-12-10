@@ -48,6 +48,8 @@ export function createAuthenticatedTestApp(
         request.authAuthority = request.authTokenKind === "account" || request.authTokenKind === "account_directory"
             ? "present_user"
             : "account_automation";
+        request.authMachineId = null;
+        request.authTokenLegacy = false;
         const authenticationEvidence = request.headers["x-test-authentication-evidence"];
         if (typeof authenticationEvidence === "string") {
             request.authTokenAuthenticationEvidence = JSON.parse(authenticationEvidence);

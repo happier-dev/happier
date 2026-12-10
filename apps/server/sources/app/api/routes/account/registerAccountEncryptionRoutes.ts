@@ -37,7 +37,6 @@ import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentness
 import {
     isPresentUserAuthTokenKind,
     PresentUserRequiredResponseSchema,
-    requireAccountSecurityMutation,
     requireNonMachinePresentUserSignIn,
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
@@ -191,7 +190,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
         },
         async (request, reply) => {
             const { userId: accountId, authTokenEpoch: tokenEpoch, authSignInId: signInId } = request;
-            if (request.authAuthority !== 'present_user' || tokenEpoch === undefined || !signInId) {
+            if (tokenEpoch === undefined || !signInId) {
                 return reply.code(404).send({ error: 'not_found' });
             }
             const env = await readRequestHomeEnv(request);
@@ -225,7 +224,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
     app.post(
         "/v1/account/encryption/reseal/complete",
         {
-            preHandler: [app.authenticate, requireAccountSecurityMutation],
+            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
             schema: {
                 body: AccountScopedResealCompletionRequestSchema,
                 response: {
@@ -255,7 +254,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                     }
                 },
                 app.authenticate,
-                requireAccountSecurityMutation,
+                requireNonMachinePresentUserSignIn,
             ],
             schema: {
                 body: z.union([AccountEncryptionModeUpdateRequestSchema, AccountPqEnrollmentMutationRequestV1Schema]),
