@@ -488,7 +488,7 @@
     "@happier-dev/plugins-analytics-views": "0.0.0"
   },
   "devDependencies": {
-    "@huggingface/transformers": "^3.8.1",
+    "@huggingface/transformers": "4.3.2",
     "@anthropic-ai/sdk": "1.18.0",
     "@types/archiver": "^8.0.0",
     "@types/node": ">=20",
