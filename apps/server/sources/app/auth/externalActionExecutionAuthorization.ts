@@ -1,8 +1,7 @@
 import { readExternalSessionCloudActionScopeV1, createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ArtifactContentReadAdmission, ArtifactFullReadResult } from '@/app/artifacts/artifactAccessService';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
-import { WIDGET_DEFINITION_SAVE_FROM_SESSION_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/definitionIdsV1';
+import { isWidgetSessionBoardRootActionIdV1, WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, isLiveAgentInventoryActionIdV1, isContributedActionRoot } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -5597,8 +5596,7 @@ export async function verifyExternalActionDomainExecutionRequest(
     const signedLinkHttpPurpose = readExternalActionArtifactSignedInLinkPurpose(verified.binding.actionId, proof);
     const nativePurpose = rootSpec?.originalExecution?.nativePurpose;
     const widgetBoardPurpose = !('authentication' in verified.binding) && proof.sessionRouteTarget
-        && (verified.binding.actionId === WIDGET_DEFINITION_SAVE_FROM_SESSION_ACTION_ID_V1
-            || verified.binding.actionId === WIDGET_SNAPSHOT_POST_ACTION_ID_V1);
+        && isWidgetSessionBoardRootActionIdV1(verified.binding.actionId);
     const rootMachineAction = MachineAccessActionIdSchema.safeParse(verified.binding.actionId);
     const effectMachineAction = MachineAccessActionIdSchema.safeParse(verified.effectActionId);
     const readsExecutionMachine = verified.binding.requesterOperationRead
@@ -6173,8 +6171,8 @@ export async function verifyExternalActionDomainExecutionRequest(
         const target = widgetBoardPurpose ? verified.target : verified.binding.target;
         const origin = verified.binding.sessionActionOrigin;
         if (verified.effectActionId !== verified.binding.actionId || target.kind !== 'session') return refuse('verification_purpose');
-        // The requester installation opens the approved Widget operand and signs the
-        // resolved Session. The route retains its current grant and Board access.
+        // The requester installation signs the resolved Session. The captured PAT
+        // scope and the Session routes' current access checks authorize that target.
         const admitsCaller = widgetBoardPurpose
             ? proof.sessionRouteTarget?.sessionId === target.sessionId && isRequesterOwnMachineRequest(verified)
             : origin ? origin.caller.sessionId === target.sessionId

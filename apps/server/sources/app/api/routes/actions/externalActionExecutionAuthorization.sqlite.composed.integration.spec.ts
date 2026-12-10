@@ -9688,11 +9688,25 @@ describe("external Action execution authorization", () => {
             const createSession = (accountId: string) => db.session.create({
                 data: { accountId, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}', active: true },
             });
-            const [session, foreign] = await Promise.all([createSession(fixture.account.id), createSession(outsider.id)]);
+            const teammate = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+            await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: teammate.id, role: 'member' } });
+            const [session, sibling, foreign, teamSession] = await Promise.all([
+                createSession(fixture.account.id), createSession(fixture.account.id), createSession(outsider.id),
+                db.session.create({ data: { accountId: teammate.id, primaryTeamId: fixture.team.id,
+                    tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}', active: true } }),
+            ]);
             await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
                 sessionId: session.id, data: 'opaque-source-key' } });
+            const boardResponses: { method: string; route?: string; status: number }[] = [];
             const { app } = await createApp(fixture.team.id, false, async () => fixture.machine.id,
-                undefined, false, registerSessionSystemRecordRoutes);
+                undefined, false, home => {
+                    registerSessionSystemRecordRoutes(home);
+                    home.addHook('onResponse', async (request, reply) => {
+                        if (request.url.startsWith('/v2/sessions/')) {
+                            boardResponses.push({ method: request.method, route: request.routeOptions.url, status: reply.statusCode });
+                        }
+                    });
+                });
             const serverId = await getOrCreateServerIdentityId();
             const account = { serverId, accountId: fixture.account.id };
             const itemId = 'widget-board';
@@ -9704,16 +9718,17 @@ describe("external Action execution authorization", () => {
                 source: { kind: 'declarative', document }, snapshot: { asOf: preview.asOf, provenance: preview.provenance, postedByAccountId: account.accountId } };
             const transcriptMutation = { operation: 'upsert_item', itemId, expectedItemRevision: null, destination: 'transcript',
                 itemContent: { t: 'plain', v: item } };
-            const pat = await auth.createApiToken({
-                accountId: fixture.account.id, tokenId: crypto.randomUUID(),
-                label: await preparePlainAccountApiTokenLabel(fixture.account.id, 'widget-board'),
-                grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] }, approve: false },
+            const label = await preparePlainAccountApiTokenLabel(fixture.account.id, 'widget-board');
+            const createPat = (targets: typeof API_TOKEN_FULL_GRANT_V1.targets) => auth.createApiToken({
+                accountId: fixture.account.id, tokenId: crypto.randomUUID(), label,
+                grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] }, approve: false, targets },
             });
+            const pat = await createPat(null);
             const inputFor = (sessionId: string) => actionId === 'widgets.definition.saveFromSession'
                 ? { account, session: { serverId, sessionId }, itemId, artifactId: crypto.randomUUID() }
                 : { surface: { ...account, owner: { kind: 'sessionBoard', sessionId } }, itemId, title, preview, placement };
-            const issue = (sessionId: string) => mint(app, fixture, actionId, { ...fixture.envelope,
-                requestId: crypto.randomUUID(), input: inputFor(sessionId) }, pat.token);
+            const issue = (sessionId: string, token = pat.token) => mint(app, fixture, actionId, { ...fixture.envelope,
+                requestId: crypto.randomUUID(), input: inputFor(sessionId) }, token);
             const detail = `/v2/sessions/${session.id}`;
             const board = `${detail}/board`;
             const signed = (authorization: ExternalActionExecutionAuthorizationV1, sessionId: string, method: 'GET' | 'PUT',
@@ -9724,6 +9739,14 @@ describe("external Action execution authorization", () => {
                 } });
             vi.stubEnv('HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED', '1');
             try {
+                // The root runs on this Machine. Its grant reaches Session A but the sibling has no grant or Machine binding.
+                const scopedPat = await createPat({ sessions: [session.id], machines: [fixture.machine.id] });
+                const scopedAuthorization = await issue(session.id, scopedPat.token);
+                const allowed = await signed(scopedAuthorization, session.id, 'GET', detail);
+                expect(allowed.statusCode, allowed.body).toBe(200);
+                const retargeted = await signed(scopedAuthorization, sibling.id, 'GET', `/v2/sessions/${sibling.id}`);
+                expect(retargeted.statusCode, retargeted.body).toBe(401);
+                expect(retargeted.json()).toMatchObject({ authorizationRefusal: 'resolved_target' });
                 const authorization = await issue(session.id);
                 const save = actionId === 'widgets.definition.saveFromSession';
                 if (save) {
@@ -9759,24 +9782,64 @@ describe("external Action execution authorization", () => {
                     context: { surface: 'rpc', authority: 'account_automation', serverId,
                         externalActionExecutionAuthorization: proof, externalActionTarget: proof.binding.target },
                 });
+                const assertBoardWriteRefused = async (payload: unknown) => {
+                    const mutation = SessionBoardMutationV1Schema.parse(payload);
+                    const denied = await signed(authorization, session.id, 'PUT', board, mutation);
+                    expect(denied.statusCode, denied.body).toBe(401);
+                    expect(denied.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+                };
+                const placedLayout = (placedItemId: string, tabTitle = placement.tabTitle) => ({
+                    t: 'plain', v: { v: 1, tabs: [{ id: placement.tabId, title: tabTitle,
+                        items: [{ itemId: placedItemId, width: 'medium' }] }] },
+                });
+                const placedUpsert = (placedItemId: string, expectedLayoutRevision: string | null, content = item) => ({
+                    ...transcriptMutation, itemId: placedItemId, destination: 'board',
+                    itemContent: { t: 'plain', v: content },
+                    placement: { layoutContent: placedLayout(placedItemId), expectedLayoutRevision },
+                });
+                boardResponses.length = 0;
                 const result = await run(authorization, session.id);
+                const boardTraffic = JSON.stringify(boardResponses);
                 if (save) {
-                    expect(result).toMatchObject({ items: [{ itemId, item }] });
+                    expect(result, boardTraffic).toMatchObject({ items: [{ itemId, item }] });
+                    await assertBoardWriteRefused(placedUpsert('save-root-write', null));
                 } else {
-                    expect(result).toMatchObject({ result: { operation: 'upsert_item', itemId, outcome: 'created' } });
-                    expect(await readSessionSystemRecordV1({ actorUserId: fixture.account.id, sessionId: session.id,
-                        authentication: createPresentUserSessionAccessAuthentication(),
-                        address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: itemId } }))
-                        .toMatchObject({ ok: true, record: { content: { t: 'plain', v: { ...item, destination: 'board' } } } });
+                    expect(result, boardTraffic).toMatchObject({ result: { operation: 'upsert_item', itemId, outcome: 'created' } });
+                    const receipt = SessionBoardMutationActionResultV1Schema.parse(result).result;
+                    if (receipt.operation !== 'upsert_item' || !receipt.layoutRevision) throw new Error('Expected placed Board item receipt');
+                    const { itemRevision, layoutRevision } = receipt;
+                    await assertBoardWriteRefused({
+                        ...placedUpsert(itemId, layoutRevision, { ...item, title: 'Forbidden update' }),
+                        expectedItemRevision: itemRevision,
+                    });
+                    await assertBoardWriteRefused({
+                        operation: 'remove_item', itemId, expectedItemRevision: itemRevision,
+                        layoutContent: { t: 'plain', v: { v: 1, tabs: [] } }, expectedLayoutRevision: layoutRevision,
+                    });
+                    await assertBoardWriteRefused({
+                        operation: 'update_layout', layoutContent: placedLayout(itemId, 'Forbidden layout change'),
+                        expectedLayoutRevision: layoutRevision,
+                    });
+                    await assertBoardWriteRefused(placedUpsert('forged-poster', layoutRevision,
+                        { ...item, snapshot: { ...item.snapshot, postedByAccountId: outsider.id } }));
+                    const readRecord = (kind: 'item.v1' | 'layout.v1', localId: string) =>
+                        readSessionSystemRecordV1({ actorUserId: fixture.account.id, sessionId: session.id,
+                            authentication: createPresentUserSessionAccessAuthentication(),
+                            address: { owner: 'host', namespace: 'surface', kind, localId } });
+                    expect(await readRecord('item.v1', itemId)).toMatchObject({
+                        ok: true, record: { revision: itemRevision, content: { t: 'plain', v: { ...item, destination: 'board' } } },
+                    });
+                    expect(await readRecord('layout.v1', 'layout')).toMatchObject({ ok: true, record: { revision: layoutRevision } });
                 }
                 const transcript = await signed(authorization, session.id, 'GET', `/v1/sessions/${session.id}/messages`);
                 expect(transcript.statusCode, transcript.body).toBe(401);
                 const mismatched = await signed(authorization, session.id, 'GET', `/v2/sessions/${foreign.id}`);
                 expect(mismatched.statusCode, mismatched.body).toBe(401);
-                const foreignAuthorization = await issue(foreign.id);
-                expect(await run(foreignAuthorization, foreign.id)).toMatchObject({ ok: false, errorCode: 'session_board_forbidden' });
-                const refused = await signed(authorization, session.id, 'PUT', board, transcriptMutation);
-                expect(refused.statusCode, refused.body).toBe(401);
+                for (const otherSession of [foreign, teamSession]) {
+                    const otherAuthorization = await issue(otherSession.id);
+                    expect(await run(otherAuthorization, otherSession.id)).toMatchObject({ ok: false, errorCode: 'session_board_forbidden' });
+                }
+                await assertBoardWriteRefused(transcriptMutation);
             } finally {
                 vi.unstubAllEnvs();
                 await app.close();

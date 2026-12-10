@@ -1,6 +1,5 @@
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
-import { WIDGET_DEFINITION_SAVE_FROM_SESSION_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/definitionIdsV1';
-import { WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
+import { isWidgetSessionBoardRootActionIdV1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import axios from '@/api/client/credentialAxios';
 import { applySessionBoardItemPlacementV1, applySessionBoardLayoutOperationV1, resolveSessionBoardItemPlacementDestinationV1, removeSessionBoardItemPlacementsV1 } from '@happier-dev/protocol/sessions/board/layoutOperations';
 import { isSessionSurfaceItemSourceCompatible, SessionSurfaceItemV1Schema, SessionSurfaceItemV1StoredSchema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
@@ -113,7 +112,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
     const path = declared.path;
     const binding = context.externalActionExecutionAuthorization?.binding;
     const effectActionId = actionId === 'session.board.item.upsert'
-      && binding && 'grant' in binding && binding.actionId === WIDGET_SNAPSHOT_POST_ACTION_ID_V1
+      && binding && 'grant' in binding && isWidgetSessionBoardRootActionIdV1(binding.actionId)
       ? binding.actionId : actionId;
     const authorization = resolveExternalActionServerRequestHeaders({ context, effectActionId,
       method: declared.method, path, body: mutation, daemonToken: options.credentials.token, serverIdentityId: options.serverIdentityId,
@@ -170,7 +169,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
     // Widget Actions retain Account placement. Their Board phase signs the
     // Session already selected by the admitted input.
     const boardContext: ActionExecutorContext = binding && 'grant' in binding && context.externalActionTarget?.kind === 'machine'
-      && (binding.actionId === WIDGET_DEFINITION_SAVE_FROM_SESSION_ACTION_ID_V1 || binding.actionId === WIDGET_SNAPSHOT_POST_ACTION_ID_V1)
+      && isWidgetSessionBoardRootActionIdV1(binding.actionId)
       ? { ...context, externalActionTarget: { kind: 'session', sessionId } } : context;
     const resolveAuthorizationHeaders = (request: Readonly<{ method: 'GET'; path: string }>) => {
       const effectActionId = binding?.actionId ?? actionId;

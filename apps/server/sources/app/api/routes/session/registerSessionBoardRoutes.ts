@@ -1,6 +1,6 @@
 import { z } from "zod/mini";
 import { SESSION_BOARD_MUTATION_SERVER_TRANSPORT_V1 } from '@happier-dev/protocol/sessions/board/actions';
-import { WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
+import { isWidgetSessionBoardRootActionIdV1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { SessionBoardMutationV1Schema, SessionBoardMutationResultV1Schema, sessionBoardMutationUsesLayoutV1, type SessionBoardMutationV1 } from '@happier-dev/protocol/sessions/board/mutations';
 import { SessionBoardErrorV1Schema, SessionBoardFeatureGateErrorV1Schema } from '@happier-dev/protocol/sessions/board/errors';
 import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
@@ -37,7 +37,7 @@ export function isSessionBoardExternalActionEffectAllowed(input: Readonly<{
     let actionId: string;
     switch (input.operation) {
         case "upsert_item":
-            actionId = input.externalActionRootActionId === WIDGET_SNAPSHOT_POST_ACTION_ID_V1
+            actionId = isWidgetSessionBoardRootActionIdV1(input.externalActionRootActionId)
                 ? WIDGET_SNAPSHOT_POST_ACTION_ID_V1 : "session.board.item.upsert";
             break;
         case "remove_item":
