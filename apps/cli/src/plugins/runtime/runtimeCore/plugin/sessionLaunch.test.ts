@@ -125,6 +125,22 @@ describe('plugin session launch binding', () => {
     })).toThrow();
   });
 
+  it('passes the rotated Account credential and its admitted scope to the Session runtime', () => {
+    const encryption = { type: 'rotatedContent' as const, contentRoot: new Uint8Array(32).fill(17),
+      recoveryLocator: new Uint8Array(32).fill(23) };
+    const scope = { serverId: 'rotated-profile', serverHttpBaseUrl: 'https://rotated.example.test',
+      requesterSession: { sessionId: 'rotated-session', attribution: {
+        serverId: 'rotated-profile', accountId: 'owner', machineId: 'machine', installationId: 'installation',
+      } } };
+    const source = bindRequesterSessionCredentialScope({ token: 'rotated-fixture', encryption }, scope);
+    const runtime = buildPluginHostSessionRuntimeOptions(buildPluginSessionBindingInput({ credentials: source }));
+    expect(runtime.credentials.encryption).toEqual(encryption);
+    expect(runtime.credentials.requesterSessionCredentialScope).toBe(source.requesterSessionCredentialScope);
+    expect(() => buildPluginSessionBindingInput({ credentials: { token: source.token, encryption: {
+      ...encryption, recoveryLocator: new Uint8Array(0),
+    } } })).toThrow();
+  });
+
   it('rejects malformed access instead of silently dropping creation authority', () => {
     expect(() => buildPluginSessionBindingInput({
       credentials, initialAccess: { grants: [], extra: true },

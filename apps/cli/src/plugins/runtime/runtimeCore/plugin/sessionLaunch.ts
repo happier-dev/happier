@@ -168,6 +168,22 @@ function readStoredCredentials(value: unknown): StoredCredentials | null {
             },
         };
     }
+    if (
+        value.encryption.type === 'rotatedContent'
+        && value.encryption.contentRoot instanceof Uint8Array
+        && value.encryption.contentRoot.byteLength === 32
+        && value.encryption.recoveryLocator instanceof Uint8Array
+        && value.encryption.recoveryLocator.byteLength === 32
+    ) {
+        return {
+            token: value.token,
+            encryption: {
+                type: 'rotatedContent',
+                contentRoot: value.encryption.contentRoot,
+                recoveryLocator: value.encryption.recoveryLocator,
+            },
+        };
+    }
     return null;
 }
 
