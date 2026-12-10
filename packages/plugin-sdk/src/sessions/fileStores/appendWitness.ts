@@ -4,6 +4,8 @@ import { open, type FileHandle } from 'node:fs/promises';
 
 // Preserve the windows of the existing native append cursor formats.
 const WITNESS_WINDOW_BYTES = 256;
+// Droid and Gemini issued cursors with two independently hashed 1 KiB windows.
+const STREAMING_WITNESS_WINDOW_BYTES = 1024;
 
 type FileAppendWitness = Readonly<{
   witnessOffset: number;
@@ -13,6 +15,50 @@ type FileAppendWitness = Readonly<{
 
 function sha256Buffer(buffer: Buffer): string {
   return createHash('sha256').update(buffer).digest('base64url');
+}
+
+/** Collect the released split digests during the transcript scan. */
+export function createStreamingFileAppendWitness(previous?: Readonly<{ headWitness: string; tail: Buffer }>) {
+  const head = Buffer.allocUnsafe(STREAMING_WITNESS_WINDOW_BYTES);
+  let headLength = 0;
+  let tail = previous?.tail ?? Buffer.alloc(0);
+  return {
+    append(chunk: Buffer) {
+      if (!previous && headLength < head.length) {
+        headLength += chunk.copy(head, headLength, 0, head.length - headLength);
+      }
+      if (chunk.length >= STREAMING_WITNESS_WINDOW_BYTES) {
+        tail = Buffer.from(chunk.subarray(-STREAMING_WITNESS_WINDOW_BYTES));
+      } else {
+        const keep = Math.min(tail.length, STREAMING_WITNESS_WINDOW_BYTES - chunk.length);
+        tail = Buffer.concat([tail.subarray(tail.length - keep), chunk]);
+      }
+    },
+    snapshot(size: number): FileAppendWitness {
+      return {
+        headWitness: previous?.headWitness ?? sha256Buffer(head.subarray(0, headLength)),
+        witnessOffset: Math.max(0, size - tail.length),
+        lastRecordWitness: sha256Buffer(tail),
+      };
+    },
+  };
+}
+
+/** Verify the captured prefix and seed the scanner with its existing tail bytes. */
+export async function resumeStreamingFileAppendWitness(
+  handle: FileHandle,
+  size: number,
+  expected: FileAppendWitness,
+  signal: AbortSignal,
+) {
+  const tailLength = size - expected.witnessOffset;
+  if (tailLength < 0 || expected.witnessOffset < 0) return null;
+  const headLength = Math.min(STREAMING_WITNESS_WINDOW_BYTES, size);
+  const head = await readFileHandleRange(handle, 0, headLength, signal);
+  if (head.length !== headLength || (headLength > 0 && sha256Buffer(head) !== expected.headWitness)) return null;
+  const tail = await readFileHandleRange(handle, expected.witnessOffset, tailLength, signal);
+  if (tail.length !== tailLength || (tailLength > 0 && sha256Buffer(tail) !== expected.lastRecordWitness)) return null;
+  return createStreamingFileAppendWitness({ headWitness: expected.headWitness, tail });
 }
 
 async function readSlice(filePath: string, offset: number, length: number, signal: AbortSignal): Promise<Buffer> {

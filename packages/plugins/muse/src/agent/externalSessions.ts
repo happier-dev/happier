@@ -1,4 +1,4 @@
-import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { parseTimestampMs, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginJsonRpcClient } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type {
   AgentExternalSessionCandidate, AgentExternalSessionSource, AgentExternalSessionTranscriptItem,
@@ -88,8 +88,8 @@ async function withRead<T>(request: AgentExternalSessionsInvocation & { source: 
 
 function timestamp(value: JsonValue | undefined): number {
   if (typeof value !== 'string') malformed();
-  const result = Date.parse(value);
-  if (!Number.isFinite(result)) malformed();
+  const result = parseTimestampMs(value);
+  if (result === null) malformed();
   return result;
 }
 

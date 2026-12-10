@@ -1,13 +1,13 @@
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 
 import type {
   AgentExternalSessionObservationContribution,
   AgentExternalSessionsResolvedIdentity,
-  AgentExternalSessionObservationLinkEvidenceBatchV1,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import {
-  deriveExternalSessionActivity,
+  createExternalSessionFileActivityFacts,
+  createExternalSessionObservationFailureFacts,
+  createExternalSessionObservationKey,
 } from '@happier-dev/plugin-sdk/sessions/external';
 
 import {
@@ -32,8 +32,6 @@ import { readExactCodexProviderSessionId } from '../../../../protocol/runtimeDes
 
 const RESOURCE_KEY_PREFIX = 'codex-rollout-set-resource-v1:';
 const LINK_KEY_PREFIX = 'codex-rollout-set-link-v1:';
-const RECONCILIATION_FACT_TTL_MS = 15_000;
-const MAX_OPAQUE_KEY_LENGTH = 256;
 const MAX_REMOTE_SESSION_ID_LENGTH = 2_000;
 
 type ResolvedCodexObservationIdentity = Readonly<{
@@ -42,8 +40,6 @@ type ResolvedCodexObservationIdentity = Readonly<{
   source: CodexExternalSessionSource;
 }>;
 
-type ExternalAgentObservationLeafFact =
-  AgentExternalSessionObservationLinkEvidenceBatchV1['items'][number]['facts'][number];
 
 function readOptionalString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0
@@ -99,12 +95,6 @@ function resolveIdentity(
   };
 }
 
-function hashOpaqueIdentity(value: unknown): string {
-  return createHash('sha256')
-    .update(JSON.stringify(value), 'utf8')
-    .digest('base64url');
-}
-
 function describeResolvedIdentityFromInventory(
   resolved: ResolvedCodexObservationIdentity,
   inventory: Readonly<{
@@ -120,22 +110,7 @@ function describeResolvedIdentityFromInventory(
     topologyDirectories: string[];
   }>;
 }> {
-  const linkIdentity = [
-    resolved.codexHome,
-    resolved.remoteSessionId,
-  ];
-  const resourceKey = `${RESOURCE_KEY_PREFIX}${hashOpaqueIdentity([
-    resolved.codexHome,
-  ])}`;
-  const linkKey = `${LINK_KEY_PREFIX}${hashOpaqueIdentity(linkIdentity)}`;
-  if (
-    resourceKey.length > MAX_OPAQUE_KEY_LENGTH
-    || linkKey.length > MAX_OPAQUE_KEY_LENGTH
-  ) {
-    throw new Error(
-      'Codex observation identity exceeds the bounded opaque-key contract',
-    );
-  }
+  const { resourceKey, linkKey } = groupResolvedIdentity(resolved);
   const files = inventory.files
     .map(({ filePath }) => filePath)
     .sort((left, right) => left.localeCompare(right));
@@ -165,13 +140,8 @@ function groupResolvedIdentity(
   resolved: ResolvedCodexObservationIdentity,
 ): Readonly<{ resourceKey: string; linkKey: string }> {
   return {
-    resourceKey: `${RESOURCE_KEY_PREFIX}${hashOpaqueIdentity([
-      resolved.codexHome,
-    ])}`,
-    linkKey: `${LINK_KEY_PREFIX}${hashOpaqueIdentity([
-      resolved.codexHome,
-      resolved.remoteSessionId,
-    ])}`,
+    resourceKey: createExternalSessionObservationKey(RESOURCE_KEY_PREFIX, JSON.stringify([resolved.codexHome])),
+    linkKey: createExternalSessionObservationKey(LINK_KEY_PREFIX, JSON.stringify([resolved.codexHome, resolved.remoteSessionId])),
   };
 }
 
@@ -181,66 +151,6 @@ function clampObservationTime(nowMs: number): number {
     0,
     Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(nowMs)),
   );
-}
-
-function retrievalFailedFacts(
-  observedAtMs: number,
-): ExternalAgentObservationLeafFact[] {
-  return (['liveness', 'turn_phase', 'boundary'] as const).map((axis) => ({
-    kind: 'retrieval_failed',
-    axis,
-    evidenceClass: 'reconciliation',
-    observedAtMs,
-  }));
-}
-
-function successfulFacts(params: Readonly<{
-  latestMtimeMs: number;
-  env: NodeJS.ProcessEnv;
-  nowMs: number;
-}>): ExternalAgentObservationLeafFact[] {
-  const activity = deriveExternalSessionActivity({
-    updatedAtMs: params.latestMtimeMs,
-    nowMs: params.nowMs,
-    env: params.env,
-  });
-  const activityFact: ExternalAgentObservationLeafFact =
-    activity === 'active_recently'
-      ? {
-        kind: 'recent_activity',
-        evidenceClass: 'reconciliation',
-        observedAtMs: params.nowMs,
-        expiresAtMs: params.nowMs + RECONCILIATION_FACT_TTL_MS,
-      }
-      : activity === 'idle'
-        ? {
-          kind: 'successful_empty',
-          emptyTurnPhase: 'unsupported',
-          evidenceClass: 'reconciliation',
-          observedAtMs: params.nowMs,
-          expiresAtMs: params.nowMs + RECONCILIATION_FACT_TTL_MS,
-        }
-        : {
-          kind: 'retrieval_failed',
-          axis: 'turn_phase',
-          evidenceClass: 'reconciliation',
-          observedAtMs: params.nowMs,
-        };
-  return [
-    activityFact,
-    {
-      kind: 'unsupported',
-      axis: 'liveness',
-      evidenceClass: 'reconciliation',
-      observedAtMs: params.nowMs,
-    },
-    {
-      kind: 'unsupported',
-      axis: 'boundary',
-      evidenceClass: 'reconciliation',
-      observedAtMs: params.nowMs,
-    },
-  ];
 }
 
 export function createCodexExternalSessionObservationContribution(params: Readonly<{
@@ -328,7 +238,7 @@ export function createCodexExternalSessionObservationContribution(params: Readon
             purpose: 'observation_evidence',
             outcomes: request.links.map((link) => ({
               linkKey: link.linkKey,
-              facts: retrievalFailedFacts(observedAtMs),
+              facts: createExternalSessionObservationFailureFacts(observedAtMs),
             })),
           };
       }
@@ -362,9 +272,7 @@ export function createCodexExternalSessionObservationContribution(params: Readon
           files,
         ]),
       );
-      const expectedResourceKey = `${RESOURCE_KEY_PREFIX}${hashOpaqueIdentity([
-        firstResolved.codexHome,
-      ])}`;
+      const expectedResourceKey = groupResolvedIdentity(firstResolved).resourceKey;
       if (request.purpose === 'resource_descriptors') {
         const outcomes = qualifiedLinks.map(({ link, resolved, home: linkHome }) => {
           const files = (
@@ -423,10 +331,7 @@ export function createCodexExternalSessionObservationContribution(params: Readon
           ? filesByRemoteSessionId.get(resolved.remoteSessionId) ?? []
           : [];
         const expectedLinkKey = resolved
-          ? `${LINK_KEY_PREFIX}${hashOpaqueIdentity([
-            resolved.codexHome,
-            resolved.remoteSessionId,
-          ])}`
+          ? groupResolvedIdentity(resolved).linkKey
           : null;
         if (
           !resolved
@@ -440,7 +345,7 @@ export function createCodexExternalSessionObservationContribution(params: Readon
         ) {
           return {
             linkKey: link.linkKey,
-            facts: retrievalFailedFacts(observedAtMs),
+            facts: createExternalSessionObservationFailureFacts(observedAtMs),
           };
         }
         const latestMtimeMs = files.reduce<number | null>(
@@ -454,9 +359,9 @@ export function createCodexExternalSessionObservationContribution(params: Readon
         return {
           linkKey: link.linkKey,
           facts: latestMtimeMs === null
-            ? retrievalFailedFacts(observedAtMs)
-            : successfulFacts({
-              latestMtimeMs,
+            ? createExternalSessionObservationFailureFacts(observedAtMs)
+            : createExternalSessionFileActivityFacts({
+              updatedAtMs: latestMtimeMs,
               env: readEnv(),
               nowMs: observedAtMs,
             }),

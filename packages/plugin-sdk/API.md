@@ -4103,9 +4103,13 @@
 | `./sessions/external` | `createExternalSessionCandidateArrayByteCounter` | value | daemon |
 | `./sessions/external` | `createExternalSessionCandidateMetadataMatcher` | value | any |
 | `./sessions/external` | `createExternalSessionContentMatchSnippet` | value | daemon |
+| `./sessions/external` | `createExternalSessionFileActivityFacts` | value | daemon |
 | `./sessions/external` | `createExternalSessionFileObservation` | value | daemon |
 | `./sessions/external` | `createExternalSessionNonTranscriptDiagnostic` | value | any |
+| `./sessions/external` | `createExternalSessionObservationFailureFacts` | value | daemon |
+| `./sessions/external` | `createExternalSessionObservationKey` | value | daemon |
 | `./sessions/external` | `deriveExternalSessionActivity` | value | daemon |
+| `./sessions/external` | `externalSessionObservationExpiresAt` | value | daemon |
 | `./sessions/external` | `findExternalSessionContentMatchRange` | value | daemon |
 | `./sessions/external` | `fitAgentExternalSessionsTranscriptPage` | value | daemon |
 | `./sessions/external` | `getAgentExternalSessionsInvocationFailure` | value | daemon |
@@ -4159,6 +4163,7 @@
 | `./sessions/file-stores` | `createExternalSessionContentSearchControl` | value | daemon |
 | `./sessions/file-stores` | `createExternalSessionUnsupportedTranscriptItem` | value | any |
 | `./sessions/file-stores` | `createOrderedChatBlobIndex` | value | daemon |
+| `./sessions/file-stores` | `createStreamingFileAppendWitness` | value | daemon |
 | `./sessions/file-stores` | `decodeIndexCursor` | value | daemon |
 | `./sessions/file-stores` | `decodeJsonlByteCursor` | value | daemon |
 | `./sessions/file-stores` | `discoverAgentAccountingJsonlSource` | value | daemon |
@@ -4195,6 +4200,7 @@
 | `./sessions/file-stores` | `resolveSessionFileStoreDirs` | value | daemon |
 | `./sessions/file-stores` | `resolveSessionFileStoreDirsSync` | value | daemon |
 | `./sessions/file-stores` | `resolveSessionFileStoreLaunchEnvironment` | value | daemon |
+| `./sessions/file-stores` | `resumeStreamingFileAppendWitness` | value | daemon |
 | `./sessions/file-stores` | `scanJsonlSessionFile` | value | daemon |
 | `./sessions/file-stores` | `scanJsonlTranscriptWindow` | value | daemon |
 | `./sessions/file-stores` | `searchExternalSessionContent` | value | daemon |

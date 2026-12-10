@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionSource, AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
 import { resolveKimiSessionDirectory } from '../sessionDirectory.js';
 
@@ -49,10 +50,6 @@ async function directories(path: string, signal: AbortSignal): Promise<string[]>
   try { return (await readdir(path, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => join(path, entry.name)).sort(); }
   catch (error) { if (record(error) && error.code === 'ENOENT') return []; throw new KimiStoreError('unavailable'); }
 }
-function time(value: unknown): number | undefined {
-  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
 
 /** State/index joins are invocation-local. Neither embedded homedir nor index paths grant reads. */
 export async function listKimiSessions(store: KimiStore, signal: AbortSignal): Promise<Readonly<{
@@ -96,11 +93,12 @@ export async function listKimiSessions(store: KimiStore, signal: AbortSignal): P
         const info = await stat(wirePath);
         if (!info.isFile()) { partial = true; continue; }
         const indexed = index.get(id);
+        const createdAtMs = parseTimestampMs(state.createdAt);
         sessions.push({ id, directory: sessionDir, statePath, wirePath,
           ...(typeof state.title === 'string' ? { title: state.title } : {}),
           ...(indexed?.directory === directory ? { cwd: indexed.cwd } : {}),
-          ...(time(state.createdAt) !== undefined ? { createdAtMs: time(state.createdAt) } : {}),
-          updatedAtMs: Math.trunc(Math.max(time(state.updatedAt) ?? 0, info.mtimeMs)),
+          ...(createdAtMs !== null ? { createdAtMs } : {}),
+          updatedAtMs: Math.trunc(Math.max(parseTimestampMs(state.updatedAt) ?? 0, info.mtimeMs)),
           ...(typeof state.archived === 'boolean' ? { archived: state.archived } : {}),
         });
       } catch (error) {

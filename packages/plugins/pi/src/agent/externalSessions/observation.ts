@@ -1,10 +1,9 @@
-import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 
 import {
-  deriveExternalSessionActivity,
+  createExternalSessionFileObservation,
+  createExternalSessionObservationKey,
   type AgentExternalSessionObservationContribution,
-  type AgentExternalSessionObservationLinkEvidenceBatchV1,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
   AgentExternalSessionsResolvedIdentity,
@@ -21,11 +20,6 @@ import { resolvePiExternalSessionSource } from './source.js';
 
 const RESOURCE_KEY_PREFIX = 'pi-file-resource-v1:';
 const LINK_KEY_PREFIX = 'pi-file-link-v1:';
-const RECONCILIATION_FACT_TTL_MS = 1_000;
-const MAX_OPAQUE_KEY_LENGTH = 256;
-
-type ExternalAgentObservationLeafFact =
-  AgentExternalSessionObservationLinkEvidenceBatchV1['items'][number]['facts'][number];
 
 type PiObservationLinkedFile = Readonly<{
   agentDir: string;
@@ -81,212 +75,26 @@ function readLinkedFile(
   };
 }
 
-function hashOpaqueIdentity(value: string): string {
-  return createHash('sha256').update(value, 'utf8').digest('base64url');
-}
-
-function buildDescriptor(
-  linkedFile: PiObservationLinkedFile,
-): Readonly<{
-  resourceKey: string;
-  linkKey: string;
-  changeObservation: 'reconcile_only';
-}> {
-  const resourceKey = `${RESOURCE_KEY_PREFIX}${hashOpaqueIdentity(JSON.stringify({
-    agentDir: linkedFile.agentDir,
-    sessionFile: linkedFile.sessionFile,
-  }))}`;
-  const linkKey = `${LINK_KEY_PREFIX}${hashOpaqueIdentity(JSON.stringify({
-    agentDir: linkedFile.agentDir,
-    sessionFile: linkedFile.sessionFile,
-    remoteSessionId: linkedFile.remoteSessionId,
-  }))}`;
-  if (resourceKey.length > MAX_OPAQUE_KEY_LENGTH || linkKey.length > MAX_OPAQUE_KEY_LENGTH) {
-    throw new Error('Pi observation identity exceeds the bounded opaque-key contract');
-  }
-  return { resourceKey, linkKey, changeObservation: 'reconcile_only' };
-}
-
-function buildGrouping(
-  linkedFile: PiObservationLinkedFile,
-): Readonly<{ resourceKey: string; linkKey: string }> {
-  return {
-    resourceKey: `${RESOURCE_KEY_PREFIX}${hashOpaqueIdentity(JSON.stringify({
-      agentDir: linkedFile.agentDir,
-      sessionFile: linkedFile.sessionFile,
-    }))}`,
-    linkKey: `${LINK_KEY_PREFIX}${hashOpaqueIdentity(JSON.stringify({
-      agentDir: linkedFile.agentDir,
-      sessionFile: linkedFile.sessionFile,
-      remoteSessionId: linkedFile.remoteSessionId,
-    }))}`,
-  };
-}
-
-function retrievalFailedFacts(observedAtMs: number): ExternalAgentObservationLeafFact[] {
-  return (['liveness', 'turn_phase', 'boundary'] as const).map((axis) => ({
-    kind: 'retrieval_failed',
-    axis,
-    evidenceClass: 'reconciliation',
-    observedAtMs,
-  }));
-}
-
-function successfulFacts(params: Readonly<{
-  fileState: PiExternalSessionFileState;
-  env: NodeJS.ProcessEnv;
-  nowMs: number;
-}>): ExternalAgentObservationLeafFact[] {
-  const activity = deriveExternalSessionActivity({
-    updatedAtMs: params.fileState.mtimeMs,
-    nowMs: params.nowMs,
-    env: params.env,
-  });
-  const expiresAtMs = clampObservationTime(
-    params.nowMs + RECONCILIATION_FACT_TTL_MS,
-  );
-  const activityFact: ExternalAgentObservationLeafFact =
-    activity === 'active_recently'
-      ? {
-        kind: 'recent_activity',
-        evidenceClass: 'reconciliation',
-        observedAtMs: params.nowMs,
-        expiresAtMs,
-      }
-      : activity === 'idle'
-        ? {
-          kind: 'successful_empty',
-          emptyTurnPhase: 'unsupported',
-          evidenceClass: 'reconciliation',
-          observedAtMs: params.nowMs,
-          expiresAtMs,
-        }
-        : {
-          kind: 'retrieval_failed',
-          axis: 'turn_phase',
-          evidenceClass: 'reconciliation',
-          observedAtMs: params.nowMs,
-        };
-  return [
-    activityFact,
-    ...(['liveness', 'boundary'] as const).map((axis) => ({
-      kind: 'unsupported' as const,
-      axis,
-      evidenceClass: 'reconciliation' as const,
-      observedAtMs: params.nowMs,
-    })),
-  ];
-}
-
-function clampObservationTime(nowMs: number): number {
-  if (!Number.isFinite(nowMs)) return 0;
-  return Math.max(
-    0,
-    Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(nowMs)),
-  );
-}
-
-function throwIfAborted(signal: AbortSignal): void {
-  if (!signal.aborted) return;
-  throw signal.reason instanceof Error
-    ? signal.reason
-    : new Error('Pi observation reconciliation was cancelled');
-}
-
 export function createPiExternalSessionObservationContribution(params: Readonly<{
   env?: NodeJS.ProcessEnv;
   now?: () => number;
   readFileState?: (filePath: string) => Promise<PiExternalSessionFileState>;
 }> = {}): AgentExternalSessionObservationContribution {
   const env = params.env ?? process.env;
-  const now = params.now ?? Date.now;
   const readState = params.readFileState ?? readObservationFileState;
 
-  return Object.freeze({
-    describeResource(identity) {
-      const linkedFile = readLinkedFile(identity, env);
-      return buildGrouping(linkedFile);
-    },
-
-    observeResource(request) {
-      throwIfAborted(request.signal);
-      if (!request.resourceKey.startsWith(RESOURCE_KEY_PREFIX)) {
-        throw new Error('Pi observation resource key is invalid');
-      }
-      return Object.freeze({ dispose() {} });
-    },
-
-    async reconcileResource(request) {
-      throwIfAborted(request.signal);
-      if (request.purpose === 'resource_descriptors') {
-        const resolvedLinks = request.links.map((link) => ({
-          linkKey: link.linkKey,
-          linkedFile: readLinkedFile(link.linkedSource, env),
-        }));
-        const stateByFile = new Map<string, Promise<PiExternalSessionFileState>>();
-        const outcomes = await Promise.all(resolvedLinks.map(async ({ linkKey, linkedFile }) => {
-          let statePromise = stateByFile.get(linkedFile.sessionFile);
-          if (!statePromise) {
-            statePromise = Promise.resolve().then(
-              () => readState(linkedFile.sessionFile),
-            );
-            stateByFile.set(linkedFile.sessionFile, statePromise);
-          }
-          try {
-            await statePromise;
-            throwIfAborted(request.signal);
-            return {
-              kind: 'described' as const,
-              descriptor: buildDescriptor(linkedFile),
-            };
-          } catch {
-            throwIfAborted(request.signal);
-            return {
-              kind: 'unavailable' as const,
-              linkKey,
-            };
-          }
-        }));
-        throwIfAborted(request.signal);
-        return {
-          purpose: 'resource_descriptors',
-          outcomes,
-        };
-      }
-      const observedAtMs = clampObservationTime(now());
-      const outcomes = await Promise.all(request.links.map(async (link) => {
-        try {
-          const linkedFile = readLinkedFile(link.linkedSource, env);
-          const fileState = await readState(linkedFile.sessionFile);
-          throwIfAborted(request.signal);
-          const descriptor = buildDescriptor(linkedFile);
-          if (
-            descriptor.resourceKey !== request.resourceKey
-            || descriptor.linkKey !== link.linkKey
-          ) {
-            return {
-              linkKey: link.linkKey,
-              facts: retrievalFailedFacts(observedAtMs),
-            };
-          }
-          return {
-            linkKey: link.linkKey,
-            facts: successfulFacts({ fileState, env, nowMs: observedAtMs }),
-          };
-        } catch {
-          throwIfAborted(request.signal);
-          return {
-            linkKey: link.linkKey,
-            facts: retrievalFailedFacts(observedAtMs),
-          };
-        }
-      }));
-      throwIfAborted(request.signal);
+  return createExternalSessionFileObservation({
+    resolveIdentity: (identity) => readLinkedFile(identity, env),
+    describeIdentity({ agentDir, sessionFile, remoteSessionId }) {
       return {
-        purpose: 'observation_evidence',
-        outcomes,
+        resourceKey: createExternalSessionObservationKey(RESOURCE_KEY_PREFIX, JSON.stringify({ agentDir, sessionFile })),
+        linkKey: createExternalSessionObservationKey(LINK_KEY_PREFIX, JSON.stringify({ agentDir, sessionFile, remoteSessionId })),
       };
     },
+    inspectFile: ({ sessionFile }) => readState(sessionFile),
+    changeObservation: 'reconcile_only',
+    env,
+    now: params.now,
   });
 }
 

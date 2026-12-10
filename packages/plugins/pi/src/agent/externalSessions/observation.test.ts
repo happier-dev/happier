@@ -152,7 +152,7 @@ describe('Pi External Session observation', () => {
             kind: 'recent_activity',
             evidenceClass: 'reconciliation',
             observedAtMs: 10_000,
-            expiresAtMs: 11_000,
+            expiresAtMs: 25_000,
           },
           {
             kind: 'unsupported',
@@ -197,7 +197,7 @@ describe('Pi External Session observation', () => {
         emptyTurnPhase: 'unsupported',
         evidenceClass: 'reconciliation',
         observedAtMs: 10_000,
-        expiresAtMs: 11_000,
+        expiresAtMs: 25_000,
       },
       {
         kind: 'unsupported',

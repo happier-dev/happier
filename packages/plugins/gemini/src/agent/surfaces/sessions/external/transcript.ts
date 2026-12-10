@@ -1,12 +1,10 @@
-import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { open, readFile, stat } from 'node:fs/promises';
-import { isRecord } from '@happier-dev/plugin-sdk';
+import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionsReadAfterDiagnostic, AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
-import { createExternalSessionUnsupportedTranscriptItem, readJsonlFileForwardLines, type JsonlScannerFileSystem } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { createExternalSessionUnsupportedTranscriptItem, createStreamingFileAppendWitness, readJsonlFileForwardLines, resumeStreamingFileAppendWitness, type JsonlScannerFileSystem } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { ExternalSessionContentSearchControl } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
-const WITNESS_BYTES = 1_024;
 
 const PART_ALLOWED_KEYS = new Set([
   'mediaResolution', 'codeExecutionResult', 'executableCode', 'fileData', 'functionCall',
@@ -35,18 +33,6 @@ function hasUnknownKeys(obj: Record<string, unknown>, allowed: ReadonlySet<strin
     if (!allowed.has(key)) return true;
   }
   return false;
-}
-
-function sha256(buf: Buffer): string {
-  return createHash('sha256').update(buf).digest('base64url');
-}
-
-function appendTailRing(ring: Buffer, chunk: Buffer, limit: number): Buffer {
-  if (chunk.length >= limit) return Buffer.from(chunk.subarray(chunk.length - limit));
-  const combined = ring.length + chunk.length;
-  if (combined <= limit) return Buffer.concat([ring, chunk], combined);
-  const keepFromRing = limit - chunk.length;
-  return Buffer.concat([ring.subarray(ring.length - keepFromRing), chunk], limit);
 }
 
 export function geminiGenerationFromStat(info: BigIntStats): string {
@@ -98,12 +84,6 @@ export type GeminiTranscriptDeltaResult =
 
 export class UnsupportedGeminiTranscript extends Error {
   constructor(message: string, readonly sessionId?: string) { super(message); }
-}
-
-function time(value: unknown): number {
-  if (typeof value !== 'string') return 0;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 /** Gemini's PartListUnion text projection, never a generic object stringify. */
@@ -163,7 +143,7 @@ function projectGeminiMessage(
   items: AgentExternalSessionTranscriptItem[],
 ): boolean {
   let partial = false;
-  const createdAt = time(message.timestamp) || createdAtMs;
+  const createdAt = parseTimestampMs(typeof message.timestamp === 'string' ? message.timestamp : null) || createdAtMs;
   if (message.type === 'info' || message.type === 'error' || message.type === 'warning') return false;
   if (message.type !== 'user' && message.type !== 'gemini') {
     items.push(createExternalSessionUnsupportedTranscriptItem({ agentId: 'gemini', id, createdAtMs: createdAt }));
@@ -195,7 +175,7 @@ function projectGeminiMessage(
       if (output.text) {
         items.push({
           id: `${id}:tool:${tool.id}`,
-          createdAtMs: time(tool.timestamp) || createdAt,
+          createdAtMs: parseTimestampMs(typeof tool.timestamp === 'string' ? tool.timestamp : null) || createdAt,
           raw: {
             role: 'agent',
             content: {
@@ -334,9 +314,7 @@ async function replayGeminiHistory(
   } else {
     const bytes = Math.max(1, fileSize);
     if (captureWitnesses) {
-      const headChunks: Buffer[] = [];
-      let headBytes = 0;
-      let tailRing: Buffer = Buffer.alloc(0);
+      const witness = createStreamingFileAppendWitness();
       let readPos = 0;
       const handle = await open(filePath, 'r');
       try {
@@ -349,12 +327,7 @@ async function replayGeminiHistory(
             const { bytesRead } = await handle.read(buf, 0, length, position);
             const chunk = buf.subarray(0, bytesRead);
             if (position === readPos && bytesRead > 0) {
-              if (headBytes < WITNESS_BYTES) {
-                const take = Math.min(bytesRead, WITNESS_BYTES - headBytes);
-                headChunks.push(Buffer.from(chunk.subarray(0, take)));
-                headBytes += take;
-              }
-              tailRing = appendTailRing(tailRing, chunk, WITNESS_BYTES);
+              witness.append(chunk);
               readPos += bytesRead;
             }
             return chunk;
@@ -370,10 +343,10 @@ async function replayGeminiHistory(
         await handle.close();
       }
       if (readPos === fileSize) {
-        const headBuf = headChunks.length === 1 ? headChunks[0]! : Buffer.concat(headChunks, headBytes);
-        headWitnessDigest = sha256(headBuf);
-        tailWitnessOffset = Math.max(0, fileSize - tailRing.length);
-        tailWitnessDigest = sha256(tailRing);
+        const capturedWitness = witness.snapshot(fileSize);
+        headWitnessDigest = capturedWitness.headWitness;
+        tailWitnessOffset = capturedWitness.witnessOffset;
+        tailWitnessDigest = capturedWitness.lastRecordWitness;
       }
     } else {
       const page = await readJsonlFileForwardLines({
@@ -388,8 +361,8 @@ async function replayGeminiHistory(
   if (typeof metadata.sessionId !== 'string' || typeof metadata.projectHash !== 'string') {
     throw new UnsupportedGeminiTranscript('Gemini session metadata is unsupported');
   }
-  const createdAtMs = time(metadata.startTime) || Number(info.birthtimeMs);
-  const updatedAtMs = time(metadata.lastUpdated) || Number(info.mtimeMs);
+  const createdAtMs = parseTimestampMs(typeof metadata.startTime === 'string' ? metadata.startTime : null) || Number(info.birthtimeMs);
+  const updatedAtMs = parseTimestampMs(typeof metadata.lastUpdated === 'string' ? metadata.lastUpdated : null) || Number(info.mtimeMs);
   const fileMeta: GeminiTranscriptFileMeta = {
     size: fileSize,
     mtimeNs: info.mtimeNs.toString(),
@@ -495,21 +468,14 @@ export async function readGeminiTranscriptDelta(
 
   const handle = await open(filePath, 'r');
   try {
-    const headLen = Math.min(WITNESS_BYTES, params.previousSize);
-    const headBuf = Buffer.allocUnsafe(headLen);
-    if (headLen > 0) {
-      const { bytesRead } = await handle.read(headBuf, 0, headLen, 0);
-      if (bytesRead !== headLen || sha256(headBuf) !== params.headWitnessDigest) return { kind: 'fallback' };
-    }
-    const tailLen = params.previousSize - params.tailWitnessOffset;
-    const tailBuf = Buffer.allocUnsafe(tailLen);
-    if (tailLen > 0) {
-      const { bytesRead } = await handle.read(tailBuf, 0, tailLen, params.tailWitnessOffset);
-      if (bytesRead !== tailLen || sha256(tailBuf) !== params.tailWitnessDigest) return { kind: 'fallback' };
-    }
+    const witness = await resumeStreamingFileAppendWitness(handle, params.previousSize, {
+      headWitness: params.headWitnessDigest,
+      witnessOffset: params.tailWitnessOffset,
+      lastRecordWitness: params.tailWitnessDigest,
+    }, params.signal);
+    if (!witness) return { kind: 'fallback' };
 
     const deltaBytes = newSize - params.previousSize;
-    let tailRing: Buffer = tailBuf;
     let bytesReadDelta = 0;
     let partial = false;
     let mustFallback = false;
@@ -524,7 +490,7 @@ export async function readGeminiTranscriptDelta(
         const { bytesRead } = await handle.read(buf, 0, length, position);
         const chunk = buf.subarray(0, bytesRead);
         if (bytesRead > 0) {
-          tailRing = appendTailRing(tailRing, chunk, WITNESS_BYTES);
+          witness.append(chunk);
           bytesReadDelta += bytesRead;
         }
         return chunk;
@@ -575,6 +541,7 @@ export async function readGeminiTranscriptDelta(
       if (projectGeminiMessage(id, message, params.createdAtMs, items)) partial = true;
     }
 
+    const capturedWitness = witness.snapshot(Number(after.size));
     return {
       kind: 'delta',
       items,
@@ -586,8 +553,8 @@ export async function readGeminiTranscriptDelta(
         ctimeNs: after.ctimeNs.toString(),
         generation: geminiGenerationFromStat(after),
         headWitnessDigest: params.headWitnessDigest,
-        tailWitnessOffset: Math.max(0, Number(after.size) - tailRing.length),
-        tailWitnessDigest: sha256(tailRing),
+        tailWitnessOffset: capturedWitness.witnessOffset,
+        tailWitnessDigest: capturedWitness.lastRecordWitness,
       },
     };
   } finally {

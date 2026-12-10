@@ -1,5 +1,8 @@
-import { createHash } from 'node:crypto';
-
+import {
+  createExternalSessionObservationFailureFacts,
+  createExternalSessionObservationKey,
+  externalSessionObservationExpiresAt,
+} from '@happier-dev/plugin-sdk/sessions/external';
 import type {
   AgentExternalSessionObservationContribution,
   AgentExternalSessionsResolvedIdentity,
@@ -31,10 +34,8 @@ import {
 import { resolveOpenCodeExternalSessionsDialect } from './managedServer.js';
 import { normalizeOpenCodePaidUsage } from '../../../usage/paidUsage.js';
 
-const OBSERVATION_FACT_TTL_MS = 30_000;
 const RESOURCE_KEY_PREFIX = 'opencode-resource-v2:';
 const LINK_KEY_PREFIX = 'opencode-link-v1:';
-const MAX_OPAQUE_KEY_LENGTH = 256;
 const MANAGED_ENDPOINT_RESOURCE_MARKER = 'opencode-current-global-managed-endpoint-v1';
 
 type SubscribeOpenCodeGlobalEvents = typeof subscribeOpenCodeGlobalEvents;
@@ -93,21 +94,11 @@ function normalizedSourceOrThrow(
   return { mode: 'external', baseUrl, directory };
 }
 
-function hashOpaqueIdentity(value: string): string {
-  return createHash('sha256').update(value, 'utf8').digest('base64url');
-}
-
 function buildResourceKey(source: NormalizedOpenCodeObservationSource): string {
-  const endpointIdentity = hashOpaqueIdentity(
-    source.mode === 'managed'
-      ? MANAGED_ENDPOINT_RESOURCE_MARKER
-      : source.baseUrl,
+  return createExternalSessionObservationKey(
+    `${RESOURCE_KEY_PREFIX}${source.mode}:`,
+    source.mode === 'managed' ? MANAGED_ENDPOINT_RESOURCE_MARKER : source.baseUrl,
   );
-  const resourceKey = `${RESOURCE_KEY_PREFIX}${source.mode}:${endpointIdentity}`;
-  if (resourceKey.length > MAX_OPAQUE_KEY_LENGTH) {
-    throw new Error('OpenCode observation endpoint identity exceeds the bounded resource key');
-  }
-  return resourceKey;
 }
 
 /** Source-wide accounting and linked Session observation share the endpoint. */
@@ -171,11 +162,11 @@ function resourceMatchesLinkedSource(
 ): boolean {
   if (resource.mode === 'managed') {
     return linkedSource.mode === 'managed'
-      && hashOpaqueIdentity(MANAGED_ENDPOINT_RESOURCE_MARKER)
+      && createExternalSessionObservationKey('', MANAGED_ENDPOINT_RESOURCE_MARKER)
       === resource.endpointIdentity;
   }
   if (linkedSource.mode !== 'external') return false;
-  return hashOpaqueIdentity(linkedSource.baseUrl) === resource.endpointIdentity;
+  return createExternalSessionObservationKey('', linkedSource.baseUrl) === resource.endpointIdentity;
 }
 
 /**
@@ -190,7 +181,7 @@ function buildLinkKey(directory: string | null, remoteSessionId: string): string
     throw new Error('OpenCode observation requires a native session id');
   }
   const identity = JSON.stringify([directory, admittedSessionId]);
-  return `${LINK_KEY_PREFIX}${createHash('sha256').update(identity, 'utf8').digest('base64url')}`;
+  return createExternalSessionObservationKey(LINK_KEY_PREFIX, identity);
 }
 
 function turnPhaseFact(
@@ -202,7 +193,7 @@ function turnPhaseFact(
     kind: 'turn_phase',
     evidenceClass,
     observedAtMs,
-    expiresAtMs: observedAtMs + OBSERVATION_FACT_TTL_MS,
+    expiresAtMs: externalSessionObservationExpiresAt(observedAtMs),
     value,
   };
 }
@@ -298,15 +289,6 @@ function isTranscriptOnlyEvent(type: string, dialect: OpenCodeServerDialect): bo
     || type === 'session.updated' || type === 'session.status'
     || type.startsWith('session.next.text.') || type.startsWith('session.next.reasoning.')
     || type.startsWith('session.next.tool.');
-}
-
-function retrievalFailedFact(observedAtMs: number): ExternalAgentObservationLeafFact {
-  return {
-    kind: 'retrieval_failed',
-    evidenceClass: 'reconciliation',
-    observedAtMs,
-    axis: 'turn_phase',
-  };
 }
 
 function describeOpenCodeObservationResource(
@@ -469,7 +451,7 @@ export function createOpenCodeExternalSessionObservationContribution(params: Rea
         >['outcomes'][number];
       const outcomes: ReconcileOutcome[] = request.links.map(({ linkKey }) => ({
         linkKey,
-        facts: [retrievalFailedFact(observedAtMs)],
+        facts: createExternalSessionObservationFailureFacts(observedAtMs, false),
       }));
       let resource: ResolvedOpenCodeObservationResource;
       try {
@@ -543,7 +525,7 @@ export function createOpenCodeExternalSessionObservationContribution(params: Rea
                 kind: 'successful_empty',
                 evidenceClass: 'reconciliation',
                 observedAtMs,
-                expiresAtMs: observedAtMs + OBSERVATION_FACT_TTL_MS,
+                expiresAtMs: externalSessionObservationExpiresAt(observedAtMs),
                 emptyTurnPhase: 'idle',
               }],
             };
@@ -552,11 +534,9 @@ export function createOpenCodeExternalSessionObservationContribution(params: Rea
           const value = mapOpenCodeStatus(statuses[link.remoteSessionId]?.type);
           outcomes[link.index] = {
             linkKey: link.linkKey,
-            facts: [
-              value
-                ? turnPhaseFact(value, 'reconciliation', observedAtMs)
-                : retrievalFailedFact(observedAtMs),
-            ],
+            facts: value
+              ? [turnPhaseFact(value, 'reconciliation', observedAtMs)]
+              : createExternalSessionObservationFailureFacts(observedAtMs, false),
           };
         }
       };

@@ -1,12 +1,12 @@
+import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
-import { readJsonlFileForwardLines, type JsonlScannerFileSystem, type JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { createStreamingFileAppendWitness, readJsonlFileForwardLines, resumeStreamingFileAppendWitness, type JsonlScannerFileSystem, type JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 import { DroidReadError } from './source.js';
 
 const HEADER_HEAD_BYTES = 16_384;
-const WITNESS_BYTES = 1_024;
 const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true });
 
 const HEADER_ALLOWED_KEYS = new Set([
@@ -100,10 +100,10 @@ function hasUnknownKeys(value: Record<string, unknown>, allowed: ReadonlySet<str
 function normalize(row: NativeRow, fileKey: string): { item: AgentExternalSessionTranscriptItem; text: string }[] {
   if (!visible(row) || !record(row.value.message)) return [];
   const message = row.value.message;
-  const createdAtMs = typeof row.value.timestamp === 'string' ? Date.parse(row.value.timestamp) : 0;
+  const createdAtMs = parseTimestampMs(typeof row.value.timestamp === 'string' ? row.value.timestamp : null) ?? 0;
   const content = message.content;
   const text = textBlocks(content);
-  const base = { createdAtMs: Number.isFinite(createdAtMs) ? createdAtMs : 0 };
+  const base = { createdAtMs };
   const projected: { item: AgentExternalSessionTranscriptItem; text: string }[] = [];
   if (text.trim()) projected.push({ text, item: { ...base, id: `${fileKey}:${row.id}:text`,
     messageRole: message.role === 'user' ? 'user' : 'agent',
@@ -253,14 +253,6 @@ export async function readDroidSessionHeader(filePath: string, signal: AbortSign
   return { ...h, updatedAtMs };
 }
 
-function appendTailRing(ring: Buffer, chunk: Buffer, limit: number): Buffer {
-  if (chunk.length >= limit) return Buffer.from(chunk.subarray(chunk.length - limit));
-  const combined = ring.length + chunk.length;
-  if (combined <= limit) return Buffer.concat([ring, chunk], combined);
-  const keepFromRing = limit - chunk.length;
-  return Buffer.concat([ring.subarray(ring.length - keepFromRing), chunk], limit);
-}
-
 /** Schema 2 is characterized by the pinned 0.170.0 native fixture. Parent links
  * and visibility are semantic authority; upstream's flat fold is not used.
  * Streams in a single pass without retaining raw bytes or parsed line arrays. */
@@ -280,9 +272,7 @@ export async function readDroidTranscript(
 
   const fullHash = createHash('sha256');
   const prefixHash = prefixTarget !== null ? createHash('sha256') : null;
-  const headChunks: Buffer[] = [];
-  let headBytes = 0;
-  let tailRing: Buffer = Buffer.alloc(0);
+  const witness = createStreamingFileAppendWitness();
   let totalBytesRead = 0;
 
   let headerMeta: ReturnType<typeof validateHeader> | null = null;
@@ -308,12 +298,7 @@ export async function readDroidTranscript(
             const take = Math.min(bytesRead, prefixTarget - totalBytesRead);
             prefixHash.update(chunk.subarray(0, take));
           }
-          if (headBytes < WITNESS_BYTES) {
-            const need = Math.min(bytesRead, WITNESS_BYTES - headBytes);
-            headChunks.push(Buffer.from(chunk.subarray(0, need)));
-            headBytes += need;
-          }
-          tailRing = appendTailRing(tailRing, chunk, WITNESS_BYTES);
+          witness.append(chunk);
           totalBytesRead += bytesRead;
         }
         return chunk;
@@ -387,7 +372,7 @@ export async function readDroidTranscript(
   signal.throwIfAborted();
 
   const fullDigest = fullHash.digest('base64url');
-  const headBuf = headChunks.length === 1 ? headChunks[0]! : Buffer.concat(headChunks, headBytes);
+  const capturedWitness = witness.snapshot(expectedSize);
   const prefixDigest = options?.prefixDigestAtBytes === undefined
     ? undefined
     : options.prefixDigestAtBytes === expectedSize
@@ -411,9 +396,9 @@ export async function readDroidTranscript(
     digest: fullDigest,
     ...(prefixDigest !== undefined ? { prefixDigest } : {}),
     leafId: leaf?.id ?? null,
-    headWitnessDigest: digest(headBuf),
-    tailWitnessOffset: Math.max(0, Number(after.size) - tailRing.length),
-    tailWitnessDigest: digest(tailRing),
+    headWitnessDigest: capturedWitness.headWitness,
+    tailWitnessOffset: capturedWitness.witnessOffset,
+    tailWitnessDigest: capturedWitness.lastRecordWitness,
   };
 }
 
@@ -442,22 +427,14 @@ export async function readDroidTranscriptDelta(
   const handle = await open(filePath, 'r');
   try {
     // 1. Verify bounded head & tail witnesses in O(1) I/O
-    const headLen = Math.min(WITNESS_BYTES, params.previousSize);
-    const headBuf = Buffer.allocUnsafe(headLen);
-    if (headLen > 0) {
-      const { bytesRead } = await handle.read(headBuf, 0, headLen, 0);
-      if (bytesRead !== headLen || digest(headBuf) !== params.headWitnessDigest) return { kind: 'fallback' };
-    }
-    const tailLen = params.previousSize - params.tailWitnessOffset;
-    const tailBuf = Buffer.allocUnsafe(tailLen);
-    if (tailLen > 0) {
-      const { bytesRead } = await handle.read(tailBuf, 0, tailLen, params.tailWitnessOffset);
-      if (bytesRead !== tailLen || digest(tailBuf) !== params.tailWitnessDigest) return { kind: 'fallback' };
-    }
+    const witness = await resumeStreamingFileAppendWitness(handle, params.previousSize, {
+      headWitness: params.headWitnessDigest,
+      witnessOffset: params.tailWitnessOffset,
+      lastRecordWitness: params.tailWitnessDigest,
+    }, params.signal);
+    if (!witness) return { kind: 'fallback' };
 
-    // 2. Scan ONLY appended bytes [previousSize, newSize)
     const deltaBytes = newSize - params.previousSize;
-    let tailRing: Buffer = tailBuf;
     let bytesReadDelta = 0;
     let partial = false;
     let mustFallback = false;
@@ -474,7 +451,7 @@ export async function readDroidTranscriptDelta(
         const { bytesRead } = await handle.read(buf, 0, length, position);
         const chunk = buf.subarray(0, bytesRead);
         if (bytesRead > 0) {
-          tailRing = appendTailRing(tailRing, chunk, WITNESS_BYTES);
+          witness.append(chunk);
           bytesReadDelta += bytesRead;
         }
         return chunk;
@@ -546,6 +523,7 @@ export async function readDroidTranscriptDelta(
       }
     }
 
+    const capturedWitness = witness.snapshot(Number(after.size));
     return {
       kind: 'delta',
       items,
@@ -556,8 +534,8 @@ export async function readDroidTranscriptDelta(
       ctimeNs: after.ctimeNs.toString(),
       identity: fileIdentityFromStat(after),
       leafId: currentLeafId,
-      tailWitnessOffset: Math.max(0, Number(after.size) - tailRing.length),
-      tailWitnessDigest: digest(tailRing),
+      tailWitnessOffset: capturedWitness.witnessOffset,
+      tailWitnessDigest: capturedWitness.lastRecordWitness,
     };
   } finally {
     await handle.close();

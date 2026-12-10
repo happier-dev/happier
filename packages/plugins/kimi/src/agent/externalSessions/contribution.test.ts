@@ -37,6 +37,23 @@ describe('registered Kimi Code history reader', () => {
       .toContainEqual(expect.objectContaining({ sourceKind: 'kimiCodeHome', contentSearch: true }));
   });
 
+  it('projects native epoch seconds as milliseconds in Browse', async () => {
+    const { reader, request, runtime, files } = await setup();
+    try {
+      await writeFile(files.statePath, JSON.stringify({
+        createdAt: 1_792_488_000,
+        updatedAt: 1_992_488_000,
+        agents: { main: { type: 'main' } },
+      }));
+
+      expect(await reader.listCandidates(request)).toMatchObject({ ok: true, value: { candidates: [{
+        remoteSessionId: 'session_fixture',
+        createdAtMs: 1_792_488_000_000,
+        updatedAtMs: 1_992_488_000_000,
+      }] } });
+    } finally { await runtime.dispose(); }
+  });
+
   it('previews and follows the wire written by Kimi Code 2.9.1 across native resume', async () => {
     const { reader, request, runtime, files } = await setup();
     const remoteSessionId = 'session_fixture';
