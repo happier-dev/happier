@@ -11,7 +11,7 @@
  * Two governed exceptions (lab `kitcharts`, accepted in the widgets handoff §3.12):
  *  - the AGENT dimension draws each Agent in its own fixed identity hue, because Agents are the one
  *    dimension people already recognise by mark and colour across the app (`createUsageAgentSeriesColor`: the
- *    catalog hue, or Usage's fallback hue for an Agent the catalog draws without one). Models,
+ *    catalog hue, or the shared Agent display fallback hue (`createAgentDisplayColors`) for an Agent without one). Models,
  *    projects, machines and token kinds keep the accent ramp;
  *  - status is said with an icon and words, in the theme's status roles.
  *
@@ -22,12 +22,11 @@
 
 import { createContext, useContext, useMemo } from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
+import { createAgentDisplayColors, type AgentDisplayPopulationMember } from '@happier-dev/agents/presentation';
 import { readUsageScopeOptions } from '@happier-dev/protocol/usage/usageFilterOptions';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { mixHappierColorOverPaper, resolveHappierSeriesRampColor, type UsageChartPaint } from '@happier-dev/plugin-ui/presentation';
-import { isUnattributedUsageAgentId } from '@happier-dev/protocol/usage/usageFormatting';
-import { getAgentIdentityColor, getNeutralAgentIdentityColor } from '@/agents/catalog/catalog';
+import { getNeutralAgentIdentityColor, readAgentIdentityColor } from '@/agents/catalog/catalog';
 import { agentIdFromEngineKey, resolveUsageMeasuredTokens } from '@/sync/api/account/usageAnalytics';
 
 type UsageAccentThemeSlice = Readonly<{
@@ -47,33 +46,12 @@ export function usageOtherColor(theme: Readonly<{ dark: boolean }>): string {
     return getNeutralAgentIdentityColor(theme);
 }
 
-/**
- * Usage's hues for the Agents the catalog draws without an identity hue (USAGE-ACCEPT 1121 #2). They sit in the hue
- * gaps between the catalog's Agent hues (orange, blue, green, indigo, pink) and stay clear of amber and rose, which
- * mean "needs you" and "failed"; a leading hue-less Agent must not read as Pi's pink. Light steps are deep enough for
- * white paper; dark steps lift for the dark card.
- */
-const USAGE_AGENT_FALLBACK_HUES: readonly Readonly<{ light: string; dark: string }>[] = [
-    { light: '#6f8f1a', dark: '#9bb540' }, // olive
-    { light: '#9a5f33', dark: '#c08a5c' }, // umber
-    { light: '#0e8fa3', dark: '#3cb3c6' }, // cyan
-    { light: '#8e4585', dark: '#b67aac' }, // plum (darker and greyer than Pi's pink)
-    { light: '#7d3fb0', dark: '#c48ae8' }, // violet
-];
-
-/** Preferred fallback slot for the canonical Agent id. */
-function usageAgentFallbackSlot(agentId: string): number {
-    let hash = 0;
-    for (let index = 0; index < agentId.length; index += 1) hash = (hash * 31 + agentId.charCodeAt(index)) >>> 0;
-    return hash % USAGE_AGENT_FALLBACK_HUES.length;
-}
-
 type UsageAgentColor = (agentId: string) => string;
 const UsageAgentColorContext = createContext<UsageAgentColor | null>(null);
 export const UsageAgentColorProvider = UsageAgentColorContext.Provider;
 
 /** One member of a page's Agent population: its weight is its share of the page (tokens), larger first. */
-export type UsageAgentPopulationMember = string | Readonly<{ agentId: string; weight: number | null }>;
+export type UsageAgentPopulationMember = AgentDisplayPopulationMember;
 
 /**
  * Assign the surface's hues once, before any chart or swatch reads them, in the page's RANK order: the largest share
@@ -84,46 +62,13 @@ export function createUsageAgentSeriesColor(
     theme: UsageAccentThemeSlice & Readonly<{ dark: boolean }>,
     population: Iterable<UsageAgentPopulationMember>,
 ): UsageAgentColor {
-    const neutral = getNeutralAgentIdentityColor(theme);
     const ink = theme.colors.text.primary ?? theme.colors.text.secondary;
-    const mode = theme.dark ? 'dark' : 'light';
-    const assigned = new Map<string, string>();
-    const taken = new Set<number>();
-    const identityColor = (agentId: string) => isUnattributedUsageAgentId(agentId) ? neutral : getAgentIdentityColor(theme, agentId);
-    const fallbackHue = (slot: number) => USAGE_AGENT_FALLBACK_HUES[slot]![mode];
-
-    const weights = new Map<string, number>();
-    for (const member of population) {
-        const id = normalizeBundledAgentRoutingId(typeof member === 'string' ? member : member.agentId);
-        const weight = typeof member === 'string' ? 0 : member.weight ?? 0;
-        weights.set(id, Math.max(weights.get(id) ?? 0, weight));
-    }
-    const ranked = [...weights.keys()].sort((left, right) => (weights.get(right)! - weights.get(left)!) || (left < right ? -1 : left > right ? 1 : 0));
-    for (const id of ranked) {
-        if (isUnattributedUsageAgentId(id)) continue;
-        let color = identityColor(id);
-        if (color === neutral) {
-            const first = usageAgentFallbackSlot(id);
-            let slot = first;
-            while (taken.has(slot) && taken.size < USAGE_AGENT_FALLBACK_HUES.length) {
-                slot = (slot + 1) % USAGE_AGENT_FALLBACK_HUES.length;
-            }
-            if (taken.has(slot)) {
-                color = resolveHappierSeriesRampColor(ink, theme.colors.surface?.base, assigned.size + 1);
-            } else {
-                taken.add(slot);
-                color = fallbackHue(slot);
-            }
-        }
-        assigned.set(id, color);
-    }
-    return (agentId) => {
-        const id = normalizeBundledAgentRoutingId(agentId);
-        const known = assigned.get(id);
-        if (known !== undefined) return known;
-        const identity = identityColor(id);
-        return identity !== neutral || isUnattributedUsageAgentId(id) ? identity : fallbackHue(usageAgentFallbackSlot(id));
-    };
+    return createAgentDisplayColors({
+        dark: theme.dark,
+        population,
+        identityColor: agentId => readAgentIdentityColor(theme, agentId),
+        overflow: rank => resolveHappierSeriesRampColor(ink, theme.colors.surface?.base, rank),
+    });
 }
 
 type UsageAccounting = NonNullable<UsageQueryResultSlice['accounting']>;

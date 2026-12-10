@@ -3,6 +3,7 @@ import { transform } from 'esbuild';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, PublicProfileSnapshotV1Schema } from '@happier-dev/protocol/account/publicProfile';
 import { projectPublicProfile } from '@happier-dev/protocol/account/projectPublicProfile';
 import { PublicProfileLayoutV1Schema, PublicProfileViewV1Schema, PUBLIC_USAGE_CHART_COPY_EN, PUBLIC_USAGE_ORIGINAL_COPY_EN } from '@happier-dev/protocol/account/publicProfilePublication';
+import { createAgentDisplayColors, getNeutralAgentIdentityColor } from '@happier-dev/agents/presentation';
 import { renderPublicProfileHtml } from './publicProfileHtml';
 import { publicProfilePageLabels } from './publicProfileLabels';
 
@@ -53,6 +54,33 @@ describe('cold public-profile document', () => {
         const html = renderPublicProfileHtml({ kind: 'published', view: crew });
         expect(html).toContain('Custom ACP Agent');
         expect(html).not.toContain('Custom Acp');
+    });
+
+    // USAGE-ACCEPT 1121 #2 on the visitor page: hue-less Agents keep the ranked fallback hues the owner's app draws.
+    it('draws each hue-less Agent in the same ranked display colour the app uses, never the shared neutral', () => {
+        const { view } = published();
+        const agentMix = [
+            { agentId: 'muse', share: 0.5, coverage: { status: 'partial', method: 'runtime' } },
+            { agentId: 'codex', share: 0.3, coverage: { status: 'partial', method: 'runtime' } },
+            { agentId: 'custom-acp', share: 0.2, coverage: { status: 'partial', method: 'runtime' } },
+        ] as const;
+        const crew = PublicProfileViewV1Schema.parse({ ...view,
+            snapshot: { ...view.snapshot, facts: { ...view.snapshot.facts, agentMix } },
+            layout: { v: 1, items: [{ kind: 'widget', id: 'crew', title: 'Crew', size: 'medium', frameStyle: 'plain',
+                presentation: { kind: 'usage', widgetId: 'usage_breakdowns', inputs: { style: 'crew' } } }] },
+        });
+        const html = renderPublicProfileHtml({ kind: 'published', view: crew });
+        for (const dark of [false, true]) {
+            const color = createAgentDisplayColors({ dark, population: agentMix.map(row => ({ agentId: row.agentId, weight: row.share })),
+                overflow: () => getNeutralAgentIdentityColor({ dark }) });
+            const hues = agentMix.map(row => color(row.agentId));
+            expect(new Set([...hues, getNeutralAgentIdentityColor({ dark })].map(hue => hue.toLowerCase())).size).toBe(4);
+            // React Native Web serializes colours as rgba().
+            for (const hue of hues) {
+                const [red, green, blue] = [1, 3, 5].map(offset => Number.parseInt(hue.slice(offset, offset + 2), 16));
+                expect(html, `${dark ? 'dark' : 'light'} ${hue}`).toContain(`rgba(${red},${green},${blue},1.00)`);
+            }
+        }
     });
 
     it('shows the handle once when no display name is shared, keeping the service and membership date', () => {

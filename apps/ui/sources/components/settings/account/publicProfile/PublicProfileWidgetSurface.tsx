@@ -95,7 +95,7 @@ export function PublicProfileWidgetPreviewRead(props: Readonly<{
     return () => { current = false; };
   }, [read, record]);
   const snapshot = record?.snapshot ?? local;
-  const usage = usePublicProfileUsageHost(props.scope.serverId, snapshot?.period ?? null);
+  const usage = usePublicProfileUsageHost(props.scope.serverId, snapshot ?? null);
   const failed = state.kind === 'failed' ? t('publicIdentity.profile.reasons.preparation_unavailable') : reason;
   // The setup's own controls (size, inputs) never wait for the page: only its preview slot does.
   const preview = React.useMemo<PublicProfileWidgetPreview>(() => read && snapshot ? {

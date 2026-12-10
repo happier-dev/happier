@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { BUNDLED_AGENT_PRESENTATION } from './generated/bundledAgentPresentation.js';
-import { formatAgentLikeIdForDisplay, getNeutralAgentIdentityColor, readConcreteAgentPresentation } from './presentation.js';
+import { createAgentDisplayColors, formatAgentLikeIdForDisplay, getNeutralAgentIdentityColor, readConcreteAgentPresentation } from './presentation.js';
 
 function relativeLuminance(hex: string): number {
     const [red, green, blue] = [1, 3, 5].map(offset => {
@@ -49,5 +49,28 @@ describe('bundled Agent presentation', () => {
         expect(readConcreteAgentPresentation('qwen')).toEqual({ name: 'Qwen Code', identityColor: null });
         expect(getNeutralAgentIdentityColor({ dark: false })).toBe('#A3A3A8');
         expect(getNeutralAgentIdentityColor({ dark: true })).toBe('#6C625D');
+    });
+
+    // USAGE-ACCEPT 1121 #2: hue-less Agents stay distinguishable, and every surface reads the same colour for them.
+    it('gives hue-less Agents distinct ranked fallback hues that do not depend on listing order', () => {
+        for (const dark of [false, true]) {
+            const population = [{ agentId: 'muse', weight: 5 }, { agentId: 'qwen', weight: 3 }, { agentId: 'custom-acp', weight: 2 }, { agentId: 'codex', weight: 9 }];
+            const overflow = () => 'overflow';
+            const color = createAgentDisplayColors({ dark, population, overflow });
+            const reversed = createAgentDisplayColors({ dark, population: [...population].reverse(), overflow });
+            const hueless = ['muse', 'qwen', 'custom-acp'].map(color);
+            expect(new Set([...hueless, getNeutralAgentIdentityColor({ dark })]).size).toBe(4);
+            expect(color('codex')).toBe(readConcreteAgentPresentation('codex')!.identityColor![dark ? 'dark' : 'light']);
+            expect(['muse', 'qwen', 'custom-acp', 'codex'].map(reversed)).toEqual(['muse', 'qwen', 'custom-acp', 'codex'].map(color));
+            expect(color('legacy')).toBe(getNeutralAgentIdentityColor({ dark }));
+        }
+    });
+
+    it('hands the long tail to the host ramp once every fallback hue is taken', () => {
+        const ids = ['acme-1', 'acme-2', 'acme-3', 'acme-4', 'acme-5', 'acme-6'];
+        const color = createAgentDisplayColors({ dark: false, population: ids.map((agentId, index) => ({ agentId, weight: 10 - index })),
+            overflow: rank => `ramp-${rank}` });
+        expect(new Set(ids.slice(0, 5).map(color)).size).toBe(5);
+        expect(color('acme-6')).toBe('ramp-6');
     });
 });

@@ -72,6 +72,19 @@ export const PublicUsageFactsV1Schema = lazyZodSchema(() => z.strictObject({
   dayNightActivity: z.optional(z.strictObject({ window: UsageNightHoursV1Schema, dayShare: share, nightShare: share, coverage: PublicCoverageV1Schema })),
 }));
 export type PublicUsageFactsV1 = z.infer<typeof PublicUsageFactsV1Schema>;
+/**
+ * Every Agent the published facts name, weighted by its share of the period's tokens (0 when only named elsewhere):
+ * the population both the owner preview and the visitor page hand to the Agent display-colour owner.
+ */
+export function readPublicProfileAgentPopulation(facts: PublicUsageFactsV1): { agentId: string; weight: number }[] {
+  const weights = new Map<string, number>();
+  const name = (agentId: string, weight = 0) => weights.set(agentId, Math.max(weights.get(agentId) ?? 0, weight));
+  for (const row of facts.agentMix ?? []) name(row.agentId, row.share);
+  for (const row of facts.agentActiveDays ?? []) name(row.agentId);
+  for (const week of facts.weeklyAgentMix ?? []) for (const row of week.mix) name(row.agentId);
+  for (const row of facts.sessionDurations ?? []) name(row.agentId);
+  return [...weights].map(([agentId, weight]) => ({ agentId, weight }));
+}
 const fieldCoverage = z.partialRecord(PublicProfileFieldV1Schema, PublicCoverageV1Schema);
 defineStoredReadProjection(fieldCoverage, () => z.pipe(z.record(z.string(), z.unknown()), z.pipe(z.transform((fields: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(fields).filter(([field]) => PUBLIC_PROFILE_FIELDS_V1.includes(field as PublicProfileField)))), fieldCoverage)));

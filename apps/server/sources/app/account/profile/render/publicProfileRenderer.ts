@@ -9,7 +9,7 @@ import type {
     HappierPublicProfileStorePublishedHost,
     UsagePlanetSpec,
 } from '@happier-dev/plugin-ui/presentation';
-import { buildHappierSeriesPath, createHappierSeriesCategoryPoint, resolveHappierSeriesGeometry } from '@happier-dev/plugin-ui/presentation';
+import { buildHappierSeriesPath, createHappierSeriesCategoryPoint, resolveHappierSeriesGeometry, resolveHappierSeriesRampColor } from '@happier-dev/plugin-ui/presentation';
 import { createPlanetDots, createPlanetScene, planetLightForProgress } from '@happier-dev/brand/planet';
 import type { PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { isPluginDeclarativeDataNodeV1, readPluginDeclarativeDataFieldV1, readPluginDeclarativeDataRowsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
@@ -17,7 +17,7 @@ import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugin
 import type { ReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { createPublicProfileTheme, PUBLIC_PROFILE_TYPOGRAPHY, PUBLIC_PROFILE_PALETTES } from './publicProfileEnvironment';
 import { publicProfileBrand, publicProfilePageLabels, publicProfileWithdrawalLabels, PUBLIC_PROFILE_LOCALE } from './publicProfileLabels';
-import { publicProfileAgentPresentation } from './publicProfileAgentPresentation';
+import { createPublicProfileAgentPresentation } from './publicProfileAgentPresentation';
 import { publicProfileUsageLabels } from './publicProfileUsageLabels';
 import type { PublicProfileHeroData } from './publicProfileHero';
 
@@ -46,7 +46,8 @@ export function renderPublicProfileBody(input: PublicProfileBodyInput): { markup
         usage: {
             cold: true,
             paint: { accent: createPublicProfileTheme(input.scheme).colors.accent, paper: palette.background, dark: input.scheme === 'dark' },
-            agent: (id: string) => publicProfileAgentPresentation(id, input.scheme),
+            agent: createPublicProfileAgentPresentation(input.result.view.snapshot.facts, input.scheme,
+                rank => resolveHappierSeriesRampColor(palette.foreground, palette.background, rank)),
             labels: publicProfileUsageLabels(input.result.view),
             renderPlanet: (spec: UsagePlanetSpec) => renderUsagePlanet(spec, input.scheme),
         },

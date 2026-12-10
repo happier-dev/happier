@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { PublicProfileSnapshotV1 } from '@happier-dev/protocol/account/publicProfile';
+import { createAgentDisplayColors, getNeutralAgentIdentityColor } from '@happier-dev/agents/presentation';
+import { readPublicProfileAgentPopulation, type PublicProfileSnapshotV1 } from '@happier-dev/protocol/account/publicProfile';
 import type { PublicProfileContextV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 
 import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
-import { publicProfilePageLabels } from './publicProfilePresentation';
+import { createPublicProfileAgentColor, publicProfilePageLabels } from './publicProfilePresentation';
 
 const context: PublicProfileContextV1 = {
   handle: 'ada',
@@ -49,4 +50,24 @@ describe('publicProfilePageLabels', () => {
     expect(publicProfilePageLabels(context, snapshot, null, '90days', 'Preparing your page…').periodDetail)
       .not.toContain('Preparing');
   });
+});
+
+// USAGE-ACCEPT 1121 #2 across the owner preview and the visitor page: the server ranks the same published facts.
+describe('createPublicProfileAgentColor', () => {
+  const coverage = { status: 'partial', method: 'runtime' } as const;
+  const facts = { agentMix: [
+    { agentId: 'muse', share: 0.5, coverage }, { agentId: 'acme-one', share: 0.3, coverage }, { agentId: 'acme-three', share: 0.2, coverage },
+  ] } satisfies PublicProfileSnapshotV1['facts'];
+  for (const theme of [
+    { dark: false, colors: { text: { link: '#2BACCC', primary: '#18171C', secondary: '#6c6c70' }, surface: { base: '#FFFFFF' } } },
+    { dark: true, colors: { text: { link: '#9EB9FF', primary: '#EFEFEF', secondary: '#8A817C' }, surface: { base: '#1B1919' } } },
+  ] as const) {
+    it(`draws the published Agents in the visitor page's ranked colours (${theme.dark ? 'dark' : 'light'})`, () => {
+      const preview = createPublicProfileAgentColor(theme, facts);
+      const visitor = createAgentDisplayColors({ dark: theme.dark, population: readPublicProfileAgentPopulation(facts), overflow: () => 'ramp' });
+      const ids = facts.agentMix.map(row => row.agentId);
+      expect(ids.map(preview)).toEqual(ids.map(visitor));
+      expect(new Set([...ids.map(preview), getNeutralAgentIdentityColor(theme)]).size).toBe(4);
+    });
+  }
 });

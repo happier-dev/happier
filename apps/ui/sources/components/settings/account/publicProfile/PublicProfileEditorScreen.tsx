@@ -310,10 +310,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
       Number(changes.metadata) +
       Number(changes.period)
     : 0;
-  const usage = usePublicProfileUsageHost(
-    serverId,
-    previewSnapshot?.period ?? null,
-  );
+  const usage = usePublicProfileUsageHost(serverId, previewSnapshot ?? null);
   const pictures = useAtmospherePictureCatalog();
   const lookPresentation = draft ? draftLookPresentation(draft) : null;
   const pictureRef = lookPresentation?.source === 'picture' ? lookPresentation.picture.ref : null;

@@ -1,9 +1,11 @@
 import * as React from 'react';
 import type { HappierPublicProfileLabels, HappierPublicProfileUsageHost } from '@happier-dev/plugin-ui/presentation';
-import type { PublicPeriod, PublicProfileSnapshotV1 } from '@happier-dev/protocol/account/publicProfile';
+import { useUnistyles } from 'react-native-unistyles';
+import { readPublicProfileAgentPopulation, type PublicProfileSnapshotV1 } from '@happier-dev/protocol/account/publicProfile';
 import type { PublicProfileContextV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 
 import { usagePublicChartLabels } from '@/components/settings/usage/widgets/usageChartLabels';
+import { createUsageAgentSeriesColor } from '@/components/settings/usage/usageAccent';
 import { useUsageChartHost } from '@/components/settings/usage/widgets/usageChartHost';
 import { formatUsageCalendarDate, formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
 import { t } from '@/text';
@@ -43,9 +45,21 @@ export function publicProfileLinkLabel(url: string): string {
   return url.replace(/^https?:\/\//, '').replace(/\/$/, '');
 }
 
-/** The same chart host and wording as private Usage, read against the public snapshot's calendar. */
-export function usePublicProfileUsageHost(serverId: string, period: PublicPeriod | null): HappierPublicProfileUsageHost {
-  const host = useUsageChartHost(serverId);
+/** The visitor page's Agent colours for these published facts, so the owner preview draws what visitors will see. */
+export function createPublicProfileAgentColor(
+  theme: Parameters<typeof createUsageAgentSeriesColor>[0],
+  facts: PublicProfileSnapshotV1['facts'],
+): (agentId: string) => string {
+  return createUsageAgentSeriesColor(theme, readPublicProfileAgentPopulation(facts));
+}
+
+/** The same chart host and wording as private Usage, read against the public snapshot's calendar and Agents. */
+export function usePublicProfileUsageHost(serverId: string, snapshot: PublicProfileSnapshotV1 | null): HappierPublicProfileUsageHost {
+  const { theme } = useUnistyles();
+  const facts = snapshot?.facts ?? null;
+  const agentColor = React.useMemo(() => facts ? createPublicProfileAgentColor(theme, facts) : undefined, [theme, facts]);
+  const host = useUsageChartHost(serverId, agentColor);
+  const period = snapshot?.period ?? null;
   const timeZoneOffsetMinutes = period?.timeZoneOffsetMinutes ?? 0;
   const periodLabel = period ? formatUsageCalendarPeriod(period) : '';
   return React.useMemo(() => ({

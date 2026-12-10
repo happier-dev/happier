@@ -66,15 +66,24 @@ export function getAgentUi(id: AgentId): AgentUiConfig {
     return registryUi().getAgentUiConfig(id);
 }
 
+/** The Agent's admitted identity hue for this theme, or null when it declares none. */
+export function readAgentIdentityColor(
+    theme: Readonly<{ dark: boolean }>,
+    agentId: string,
+    scope?: Readonly<{ machineId?: string | null; accountScope?: ServerAccountScope | null }>,
+): string | null {
+    const projected = resolveProjectedAgentUiBehaviorEntry(agentId, scope?.machineId, scope?.accountScope);
+    const declaration = projected?.descriptor.identityColor ?? getAgentUi(agentId).identityColor;
+    const color = AgentUiIdentityColorV1Schema.safeParse(declaration);
+    return color.success ? color.data[theme.dark ? 'dark' : 'light'] : null;
+}
+
 export function getAgentIdentityColor(
     theme: Readonly<{ dark: boolean }>,
     agentId: string,
     scope?: Readonly<{ machineId?: string | null; accountScope?: ServerAccountScope | null }>,
 ): string {
-    const projected = resolveProjectedAgentUiBehaviorEntry(agentId, scope?.machineId, scope?.accountScope);
-    const declaration = projected?.descriptor.identityColor ?? getAgentUi(agentId).identityColor;
-    const color = AgentUiIdentityColorV1Schema.safeParse(declaration);
-    return color.success ? color.data[theme.dark ? 'dark' : 'light'] : getNeutralAgentIdentityColor(theme);
+    return readAgentIdentityColor(theme, agentId, scope) ?? getNeutralAgentIdentityColor(theme);
 }
 
 export function getAgentIconSource(agentId: string): ReturnType<RegistryUiModule['getAgentIconSource']> {

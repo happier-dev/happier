@@ -38,7 +38,7 @@ export {
  * The app's side of the shared Usage chart bodies: Agent identities from the catalog, the Usage accent and card
  * paper, the Brand planet through the canonical planet canvas, and localized wording. Bodies stay pure.
  */
-export function useUsageChartHost(serverId: string | null): {
+export function useUsageChartHost(serverId: string | null, agentColorOverride?: (agentId: string) => string): {
   theme: ReturnType<typeof useUsagePluginTheme>;
   paint: UsageChartPaint;
   agent: (agentId: string) => UsageChartAgent;
@@ -47,7 +47,8 @@ export function useUsageChartHost(serverId: string | null): {
   const { theme } = useUnistyles();
   const pluginTheme = useUsagePluginTheme();
   const paint = useUsageChartPaint();
-  const agentColor = useUsageAgentColor();
+  const pageAgentColor = useUsageAgentColor();
+  const agentColor = agentColorOverride ?? pageAgentColor;
   const agent = React.useCallback(
     (agentId: string): UsageChartAgent => ({
       id: agentId,
