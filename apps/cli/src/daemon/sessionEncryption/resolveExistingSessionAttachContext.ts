@@ -460,7 +460,7 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
         return { ok: false, reason: 'missingCredentials' };
       }
 
-      const [detail, currentnessRefused] = await Promise.all([
+      const [detail, currentnessRefused, recipientResult] = await Promise.all([
         withExistingSessionAttachDetailReadSlot(async () => {
           marks.slotAcquired = performance.now();
           try {
@@ -474,10 +474,15 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
             if (error instanceof AccountEncryptionCurrentnessUnavailableError && error.presentUserApprovalRequired) return true;
             throw error;
           }).finally(() => { marks.currentness = performance.now(); }),
+        readConfirmedRestrictedMachineInstallation({ scope: restrictedScope, token }).then(
+          value => ({ ok: true as const, value }),
+          error => ({ ok: false as const, error }),
+        ),
       ]);
       if (!currentnessRefused) return { ok: false, reason: 'missingCredentials' };
       if (!detail) return { ok: false, reason: 'sessionNotFound' };
-      const recipient = await readConfirmedRestrictedMachineInstallation({ scope: restrictedScope, token });
+      if (!recipientResult.ok) throw recipientResult.error;
+      const recipient = recipientResult.value;
       if (!recipient) return { ok: false, reason: 'missingCredentials' };
       if (detail.machineEnvelope === null) return { ok: false, reason: 'restricted_machine_session_requires_trusted_fork' };
 

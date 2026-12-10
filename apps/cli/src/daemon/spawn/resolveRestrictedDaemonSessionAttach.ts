@@ -20,6 +20,14 @@ export async function resolveRestrictedDaemonSessionAttach(input: Readonly<{
   const { machineId, installationId, serverIdentityId: homeId } = binding;
   const path = `/v2/sessions/${encodeURIComponent(sessionId)}`;
   try {
+    const recipientPromise = binding.accountEncryptionMode === 'e2ee'
+      ? readConfirmedRestrictedMachineInstallation({
+          scope: { v: 1, homeId, machineId, installationId }, token, serverId: authority.projection.serverId,
+        }).then(
+          value => ({ ok: true as const, value }),
+          error => ({ ok: false as const, error }),
+        )
+      : null;
     const headers = await authority.authorizeRequest({ method: 'GET', path }, signal);
     if (!headers) return null;
     const detail = await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () =>
@@ -32,9 +40,9 @@ export async function resolveRestrictedDaemonSessionAttach(input: Readonly<{
         restrictedRuntimeAdmission: true });
     }
     if (binding.accountEncryptionMode !== 'e2ee' || !detail.machineEnvelope) return null;
-    const recipient = await readConfirmedRestrictedMachineInstallation({
-      scope: { v: 1, homeId, machineId, installationId }, token, serverId: authority.projection.serverId,
-    });
+    const recipientResult = recipientPromise ? await recipientPromise : null;
+    if (recipientResult && !recipientResult.ok) throw recipientResult.error;
+    const recipient = recipientResult?.value ?? null;
     if (!recipient || recipient.accountId !== binding.custodianAccountId) return null;
     const key = await openInstallationSealedDataKey({ envelope: detail.machineEnvelope, scope: { purpose: 'session', sessionId },
       homeServerIdentityId: homeId, machineId, ...recipient });

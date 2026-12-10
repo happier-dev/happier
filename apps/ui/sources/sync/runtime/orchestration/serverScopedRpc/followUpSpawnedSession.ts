@@ -6,9 +6,13 @@ import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 
 import { fetchSessionByIdWithServerScope, throwForFailedSessionHydration } from './fetchSessionByIdWithServerScope';
 import {
+    buildRouteHydrationOptions,
+    readRouteHydrationResultKind,
     requireLocalSessionVisibleForRoute,
     type EnsureSessionVisibleForMessageRoute,
 } from './localSessionRouteReadiness';
+import { CREATED_SESSION_NOT_AVAILABLE_LOCALLY_ERROR } from '@/sync/runtime/sessionMessageDeliveryErrors';
+import { HappyError } from '@/utils/errors/errors';
 import { resolveServerAccountRequestContext } from './resolveServerAccountRequestContext';
 import {
     createServerRequestForResolvedServerScope,
@@ -229,13 +233,28 @@ export function createFollowUpSpawnedSessionWithServerScope(deps?: Readonly<{
                     return;
                 }
 
-                await activeSync.refreshSessions();
-                await requireLocalSessionVisibleForRoute({
-                    sessionId,
-                    serverId: params.targetServerId ?? null,
-                    getStoredSession,
-                    ensureSessionVisibleForMessageRoute,
-                });
+                const [, hydration] = await Promise.all([
+                    activeSync.refreshSessions(),
+                    typeof ensureSessionVisibleForMessageRoute === 'function'
+                        ? ensureSessionVisibleForMessageRoute(
+                            sessionId,
+                            buildRouteHydrationOptions(params.targetServerId ?? null, true),
+                        )
+                        : Promise.resolve(undefined),
+                ]);
+                const hydrationKind = readRouteHydrationResultKind(hydration);
+                if (hydrationKind && hydrationKind !== 'available') {
+                    const code = hydration && typeof hydration === 'object' && 'errorCode' in hydration
+                        && typeof hydration.errorCode === 'string' ? hydration.errorCode : undefined;
+                    throw new HappyError(
+                        CREATED_SESSION_NOT_AVAILABLE_LOCALLY_ERROR,
+                        hydrationKind === 'retryable_failure' || code === 'not_found',
+                        { code, details: hydration },
+                    );
+                }
+                if (!getStoredSession(sessionId)) {
+                    throw new Error(CREATED_SESSION_NOT_AVAILABLE_LOCALLY_ERROR);
+                }
                 return;
             }
 

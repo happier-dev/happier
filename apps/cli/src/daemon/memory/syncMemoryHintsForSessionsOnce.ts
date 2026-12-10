@@ -124,6 +124,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
     const fullCoverage = !params.settings.coveragePolicy || params.settings.coveragePolicy.type === 'full';
     const appliedSeq = params.tier1.getSessionCursors({ sessionId, nowMs, readOnly: true }).lastHintedSeq;
     const observedSeq = params.initialCursorSeqBySessionId?.get(sessionId);
+    if (!forceSnapshot && observedSeq === 0 && appliedSeq === 0) continue;
     if (!forceSnapshot && fullCoverage && observedSeq !== undefined && observedSeq <= appliedSeq) continue;
     const afterSeq = !forceSnapshot && fullCoverage && appliedSeq > 0 ? appliedSeq : undefined;
     const rows = await params.fetchRecentDecryptedRows(sessionId, params.signal, afterSeq);
