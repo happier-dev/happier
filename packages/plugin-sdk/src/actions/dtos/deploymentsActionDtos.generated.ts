@@ -206,7 +206,6 @@ export type DeploymentsActionInputById = {
             allowedTools?: string[] | undefined;
             identity?: ActionDtoShape_74faeb0eb8dcfca5;
             terminal?: ActionDtoShape_f5d883072f32068b;
-            configuration?: unknown;
             primaryTeamId?: null | string | undefined;
             memoryEnabled?: boolean | undefined;
             approvalProfileId?: null | string | undefined;
@@ -219,6 +218,7 @@ export type DeploymentsActionInputById = {
             roleId?: string | undefined;
             secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
             agentModeId?: string | undefined;
+            configuration?: unknown;
             unlistedTools?: 'ask' | 'deny' | undefined;
             multiProviderPoolId?: null | string | undefined;
             capabilitySelection?: ActionDtoShape_e069595ef30f6e3e;
@@ -293,25 +293,9 @@ export type DeploymentsActionInputById = {
     };
     readonly "deployments.environments.create": ActionDtoShape_669f71a13b160589 | {
         serverId: string;
-        protection: 'nonProduction' | 'production';
-        requestKey: string;
-        deployerMode: 'chosen' | 'managers' | 'members';
-        projectSourceId: string;
-        controllerMachineId: null;
-        purpose: 'standard';
-        name: string;
-        definition: {
-            from: 'repository';
-            ref: string;
-        };
-        deployerPrincipals?: ActionDtoShape_117dda1690097b36;
-        retainPreviousDeployments?: number | undefined;
-        intendedPlatform?: ActionDtoShape_0b407b549a3822d0;
-    } | {
-        serverId: string;
         purpose: 'preview' | 'standard';
-        protection: 'nonProduction' | 'production';
         requestKey: string;
+        protection: 'nonProduction' | 'production';
         deployerMode: 'chosen' | 'managers' | 'members';
         projectSourceId?: string | undefined;
         newProject?: ActionDtoShape_3a36fe2ea7327f3b;
@@ -332,6 +316,22 @@ export type DeploymentsActionInputById = {
         generatedSecretAudience?: ActionDtoShape_e5fe8f8fa98d9852;
         domainBindings?: ActionDtoShape_cef7270528ac1324;
         firstTargetLink?: ActionDtoShape_e70f568e12d6e5a1;
+    } | {
+        serverId: string;
+        requestKey: string;
+        protection: 'nonProduction' | 'production';
+        deployerMode: 'chosen' | 'managers' | 'members';
+        projectSourceId: string;
+        controllerMachineId: null;
+        purpose: 'standard';
+        name: string;
+        definition: {
+            from: 'repository';
+            ref: string;
+        };
+        deployerPrincipals?: ActionDtoShape_117dda1690097b36;
+        retainPreviousDeployments?: number | undefined;
+        intendedPlatform?: ActionDtoShape_0b407b549a3822d0;
     };
     readonly "deployments.environments.update": {
         contentArtifactId: string;
@@ -529,9 +529,9 @@ export type DeploymentsActionInputById = {
             resourceName: string;
             repository?: ActionDtoShape_49531d7a13e3a6bb;
             targetLinkId?: undefined;
-            providerIdentity?: undefined | ActionDtoShape_8e124a1cc130c17c;
             expectedTargetLinkRevision?: undefined;
             sourceMethod?: 'gitIntegration' | 'upload' | undefined;
+            providerIdentity?: undefined | ActionDtoShape_8e124a1cc130c17c;
             repositoryAccess?: ActionDtoShape_0d59ccd7c04f15b4;
             preparedNative?: ActionDtoShape_9f0e02f233fd824b;
             productionBranch?: string | undefined;
@@ -613,8 +613,8 @@ export type DeploymentsActionInputById = {
         expectedRevision: number;
         serverId: string;
         targetLinkId: string;
-        environmentId: string;
         requestKey: string;
+        environmentId: string;
         expectedTargetLinkRevision: number;
         detachKeepRunning?: boolean | undefined;
         teardownDeploymentId?: string | undefined;
@@ -836,8 +836,8 @@ export type DeploymentsActionInputById = {
         expectedRevision: number;
         serverId: string;
         targetLinkId: string;
-        environmentId: string;
         requestKey: string;
+        environmentId: string;
         expectedTargetLinkRevision: number;
         detachKeepRunning: true;
         reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
@@ -861,8 +861,8 @@ export type DeploymentsActionInputById = {
         expectedRevision: number;
         serverId: string;
         targetLinkId: string;
-        environmentId: string;
         requestKey: string;
+        environmentId: string;
         expectedTargetLinkRevision: number;
         dataCreation: ActionDtoShape_fba563d7bcad809b;
         machines?: string[] | undefined;
@@ -873,8 +873,8 @@ export type DeploymentsActionInputById = {
         expectedRevision: number;
         serverId: string;
         targetLinkId: string;
-        environmentId: string;
         requestKey: string;
+        environmentId: string;
         expectedTargetLinkRevision: number;
         machines?: string[] | undefined;
         volumes?: ActionDtoShape_136d615f83ce78c7;
@@ -886,8 +886,8 @@ export type DeploymentsActionInputById = {
         expectedRevision: number;
         serverId: string;
         targetLinkId: string;
-        environmentId: string;
         requestKey: string;
+        environmentId: string;
         expectedTargetLinkRevision: number;
         volumes?: ActionDtoShape_136d615f83ce78c7;
     } | {
@@ -1379,8 +1379,8 @@ export type DeploymentsActionResultById = {
         input: ActionDtoShape_f654765822f83139 | {
             serverId: string;
             purpose: 'preview' | 'standard';
-            protection: 'nonProduction' | 'production';
             requestKey: string;
+            protection: 'nonProduction' | 'production';
             deployerMode: 'chosen' | 'managers' | 'members';
             name: string;
             projectSourceId?: string | undefined;

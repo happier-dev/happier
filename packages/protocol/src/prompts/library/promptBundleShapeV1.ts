@@ -8,14 +8,8 @@ import { PromptLibrarySaveOrganizationFieldsV1, isPromptLibrarySaveFolderAssignm
 import { readStoredSkillFrontmatterV1 } from './skills/skillLibraryItemV1.js';
 import { computePromptBundleDigestV1 } from './promptLibraryDigests.js';
 
-const PromptBundleSchemaIdV1Schema = lazyZodSchema(() => z.enum(['skills.skill_md_v1', 'bundle.generic_v1']));
-export type PromptBundleSchemaIdV1 = z.infer<typeof PromptBundleSchemaIdV1Schema>;
-export { PromptBundleSchemaIdV1Schema };
-
-export const PromptBundleArtifactHeaderV1Schema = lazyZodSchema(() => z.looseObject({
-  v: z.literal(1), kind: z.literal('prompt_bundle.v2'), title: z.string().check(z.minLength(1)),
-  bundleSchemaId: PromptBundleSchemaIdV1Schema,
-}));
+import { PromptBundleArtifactHeaderV1Schema, PromptBundleSchemaIdV1Schema, type PromptBundleSchemaIdV1 } from './promptBundleHeaderV1.js';
+export { PromptBundleArtifactHeaderV1Schema, PromptBundleSchemaIdV1Schema, type PromptBundleSchemaIdV1 };
 
 export const PromptBundleEntryV1Schema = lazyZodSchema(() => z.looseObject({
     path: z.string().check(z.minLength(1)),

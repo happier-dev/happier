@@ -26,10 +26,10 @@ export type MachinePresetsActionInputById = {
         contentEncryptionMode: 'e2ee' | 'plain';
         retention?: ActionDtoShape_356f021077171815;
         wakeOnAcceptedMessage?: boolean | undefined;
-        configurationRevision?: number | undefined;
-        controller?: ActionDtoShape_b1514a53343d4182;
         lastUsedAt?: number | undefined;
+        controller?: ActionDtoShape_b1514a53343d4182;
         setupRevision?: number | undefined;
+        configurationRevision?: number | undefined;
         controllerPoolId?: string | undefined;
         stopWhenQuiet?: boolean | undefined;
         teamAcquireDelegated?: boolean | undefined;

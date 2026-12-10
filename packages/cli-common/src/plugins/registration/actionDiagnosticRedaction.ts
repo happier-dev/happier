@@ -1,4 +1,4 @@
-import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/targetActionApprovalInputProjection';
 import type { PluginActionInputParserIssue } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
