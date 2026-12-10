@@ -9,6 +9,7 @@ import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSess
 import { loadPersistedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import { createHostExternalSessionActionTransport } from './hostExternalSessionActionTransport';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { socketRpcCodec } from '@happier-dev/sync-client/rpc/socketRpcCodec';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createExternalSessionFollowLeaseManager } from '@/api/session/external/leases/createExternalSessionFollowLeaseManager';
 import { createExternalSessionObservationReconciler } from '@/api/session/external/leases/createExternalSessionObservationReconciler';
@@ -358,12 +359,16 @@ describe('host External Session follow semantic continuation', () => {
     expect(boundary.rpc).toHaveBeenCalledTimes(1);
   });
   it('preserves predecessor disable and typed transport failure without replay', async () => {
+    installSession({ agentId: 'happier.agent.codex/codex', remoteSessionId, source: { kind: 'codexHome', home: '/tmp/follow-home' },
+      qualifiedIdentity: { v: 1, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+        source: { kind: 'codexHome', contractVersion: 1 } } });
     boundary.rpc.mockRejectedValueOnce(new RpcError('Method not found', RPC_ERROR_CODES.METHOD_NOT_FOUND))
       .mockResolvedValueOnce({ ok: true, enabled: false, leaseActive: false, updatedAtMs: 84 });
     expect(await transport()({ actionId: 'sessions.external.backgroundFollow.set', input: { sessionId, enabled: false },
       context: { surface: 'cli' } })).toEqual({ ok: true, result: { ok: true, enabled: false, leaseActive: false, updatedAtMs: 84 } });
     expect(boundary.rpc).toHaveBeenLastCalledWith(expect.objectContaining({
       method: RPC_METHODS.DAEMON_DIRECT_SESSION_FOLLOW_POLICY_SET_LEGACY,
+      machineId,
       request: { sessionId, enabled: false, machineId, providerId: 'codex', remoteSessionId,
         source: { kind: 'codexHome', home: '/tmp/follow-home' } } }));
     boundary.rpc.mockClear();
@@ -371,5 +376,24 @@ describe('host External Session follow semantic continuation', () => {
     expect(await transport()({ actionId: 'sessions.external.backgroundFollow.set', input: { sessionId, enabled: false },
       context: { surface: 'cli' } })).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
     expect(boundary.rpc).toHaveBeenCalledTimes(1);
+  });
+  it('carries an exact Machine refusal through the headless Follow result', async () => {
+    const failure = {
+      ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
+      failureCause: { phase: 'rpc.admission.machine', errorClass: 'RpcError', errorCode: 'machine_unavailable', httpStatus: null },
+      details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+    };
+    boundary.rpc.mockImplementationOnce(async () => await socketRpcCodec.decodeResult({ mode: 'plain' }, failure, 'fixture'));
+    await expect(transport()({ actionId: 'sessions.external.backgroundFollow.set', input: { sessionId, enabled: false },
+      context: { surface: 'cli' } })).resolves.toEqual(failure);
+    expect(boundary.rpc).toHaveBeenCalledOnce();
+  });
+  it('does not continue to a predecessor after an application method refusal', async () => {
+    const failure = { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND, error: 'Operation handler refused',
+      effectAttempted: true } as const;
+    boundary.rpc.mockRejectedValueOnce(Object.assign(new RpcError(failure.error, failure.errorCode), failure));
+    await expect(transport()({ actionId: 'sessions.external.backgroundFollow.set', input: { sessionId, enabled: false },
+      context: { surface: 'cli' } })).resolves.toEqual(failure);
+    expect(boundary.rpc).toHaveBeenCalledOnce();
   });
 });

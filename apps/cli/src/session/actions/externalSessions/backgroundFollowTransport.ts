@@ -1,8 +1,11 @@
-import { projectExternalSessionBackgroundFollowResult } from '@happier-dev/protocol/actions/specs/session/external';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents';
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol/actions';
-import { ExternalSessionBackgroundFollowActionInputV1Schema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { isRpcMethodNotFoundError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectExternalSessionBackgroundFollowResult } from '@happier-dev/protocol/actions/specs/session/external';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { callExternalSessionFollowPolicyRpcV1, ExternalSessionBackgroundFollowActionInputV1Schema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 
 import type { StoredCredentials } from '@/persistence';
 import { loadPersistedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
@@ -22,7 +25,7 @@ export async function executeBackgroundFollowTransport(params: Readonly<{
   const linked = await loadPersistedLinkedExternalSession({ credentials: params.credentials,
     sessionId: input.sessionId, ...(params.signal ? { signal: params.signal } : {}) });
   if (!linked.ok) return { ok: true, result: { ok: false, errorCode: linked.errorCode, error: linked.error } };
-  const target = resolveExternalActionMachineTarget({ actionId: 'sessions.external.backgroundFollow.set', rawInput: input,
+  const target = resolveExternalActionMachineTarget({ actionId: EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID, rawInput: input,
     target: params.context.externalActionTarget, ownerMachineId: linked.session.machineId, context: params.context });
   if (target.kind === 'rejected') return target.execution;
   const dispatch = (method: string, raw: unknown) => callExactMachineRpc({ credentials: params.credentials,
@@ -30,28 +33,15 @@ export async function executeBackgroundFollowTransport(params: Readonly<{
     method, request: raw, requireCurrentMachine: true, timeoutMs: null,
     ...(params.signal ? { signal: params.signal } : {}) });
   try {
-    let response: unknown;
-    try {
-      response = await dispatch(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET, input);
-    } catch (error) {
-      if (!isRpcMethodNotFoundError(error)) throw error;
-      // The predecessor's enable path emits the retired raw-delta data plane.
-      // Disabling remains safe through its released provider-named adapter.
-      if (input.enabled) return { ok: true, result: { ok: false,
-        errorCode: 'agent_unavailable', error: 'background_follow_not_supported' } };
-      response = await dispatch(RPC_METHODS.DAEMON_DIRECT_SESSION_FOLLOW_POLICY_SET_LEGACY,
-        { ...input, machineId: linked.session.machineId, providerId: linked.session.agentId,
-          remoteSessionId: linked.session.remoteSessionId, source: linked.session.source });
-      if (response && typeof response === 'object' && 'errorCode' in response && response.errorCode === 'provider_unavailable') {
-        response = { ...response, errorCode: 'agent_unavailable' };
-      }
-    }
-    const result = projectExternalSessionBackgroundFollowResult(response);
-    return { ok: true, result };
+    const response = await callExternalSessionFollowPolicyRpcV1({ input, link: linked.session,
+      normalizeAgentId: normalizeBundledAgentRoutingId, call: dispatch });
+    return { ok: true, result: projectExternalSessionBackgroundFollowResult(response) };
   } catch (error) {
-    const code = readRpcErrorCode(error)
-      ?? (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : null)
-      ?? 'external_session_action_failed';
-    return { ok: false, errorCode: code, error: code };
+    const failure = parseActionExecuteFailure(error);
+    if (failure) return failure;
+    const { code, failureCause, effectAttempted, details } = readRecord(error);
+    const errorCode = readRpcErrorCode(error) ?? (typeof code === 'string' ? code : 'external_session_action_failed');
+    const transportFailure = { ok: false as const, errorCode, error: errorCode };
+    return parseActionExecuteFailure({ ...transportFailure, failureCause, effectAttempted, details }) ?? transportFailure;
   }
 }

@@ -21,17 +21,16 @@ import {
     type ExternalSessionOperationStatusResponseV1,
 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { acceptsReleasedExternalSessionTranscriptCursor, normalizeBundledAgentRoutingId } from '@happier-dev/agents';
-import { isActionExecuteFailure, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { ExternalSessionsRpcErrorCodeSchema } from '@happier-dev/protocol/sessions/external/rpcErrorCodes';
-import { ExternalSessionAttachRequestSchema, ExternalSessionAttachResponseSchema, ExternalSessionDetachRequestSchema, ExternalSessionDetachResponseSchema, ExternalSessionFollowPolicySetRequestSchema, ExternalSessionFollowPolicySetResponseSchema, ExternalSessionLinkEnsureRequestSchema, ExternalSessionLinkEnsureResponseSchema, ExternalSessionStatusGetRequestSchema, ExternalSessionStatusGetResponseSchema, ExternalSessionCandidateDeleteRequestSchema, ExternalSessionCandidateDeleteResponseSchema, ExternalSessionsCandidatesListRequestSchema, ExternalSessionsCandidatesListResponseSchema, ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptPageResponseSchema, ExternalSessionTranscriptReadAfterRequestSchema, ExternalSessionTranscriptReadAfterResponseSchema, type ExternalSessionAttachRequest, type ExternalSessionAttachResponse, type ExternalSessionDetachRequest, type ExternalSessionDetachResponse, type ExternalSessionFollowPolicySetRequest, type ExternalSessionFollowPolicySetResponse, type ExternalSessionLinkEnsureRequest, type ExternalSessionLinkEnsureResponse, type ExternalSessionStatusGetRequest, type ExternalSessionStatusGetResponse, type ExternalSessionCandidateDeleteRequest, type ExternalSessionCandidateDeleteResponse, type ExternalSessionsCandidatesListRequest, type ExternalSessionsCandidatesListResponse, type ExternalSessionTranscriptPageRequest, type ExternalSessionTranscriptPageResponse, type ExternalSessionTranscriptReadAfterRequest, type ExternalSessionTranscriptReadAfterResponse } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import {
+    callExternalSessionFollowPolicyRpcV1,
+    isExternalSessionRpcMethodMissing,
+    normalizeReleasedExternalSessionRpcResponse,
+    readExternalSessionMachineRpcResult,
+} from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { ExternalSessionAttachRequestSchema, ExternalSessionAttachResponseSchema, ExternalSessionDetachRequestSchema, ExternalSessionDetachResponseSchema, ExternalSessionFollowPolicySetRequestSchema, ExternalSessionLinkEnsureRequestSchema, ExternalSessionLinkEnsureResponseSchema, ExternalSessionStatusGetRequestSchema, ExternalSessionStatusGetResponseSchema, ExternalSessionCandidateDeleteRequestSchema, ExternalSessionCandidateDeleteResponseSchema, ExternalSessionsCandidatesListRequestSchema, ExternalSessionsCandidatesListResponseSchema, ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptPageResponseSchema, ExternalSessionTranscriptReadAfterRequestSchema, ExternalSessionTranscriptReadAfterResponseSchema, type ExternalSessionAttachRequest, type ExternalSessionAttachResponse, type ExternalSessionDetachRequest, type ExternalSessionDetachResponse, type ExternalSessionFollowPolicySetRequest, type ExternalSessionFollowPolicySetResponse, type ExternalSessionLinkEnsureRequest, type ExternalSessionLinkEnsureResponse, type ExternalSessionStatusGetRequest, type ExternalSessionStatusGetResponse, type ExternalSessionCandidateDeleteRequest, type ExternalSessionCandidateDeleteResponse, type ExternalSessionsCandidatesListRequest, type ExternalSessionsCandidatesListResponse, type ExternalSessionTranscriptPageRequest, type ExternalSessionTranscriptPageResponse, type ExternalSessionTranscriptReadAfterRequest, type ExternalSessionTranscriptReadAfterResponse } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { ExternalSessionTranscriptRefreshReadAfterRequestV1Schema, ExternalSessionTranscriptRefreshReadAfterResponseV1Schema, shouldResyncExternalSessionTranscriptReadAfterV1, type ExternalSessionTranscriptRefreshReadAfterRequestV1, type ExternalSessionTranscriptRefreshReadAfterResponseV1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import {
-    isRpcMethodNotAvailableError,
-    isRpcMethodNotFoundError,
-    RpcError,
-} from '@happier-dev/protocol/rpcErrors';
+import { isRpcMethodNotAvailableError } from '@happier-dev/protocol/rpcErrors';
 import type { ZodMiniType } from 'zod/mini';
 
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
@@ -66,11 +65,6 @@ type MachineExternalSessionOperationRequest = Readonly<{
     machineId: string;
 }> & ExternalSessionOperationReferenceV1;
 
-function isExternalSessionRpcMethodMissing(error: unknown): boolean {
-    // Only the transport can prove that this RPC method was never invoked.
-    return isRpcMethodNotFoundError(error) && !isActionExecuteFailure(error);
-}
-
 function throwUnsupportedResponse(method: string): never {
     throw new Error(`Unsupported response from machine RPC (${method})`);
 }
@@ -96,12 +90,7 @@ function mapReleasedExternalSessionResponseToCanonical(response: unknown, method
             };
         }
     }
-    if (record.ok !== false || record.errorCode !== 'provider_unavailable') return response;
-    // cli-v0.2.1, cli-v0.2.2-preview.1775586717.26498, and the inspected
-    // remote-dev predecessor use the provider-named literal. Keep that spelling
-    // at the action-specific fallback boundary until those daemon targets and
-    // rollback/coexistence directions are unsupported.
-    return { ...record, errorCode: 'agent_unavailable' };
+    return normalizeReleasedExternalSessionRpcResponse(response);
 }
 
 type ExternalSessionMachineRpcParams<Request> = Readonly<{
@@ -121,10 +110,9 @@ type ExternalSessionMachineRpcParams<Request> = Readonly<{
     operationTimeoutMs?: null;
 }>;
 
-async function requestExternalSessionMachineRpc<Request>(
-    params: ExternalSessionMachineRpcParams<Request>,
-    payload: Request,
-): Promise<unknown> {
+function requireExternalSessionMachineRpcTarget(
+    params: Pick<ExternalSessionMachineRpcParams<unknown>, 'machineId' | 'method' | 'opts' | 'routeTarget'>,
+): ReplacementAwareMachineRpcTarget {
     const routeTarget = params.routeTarget === undefined
         ? params.opts?.accountId && params.opts.serverId
             ? resolveReplacementAwareMachineRpcTarget({ machineId: params.machineId,
@@ -134,20 +122,36 @@ async function requestExternalSessionMachineRpc<Request>(
     if (!routeTarget) {
         throw new Error(`Machine RPC target is unavailable (${params.method})`);
     }
+    return routeTarget;
+}
+
+function issueExternalSessionMachineRpc<Request>(
+    params: ExternalSessionMachineRpcParams<Request>,
+    routeTarget: ReplacementAwareMachineRpcTarget,
+    payload: Request,
+): Promise<unknown> {
+    return machineRpcWithServerScope<unknown, Request>({
+        machineId: routeTarget.machineId,
+        serverId: params.opts?.serverId,
+        ...((params.accountId ?? params.opts?.accountId) ? { accountId: params.accountId ?? params.opts?.accountId, preferScoped: true } : {}),
+        ...(params.onIssued ? { onIssued: params.onIssued } : {}),
+        timeoutMs: params.opts?.timeoutMs ?? undefined,
+        ...(params.opts?.signal ? { signal: params.opts.signal } : {}),
+        method: params.method,
+        payload,
+        ...(params.preparePayload ? { preparePayload: (budgetMs: number) => params.preparePayload!(payload, budgetMs) } : {}),
+        ...(params.operationTimeoutMs === null ? { operationTimeoutMs: null } : {}),
+    });
+}
+
+async function requestExternalSessionMachineRpc<Request>(
+    params: ExternalSessionMachineRpcParams<Request>,
+    payload: Request,
+): Promise<unknown> {
+    const routeTarget = requireExternalSessionMachineRpcTarget(params);
     let response: unknown;
     try {
-        response = await machineRpcWithServerScope<unknown, Request>({
-            machineId: routeTarget.machineId,
-            serverId: params.opts?.serverId,
-            ...((params.accountId ?? params.opts?.accountId) ? { accountId: params.accountId ?? params.opts?.accountId, preferScoped: true } : {}),
-            ...(params.onIssued ? { onIssued: params.onIssued } : {}),
-            timeoutMs: params.opts?.timeoutMs ?? undefined,
-            ...(params.opts?.signal ? { signal: params.opts.signal } : {}),
-            method: params.method,
-            payload,
-            ...(params.preparePayload ? { preparePayload: (budgetMs: number) => params.preparePayload!(payload, budgetMs) } : {}),
-            ...(params.operationTimeoutMs === null ? { operationTimeoutMs: null } : {}),
-        });
+        response = await issueExternalSessionMachineRpc(params, routeTarget, payload);
     } catch (error) {
         // cli-v0.2.1 and cli-v0.2.2-preview.1775586717.26498 expose only
         // daemon.directSessions.*. METHOD_NOT_FOUND proves the canonical handler
@@ -161,25 +165,12 @@ async function requestExternalSessionMachineRpc<Request>(
             throw error;
         }
         params.legacy.beforeCall?.();
-        response = await machineRpcWithServerScope<unknown, unknown>({
-            machineId: routeTarget.machineId,
-            serverId: params.opts?.serverId,
-            ...((params.accountId ?? params.opts?.accountId) ? { accountId: params.accountId ?? params.opts?.accountId, preferScoped: true } : {}),
-            timeoutMs: params.opts?.timeoutMs ?? undefined,
-            ...(params.opts?.signal ? { signal: params.opts.signal } : {}),
-            method: params.legacy.method,
-            payload: params.legacy.input,
-        });
+        response = await issueExternalSessionMachineRpc({
+            machineId: params.machineId, method: params.legacy.method, opts: params.opts, accountId: params.accountId,
+        }, routeTarget, params.legacy.input);
         response = mapReleasedExternalSessionResponseToCanonical(response, params.legacy.method);
     }
-    const failure = parseActionExecuteFailure(readMachineActionRpcResult(response));
-    if (failure && (!ExternalSessionsRpcErrorCodeSchema.safeParse(failure.errorCode).success
-        || failure.failureCause !== undefined || failure.effectAttempted !== undefined || failure.requestId !== undefined)) {
-        // Action refusals share some codes with older domain replies. Their
-        // Action evidence survives before an output schema can strip it.
-        throw Object.assign(new RpcError(failure.error, failure.errorCode, failure.failureCause), failure);
-    }
-    return response;
+    return readExternalSessionMachineRpcResult(response);
 }
 
 async function callExternalSessionMachineRpc<Request, Response>(params: ExternalSessionMachineRpcParams<Request> & Readonly<{
@@ -406,41 +397,12 @@ export async function machineExternalSessionFollowPolicySet(
     input: ExternalSessionFollowPolicySetRequest,
     opts?: MachineExternalSessionsOpts,
 ): Promise<ExternalSessionFollowPolicySetResponse> {
-    if (input.enabled) {
-        try {
-            return await callExternalSessionMachineRpc({
-                machineId: input.machineId,
-                method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET,
-                input,
-                requestSchema: ExternalSessionFollowPolicySetRequestSchema,
-                responseSchema: ExternalSessionFollowPolicySetResponseSchema,
-                opts,
-            });
-        } catch (error) {
-            if (!isExternalSessionRpcMethodMissing(error)) throw error;
-            // The inspected predecessor emits transcript-bearing raw deltas,
-            // which this client intentionally cannot consume. A legacy method
-            // name is not a compatible follow data plane, so fail before the
-            // predecessor can persist a policy that would never deliver.
-            return {
-                ok: false,
-                errorCode: 'agent_unavailable',
-                error: 'background_follow_not_supported',
-            };
-        }
-    }
-
-    return callExternalSessionMachineRpc({
-        machineId: input.machineId,
-        method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET,
-        input,
-        requestSchema: ExternalSessionFollowPolicySetRequestSchema,
-        responseSchema: ExternalSessionFollowPolicySetResponseSchema,
-        legacy: {
-            method: RPC_METHODS.DAEMON_DIRECT_SESSION_FOLLOW_POLICY_SET_LEGACY,
-            input: mapCanonicalAgentIdentityToReleasedProviderIdentity(input),
-        },
-        opts,
+    const payload = ExternalSessionFollowPolicySetRequestSchema.parse(input);
+    const target = { machineId: payload.machineId, method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET, opts };
+    const routeTarget = requireExternalSessionMachineRpcTarget(target);
+    return callExternalSessionFollowPolicyRpcV1({
+        input: payload, link: payload, normalizeAgentId: normalizeBundledAgentRoutingId,
+        call: (method, body) => issueExternalSessionMachineRpc({ ...target, method }, routeTarget, body),
     });
 }
 

@@ -1,5 +1,10 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { isActionExecuteFailure, parseActionExecuteFailure } from '../../actions/actionExecutionResult.js';
+import { readMachineActionRpcResult } from '../../actions/executor/actionFailureEnvelope.js';
+import { readRecord } from '../../inputs/inputRecords.js';
+import { isRpcMethodNotFoundError, RpcError } from '../../rpc/errorIdentity.js';
+import { RPC_METHODS } from '../../rpc/methods.js';
 
 import { SessionTranscriptSourceTimestampMsSchema } from '../messages/transcriptSourceTimestampV1.js';
 import { RuntimeDescriptorV1Schema } from '../metadata/runtimeDescriptorV1.js';
@@ -477,6 +482,53 @@ export const ExternalSessionFollowPolicySetResponseSchema = lazyZodSchema(() => 
     }),
 ]));
 export type ExternalSessionFollowPolicySetResponse = z.infer<typeof ExternalSessionFollowPolicySetResponseSchema>;
+
+/** Only an unadorned transport refusal proves that a released method can be tried. */
+export function isExternalSessionRpcMethodMissing(error: unknown): boolean {
+  if (!isRpcMethodNotFoundError(error) || isActionExecuteFailure(error)) return false;
+  const { details, effectAttempted, failureCause } = readRecord(error);
+  return details === undefined && effectAttempted === undefined && failureCause === undefined;
+}
+
+export function normalizeReleasedExternalSessionRpcResponse(response: unknown): unknown {
+  const record = asRequestRecord(response);
+  return record?.ok === false && record.errorCode === 'provider_unavailable'
+    ? { ...record, errorCode: 'agent_unavailable' } : response;
+}
+
+/** Keep Action refusals ahead of the older domain reply schemas. */
+export function readExternalSessionMachineRpcResult(response: unknown): unknown {
+  const result = readMachineActionRpcResult(response);
+  const failure = parseActionExecuteFailure(result);
+  if (failure && (!ExternalSessionsRpcErrorCodeSchema.safeParse(failure.errorCode).success
+    || failure.details !== undefined || failure.failureCause !== undefined
+    || failure.effectAttempted !== undefined || failure.requestId !== undefined)) {
+    throw Object.assign(new RpcError(failure.error, failure.errorCode, failure.failureCause), failure);
+  }
+  return result;
+}
+
+/** Both clients keep Follow on their selected Machine, including released Disable. */
+export async function callExternalSessionFollowPolicyRpcV1(params: Readonly<{
+  input: Pick<ExternalSessionFollowPolicySetRequest, 'sessionId' | 'enabled'>;
+  link: Pick<ExternalSessionFollowPolicySetRequest, 'machineId' | 'agentId' | 'remoteSessionId' | 'source'>;
+  normalizeAgentId: (agentId: string) => string;
+  call: (method: string, input: unknown) => Promise<unknown>;
+}>): Promise<ExternalSessionFollowPolicySetResponse> {
+  let response: unknown;
+  try {
+    response = await params.call(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET, params.input);
+  } catch (error) {
+    if (!isExternalSessionRpcMethodMissing(error)) throw error;
+    const { sessionId, enabled } = params.input;
+    // The released Enable emits retired raw deltas. Only Disable can continue.
+    if (enabled) return { ok: false, errorCode: 'agent_unavailable', error: 'background_follow_not_supported' };
+    const { machineId, agentId, remoteSessionId, source } = params.link;
+    response = normalizeReleasedExternalSessionRpcResponse(await params.call(RPC_METHODS.DAEMON_DIRECT_SESSION_FOLLOW_POLICY_SET_LEGACY,
+      { sessionId, enabled, machineId, providerId: params.normalizeAgentId(agentId), remoteSessionId, source }));
+  }
+  return ExternalSessionFollowPolicySetResponseSchema.parse(readExternalSessionMachineRpcResult(response));
+}
 
 export const ExternalSessionStatusGetResponseSchema = lazyZodSchema(() => z.union([
   z.looseObject({
