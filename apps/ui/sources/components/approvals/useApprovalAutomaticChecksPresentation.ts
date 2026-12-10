@@ -9,6 +9,16 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { projectApprovalArtifactAccountActor } from '@/sync/domains/artifacts/approvalArtifactAccountActor';
 import { useApprovalAccountLabel } from './useApprovalAccountLabel';
 
+type AutomaticCheckSkipNotice = Extract<
+  NonNullable<NonNullable<(StoredApprovalRequestV2 | TargetActionApprovalRequestV1)['automaticChecks']>['notices']>[number],
+  { code: 'action_automation_skipped' }
+>;
+
+const EMPTY_AUTOMATIC_CHECK_SKIPS: readonly Readonly<{
+  notice: AutomaticCheckSkipNotice;
+  reason: ReturnType<typeof readActionAutomationSkipReasonV1>;
+}>[] = Object.freeze([]);
+
 /** Both card families consume the request they already hold; this projection never fetches it again. */
 export function useApprovalAutomaticChecksPresentation(input: Readonly<{
   request: StoredApprovalRequestV2 | TargetActionApprovalRequestV1 | null;
@@ -19,14 +29,26 @@ export function useApprovalAutomaticChecksPresentation(input: Readonly<{
   unavailable?: boolean;
 }>) {
   const { request, serverId, artifactId, accessGrants } = input;
-  const automaticCheckSkips = React.useMemo(() => request?.automaticChecks?.notices.flatMap(notice =>
-    notice.code === 'action_automation_skipped' ? [{ notice, reason: readActionAutomationSkipReasonV1(notice) }] : [],
-  ) ?? [], [request]);
+  const automaticCheckSkips = React.useMemo(() => {
+    const notices = request?.automaticChecks?.notices;
+    if (!notices || notices.length === 0) return EMPTY_AUTOMATIC_CHECK_SKIPS;
+    const skips = notices.flatMap(notice =>
+      notice.code === 'action_automation_skipped' ? [{ notice, reason: readActionAutomationSkipReasonV1(notice) }] : [],
+    );
+    return skips.length === 0 ? EMPTY_AUTOMATIC_CHECK_SKIPS : skips;
+  }, [request]);
   const executionAccountId = request?.requesterConfirmation?.executionAccountId;
-  const executionAccountActor = React.useMemo(() => projectApprovalArtifactAccountActor({
-    artifactId, serverId, accountId: executionAccountId, accessGrants: accessGrants ?? null,
-  }), [accessGrants, artifactId, executionAccountId, serverId]);
-  const automaticChecksExecutionAccountName = useApprovalAccountLabel(serverId, executionAccountId, 'value', executionAccountActor);
+  const executionAccountActor = React.useMemo(() => (
+    executionAccountId
+      ? projectApprovalArtifactAccountActor({ artifactId, serverId, accountId: executionAccountId, accessGrants: accessGrants ?? null })
+      : null
+  ), [accessGrants, artifactId, executionAccountId, serverId]);
+  const automaticChecksExecutionAccountName = useApprovalAccountLabel(
+    executionAccountId ? serverId : null,
+    executionAccountId,
+    'value',
+    executionAccountActor,
+  );
   return {
     automaticCheckSkips,
     automaticChecksExecutionAccountName,

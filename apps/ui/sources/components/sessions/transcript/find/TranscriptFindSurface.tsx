@@ -37,7 +37,8 @@ type Props = Readonly<{
     viewportRef: React.RefObject<React.ElementRef<typeof View> | null>;
     /** Canonical list items before viewport windowing, including collapsed groups. */
     items: readonly ChatTranscriptListItem[];
-    loadedMessages: readonly Message[];
+    loadedMessages?: readonly Message[];
+    readLoadedMessages?: () => readonly Message[];
     publishCorpus(corpus: TranscriptFindCorpus): void;
     /** Where a message's row sits in the list content (the list's own layout; no row is mounted). */
     measureMessage: TranscriptFindMessageLayout;
@@ -177,15 +178,19 @@ function TranscriptFindActive(props: Props & Readonly<{
             const next = new Map(previous); next.set(id, detail); return next;
         });
     }, []);
+    const loadedMessages = React.useMemo(
+        () => props.loadedMessages ?? props.readLoadedMessages?.() ?? [],
+        [props.loadedMessages, props.readLoadedMessages],
+    );
     const messages = React.useMemo(() => {
         const sourceIds = new Set(ids);
         const transcriptIds = new Set(props.items.flatMap(collectTranscriptNavigationMessageIdsForItem));
         // Ancestor rows supplied by the canonical list retain their source identity.
         // The list also owns pending crossover: a queued card's committed twin has
         // no transcript row to reveal or mark until that crossover completes.
-        return [...props.loadedMessages.filter((message) => !sourceIds.has(message.id)),
+        return [...loadedMessages.filter((message) => !sourceIds.has(message.id)),
             ...ids.flatMap((id) => transcriptIds.has(id) && byId[id] ? [byId[id]] : [])];
-    }, [byId, ids, props.items, props.loadedMessages]);
+    }, [byId, ids, props.items, loadedMessages]);
     const workflowMessages = React.useMemo(() => messages.filter((message): message is Extract<Message, {kind:'tool-call'}> =>
         props.source.kind === 'app' && message.kind === 'tool-call'
         && resolveWorkflowRunHeadlineForToolUseId(metadata, message.tool.id) !== null), [messages, metadata, props.source.kind]);

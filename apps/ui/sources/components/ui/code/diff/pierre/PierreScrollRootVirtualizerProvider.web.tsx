@@ -1,7 +1,6 @@
 import * as React from 'react';
 
 import type { Virtualizer as PierreVirtualizer } from '@pierre/diffs';
-import { iterateWebDescendantElements } from '@/components/ui/scroll/resolveWebScrollableElement';
 
 type PierreScrollRootScope = Readonly<{
     getInstance: (create: () => PierreVirtualizer) => PierreVirtualizer | undefined;
@@ -29,13 +28,13 @@ export function usePierreEnclosingScrollRoot(): boolean {
 }
 
 function canScrollVertically(el: HTMLElement): boolean {
+    const inlineY = el.style?.overflowY;
+    if (inlineY === 'auto' || inlineY === 'scroll') return true;
+    const inlineOverflow = el.style?.overflow;
+    if (!inlineY && (inlineOverflow === 'auto' || inlineOverflow === 'scroll')) return true;
     if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return false;
     const overflowY = window.getComputedStyle(el)?.overflowY ?? null;
     return overflowY === 'auto' || overflowY === 'scroll';
-}
-
-function isElementScrollable(el: HTMLElement): boolean {
-    return canScrollVertically(el) && el.scrollHeight > el.clientHeight + 5;
 }
 
 /**
@@ -63,34 +62,47 @@ function findOwnedScrollRoot(anchor: HTMLElement): Readonly<{ root: HTMLElement 
         scrollRange: number;
     }>;
 
-    const computeDescendantDepth = (node: HTMLElement): number => {
-        let depth = 0;
-        let cursor: HTMLElement | null = node.parentElement;
-        while (cursor) {
-            depth += 1;
-            if (cursor === anchor) return depth;
-            cursor = cursor.parentElement;
-        }
-        return depth;
-    };
-
     const candidates: Candidate[] = [];
     const waiting: HTMLElement[] = [];
-    for (const candidate of iterateWebDescendantElements(anchor, { maxNodes: 1500 })) {
+    // Iterative DFS with depth tracking and subtree pruning: skip descending into any
+    // `.happier-pierre-diff-wrapper` descendant so hundreds of syntax-highlighted diff spans
+    // never trigger `closest()` or `getComputedStyle()`.
+    const stackNode: HTMLElement[] = [];
+    const stackDepth: number[] = [];
+    for (let child = anchor.lastElementChild; child !== null; child = child.previousElementSibling) {
+        if (child instanceof HTMLElement) {
+            stackNode.push(child);
+            stackDepth.push(1);
+        }
+    }
+    let visited = 0;
+    while (stackNode.length > 0 && visited < 1500) {
+        const candidate = stackNode.pop()!;
+        const depth = stackDepth.pop()!;
+        visited += 1;
         // Bounded diff bodies own their scrolling; the shared list must not adopt a child's
         // viewport merely because that viewport is taller than a short enclosing pane.
-        const diffOwner = candidate.closest('.happier-pierre-diff-wrapper');
-        if (diffOwner && anchor.contains(diffOwner)) continue;
-        if (!isElementScrollable(candidate)) {
-            if (candidate.clientHeight > 0 && canScrollVertically(candidate)) waiting.push(candidate);
-            continue;
+        if (candidate.classList?.contains('.happier-pierre-diff-wrapper'.slice(1))) continue;
+        const clientHeight = candidate.clientHeight;
+        const scrollHeight = candidate.scrollHeight;
+        if (scrollHeight > clientHeight + 5) {
+            if (canScrollVertically(candidate)) {
+                candidates.push({
+                    el: candidate,
+                    depth,
+                    clientHeight: Math.max(clientHeight, 0),
+                    scrollRange: Math.max(scrollHeight - clientHeight, 0),
+                });
+            }
+        } else if (clientHeight > 0 && canScrollVertically(candidate)) {
+            waiting.push(candidate);
         }
-        candidates.push({
-            el: candidate,
-            depth: computeDescendantDepth(candidate),
-            clientHeight: Math.max(candidate.clientHeight, 0),
-            scrollRange: Math.max(candidate.scrollHeight - candidate.clientHeight, 0),
-        });
+        for (let child = candidate.lastElementChild; child !== null; child = child.previousElementSibling) {
+            if (child instanceof HTMLElement) {
+                stackNode.push(child);
+                stackDepth.push(depth + 1);
+            }
+        }
     }
 
     const best = candidates.reduce<Candidate | null>((acc, candidate) => {
@@ -174,6 +186,9 @@ export function PierreScrollRootVirtualizerProvider(props: Readonly<{
         const maxAttempts = 30;
         let lastRoot: HTMLElement | Document | null = null;
         let growthObserver: ResizeObserver | null = null;
+        let mutationObserver: MutationObserver | null = null;
+        let domDirty = true;
+        let lastWaiting: readonly HTMLElement[] = [];
 
         // A list that is mounted but not yet overflowing (its diffs are still rendering) becomes the root
         // the moment its content outgrows it; a resize of the scroller or its content is that moment.
@@ -204,12 +219,63 @@ export function PierreScrollRootVirtualizerProvider(props: Readonly<{
             }
         };
 
+        const scheduleProbe = () => {
+            if (cancelled || rafHandle !== null || attempts >= maxAttempts) return;
+            rafHandle = raf(() => {
+                rafHandle = null;
+                bindToCurrentRoot();
+            });
+        };
+
+        const ensureMutationObserver = () => {
+            if (getScrollRoot || mutationObserver || !anchor || typeof MutationObserver === 'undefined') return;
+            try {
+                const observer = new MutationObserver(() => {
+                    domDirty = true;
+                    if (lastRoot !== null && !(lastRoot instanceof Document)) return;
+                    scheduleProbe();
+                });
+                observer.observe(anchor, {
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ['style', 'class'],
+                });
+                mutationObserver = observer;
+            } catch {
+                // Best-effort, like the rest of the binding.
+            }
+        };
+
         const bindToCurrentRoot = () => {
             if (cancelled) return;
             const given = getScrollRoot?.();
-            const { root, waiting } = getScrollRoot
-                ? { root: typeof HTMLElement !== 'undefined' && given instanceof HTMLElement ? given : null, waiting: [] }
-                : findOwnedScrollRoot(anchor!);
+            let root: HTMLElement | Document | null;
+            let waiting: readonly HTMLElement[];
+            if (getScrollRoot) {
+                root = typeof HTMLElement !== 'undefined' && given instanceof HTMLElement ? given : null;
+                waiting = [];
+            } else if (!domDirty && lastWaiting.length > 0) {
+                // Fast-path when DOM has not mutated: re-check only the waiting scrollers.
+                const overflowed = lastWaiting.find((el) => el.isConnected && el.scrollHeight > el.clientHeight + 5);
+                if (overflowed) {
+                    const resolved = findOwnedScrollRoot(anchor!);
+                    root = resolved.root;
+                    waiting = resolved.waiting;
+                } else {
+                    root = lastRoot;
+                    waiting = lastWaiting;
+                }
+            } else if (!domDirty && lastRoot !== null) {
+                root = lastRoot;
+                waiting = lastWaiting;
+            } else {
+                domDirty = false;
+                const resolved = findOwnedScrollRoot(anchor!);
+                root = resolved.root;
+                waiting = resolved.waiting;
+            }
+            lastWaiting = waiting;
             if (root !== null && root !== lastRoot) {
                 try {
                     instance.cleanUp();
@@ -242,15 +308,26 @@ export function PierreScrollRootVirtualizerProvider(props: Readonly<{
             // there is nothing better inside our own subtree to wait for. The attempt ceiling only
             // bounds the case where no owned scroller ever appears (a non-virtualized inline diff),
             // where `document` stays the resolved root.
-            if (lastRoot !== null && !(lastRoot instanceof Document)) return;
+            if (lastRoot !== null && !(lastRoot instanceof Document)) {
+                mutationObserver?.disconnect();
+                mutationObserver = null;
+                return;
+            }
             if (attempts >= maxAttempts) {
+                mutationObserver?.disconnect();
+                mutationObserver = null;
                 watchGrowth(waiting);
                 return;
             }
-            rafHandle = raf(() => {
-                rafHandle = null;
-                bindToCurrentRoot();
-            });
+            if (!getScrollRoot) {
+                ensureMutationObserver();
+                if (waiting.length === 0 && mutationObserver !== null) {
+                    // No owned scroller or waiting scroller exists yet; wait for DOM mutation instead
+                    // of polling unchanged inline diff subtrees for 30 consecutive animation frames.
+                    return;
+                }
+            }
+            scheduleProbe();
         };
 
         cleanupRef.current = () => {
@@ -259,6 +336,8 @@ export function PierreScrollRootVirtualizerProvider(props: Readonly<{
                 cancelRaf(rafHandle);
                 rafHandle = null;
             }
+            mutationObserver?.disconnect();
+            mutationObserver = null;
             growthObserver?.disconnect();
             growthObserver = null;
             try {

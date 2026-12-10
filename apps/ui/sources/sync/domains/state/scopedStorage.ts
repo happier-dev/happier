@@ -1,6 +1,5 @@
 import * as React from 'react';
 import type { StoreApi } from 'zustand';
-import { useStoreWithEqualityFn } from 'zustand/traditional';
 
 import type { StorageState } from '@/sync/store/types';
 import { publishStoragePaths, storageScopePaths, subscribeStoragePaths, type StorageSubscriptionScope } from './storageSubscriptions';
@@ -220,19 +219,46 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
     function useStorage<T>(selector: (state: StorageState) => T, scope?: StorageSubscriptionScope, equal?: (a: T, b: T) => boolean): T;
     function useStorage<T>(selector?: (state: StorageState) => T, scope?: StorageSubscriptionScope, equal?: (a: T | StorageState, b: T | StorageState) => boolean): T | StorageState {
         const select = selector ?? identity;
-        const source = React.useMemo(() => {
+        const ownerRef = React.useRef<{
+            select: (state: StorageState) => T | StorageState;
+            scope: StorageSubscriptionScope | undefined;
+            equal: ((a: T | StorageState, b: T | StorageState) => boolean) | undefined;
+            subscribe: (onStoreChange: () => void) => () => void;
+            getSelection: () => T | StorageState;
+            getServerSelection: () => T | StorageState;
+        } | null>(null);
+        let owner = ownerRef.current;
+        if (owner === null) {
             let paths: readonly (readonly PropertyKey[])[] = EMPTY_PATHS;
             let stop: (() => void) | undefined;
-            let notify: Parameters<StoreApi<StorageState>['subscribe']>[0] | undefined;
+            let notify: (() => void) | undefined;
             let lastScope: StorageSubscriptionScope | undefined;
             // 0 = uninitialized, 1 = whole state, 2 = 0 keys, 3 = single key, 4 = multi keys
             let lastTrackedMode = 0;
             let lastSingleKey: PropertyKey | typeof NO_TRACKED_KEY = NO_TRACKED_KEY;
             let lastMultiKeys: PropertyKey[] | null = null;
+            let hasSnapshot = false;
+            let lastState: StorageState | undefined;
+            let lastSelect: ((state: StorageState) => T | StorageState) | undefined;
+            let lastReadScope: StorageSubscriptionScope | undefined;
+            let lastValue: T | StorageState = undefined as unknown as T | StorageState;
             const bind = () => paths.length > 0
-                ? subscribeStoragePaths(paths, event => { if (event.kind === 'state') notify?.(event.state, event.previous); })
+                ? subscribeStoragePaths(paths, event => { if (event.kind === 'state') notify?.(); })
                 : undefined;
-            const read = (state: StorageState, select: (state: StorageState) => T | StorageState, scope?: StorageSubscriptionScope) => {
+            const read = (state: StorageState, currentSelect: (state: StorageState) => T | StorageState, currentScope?: StorageSubscriptionScope): T | StorageState => {
+                if (currentSelect === identity) {
+                    if (lastTrackedMode !== 1 || currentScope !== lastScope) {
+                        lastTrackedMode = 1;
+                        lastSingleKey = NO_TRACKED_KEY;
+                        lastMultiKeys = null;
+                        lastScope = currentScope;
+                        if (!arePathsEqual(paths, WHOLE_STATE_PATHS)) {
+                            paths = WHOLE_STATE_PATHS;
+                            if (notify) { stop?.(); stop = bind(); }
+                        }
+                    }
+                    return state;
+                }
                 const previousFirstKey = activeFirstKey;
                 const previousExtraKeys = activeExtraKeys;
                 const previousWholeState = activeWholeState;
@@ -245,7 +271,7 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
                 selectorReader = getTrackedStateProxy;
                 let value: T | StorageState;
                 try {
-                    value = select(view);
+                    value = currentSelect(view);
                 } catch (error) {
                     selectorReader = previousReader;
                     activeFirstKey = previousFirstKey;
@@ -262,7 +288,7 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
                 activeWholeState = previousWholeState;
                 const whole = value === view || wholeState;
                 // Steady-state fast path: single-key selectors check identity with zero array allocations.
-                if (scope === lastScope) {
+                if (currentScope === lastScope) {
                     if (whole) {
                         if (lastTrackedMode === 1) return value === view ? state : value;
                     } else if (extraKeys === null) {
@@ -287,7 +313,7 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
                     lastTrackedMode = 1;
                     lastSingleKey = NO_TRACKED_KEY;
                     lastMultiKeys = null;
-                } else if (scope === undefined) {
+                } else if (currentScope === undefined) {
                     if (firstKey === NO_TRACKED_KEY) {
                         nextPaths = EMPTY_PATHS;
                         lastTrackedMode = 2;
@@ -314,7 +340,7 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
                         lastMultiKeys = multiKeys;
                     }
                 } else {
-                    nextPaths = buildNextPathsForScopedRead(firstKey, trackedExtraKeys, scope);
+                    nextPaths = buildNextPathsForScopedRead(firstKey, trackedExtraKeys, currentScope);
                     if (firstKey === NO_TRACKED_KEY) {
                         lastTrackedMode = 2;
                         lastSingleKey = NO_TRACKED_KEY;
@@ -334,34 +360,55 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
                         lastMultiKeys = multiKeys;
                     }
                 }
-                lastScope = scope;
+                lastScope = currentScope;
                 if (!arePathsEqual(paths, nextPaths)) {
                     paths = nextPaths;
                     if (notify) { stop?.(); stop = bind(); }
                 }
                 return value === view ? state : value;
             };
-            return {
-                getState: store.getState,
-                getInitialState: store.getInitialState,
-                select: read,
-                subscribe(listener: Parameters<StoreApi<StorageState>['subscribe']>[0]) {
-                    notify = listener;
+            const evaluate = (state: StorageState): T | StorageState => {
+                const currentSelect = owner!.select;
+                const currentScope = owner!.scope;
+                if (hasSnapshot && state === lastState && currentSelect === lastSelect && currentScope === lastReadScope) {
+                    return lastValue;
+                }
+                const nextValue = read(state, currentSelect, currentScope);
+                const currentEqual = owner!.equal;
+                if (hasSnapshot && (Object.is(lastValue, nextValue) || (currentEqual !== undefined && currentEqual(lastValue, nextValue)))) {
+                    lastState = state;
+                    lastSelect = currentSelect;
+                    lastReadScope = currentScope;
+                    return lastValue;
+                }
+                hasSnapshot = true;
+                lastState = state;
+                lastSelect = currentSelect;
+                lastReadScope = currentScope;
+                lastValue = nextValue;
+                return nextValue;
+            };
+            owner = {
+                select,
+                scope,
+                equal,
+                subscribe(onStoreChange: () => void) {
+                    notify = onStoreChange;
                     stop = bind();
                     return () => { stop?.(); stop = undefined; notify = undefined; };
                 },
+                getSelection: () => evaluate(store.getState()),
+                getServerSelection: () => evaluate(store.getInitialState()),
             };
-        }, []);
-        // Stabilize structurally equal scope literals so inline scopes keep both the steady-state
-        // path-tracking fast path and `read` callback identity across parent re-renders.
-        const stableScopeRef = React.useRef<StorageSubscriptionScope | undefined>(scope);
-        if (!areStorageScopesEqual(stableScopeRef.current, scope)) {
-            stableScopeRef.current = scope;
+            ownerRef.current = owner;
+        } else {
+            owner.select = select;
+            owner.equal = equal;
+            if (!areStorageScopesEqual(owner.scope, scope)) {
+                owner.scope = scope;
+            }
         }
-        const stableScope = stableScopeRef.current;
-        // The source owns the subscription lifetime; each render supplies its current closure and scope.
-        const read = React.useCallback((state: StorageState) => source.select(state, select, stableScope), [source, select, stableScope]);
-        return useStoreWithEqualityFn(source, read, equal);
+        return React.useSyncExternalStore(owner.subscribe, owner.getSelection, owner.getServerSelection);
     }
     return Object.assign(useStorage, store, { subscribe, getState: () => readStorageState(store.getState()) });
 }

@@ -27,8 +27,6 @@ type CachedDeclarationFingerprint = Readonly<{
     renderers: readonly TargetedManifest['contributes']['ui']['renderers'][number][];
     actionResultContractIds: readonly string[] | undefined;
     occurrenceId: string;
-    sourceCustody: PluginSourceCustodyV1;
-    targetSourceCustody: PluginSourceCustodyV1 | undefined;
     operationSourcesKey: string;
 }>;
 
@@ -354,15 +352,6 @@ function serializeOperationSources(
     return serialized;
 }
 
-function sameOptionalSourceCustody(
-    left: PluginSourceCustodyV1 | undefined,
-    right: PluginSourceCustodyV1 | undefined,
-): boolean {
-    if (left === right) return true;
-    if (!left || !right) return false;
-    return pluginSourceCustodyV1Equal(left, right);
-}
-
 function sameUnavailablePlugins(
     left: TargetedContributionManifestSnapshot['unavailablePlugins'],
     right: TargetedContributionManifestSnapshot['unavailablePlugins'],
@@ -405,9 +394,6 @@ function matchesCachedTargetedAdmission(
             if (!sameArrayElements(cached.renderers, current.manifest.contributes.ui.renderers)) return false;
         }
         if (!sameArrayElements(cached.actionResultContractIds, current.actionResultContractIds)) return false;
-        if (cached.sourceCustody !== current.sourceCustody
-            && !pluginSourceCustodyV1Equal(cached.sourceCustody, current.sourceCustody)) return false;
-        if (!sameOptionalSourceCustody(cached.targetSourceCustody, current.targetSourceCustody)) return false;
         if (cached.operationSourcesKey !== serializeOperationSources(current.operationSourcesByContributionId)) return false;
     }
     return true;
@@ -453,8 +439,6 @@ export function resolveCachedManifestTargetedContributions(
             renderers: [...row.manifest.contributes.ui.renderers],
             actionResultContractIds: row.actionResultContractIds ? [...row.actionResultContractIds] : undefined,
             occurrenceId: row.occurrenceId,
-            sourceCustody: row.sourceCustody,
-            targetSourceCustody: row.targetSourceCustody,
             operationSourcesKey: serializeOperationSources(row.operationSourcesByContributionId),
         })),
         unavailablePlugins: unavailablePlugins ? [...unavailablePlugins] : undefined,
@@ -539,20 +523,29 @@ function projectAccountTargetedContributionSnapshot(input: AccountTargetedContri
     availability: ReturnType<typeof readPluginAccountAvailability>,
     { declarations, unavailablePlugins }: TargetedContributionManifestSnapshot, assertCurrent: () => void,
 ) {
-    const admitted = resolveCachedManifestTargetedContributions(declarations, unavailablePlugins, { targetPluginId: input.pluginId });
-    const readSourceCustody = (pluginId: string, occurrenceId: string) => declarations.find(row => (
-        row.manifest.id === pluginId && row.occurrenceId === occurrenceId
-    ))?.sourceCustody;
+    const rowsByKey = new Map<string, TargetedContributionManifestDeclaration>();
+    for (let i = 0; i < declarations.length; i += 1) {
+        const row = declarations[i]!;
+        const key = `${row.manifest.id}\u0000${row.occurrenceId}`;
+        if (!rowsByKey.has(key)) rowsByKey.set(key, row);
+    }
+    const readSourceCustody = (pluginId: string, occurrenceId: string) => (
+        rowsByKey.get(`${pluginId}\u0000${occurrenceId}`)?.sourceCustody
+    );
     const projectIdentity = <TIdentity extends Readonly<{ pluginId: string; occurrenceId: string }>>(identity: TIdentity) => (
         projectPluginUiTargetedContributionIdentityV1({ identity, readSourceCustody })
     );
     const readSnapshots = (pluginId: string, occurrenceId: string) => {
-        const declaration = declarations.find(row => row.manifest.id === pluginId && row.occurrenceId === occurrenceId);
+        const declaration = rowsByKey.get(`${pluginId}\u0000${occurrenceId}`);
         if (!declaration) throw new PluginError({ code: 'plugin_targeted_contributions_unavailable' });
         return declaration.manifest.contributes.pluginContributionPoints.flatMap(point => [...point.protocols]
             .sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : left.version - right.version)
             .map(protocol => {
-                const snapshot = admitted.read({ targetPluginId: pluginId, pointId: point.id, protocol });
+                const snapshot = resolveCachedPointTargetedContribution(declarations, {
+                    targetPluginId: pluginId,
+                    pointId: point.id,
+                    protocol,
+                }, unavailablePlugins);
                 if (!snapshot || snapshot.target.occurrenceId !== occurrenceId) {
                     throw new PluginError({ code: 'plugin_targeted_contributions_unavailable' });
                 }
@@ -563,8 +556,7 @@ function projectAccountTargetedContributionSnapshot(input: AccountTargetedContri
     const projected = projectPluginUiTargetedContributionsV1({
         target: { pluginId: input.pluginId, occurrenceId: input.origin.custodyId }, snapshots, readSourceCustody,
     });
-    const targetSourceCustody = declarations.find(row => row.manifest.id === input.pluginId
-        && row.occurrenceId === input.origin.custodyId)?.targetSourceCustody;
+    const targetSourceCustody = rowsByKey.get(`${input.pluginId}\u0000${input.origin.custodyId}`)?.targetSourceCustody;
     const targetedContributions = targetSourceCustody ? Object.freeze({ ...projected,
         target: Object.freeze({ ...projected.target, sourceCustody: targetSourceCustody }),
     }) : projected;

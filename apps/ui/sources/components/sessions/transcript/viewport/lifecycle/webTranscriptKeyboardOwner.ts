@@ -1,3 +1,5 @@
+import { withWebTranscriptScrollElementOnly } from '../../webTranscriptScrollMetrics';
+
 export type WebTranscriptKeyboardVerticalDirection = 'toward-start' | 'toward-end';
 
 export type WebTranscriptKeyboardOwnerRegistration = Readonly<{
@@ -86,7 +88,7 @@ function isNode(target: EventTarget | null): target is Node {
 function resolveEntryScroller(entry: RegisteredEntry): HTMLElement | null {
     const cached = entry.cachedScroller;
     if (cached && cached.isConnected) return cached;
-    const resolved = entry.resolveScroller();
+    const resolved = withWebTranscriptScrollElementOnly(() => entry.resolveScroller());
     entry.cachedScroller = resolved && resolved.isConnected ? resolved : null;
     return resolved;
 }
@@ -172,7 +174,7 @@ export function focusRegisteredWebTranscriptKeyboardViewport(params: Readonly<{
     if (!registry) return false;
     const matches = Array.from(registry.entries.values()).filter((entry) => {
         if (entry.cachedScroller === params.scroller) return true;
-        const resolved = entry.resolveScroller();
+        const resolved = withWebTranscriptScrollElementOnly(() => entry.resolveScroller());
         entry.cachedScroller = resolved && resolved.isConnected ? resolved : null;
         return resolved === params.scroller;
     });

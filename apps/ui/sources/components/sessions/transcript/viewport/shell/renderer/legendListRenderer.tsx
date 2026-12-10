@@ -922,15 +922,20 @@ function LegendListTranscriptRendererInner<TItem>(
         const visualBottomSlotHost = visualBottomSlotHostRef.current as unknown as Element | null;
         if (!identityHost && !visualBottomSlotHost) return undefined;
         const observer = new ResizeObserverCtor((entries) => {
+            let identityHidden = false;
             for (const entry of entries) {
                 if (entry.target === identityHost) {
-                    recordViewportHeight(entry.contentRect.height);
+                    const nextHeight = entry.contentRect.height;
+                    if (nextHeight === 0) identityHidden = true;
+                    recordViewportHeight(nextHeight);
                 }
                 if (entry.target === visualBottomSlotHost) {
                     recordVisualBottomSlotHeight(entry.contentRect.height);
                 }
             }
-            emitRendererAtEndState();
+            if (!identityHidden && lastViewportHeightRef.current !== 0) {
+                emitRendererAtEndState();
+            }
         });
         if (identityHost) observer.observe(identityHost);
         if (visualBottomSlotHost) observer.observe(visualBottomSlotHost);

@@ -13,6 +13,21 @@ function isElementExplicitlyHidden(element: HTMLElement): boolean {
 }
 
 let scopedWebTranscriptScrollMetrics: WebTranscriptScrollMetrics | null = null;
+let elementOnlyWebTranscriptScrollLookupDepth = 0;
+
+/**
+ * Resolves only the connected transcript scroll element inside `resolveWebTranscriptScrollMetrics`
+ * without reading `scrollTop`/`scrollHeight`/`clientHeight` (preventing forced Blink layout reflows
+ * on callers that only inspect `.element`, such as document pointerdown/focusin ownership checks).
+ */
+export function withWebTranscriptScrollElementOnly<T>(fn: () => T): T {
+    elementOnlyWebTranscriptScrollLookupDepth += 1;
+    try {
+        return fn();
+    } finally {
+        elementOnlyWebTranscriptScrollLookupDepth -= 1;
+    }
+}
 
 /**
  * Invalidates the active synchronous scroll-metrics scope when a programmatic scroll write
@@ -145,6 +160,11 @@ export function resolveWebTranscriptScrollMetrics(params: Readonly<{
 }>): WebTranscriptScrollMetrics | null {
     const scoped = matchScopedMetrics(params);
     if (scoped) return scoped;
+
+    if (elementOnlyWebTranscriptScrollLookupDepth > 0) {
+        const element = resolveWebTranscriptScrollElement(params);
+        return element ? { element, scrollTop: 0, scrollHeight: 0, clientHeight: 0 } : null;
+    }
 
     const scrollElement = params.scrollElement;
     if (typeof HTMLElement !== 'undefined' && scrollElement instanceof HTMLElement && scrollElement.isConnected) {

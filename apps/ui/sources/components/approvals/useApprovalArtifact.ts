@@ -61,6 +61,7 @@ export type ApprovalArtifactRead = Readonly<{
 
 const subscribeNothing = () => () => {};
 const readFocused = () => true;
+const EMPTY_STRING_LIST: readonly string[] = Object.freeze([]);
 
 /** One exact-Home approval reader for the detail screen and its originating form. */
 export function useApprovalArtifact(input: Readonly<{
@@ -132,7 +133,7 @@ export function useApprovalArtifact(input: Readonly<{
     const scopeMatches = input.scope === undefined || (resolution.kind === 'bound'
         && areServerAccountScopesEqual(resolution.scope, input.scope));
     // Mounted Action writers have no approval until requested; they need no Home health projection.
-    const relevantHomeIds = React.useMemo(() => artifactId && serverId ? [serverId] : [], [artifactId, serverId]);
+    const relevantHomeIds = React.useMemo(() => artifactId && serverId ? [serverId] : EMPTY_STRING_LIST, [artifactId, serverId]);
     const homeUnreachable = useFailureExplainedByUnreachableHome(relevantHomeIds);
     const local = useArtifact(artifactId);
     // Socket updates can publish the terminal header before this reader has the
@@ -149,7 +150,11 @@ export function useApprovalArtifact(input: Readonly<{
     // the active Home merely because it has no local profile id.
     const localMatches = scopeMatches && !unresolvedServer
         && resolution.kind === 'bound' && areServerAccountScopesEqual(activeScope, resolution.scope);
-    useRetainArtifactBodies(artifactId && localMatches && observing ? [artifactId] : [], serverId);
+    const retainedArtifactIds = React.useMemo(
+        () => artifactId && localMatches && observing ? [artifactId] : EMPTY_STRING_LIST,
+        [artifactId, localMatches, observing],
+    );
+    useRetainArtifactBodies(retainedArtifactIds, hasApproval ? serverId : null);
     const [loaded, setLoaded] = React.useState<Readonly<{
         artifactId: string;
         serverId: string | null;
@@ -347,7 +352,7 @@ export function useApprovalArtifact(input: Readonly<{
     const homeUnavailable = Boolean(artifactId) && (homeUnreachable || unresolvedServer || !scopeMatches
         || Boolean(serverId && resolution.kind !== 'bound' && resolution.kind !== 'resolving'));
     const automaticChecksPresentation = useApprovalAutomaticChecksPresentation({ request: automaticConsentRequest,
-        serverId, artifactId: artifactId ?? '', accessGrants, unavailable: homeUnavailable,
+        serverId: automaticConsentRequest ? serverId : null, artifactId: artifactId ?? '', accessGrants, unavailable: homeUnavailable,
         scope: resolution.kind === 'bound' ? resolution.scope : null });
     return {
         artifact,

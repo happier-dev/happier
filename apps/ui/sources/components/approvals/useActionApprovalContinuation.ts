@@ -9,6 +9,12 @@ import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/appro
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
+type ContinuationObserver = ReturnType<typeof createActionApprovalContinuationObserver>;
+type ContinuationSnapshot = ReturnType<ContinuationObserver['getSnapshot']>;
+const IDLE_CONTINUATION_SNAPSHOT: ContinuationSnapshot = Object.freeze({ approval: null, settlement: null });
+const subscribeNoop = () => () => {};
+const readIdleSnapshot = () => IDLE_CONTINUATION_SNAPSHOT;
+
 /** React projection of the canonical process-local Action result-custody observer. */
 export function useActionApprovalContinuation(input: Readonly<{
     scopeKey: string;
@@ -18,42 +24,67 @@ export function useActionApprovalContinuation(input: Readonly<{
     const presentation = useLayoutPresentationSignal();
     const onExecutedRef = React.useRef(input.onExecuted);
     onExecutedRef.current = input.onExecuted;
-    const observer = React.useMemo(() => createActionApprovalContinuationObserver({
-        onExecuted: () => onExecutedRef.current(),
-    }), [input.scopeKey]);
-    const currentObserver = React.useRef<typeof observer | null>(observer);
-    currentObserver.current = observer;
-    const retiredObserver = React.useRef(observer);
+    const mountedRef = React.useRef(true);
+    const scopeKeyRef = React.useRef(input.scopeKey);
+    const [observerEntry, setObserverEntry] = React.useState<Readonly<{
+        scopeKey: string;
+        observer: ContinuationObserver;
+    }> | null>(null);
+    const activeObserver = observerEntry && observerEntry.scopeKey === input.scopeKey ? observerEntry.observer : null;
+    const observerRef = React.useRef<ContinuationObserver | null>(activeObserver);
+    observerRef.current = activeObserver;
+    const retiredObserverRef = React.useRef<ContinuationObserver | null>(activeObserver);
+    scopeKeyRef.current = input.scopeKey;
     React.useEffect(() => {
-        if (retiredObserver.current !== observer) retiredObserver.current.dispose();
-        retiredObserver.current = observer;
-    }, [observer]);
+        mountedRef.current = true;
+        return () => { mountedRef.current = false; };
+    }, []);
     React.useEffect(() => {
-        currentObserver.current = observer;
-        observer.attachSignals();
+        if (retiredObserverRef.current && retiredObserverRef.current !== activeObserver) {
+            retiredObserverRef.current.dispose();
+        }
+        retiredObserverRef.current = activeObserver;
+    }, [activeObserver]);
+    React.useEffect(() => {
+        if (!activeObserver) return;
+        observerRef.current = activeObserver;
+        activeObserver.attachSignals();
         return () => {
-            if (currentObserver.current === observer) currentObserver.current = null;
-            observer.detachSignals();
+            if (observerRef.current === activeObserver) observerRef.current = null;
+            activeObserver.detachSignals();
         };
-    }, [observer]);
+    }, [activeObserver]);
     const requestApproval = React.useCallback((registration: ActionApprovalRegistration) => {
-        if (currentObserver.current !== observer) return;
-        observer.requestApproval(registration);
-    }, [observer]);
+        if (!mountedRef.current) return;
+        let target = observerRef.current;
+        if (!target) {
+            target = createActionApprovalContinuationObserver({
+                onExecuted: () => onExecutedRef.current(),
+            });
+            observerRef.current = target;
+            setObserverEntry({ scopeKey: scopeKeyRef.current, observer: target });
+        }
+        target.requestApproval(registration);
+    }, []);
     const onArtifactRead = React.useCallback(({ artifactId, artifact, invalidArtifact }: ApprovalArtifactRead) => {
         // Presented origins deliver after their UI has cleared custody. A suspended
         // origin has no render to commit, so consume the same read directly.
-        if (presentation.get() || currentObserver.current !== observer
-            || observer.getSnapshot().approval?.artifactId !== artifactId) return;
-        observer.observeArtifact(artifact, invalidArtifact);
-        observer.deliverSettlement();
-    }, [observer, presentation]);
-    const { approval, settlement } = React.useSyncExternalStore(observer.subscribe, observer.getSnapshot, observer.getSnapshot);
+        const current = observerRef.current;
+        if (!current || presentation.get()
+            || current.getSnapshot().approval?.artifactId !== artifactId) return;
+        current.observeArtifact(artifact, invalidArtifact);
+        current.deliverSettlement();
+    }, [presentation]);
+    const { approval, settlement } = React.useSyncExternalStore(
+        activeObserver ? activeObserver.subscribe : subscribeNoop,
+        activeObserver ? activeObserver.getSnapshot : readIdleSnapshot,
+        activeObserver ? activeObserver.getSnapshot : readIdleSnapshot,
+    );
     const approvalId = approval?.artifactId ?? null;
     const language = usePreferredLanguage(approvalId !== null);
     const artifactScope = approval?.continuation?.scope;
     const artifactBinding = useApprovalArtifact({ artifactId: approvalId,
-        serverId: artifactScope?.serverId ?? input.serverId, scope: artifactScope,
+        serverId: approvalId ? (artifactScope?.serverId ?? input.serverId) : null, scope: artifactScope,
         observeWhileUnfocused: approvalId !== null, onArtifactRead });
     const approvalStatus = artifactBinding.artifact?.header?.approvalStatus;
     const awaitingTypedBody = Boolean(approval?.continuation)
@@ -61,9 +92,9 @@ export function useActionApprovalContinuation(input: Readonly<{
     const approvalPending = approvalId !== null
         && (approvalStatus === undefined || isApprovalRequestV2InFlightStatus(approvalStatus) || awaitingTypedBody);
     React.useEffect(() => {
-        observer.observeArtifact(artifactBinding.artifact, artifactBinding.invalidArtifact);
-    }, [observer, artifactBinding.artifact, artifactBinding.invalidArtifact]);
-    React.useEffect(() => { observer.deliverSettlement(); }, [observer, settlement]);
+        activeObserver?.observeArtifact(artifactBinding.artifact, artifactBinding.invalidArtifact);
+    }, [activeObserver, artifactBinding.artifact, artifactBinding.invalidArtifact]);
+    React.useEffect(() => { activeObserver?.deliverSettlement(); }, [activeObserver, settlement]);
     const approvalSummary = React.useMemo(() => {
         const artifact = artifactBinding.artifact;
         if (!approvalId || !artifact || typeof artifact.body !== 'string') return null;

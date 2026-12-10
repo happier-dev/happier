@@ -124,6 +124,7 @@ import { MessageSelectionMarkPlacementHost } from '@/components/sessions/transcr
 import { useSessionCockpitTranscriptBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import {
     isWebTranscriptScrollable,
+    withWebTranscriptScrollElementOnly,
 } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
 import type {
     TranscriptJumpTarget,
@@ -239,6 +240,7 @@ export type { TranscriptViewportChangeState } from '@/components/sessions/transc
 type ExplicitJumpTakeoverApplyEffect = TranscriptLifecycleHostExplicitJumpPlan['explicitJumpTakeoverEffects'][number];
 type FollowBottomIntentTakeoverApplyEffect = TranscriptLifecycleHostFollowBottomIntentPlan['followBottomIntentTakeoverEffects'][number];
 const TRANSCRIPT_SCROLL_USER_INTENT_RECENT_MS = 500;
+const EMPTY_FIND_LOADED_MESSAGES: readonly Message[] = Object.freeze([]);
 /** Rows demand their content while this Session's screen is focused; only this provider follows focus. */
 function TranscriptScreenContentDemand(props: Readonly<{ children: React.ReactNode }>) {
     return <TranscriptContentDemandProvider enabled={useSessionScreenIsFocused()}>{props.children}</TranscriptContentDemandProvider>;
@@ -1558,7 +1560,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     }, []);
     const returnFocusToTranscriptViewport = React.useCallback(() => {
         if (Platform.OS === 'web') {
-            const scroller = resolveWebScrollMetrics()?.element ?? null;
+            const scroller = withWebTranscriptScrollElementOnly(() => resolveWebScrollMetrics()?.element ?? null);
             if (scroller && typeof document !== 'undefined') {
                 focusRegisteredWebTranscriptKeyboardViewport({ document, scroller });
             }
@@ -1921,11 +1923,22 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     const messageCursorAddress = React.useMemo(() => transcriptSource.sessionId === props.sessionId
         ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null,
     [props.sessionId, transcriptSource.serverId, transcriptSource.sessionId]);
-    const findLoadedMessages = React.useMemo(() => {
-        const ids = new Set(props.items.flatMap(collectTranscriptNavigationMessageIdsForItem));
-        return [...ids].flatMap((id) => props.messagesById[id] ? [props.messagesById[id]] : []);
+    const readFindLoadedMessages = React.useCallback(() => {
+        const seen = new Set<string>();
+        const messages: Message[] = [];
+        for (let i = 0; i < props.items.length; i += 1) {
+            const ids = collectTranscriptNavigationMessageIdsForItem(props.items[i]!);
+            for (let j = 0; j < ids.length; j += 1) {
+                const id = ids[j]!;
+                if (seen.has(id)) continue;
+                seen.add(id);
+                const msg = props.messagesById[id];
+                if (msg) messages.push(msg);
+            }
+        }
+        return messages;
     }, [props.items, props.messagesById]);
-    const findCorpusRef = React.useRef<TranscriptFindCorpus>({ messages: findLoadedMessages,
+    const findCorpusRef = React.useRef<TranscriptFindCorpus>({ messages: EMPTY_FIND_LOADED_MESSAGES,
         history: { isLoaded: props.isLoaded, hasOlder: true, isLoadingOlder: false } });
     const publishFindCorpus = React.useCallback((corpus: TranscriptFindCorpus) => { findCorpusRef.current = corpus; }, []);
     // Find's overview ruler reads where a matched message's row sits from the list's own layout. The
@@ -2292,7 +2305,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
               >
                 <TranscriptFindSurface model={transcriptFind} source={transcriptSource} sessionId={props.sessionId}
                     serverId={props.sessionServerId ?? transcriptSource.serverId}
-                    viewportRef={transcriptViewportFocusRef} items={props.items} loadedMessages={findLoadedMessages} publishCorpus={publishFindCorpus}
+                    viewportRef={transcriptViewportFocusRef} items={props.items} readLoadedMessages={readFindLoadedMessages} publishCorpus={publishFindCorpus}
                     measureMessage={measureFindMessage} contentHeight={listContentHeight}
                     onClearanceChange={handleFindClearanceChange}
                     olderLoadFailed={olderPagination.loadFailed} onRetryOlderLoad={olderPagination.retryLoad}>

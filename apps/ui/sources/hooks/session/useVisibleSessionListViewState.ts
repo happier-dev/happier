@@ -187,6 +187,7 @@ function resolveSessionRowFromState(
 type VisibleSessionListProjectionInputs = Omit<Parameters<typeof buildVisibleSessionListIndex>[0], 'nowMs' | 'previousPresentedIndex' | 'previousMembership'>;
 
 type RetainedVisibleSessionListProjection = Readonly<{
+    nonRowInputs: Omit<VisibleSessionListProjectionInputs, 'sessionRowStateByServerId'>;
     inputs: VisibleSessionListProjectionInputs;
     collapseContextKey: string | undefined;
     validUntilMs: number | null;
@@ -331,11 +332,11 @@ function areAttentionStandingPoliciesEqual(
     return true;
 }
 
-function areVisibleSessionListProjectionInputsEqual(
-    left: VisibleSessionListProjectionInputs,
-    right: VisibleSessionListProjectionInputs,
-    rowChanges: SessionListRowChanges | null,
+function areNonRowProjectionInputsEqual(
+    left: Omit<VisibleSessionListProjectionInputs, 'sessionRowStateByServerId'>,
+    right: Omit<VisibleSessionListProjectionInputs, 'sessionRowStateByServerId'>,
 ): boolean {
+    if (left === right) return true;
     if (
         left.includeNeedsYouEverywhere !== right.includeNeedsYouEverywhere
         || left.fixedTeam?.serverId !== right.fixedTeam?.serverId
@@ -373,17 +374,15 @@ function areVisibleSessionListProjectionInputsEqual(
     return areSessionListIndexesEqual(left.source, right.source)
         && areSessionListIndexesEqual(left.attentionSource ?? EMPTY_ATTENTION_SOURCE, right.attentionSource ?? EMPTY_ATTENTION_SOURCE)
         && areSetsEqual(left.fixedTeamQueryServerIds, right.fixedTeamQueryServerIds)
-        && sameStrictJsonValue(left.workFilter, right.workFilter)
-        && sameStrictJsonValue(left.spaceMembership, right.spaceMembership)
-        && sameStrictJsonValue(left.sessionTagIdsBySessionKey, right.sessionTagIdsBySessionKey)
+        && (left.workFilter === right.workFilter || sameStrictJsonValue(left.workFilter, right.workFilter))
+        && (left.spaceMembership === right.spaceMembership || sameStrictJsonValue(left.spaceMembership, right.spaceMembership))
+        && (left.sessionTagIdsBySessionKey === right.sessionTagIdsBySessionKey || sameStrictJsonValue(left.sessionTagIdsBySessionKey, right.sessionTagIdsBySessionKey))
         && areSetsEqual(left.recordingHiddenSessionKeys, right.recordingHiddenSessionKeys)
-        && sameStrictJsonValue(left.conditionValueCountRequest, right.conditionValueCountRequest)
+        && (left.conditionValueCountRequest === right.conditionValueCountRequest || sameStrictJsonValue(left.conditionValueCountRequest, right.conditionValueCountRequest))
         && areSectionQueryProofsEqual(left.querySectionIdsByServerId, right.querySectionIdsByServerId)
         && areViewerAccountScopesEqual(left.viewerAccountIdByServerId, right.viewerAccountIdByServerId)
         && left.workflowRuns.every((run, index) => run.serverId === right.workflowRuns[index]?.serverId
             && run.summary === right.workflowRuns[index]?.summary)
-        && areSessionListRowSourcesEqual(left.sessionRowStateByServerId, right.sessionRowStateByServerId, right.source, rowChanges)
-        && areSessionListRowSourcesEqual(left.sessionRowStateByServerId, right.sessionRowStateByServerId, right.attentionSource ?? EMPTY_ATTENTION_SOURCE, rowChanges)
         && areSetsEqual(left.serverFilteredInactiveServerIds, right.serverFilteredInactiveServerIds)
         && areStringListsEqual(left.pinnedSessionKeysV1, right.pinnedSessionKeysV1)
         && areSetsEqual(left.supplementalNeedsYouSessionKeys, right.supplementalNeedsYouSessionKeys)
@@ -391,7 +390,7 @@ function areVisibleSessionListProjectionInputsEqual(
         && areSessionListGroupOrderMapsEqual(leftGroupOrder, rightGroupOrder)
         && areSessionWorkspaceOrderMapsEqual(leftWorkspaceOrder, rightWorkspaceOrder)
         && areStringListsEqual(left.selection.allowedServerIds, right.selection.allowedServerIds)
-        && sameStrictJsonValue(left.sessionSections, right.sessionSections)
+        && (left.sessionSections === right.sessionSections || sameStrictJsonValue(left.sessionSections, right.sessionSections))
         && areScalarRecordsEqual(left.sessionFolderAssignmentsBySessionKey, right.sessionFolderAssignmentsBySessionKey)
         && areStringListsEqual(left.retainWorkingSessionKeys, right.retainWorkingSessionKeys);
 }
@@ -627,8 +626,11 @@ export function useVisibleSessionListViewState(
         previousWorkFilterRef.current = next;
         return next;
     }, [options.botsRoster, options.workFilter, selection.activeServerId, selection.allowedServerIds]);
-    const hasVisibleKeylessRows = surfaceDataActive && Boolean(activeAccountScope && source?.some(item => item.type === 'session'
-        && !item.projectKey && areServerProfileIdentifiersEquivalent(item.serverId, activeAccountScope.serverId)));
+    const hasVisibleKeylessRows = React.useMemo(
+        () => surfaceDataActive && Boolean(activeAccountScope && source?.some(item => item.type === 'session'
+            && !item.projectKey && areServerProfileIdentifiersEquivalent(item.serverId, activeAccountScope.serverId))),
+        [activeAccountScope, source, surfaceDataActive],
+    );
     const workspaceRefs = useProjectAccountWorkspaceRefs(surfaceDataActive && (hasVisibleKeylessRows
         || [workFilter, options.spaceMembership?.filter].some(filter => Boolean(filter?.projects
             && filter.projects.include.length + filter.projects.exclude.length > 0))));
@@ -779,6 +781,16 @@ export function useVisibleSessionListViewState(
         previousVisibleSessionListIndexRef.current,
         options.retainedVisibleSessionListIndex,
     );
+    const previousRetentionIndexRef = React.useRef(previousVisibleSessionListIndexForRetention);
+    previousRetentionIndexRef.current = previousVisibleSessionListIndexForRetention;
+    const rawRetainWorkingSessionKeys = surfaceDataActive
+        ? resolveRetainedWorkingSessionKeys(previousVisibleSessionListIndexForRetention)
+        : EMPTY_SERVER_IDS;
+    const stableRetainWorkingSessionKeysRef = React.useRef<ReadonlyArray<string>>(rawRetainWorkingSessionKeys);
+    if (!areStringListsEqual(stableRetainWorkingSessionKeysRef.current, rawRetainWorkingSessionKeys)) {
+        stableRetainWorkingSessionKeysRef.current = rawRetainWorkingSessionKeys;
+    }
+    const retainWorkingSessionKeys = stableRetainWorkingSessionKeysRef.current;
     const normalizedGroupOrder = React.useMemo(() => {
         if (!surfaceDataActive || !source) return sessionListGroupOrderV1;
         if (sessionListLayoutChoice !== 'projects') return sessionListGroupOrderV1;
@@ -870,9 +882,7 @@ export function useVisibleSessionListViewState(
         storageFilter,
         sessionSections,
         sessionFolderAssignmentsBySessionKey,
-        retainWorkingSessionKeys: surfaceDataActive
-            ? resolveRetainedWorkingSessionKeys(previousVisibleSessionListIndexForRetention)
-            : EMPTY_SERVER_IDS,
+        retainWorkingSessionKeys,
     }), [
         collapsedGroupKeysV1,
         hideInactiveSessions,
@@ -890,7 +900,7 @@ export function useVisibleSessionListViewState(
         fixedTeamQueryServerIds,
         attentionSource,
         pinnedSessionKeysV1,
-        previousVisibleSessionListIndexForRetention,
+        retainWorkingSessionKeys,
         selection,
         serverFilteredInactiveServerIds,
         sessionAttentionStandingPolicy,
@@ -918,8 +928,13 @@ export function useVisibleSessionListViewState(
     // Row content belongs to the keyed row boundaries; an unchanged list must
     // not execute the list/sidebar subtree merely to discover it is unchanged.
     const selectProjection = React.useMemo(() => {
-        let previousIndex = previousVisibleSessionListIndexForRetention;
+        let previousIndex = previousRetentionIndexRef.current;
+        let seenRetentionIndex = previousIndex;
         return (sessionRowStateByServerId: ReturnType<typeof useSessionListRowsByServerId>, rowChanges: SessionListRowChanges | null) => {
+            if (previousRetentionIndexRef.current !== seenRetentionIndex) {
+                seenRetentionIndex = previousRetentionIndexRef.current;
+                previousIndex = seenRetentionIndex;
+            }
             const inputs = { ...projectionInputs, sessionRowStateByServerId };
             const cachedProjection = previousIndex
                 ? retainedVisibleSessionListProjections.get(previousIndex)
@@ -939,19 +954,29 @@ export function useVisibleSessionListViewState(
                     runFactsUnavailable: cachedProjection?.membership.runFactsUnavailable ?? false,
                 };
             }
-            if (
+            const cachedValid = Boolean(
                 previousIndex
                 && cachedProjection
                 && cachedProjection.collapseContextKey === options.collapseContextKey
-                && (cachedProjection.validUntilMs === null || runtimeNowMs < cachedProjection.validUntilMs)
-                && areVisibleSessionListProjectionInputsEqual(cachedProjection.inputs, inputs, rowChanges)
+                && (cachedProjection.validUntilMs === null || runtimeNowMs < cachedProjection.validUntilMs),
+            );
+            const nonRowInputsEqual = cachedValid && cachedProjection !== undefined
+                && (cachedProjection.nonRowInputs === projectionInputs
+                    || areNonRowProjectionInputsEqual(cachedProjection.inputs, inputs));
+            if (
+                nonRowInputsEqual
+                && previousIndex
+                && cachedProjection
+                && areSessionListRowSourcesEqual(cachedProjection.inputs.sessionRowStateByServerId, sessionRowStateByServerId, inputs.source, rowChanges)
+                && areSessionListRowSourcesEqual(cachedProjection.inputs.sessionRowStateByServerId, sessionRowStateByServerId, inputs.attentionSource ?? EMPTY_ATTENTION_SOURCE, rowChanges)
             ) {
                 syncPerformanceTelemetry.count('sync.sessions.list.visible.retainedProjectionReused', {
                     items: previousIndex.length,
                 });
                 // Equal inputs: keep this projection current at these rows, so the next delta applies to them.
-                if (cachedProjection.inputs.sessionRowStateByServerId !== sessionRowStateByServerId) {
-                    retainedVisibleSessionListProjections.set(previousIndex, { ...cachedProjection, inputs });
+                if (cachedProjection.inputs.sessionRowStateByServerId !== sessionRowStateByServerId
+                    || cachedProjection.nonRowInputs !== projectionInputs) {
+                    retainedVisibleSessionListProjections.set(previousIndex, { ...cachedProjection, nonRowInputs: projectionInputs, inputs });
                 }
                 return {
                     visibleSessionListIndex: previousIndex,
@@ -966,12 +991,8 @@ export function useVisibleSessionListViewState(
             }
             // A known row-level change: the store's delta names the rows changed since this projection's
             // rows, and every other input is unchanged. The projection owner then updates per row.
-            const rowChange = previousIndex && cachedProjection && rowChanges
+            const rowChange = nonRowInputsEqual && previousIndex && cachedProjection && rowChanges
                 && rowChanges.previousRows === cachedProjection.inputs.sessionRowStateByServerId
-                && cachedProjection.collapseContextKey === options.collapseContextKey
-                && (cachedProjection.validUntilMs === null || runtimeNowMs < cachedProjection.validUntilMs)
-                && areVisibleSessionListProjectionInputsEqual(cachedProjection.inputs,
-                    { ...inputs, sessionRowStateByServerId: cachedProjection.inputs.sessionRowStateByServerId }, null)
                 ? { sessionIds: rowChanges.sessionIds, previousRows: rowChanges.previousRows, previous: {
                     // Read-only here: the owner returns it as the kept list, never mutates it.
                     items: previousIndex as SessionListIndexItem[], membership: cachedProjection.membership, filterResult: cachedProjection.filterResult,
@@ -992,16 +1013,18 @@ export function useVisibleSessionListViewState(
                             && cachedProjection.inputs.sessionListAttentionPlacementV1 === inputs.sessionListAttentionPlacementV1
                             && cachedProjection.inputs.corpusStorage === inputs.corpusStorage
                             && cachedProjection.inputs.storageFilter === inputs.storageFilter
-                            && areViewerAccountScopesEqual(cachedProjection.inputs.viewerAccountIdByServerId, inputs.viewerAccountIdByServerId)
-                            && sameStrictJsonValue(cachedProjection.inputs.workFilter, inputs.workFilter)
-                            && sameStrictJsonValue(cachedProjection.inputs.spaceMembership, inputs.spaceMembership)
+                            && (nonRowInputsEqual || (
+                                areViewerAccountScopesEqual(cachedProjection.inputs.viewerAccountIdByServerId, inputs.viewerAccountIdByServerId)
+                                && (cachedProjection.inputs.workFilter === inputs.workFilter || sameStrictJsonValue(cachedProjection.inputs.workFilter, inputs.workFilter))
+                                && (cachedProjection.inputs.spaceMembership === inputs.spaceMembership || sameStrictJsonValue(cachedProjection.inputs.spaceMembership, inputs.spaceMembership))
+                            ))
                             ? previousIndex : undefined,
                         nowMs: runtimeNowMs,
                     });
             const visibleSessionListIndex = projection
                 ? reuseStableVisibleSessionListIndex(previousIndex, projection.items) : source;
             const nextFilterResult = projection?.filterResult ?? UNAVAILABLE_FILTER_RESULT;
-            const filterResult = cachedProjection?.filterResult.matchedCount === nextFilterResult.matchedCount
+            const filterResult = cachedProjection && cachedProjection.filterResult.matchedCount === nextFilterResult.matchedCount
                 && cachedProjection.filterResult.coverage === nextFilterResult.coverage
                 && cachedProjection.filterResult.attentionSupplementCount === nextFilterResult.attentionSupplementCount
                 ? cachedProjection.filterResult : nextFilterResult;
@@ -1014,12 +1037,34 @@ export function useVisibleSessionListViewState(
             const resolveScopeId = captureServerProfileScopeResolver();
             let nextAtMs = visibleSessionListIndex
                 ? resolveNextSessionAttentionReminderWakeAtMs(sessionAttentionStandingPolicy, runtimeNowMs) : null;
-            for (const item of visibleSessionListIndex ?? []) {
-                if (item.type !== 'session') continue;
-                const row = readSessionListRowForServerId(sessionRowStateByServerId, item.serverId, item.sessionId, resolveScopeId);
-                if (!row) continue;
-                const expiresAtMs = readSessionListRowNextFreshnessAtMs(row, runtimeNowMs);
-                if (expiresAtMs !== null) nextAtMs = nextAtMs === null ? expiresAtMs : Math.min(nextAtMs, expiresAtMs);
+            if (
+                rowChange
+                && visibleSessionListIndex === previousIndex
+                && visibleSessionListIndex
+                && cachedProjection
+                && cachedProjection.validUntilMs === null
+                && cachedProjection.inputs.sessionAttentionStandingPolicy === sessionAttentionStandingPolicy
+            ) {
+                const bySessionId = readSessionItemsBySessionId(visibleSessionListIndex);
+                for (const changedSessionId of rowChange.sessionIds) {
+                    const items = bySessionId.get(changedSessionId);
+                    if (!items) continue;
+                    for (let i = 0; i < items.length; i += 1) {
+                        const item = items[i]!;
+                        const row = readSessionListRowForServerId(sessionRowStateByServerId, item.serverId, item.sessionId, resolveScopeId);
+                        if (!row) continue;
+                        const expiresAtMs = readSessionListRowNextFreshnessAtMs(row, runtimeNowMs);
+                        if (expiresAtMs !== null) nextAtMs = nextAtMs === null ? expiresAtMs : Math.min(nextAtMs, expiresAtMs);
+                    }
+                }
+            } else {
+                for (const item of visibleSessionListIndex ?? []) {
+                    if (item.type !== 'session') continue;
+                    const row = readSessionListRowForServerId(sessionRowStateByServerId, item.serverId, item.sessionId, resolveScopeId);
+                    if (!row) continue;
+                    const expiresAtMs = readSessionListRowNextFreshnessAtMs(row, runtimeNowMs);
+                    if (expiresAtMs !== null) nextAtMs = nextAtMs === null ? expiresAtMs : Math.min(nextAtMs, expiresAtMs);
+                }
             }
             const hasHiddenInactiveSessions = Boolean(source && hideInactiveSessions
                 && countSessionItems(visibleSessionListIndex) === 0
@@ -1027,6 +1072,7 @@ export function useVisibleSessionListViewState(
                     previousMembership: projection?.membership, nowMs: runtimeNowMs }).items) > 0);
             if (visibleSessionListIndex && projection) {
                 retainedVisibleSessionListProjections.set(visibleSessionListIndex, {
+                    nonRowInputs: projectionInputs,
                     inputs,
                     collapseContextKey: options.collapseContextKey,
                     validUntilMs: nextAtMs,
@@ -1044,7 +1090,7 @@ export function useVisibleSessionListViewState(
                 filterMatchedEntityIds, filterAttentionSupplementEntityIds,
                 runFactsUnavailable: projection?.membership.runFactsUnavailable ?? false };
         };
-    }, [previousVisibleSessionListIndexForRetention, projectionInputs, runtimeNowMs, source, workflowRunWindow?.status,
+    }, [projectionInputs, runtimeNowMs, source, workflowRunWindow?.status,
         surfaceDataActive, sessionAttentionStandingPolicy, hideInactiveSessions, options.collapseContextKey]);
     const { visibleSessionListIndex, nextRuntimeFreshnessAtMs, hasHiddenInactiveSessions, filterResult, conditionValueCounts, filterMatchedEntityIds, filterAttentionSupplementEntityIds, runFactsUnavailable } = useSessionListRowsByServerId(surfaceDataActive ? undefined : EMPTY_SERVER_IDS, selectProjection);
     const workflowRunUnavailableHomes = React.useMemo(() => resolveRunUnavailableHomes(runFactsUnavailable),

@@ -5,7 +5,8 @@ function isWebRuntime(): boolean {
 }
 
 function normalize(raw: unknown): string {
-    return String(raw ?? '').trim().toLowerCase();
+    if (raw === undefined || raw === null || raw === '') return '';
+    return String(raw).trim().toLowerCase();
 }
 
 function readExpoPublicServerContextEnv(): string {
@@ -18,11 +19,29 @@ function readRuntimeConfiguredServerContext(): string {
     return normalize(readWebRuntimeConfigServerContext());
 }
 
+let cachedImmutableLocation: Location | null = null;
+let cachedImmutableLocationStackContext = false;
+
+function isImmutableBrowserLocation(loc: unknown): loc is Location {
+    if (typeof Location === 'undefined' || !(loc instanceof Location)) return false;
+    const descriptor = Object.getOwnPropertyDescriptor(loc, 'hostname');
+    return descriptor !== undefined && descriptor.configurable === false;
+}
+
 function inferStackContextFromWebOrigin(): boolean {
     if (!isWebRuntime()) return false;
-    const host = normalize(window.location?.hostname);
+    const loc = window.location;
+    if (loc && loc === cachedImmutableLocation) {
+        return cachedImmutableLocationStackContext;
+    }
+    const host = normalize(loc?.hostname);
     // Stack-served UIs use a `happier-<stack>.localhost` origin.
-    return host.startsWith('happier-') && host.endsWith('.localhost');
+    const result = host.startsWith('happier-') && host.endsWith('.localhost');
+    if (isImmutableBrowserLocation(loc)) {
+        cachedImmutableLocation = loc;
+        cachedImmutableLocationStackContext = result;
+    }
+    return result;
 }
 
 export function isStackContext(): boolean {
