@@ -222,6 +222,8 @@ describe('native V2 terminal transcript through the server runtime', () => {
       response.writeHead(historyUnavailable && url.pathname.endsWith('/message') ? 503 : 200, { 'content-type': 'application/json' });
       if (url.pathname === '/api/session' && request.method === 'POST') {
         response.end(JSON.stringify({ data: { id: nativeSessionId, location: { directory } } }));
+      } else if (url.pathname === '/api/plugin') {
+        response.end(JSON.stringify({ data: [{ id: 'anthropic' }] }));
       } else if (url.pathname === `/api/session/${nativeSessionId}/message`) {
         messageReads += 1;
         if (holdNextHistory) {
