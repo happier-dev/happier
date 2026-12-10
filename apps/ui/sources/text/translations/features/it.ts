@@ -14846,6 +14846,7 @@ const it: ReviewWalkthroughTranslations = {
         newRoundNote: ({ round }) => `I verdetti del round ${round} restano visibili, contrassegnati come round ${round}, e non contano più. I rilievi vengono confrontati esattamente con il round ${round}: nuovi, ancora presenti o non trovati. Sei tu a decidere cosa è corretto.`,
         startRound: 'Avvia round',
         continuesSession: 'continua la sua sessione',
+        continuesSavedWork: 'continua il lavoro salvato',
         startsFresh: 'riparte da zero',
         askedAgain: 'richiesto di nuovo',
         needsAccess: 'Accesso necessario',

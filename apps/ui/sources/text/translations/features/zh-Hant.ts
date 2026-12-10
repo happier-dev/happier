@@ -14751,6 +14751,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         newRoundNote: ({ round }) => `第 ${round} 輪的結論仍可見，標示為第 ${round} 輪，且不再計入。發現會與第 ${round} 輪精確比對：新增、仍存在或未找到。由你決定哪些已修正。`,
         startRound: '開始這一輪',
         continuesSession: '繼續其工作階段',
+        continuesSavedWork: '繼續已儲存的工作',
         startsFresh: '重新開始',
         askedAgain: '再次邀請',
         needsAccess: '需要存取權限',

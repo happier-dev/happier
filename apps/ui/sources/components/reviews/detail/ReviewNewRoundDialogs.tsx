@@ -178,7 +178,9 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rea
     const reviewer: ReviewNewRoundReviewer | null = run ? { id: run.runId,
         label: resolveExecutionRunBackendLabel(run.backendTarget) ?? resolveExecutionRunTitle(run),
         mark: <ExecutionRunAgentMark agentId={resolveExecutionRunAgentMarkId(run.backendTarget, theme)} size={18} />,
-        continuity: continuity?.ok && !continuationUnavailable ? continuity.continuity : 'unavailable',
+        // A finite engine resuming its interrupted scan says so; the Run owner decides it (reviewSavedWorkAvailable).
+        continuity: !continuity?.ok || continuationUnavailable ? 'unavailable'
+            : continuity.savedWork ? 'continues_saved_work' : continuity.continuity,
         ...(nativeSelection && costs.inventory ? { costConsent: costForReviewer(costs.inventory, nativeSelection) } : {}) } : null;
     const onStart: ReviewNewRoundStart = async costConsent => {
         const result = await props.execute('review.new_round', { runId: props.reference.runId,

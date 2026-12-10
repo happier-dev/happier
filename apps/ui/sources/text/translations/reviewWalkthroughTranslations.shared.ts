@@ -233,6 +233,8 @@ export type ReviewWalkthroughTranslations = {
         newRoundNote: (params: Readonly<{ round: number }>) => string;
         startRound: string;
         continuesSession: string;
+        /** A finite engine resumes its interrupted scan from the saved checkpoint. */
+        continuesSavedWork: string;
         startsFresh: string;
         askedAgain: string;
         needsAccess: string;
@@ -540,6 +542,7 @@ export const en: ReviewWalkthroughTranslations = {
         newRoundNote: ({ round }) => `Round ${round} verdicts stay visible, marked round ${round}, and no longer count. Findings are matched exactly against round ${round}: new, still there or not found. You decide what is fixed.`,
         startRound: 'Start round',
         continuesSession: 'continues its session',
+        continuesSavedWork: 'continues saved work',
         startsFresh: 'starts fresh',
         askedAgain: 'asked again',
         needsAccess: 'Needs access',

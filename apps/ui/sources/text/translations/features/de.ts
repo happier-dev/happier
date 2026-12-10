@@ -14842,6 +14842,7 @@ const de: ReviewWalkthroughTranslations = {
         newRoundNote: ({ round }) => `Die Urteile aus Runde ${round} bleiben sichtbar, als Runde ${round} markiert, und zählen nicht mehr. Befunde werden exakt mit Runde ${round} abgeglichen: neu, noch vorhanden oder nicht gefunden. Du entscheidest, was behoben ist.`,
         startRound: 'Runde starten',
         continuesSession: 'setzt seine Sitzung fort',
+        continuesSavedWork: 'setzt gespeicherte Arbeit fort',
         startsFresh: 'beginnt neu',
         askedAgain: 'erneut gefragt',
         needsAccess: 'Zugriff erforderlich',

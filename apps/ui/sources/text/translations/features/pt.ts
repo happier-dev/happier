@@ -14833,6 +14833,7 @@ const pt: ReviewWalkthroughTranslations = {
         newRoundNote: ({ round }) => `Os vereditos da rodada ${round} continuam visíveis, marcados como rodada ${round}, e não contam mais. As constatações são comparadas exatamente com a rodada ${round}: novas, ainda presentes ou não encontradas. Você decide o que está corrigido.`,
         startRound: 'Iniciar rodada',
         continuesSession: 'continua sua sessão',
+        continuesSavedWork: 'continua o trabalho salvo',
         startsFresh: 'começa do zero',
         askedAgain: 'solicitado novamente',
         needsAccess: 'Precisa de acesso',

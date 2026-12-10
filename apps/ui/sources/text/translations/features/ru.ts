@@ -14881,6 +14881,7 @@ const ru: ReviewWalkthroughTranslations = {
         newRoundNote: ({ round }) => `Вердикты раунда ${round} остаются видны с пометкой «раунд ${round}» и больше не учитываются. Замечания точно сопоставляются с раундом ${round}: новые, всё ещё есть или не найдены. Что исправлено, решаете вы.`,
         startRound: 'Начать раунд',
         continuesSession: 'продолжает свою сессию',
+        continuesSavedWork: 'продолжает сохранённую работу',
         startsFresh: 'начинает заново',
         askedAgain: 'снова приглашён',
         needsAccess: 'Требуется доступ',

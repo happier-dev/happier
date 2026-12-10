@@ -353,7 +353,7 @@ export function ReviewDetailSpecimen(
     () =>
       scene === 'round2'
         ? [roundOf(1, 'submitted'), roundOf(2, 'waiting', true)]
-        : [roundOf(1, scene === 'newround' ? 'submitted' : 'waiting')],
+        : [roundOf(1, scene === 'newround' || scene === 'newround-saved' ? 'submitted' : 'waiting')],
     [scene],
   );
   const [selectedRound, setSelectedRound] = React.useState(
@@ -413,9 +413,35 @@ export function ReviewDetailSpecimen(
       }),
     [],
   );
+  // A standalone finite engine (DeepSec) resumes its interrupted scan from saved work, behind its paid confirmation.
+  const openSavedWorkRound = React.useCallback(
+    () =>
+      showReviewNewRoundDialog({
+        previousRound: 1,
+        reviewers: [
+          {
+            id: 'deepsec',
+            label: 'DeepSec',
+            mark: glyphMark('shield'),
+            continuity: 'continues_saved_work',
+            costConsent: { title: 'Use paid model credits for this round' },
+          },
+          {
+            id: 'you',
+            label: t('reviewWalkthrough.detail.you'),
+            mark: personMark('you', 'LB'),
+            continuity: 'asked_again',
+            required: true,
+          },
+        ],
+        onStart: async () => ({ ok: true }),
+      }),
+    [],
+  );
   React.useEffect(() => {
     if (scene === 'newround') openNewRound();
-  }, [openNewRound, scene]);
+    if (scene === 'newround-saved') openSavedWorkRound();
+  }, [openNewRound, openSavedWorkRound, scene]);
 
   if (scene === 'summary' || scene === 'summary-clear' || scene === 'summary-running') {
     return <ReviewSummaryScene state={scene} />;

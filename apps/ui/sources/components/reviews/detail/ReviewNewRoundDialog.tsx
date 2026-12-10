@@ -25,7 +25,7 @@ export type ReviewNewRoundReviewer = Readonly<{
   label: string;
   mark: React.ReactNode | null;
   /** Null while the round's owner has not said yet (its preview is loading or its Machine did not answer). */
-  continuity: 'continues' | 'fresh' | 'asked_again' | 'unavailable' | null;
+  continuity: 'continues' | 'continues_saved_work' | 'fresh' | 'asked_again' | 'unavailable' | null;
   required?: boolean;
   costConsent?: Readonly<{ title: string; description?: string }>;
 }>;
@@ -55,6 +55,8 @@ function continuityLabel(reviewer: ReviewNewRoundReviewer): string | null {
   if (reviewer.continuity === 'unavailable') return t('common.unavailable');
   if (reviewer.continuity === 'continues')
     return t('reviewWalkthrough.detail.continuesSession');
+  if (reviewer.continuity === 'continues_saved_work')
+    return t('reviewWalkthrough.detail.continuesSavedWork');
   if (reviewer.continuity === 'fresh')
     return t('reviewWalkthrough.detail.startsFresh');
   return reviewer.required === false

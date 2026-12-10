@@ -14871,6 +14871,7 @@ const pl: ReviewWalkthroughTranslations = {
         newRoundNote: ({ round }) => `Werdykty z rundy ${round} pozostają widoczne, oznaczone jako runda ${round}, i już się nie liczą. Ustalenia są dokładnie porównywane z rundą ${round}: nowe, nadal obecne lub nieznalezione. To ty decydujesz, co jest naprawione.`,
         startRound: 'Rozpocznij rundę',
         continuesSession: 'kontynuuje swoją sesję',
+        continuesSavedWork: 'kontynuuje zapisaną pracę',
         startsFresh: 'zaczyna od nowa',
         askedAgain: 'poproszony ponownie',
         needsAccess: 'Wymagany dostęp',

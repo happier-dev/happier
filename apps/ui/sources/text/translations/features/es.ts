@@ -14738,6 +14738,7 @@ const es: ReviewWalkthroughTranslations = {
         newRoundNote: ({ round }) => `Los veredictos de la ronda ${round} siguen visibles, marcados como ronda ${round}, y ya no cuentan. Los hallazgos se comparan exactamente con la ronda ${round}: nuevos, aún presentes o no encontrados. Tú decides qué está corregido.`,
         startRound: 'Iniciar ronda',
         continuesSession: 'continúa su sesión',
+        continuesSavedWork: 'continúa el trabajo guardado',
         startsFresh: 'empieza de cero',
         askedAgain: 'se le pide de nuevo',
         needsAccess: 'Necesita acceso',

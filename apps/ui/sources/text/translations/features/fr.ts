@@ -14877,6 +14877,7 @@ const fr: ReviewWalkthroughTranslations = {
         newRoundNote: ({ round }) => `Les verdicts du tour ${round} restent visibles, marqués tour ${round}, et ne comptent plus. Les constats sont comparés exactement au tour ${round} : nouveaux, toujours là ou introuvables. C’est vous qui décidez de ce qui est corrigé.`,
         startRound: 'Lancer le tour',
         continuesSession: 'poursuit sa session',
+        continuesSavedWork: 'poursuit le travail enregistré',
         startsFresh: 'repart de zéro',
         askedAgain: 'sollicité à nouveau',
         needsAccess: 'Accès nécessaire',

@@ -14791,6 +14791,7 @@ const ja: ReviewWalkthroughTranslations = {
         newRoundNote: ({ round }) => `ラウンド${round}の判定は「ラウンド${round}」として表示されたまま残り、数には入りません。指摘はラウンド${round}と完全一致で照合されます（新規・残っている・見つからない）。何が修正済みかはあなたが決めます。`,
         startRound: 'ラウンドを開始',
         continuesSession: 'セッションを続けます',
+        continuesSavedWork: '保存された作業を続けます',
         startsFresh: '新しく始めます',
         askedAgain: '再度依頼',
         needsAccess: 'アクセス権が必要',

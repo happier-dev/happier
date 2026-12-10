@@ -626,12 +626,14 @@ describe('Artifact composed view reads', () => {
                     && 'includeStructured' in request.params && request.params.includeStructured === true))).toHaveLength(0);
         } finally { await confirmation?.unmount(); await screen.unmount(); }
     });
-    it.each(['session', 'detached', 'unavailable', 'late-unavailable'] as const)('previews native Review New round continuity before one explicit start (%s)', async mode => {
+    it.each(['session', 'detached', 'unavailable', 'late-unavailable', 'saved-work'] as const)('previews native Review New round continuity before one explicit start (%s)', async mode => {
         const serverIdentityId = `srv_review_new_round_${mode}`;
         const reviewId = `review-new-round-${mode}`;
         const run = ExecutionRunPublicStateSchema.parse({ runId: 'retained-reviewer', callId: 'call', sidechainId: 'sidechain',
             intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, display: { title: 'Retained reviewer' },
-            permissionMode: 'default', retentionPolicy: mode === 'detached' ? 'ephemeral' : 'resumable',
+            permissionMode: 'default', retentionPolicy: mode === 'detached' || mode === 'saved-work' ? 'ephemeral' : 'resumable',
+            // A finite engine that resumes an interrupted scan reports saved work on its retained Run.
+            ...(mode === 'saved-work' ? { reviewSavedWorkAvailable: true } : {}),
             runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
             lifecycle: { v: 1, state: mode === 'unavailable' ? 'unavailable' : 'current' } });
         const reference = { kind: 'execution', runId: run.runId, machineId: 'review-machine',
@@ -723,7 +725,8 @@ describe('Artifact composed view reads', () => {
             expect(reads).toBe(1);
             expect(starts).toHaveLength(0);
             expect(JSON.stringify(confirmation.tree.toJSON())).toContain(mode === 'session' || mode === 'late-unavailable'
-                ? 'reviewWalkthrough.detail.continuesSession' : mode === 'detached' ? 'reviewWalkthrough.detail.startsFresh' : 'common.unavailable');
+                ? 'reviewWalkthrough.detail.continuesSession' : mode === 'saved-work' ? 'reviewWalkthrough.detail.continuesSavedWork'
+                : mode === 'detached' ? 'reviewWalkthrough.detail.startsFresh' : 'common.unavailable');
             if (mode === 'unavailable') await confirmation.pressByTestIdAsync('review-new-round:fresh');
             if (!chrome.current) throw new Error('Expected confirmation footer');
             const footer = await renderScreen(<>{chrome.current.footer}</>);

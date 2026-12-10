@@ -14839,6 +14839,7 @@ const ca: ReviewWalkthroughTranslations = {
         newRoundNote: ({ round }) => `Els veredictes de la ronda ${round} continuen visibles, marcats com a ronda ${round}, i ja no compten. Les troballes es comparen exactament amb la ronda ${round}: noves, encara presents o no trobades. Tu decideixes què està corregit.`,
         startRound: 'Inicia la ronda',
         continuesSession: 'continua la seva sessió',
+        continuesSavedWork: 'continua la feina desada',
         startsFresh: 'comença de zero',
         askedAgain: 'se li torna a demanar',
         needsAccess: 'Necessita accés',
