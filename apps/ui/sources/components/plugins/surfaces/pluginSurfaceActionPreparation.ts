@@ -81,7 +81,10 @@ export async function executePreparedPluginSurfaceAction(args: Readonly<{
         if (!sameStrictJsonValue(prepared.operation.normalizedInput, wrapper)) return { kind: 'settled' as const, result: stale() };
         return { ...prepared, operation: { ...prepared.operation, normalizedInput: exact,
             inputDigest: computeActionInputApprovalDigestV1('action.invoke', exact, prepared.operation.sessionTargetsV1),
-            summary: presentation.message, safety: definition.safety, irreversible: action.irreversible === true,
+            // The spoken read-back is all the person hears before approving: name what is being
+            // confirmed, then its reviewed fields (the dialog body omits a repeated title).
+            summary: presentation.message === presentation.title ? presentation.title
+                : `${presentation.title}\n\n${presentation.message}`, safety: definition.safety, irreversible: action.irreversible === true,
         } };
     };
     const execute: FrontDoorActionExecute = Object.assign(async () => shared('action.invoke', wrapper, context), { confirmed, prepare });

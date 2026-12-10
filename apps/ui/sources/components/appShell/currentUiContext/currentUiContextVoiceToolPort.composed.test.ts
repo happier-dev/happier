@@ -472,6 +472,7 @@ function createCurrentUiClientActionFixture(input: Readonly<{
     surfaces?: PluginProjectedActionV2['surfaces'];
     serverId?: string;
     dangerLevel?: PluginProjectedActionV2['dangerLevel'];
+    readOnly?: PluginProjectedActionV2['readOnly'];
     confirmation?: PluginProjectedActionV2['confirmation'];
     placementBindings?: PluginProjectedActionV2['placementBindings'];
 }>) {
@@ -501,6 +502,7 @@ function createCurrentUiClientActionFixture(input: Readonly<{
         },
         ...(accountOrigin ? {} : { executionOrigin: CLIENT_ACTION_EXECUTION_ORIGIN }),
         dangerLevel: input.dangerLevel ?? 'safe',
+        ...(input.readOnly === undefined ? {} : { readOnly: input.readOnly }),
         ...(input.dangerLevel && input.dangerLevel !== 'safe' ? { confirmation: input.confirmation ?? { title: 'Confirm client mutation' } } : {}),
         available: true,
         authorization: { ...CLIENT_ACTION_AUTHORIZATION, generation: {
@@ -515,7 +517,8 @@ function createCurrentUiClientActionFixture(input: Readonly<{
             hostAccountOrigin: accountOrigin,
             accountActionDeclaration: PluginActionContributionV2Schema.parse({
                 id: action.id, title: action.title, execution: action.execution, scopes: action.scopes,
-                surfaces: action.surfaces, dangerLevel: action.dangerLevel, confirmation: action.confirmation, inputSchema: {},
+                surfaces: action.surfaces, dangerLevel: action.dangerLevel, readOnly: action.readOnly,
+                placementBindings: action.placementBindings, confirmation: action.confirmation, inputSchema: {},
             }),
         } : { [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: hostOrigin }),
     });
@@ -787,8 +790,14 @@ describe('current UI context Voice tool port', () => {
         await fixture.composition.reconcile([fixture.activation]);
         const { resetVoiceSessionStoreForTests } = await startSpokenConfirmation(clientHomeId, runtimeShape, runtimeShape !== 'tap');
         const command: CurrentUiContextResolvedCommand = { id: COMMAND_ID, command: { kind: 'executeAction', action: CLIENT_ACTION_ID, input: { ticket: 'original' } }, retirementSignal: new AbortController().signal };
+        // Voice's AppShell port is always bound to the focused Account (production supplies its admitted
+        // lifetime); without that scope the front door has no credential to derive spoken authority from.
+        const unpublish = publishCommittedAppShellPluginUiProjection(() => fixture.projection);
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         const port = createCurrentUiContextVoiceToolPort({
             reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => command, subscribe: () => () => {} },
+            hostAction: { execute: createFrontDoorActionExecute(),
+                context: { surface: 'voice', serverId: clientHomeId, expectedAccountId: 'current-ui-account' } },
             readProjection: () => fixture.projection, readNavigationBinding: () => null,
         });
         const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
@@ -826,7 +835,7 @@ describe('current UI context Voice tool port', () => {
                 expect(result).toMatchObject({ ok: true, result: { applied: { ticket: 'original' } } });
                 expect(handler).toHaveBeenCalledOnce();
             }
-        } finally { onVisibleVoiceConfirmation = undefined; controller.abort(); await pending.catch(() => {}); resetVoiceSessionStoreForTests(); await fixture.composition.unload(); }
+        } finally { onVisibleVoiceConfirmation = undefined; controller.abort(); await pending.catch(() => {}); unpublish(); resetVoiceSessionStoreForTests(); await fixture.composition.unload(); }
     });
     it.each(['native', 'retired', 'session'] as const)('binds spoken confirmation to the exact daemon target and occurrence (%s)', async runtimeShape => {
         const store = await startSpokenConfirmation(actionHomeId, runtimeShape);
@@ -1010,7 +1019,12 @@ describe('current UI context Voice tool port', () => {
         });
         const projection: PluginUiProjectionModel = { ...actionProjection, notificationCategoriesById: { [category.id]: category } };
         const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
-        daemonReply.mockResolvedValue({ ok: true, result: { ticketId: 'native-button-ticket' } });
+        // The front door runs an Action that carries a requester invocation through the Home's
+        // Account transport; the executing Machine's installation key pin comes from the canonical producer.
+        const execute = vi.fn(async (_input: unknown, _context: Readonly<{ invocation: ExternalActionRequesterInvocationV1 }>) => ({ ticketId: 'native-button-ticket' }));
+        await answerExternalActionAccountForHome(homes, actionHomeId, {
+            actionId: 'action.invoke', machineId: 'machine-actions', tokenEpoch: 0, requesterInvocation: 'required', execute,
+        });
         const { parseNotificationTap } = await import('@/activity/notifications/notificationRouting');
         const { executePluginNotificationButton } = await import('@/activity/notifications/pluginNotificationActions');
         const commandFor = (buttonId: string, buttonInputs?: Record<string, { title: string }>) => {
@@ -1034,16 +1048,16 @@ describe('current UI context Voice tool port', () => {
             expect(daemonRequests).toEqual([]);
             const action = commandFor('Ship 🚀', { 'Ship 🚀': { title: 'notice-selected title' } });
             expect(await executePluginNotificationButton(action, { allowExecution: true })).toBeNull();
-            expect(daemonReply).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-actions',
-                method: RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
-                payload: expect.objectContaining({ input: { title: 'notice-selected title' }, executionSurface: 'ui',
-                    expectedContributorOccurrenceId: 'acme-triage-occurrence-27' }) }));
-            daemonReply.mockClear();
+            expect(execute).toHaveBeenCalledOnce();
+            expect(execute.mock.calls[0]![0]).toMatchObject({ input: { title: 'notice-selected title' },
+                expectedContributorOccurrenceId: 'acme-triage-occurrence-27' });
+            expect(execute.mock.calls[0]![1].invocation).toMatchObject({ surface: 'ui' });
+            execute.mockClear();
             expect(await executePluginNotificationButton(commandFor('Ship 🚀'), { allowExecution: true })).toBeNull();
-            expect(daemonReply).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({ input: { title: 'default title' } }) }));
-            daemonReply.mockClear();
+            expect(execute.mock.calls[0]![0]).toMatchObject({ input: { title: 'default title' } });
+            execute.mockClear();
             expect(await executePluginNotificationButton(action, { allowExecution: false })).toBe(action.route);
-            expect(daemonReply).not.toHaveBeenCalled();
+            expect(execute).not.toHaveBeenCalled();
             expect(visibleModalCount).toBe(0);
         } finally { unpublish(); }
     });
@@ -1085,7 +1099,12 @@ describe('current UI context Voice tool port', () => {
         } });
         const unpublish = publishCommittedAppShellPluginUiProjection(read => areServerProfileIdentifiersEquivalent(read?.scope.serverId, actionHomeId)
             && read?.scope.accountId === 'current-ui-account' ? projection : null);
-        daemonReply.mockResolvedValue({ ok: true, result: { ticketId: 'native-ticket' } });
+        // The front door runs an Action that carries a requester invocation through the Home's
+        // Account transport; the executing Machine's installation key pin comes from the canonical producer.
+        const execute = vi.fn(async (_input: unknown, _context: Readonly<{ invocation: ExternalActionRequesterInvocationV1; requestId?: string }>) => ({ ticketId: 'native-ticket' }));
+        await answerExternalActionAccountForHome(homes, actionHomeId, {
+            actionId: 'action.invoke', machineId: 'machine-actions', tokenEpoch: 0, requesterInvocation: 'required', execute,
+        });
         try {
             const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
             const prepared = await createFrontDoorActionExecute().prepare('action.invoke', {
@@ -1099,10 +1118,9 @@ describe('current UI context Voice tool port', () => {
             const result = prepared.invocation.run();
             expect(prepared.invocation.run()).toBe(result);
             await expect(result).resolves.toEqual({ ok: true, result: { ticketId: 'native-ticket' } });
-            expect(daemonReply).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-actions',
-                method: RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
-                payload: expect.objectContaining({ executionSurface: 'ui', expectedContributorOccurrenceId: 'acme-triage-occurrence-27',
-                    requestId: 'native-contributed-request' }) }));
+            expect(execute).toHaveBeenCalledOnce();
+            expect(execute.mock.calls[0]![0]).toMatchObject({ expectedContributorOccurrenceId: 'acme-triage-occurrence-27' });
+            expect(execute.mock.calls[0]![1]).toMatchObject({ requestId: 'native-contributed-request', invocation: { surface: 'ui' } });
             expect(visibleModalCount).toBe(0);
         } finally { unpublish(); }
     });
@@ -1134,7 +1152,12 @@ describe('current UI context Voice tool port', () => {
     it('retains ordinary foreground confirmation for an exact captured-scope Action without a mounted port', async () => {
         const projection = createDaemonActionProjection({ dangerLevel: 'writesRemote', surfaces: ['ui'] });
         const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
-        daemonReply.mockResolvedValue({ ok: true, result: { applied: true } });
+        // The front door runs an Action that carries a requester invocation through the Home's
+        // Account transport; the executing Machine's installation key pin comes from the canonical producer.
+        const execute = vi.fn(async (_input: unknown, _context: Readonly<{ invocation: ExternalActionRequesterInvocationV1 }>) => ({ applied: true }));
+        await answerExternalActionAccountForHome(homes, actionHomeId, {
+            actionId: 'action.invoke', machineId: 'machine-actions', tokenEpoch: 0, requesterInvocation: 'required', execute,
+        });
         try {
             const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
             let pending!: ReturnType<ReturnType<typeof createFrontDoorActionExecute>>;
@@ -1161,15 +1184,20 @@ describe('current UI context Voice tool port', () => {
             invocationSurface, hostAction, readProjection: () => ambient, readNavigationBinding: () => null,
             reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
         }));
-        daemonReply.mockResolvedValue({ ok: true, result: { applied: true } });
+        // The front door runs an Action that carries a requester invocation through the Home's
+        // Account transport; the executing Machine's installation key pin comes from the canonical producer.
+        const execute = vi.fn(async (_input: unknown, _context: Readonly<{ invocation: ExternalActionRequesterInvocationV1 }>) => ({ applied: true }));
+        await answerExternalActionAccountForHome(homes, actionHomeId, {
+            actionId: 'action.invoke', machineId: 'machine-actions', tokenEpoch: 0, requesterInvocation: 'required', execute,
+        });
         try {
             const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
             await expect(createFrontDoorActionExecute()('action.invoke', { action: ACTION_ID, input: {} }, {
                 surface: 'ui', serverId: actionHomeId, expectedAccountId: 'current-ui-account',
                 expectedContributedActionOccurrenceId: 'acme-triage-occurrence-27',
             })).resolves.toEqual({ ok: true, result: { applied: true } });
-            expect(daemonReply).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-actions',
-                method: RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE }));
+            // The captured Home, not the mounted port's other origin, answered.
+            expect(execute).toHaveBeenCalledOnce();
         } finally { unregister(); unpublish(); }
     });
 
@@ -1341,6 +1369,26 @@ describe('current UI context Voice tool port', () => {
         const { InvestigationAgentActionButtons } = await import('@/components/inbox/detail/InvestigationAgentActionButtons');
         const { AgentActionButton, Button } = await import('@happier-dev/plugin-ui/components');
         const { waitForTestEvent } = await import('@/dev/testkit');
+        // Retry settles through a lazy Account declaration, which reads the Home's plugin availability census.
+        // This Home has no intent for any plugin, but answers each exact intent read the client names.
+        const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+        const { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema,
+            PluginAvailabilityIntentsListActionOutputV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+        const materializationsPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
+        homes.answer(clientHomeId, `POST ${materializationsPath}`, { select: async () => {
+            const response = createEmptyAccountBootstrapHttpResponse(materializationsPath, { method: 'POST' });
+            if (!response) throw new Error(`Missing empty Account fixture: ${materializationsPath}`);
+            return { body: await response.json() };
+        } });
+        homes.answer(clientHomeId, `POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']}`, {
+            select: input => {
+                const { knownPluginIds, pluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(input);
+                return { body: PluginAvailabilityIntentsListActionOutputV1Schema.parse({ availabilityCursor: 0, pluginIds: [],
+                    failedPluginIds: [], intentReads: (knownPluginIds ?? pluginIds ?? []).map(pluginId => ({ pluginId,
+                        response: { availabilityCursor: 0, hostingCapability: { enabled: false }, intent: null, release: null,
+                            packageAssets: [], uiArtifacts: [] } })) }) };
+            },
+        });
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-client.test',
             accountId: 'current-ui-account', request: homes.request });
         const lifetime = captureActiveServerAccountScopeLifetime();
@@ -1393,7 +1441,8 @@ describe('current UI context Voice tool port', () => {
         await composition.reconcile([retired.activation]);
         const screen = await renderScreen(React.createElement(Shell));
         try {
-            await act(async () => { await waitForTestEvent(screen.subscribe, () => status?.catalogOutcome?.kind === 'unavailable', Boolean); });
+            // An async read settles on its own publication; holding an act scope open would defer the commit it waits for.
+            await waitForTestEvent(screen.subscribe, () => status?.catalogOutcome?.kind === 'unavailable', Boolean);
             expect(status?.catalogOutcome).toEqual({ kind: 'unavailable', code: 'plugin_action_generation_retired' });
             await composition.invalidatePlugin(CLIENT_ACTION_ID.pluginId);
             fixture = successor;
@@ -1404,7 +1453,7 @@ describe('current UI context Voice tool port', () => {
             expect(screen.findByTestId('investigation.agentActions.loading-action')).not.toBeNull();
             expect(screen.findAllByType(AgentActionButton)).toHaveLength(0);
             await act(async () => { await composition.reconcile([successor.activation]); });
-            await act(async () => { await waitForTestEvent(screen.subscribe, () => status?.actions, Array.isArray); });
+            await waitForTestEvent(screen.subscribe, () => status?.actions, Array.isArray);
             const faces = screen.findAllByType(Button).filter(button =>
                 choices.some(choice => choice.label === button.props.title));
             expect(faces.map(button => [button.props.title, button.props.disabled, button.props.busy]))
@@ -1782,12 +1831,26 @@ describe('current UI context Voice tool port', () => {
     });
     it('borrows the current AppShell declaration when a reverse CLI Action arrives before publication', async () => {
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        // Acquiring a lazy Account declaration reads the Home's plugin availability census; this Home has none.
+        const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+        const { PluginAvailabilityActionHttpPathsV1 } = await import('@happier-dev/protocol/plugins/availability');
+        for (const path of [PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'],
+            PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']]) {
+            homes.answer(clientHomeId, `POST ${path}`, { select: async () => {
+                const response = createEmptyAccountBootstrapHttpResponse(path, { method: 'POST' });
+                if (!response) throw new Error(`Missing empty Account fixture: ${path}`);
+                return { body: await response.json() };
+            } });
+        }
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { AppShellPluginUiProjectionValueProvider, useAppShellPluginUiProjection } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
         const { readCurrentAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://current-ui-client.test',
             accountId: 'current-ui-account', request: homes.request });
+        // The reverse request arrives before the AppShell publication, not before startup discovery settles.
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshPluginAccountAvailability();
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected the current Account');
         const fixture = createCurrentUiClientActionFixture({ serverId: lifetime.scope.serverId, surfaces: ['cli'],
@@ -1847,8 +1910,13 @@ describe('current UI context Voice tool port', () => {
         await fixture.composition.unload();
         await fixture.composition.reconcile([fixture.activation]);
         const machine = createMachineFixture({ id: machineId, activeAt: Date.now(), storageMode: 'plain' });
-        getStorage().setState(state => ({ ...state, profile: { ...state.profile!, id: 'current-ui-account' },
-            machines: { [machineId]: machine }, machineListByServerId: {} }));
+        getStorage().setState(state => ({ ...state, profile: { ...state.profile!, id: 'current-ui-account' } }));
+        // 12edbadfec2: presence lives on the admitted row's activity slice; the canonical producer publishes it.
+        const { publishMachineActivityForTest, publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const machineScope = captureActiveServerAccountScopeLifetime()?.scope;
+        if (!machineScope) throw new Error('Expected the current Account scope');
+        await publishMachineInventoryForTest(machineScope, [machine]);
+        const publishedMachine = () => getStorage().getState().machines[machineId]!;
         const socket = transportSockets.slice().reverse().find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
         if (!socket) throw new Error('Real Account transport did not install its reverse receiver');
         const methods = new Set<string>();
@@ -1885,7 +1953,8 @@ describe('current UI context Voice tool port', () => {
         }
         const runtime = await renderScreen(React.createElement(Runtime, { projection: null }));
         try {
-            expect(methods.has(`${machineId}:${RPC_METHODS.UI_ACTION_EXECUTE}`)).toBe(true);
+            // Membership follows the published presence observation, so registration settles after the mount.
+            await vi.waitFor(() => expect(methods.has(`${machineId}:${RPC_METHODS.UI_ACTION_EXECUTE}`)).toBe(true));
             // An app with no current contributed client declaration is not an
             // answering receiver merely because it sees the Machine census.
             expect(methods.has(`${machineId}:${RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE}`)).toBe(false);
@@ -1899,11 +1968,11 @@ describe('current UI context Voice tool port', () => {
                     .toEqual({ ok: true, result: { surface } });
             }
             await act(async () => {
-                getStorage().setState({ machines: { [machineId]: { ...machine, active: false, activeAt: 1 } } });
+                publishMachineActivityForTest([publishedMachine()], { active: false, activeAt: 1 });
             });
             expect(methods.has(`${machineId}:${RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE}`)).toBe(false);
             await act(async () => {
-                getStorage().setState({ machines: { [machineId]: { ...machine, activeAt: Date.now() } } });
+                publishMachineActivityForTest([publishedMachine()], { active: true, activeAt: Date.now() });
             });
             expect(methods.has(`${machineId}:${RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE}`)).toBe(true);
             await fixture.composition.unload();
@@ -2039,6 +2108,8 @@ describe('current UI context Voice tool port', () => {
             });
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            // The Home's Action automation index is read for every invocation; this Account has none.
+            if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json({ v: 1, rows: [] });
             return new Response('{}', { status: 404 });
         });
         let viewedSessionId = 'unrelated-viewed-session';
@@ -2309,10 +2380,15 @@ describe('current UI context Voice tool port', () => {
         const actionId = formatQualifiedPluginActionId(CLIENT_ACTION_ID);
         const notice = { code: 'action_automation_skipped', reason: 'machine_required', automationId: 'automation',
             triggerId: 'after', workflowId: 'workflow' } as const;
+        // An own row carries its sealed private definition; the Account opens it once per invocation.
+        const { sealAutomationTriggerDefinitionStoredEnvelopeV1 } = await import('@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent');
+        const ownDefinitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, automationId: notice.automationId, triggerId: notice.triggerId, triggerRevision: 1, triggerKind: 'action' },
+            definition: { kind: 'action', phase: 'after', actionIds: [actionId] } });
         homes.answer(clientHomeId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: { v: 1, rows: [{
             automationId: notice.automationId, triggerId: notice.triggerId, triggerRevision: 1,
             workflowId: notice.workflowId, workflowRevision: 1, ownerAccountId: 'current-ui-account',
-            actionIds: [actionId], phase: 'after',
+            actionIds: [actionId], phase: 'after', ownDefinitionEnvelope,
         }] } });
         homes.answer(clientHomeId, AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, { body: { results: [{
             automationId: notice.automationId, triggerId: notice.triggerId, kind: 'skipped', reason: notice.reason,
@@ -3202,7 +3278,8 @@ describe('current UI context Voice tool port', () => {
         expect(execute).toHaveBeenCalledOnce();
         expect(execute.mock.calls[0]![0]).toMatchObject({ action: ACTION_ID,
             expectedContributorOccurrenceId: 'acme-triage-occurrence-27',
-            input: { title: 'private ticket title' }, sessionId: 'host-daemon-session' });
+            input: { title: 'private ticket title' } });
+        // The host Session travels on the admitted requester invocation, not in the Action input.
         expect(execute.mock.calls[0]![1].invocation).toMatchObject({ surface: 'voice', defaultSessionId: 'host-daemon-session' });
     });
 
@@ -3227,7 +3304,7 @@ describe('current UI context Voice tool port', () => {
         await expect(requireActionInvoker(port)({
             action: ACTION_ID,
             input: { title: 'private ticket title' },
-        })).resolves.toEqual({ ok: false, code: 'outcome_unknown' });
+        })).resolves.toEqual({ ok: false, code: 'outcome_unknown', retryable: false });
         expect(execute).toHaveBeenCalledOnce();
     });
 
@@ -3251,7 +3328,7 @@ describe('current UI context Voice tool port', () => {
         await expect(requireActionInvoker(port)({
             action: ACTION_ID,
             input: { title: 'private ticket title' },
-        })).resolves.toEqual({ ok: false, code: 'outcome_unknown' });
+        })).resolves.toEqual({ ok: false, code: 'outcome_unknown', retryable: false });
         expect(execute).toHaveBeenCalledOnce();
     });
 
@@ -3320,8 +3397,10 @@ describe('current UI context Voice tool port', () => {
 
         await expect(requireCommandInvoker(port)({ commandId: COMMAND_ID })).resolves.toEqual({
             ok: false,
-            code: 'unavailable',
+            code: 'plugin_action_unavailable',
             errorCode: 'plugin_action_unavailable',
+            message: 'plugin_action_unavailable',
+            requestId: expect.any(String),
         });
         expect(current).toBeNull();
         expect(execute).toHaveBeenCalledOnce();
@@ -3356,7 +3435,7 @@ describe('current UI context Voice tool port', () => {
         expect(daemonRequests).toEqual([]);
     });
 
-    it.each(['retirement', 'caller cancellation'] as const)('keeps an admitted daemon Action settlement distinct from %s', async cancellation => {
+    it.each(['retirement', 'caller cancellation'] as const)('retains an admitted daemon Action mutation settlement through %s', async cancellation => {
         const retirement = new AbortController();
         const attempt = new AbortController();
         let current: CurrentUiContextResolvedCommand | null = {
@@ -3414,15 +3493,13 @@ describe('current UI context Voice tool port', () => {
             else attempt.abort(new Error('the caller cancelled its dispatched Action'));
         });
         try {
-            expect(observedSignal?.aborted).toBe(cancellation === 'caller cancellation');
+            // An admitted daemon operation owns its settlement; neither retirement nor caller
+            // cancellation reaches the Home request once the daemon dispatch is admitted.
+            expect(observedSignal?.aborted).toBe(false);
         } finally {
-            resolveRpc(cancellation === 'caller cancellation'
-                ? { ok: false, code: 'plugin_action_aborted' }
-                : { ok: true, result: { ticketId: 'T-126' } });
+            resolveRpc({ ok: true, result: { ticketId: 'T-126' } });
         }
-        await expect(pending).resolves.toEqual(cancellation === 'caller cancellation'
-            ? { ok: false, code: 'outcome_unknown' }
-            : { ok: true, result: { ticketId: 'T-126' } });
+        await expect(pending).resolves.toEqual({ ok: true, result: { ticketId: 'T-126' } });
         expect(homes.requestsFor('/v1/actions/action.invoke')).toHaveLength(1);
     });
 
@@ -3477,7 +3554,9 @@ describe('current UI context Voice tool port', () => {
             await expect(requireActionInvoker(port)({
                 action: CLIENT_ACTION_ID,
                 input: { sessionId: 'caller-chosen-session' },
-            })).resolves.toEqual({ ok: false, code: 'unavailable', errorCode: 'plugin_action_session_required' });
+            })).resolves.toEqual({
+                ok: false, code: 'unavailable', errorCode: 'plugin_action_session_required', actionHandlerInvocation: 'notStarted',
+            });
             expect(handler).not.toHaveBeenCalled();
         } finally {
             await fixture.composition.unload();
@@ -3527,7 +3606,10 @@ describe('current UI context Voice tool port', () => {
             for (const listener of listeners) listener();
             expect(observedSignal?.aborted).toBe(true);
             resume();
-            await expect(pending).resolves.toEqual({ ok: false, code: 'outcome_unknown' });
+            await expect(pending).resolves.toEqual({
+                ok: false, code: 'plugin_action_generation_retired', errorCode: 'plugin_action_generation_retired',
+                message: 'plugin_action_generation_retired', retryable: false,
+            });
             expect(navigation).not.toHaveBeenCalled();
             expect(listeners.size).toBe(0);
         } finally {
@@ -3577,14 +3659,19 @@ describe('current UI context Voice tool port', () => {
         }
     });
 
-    it('projects explicit caller withdrawal after a client handler begins as outcome_unknown', async () => {
+    // 9610fb2817a: a read is abort-wins; a started mutation keeps its handler's own result.
+    it.each([
+        { kind: 'read-only', readOnly: true as const },
+        { kind: 'mutation', readOnly: undefined },
+    ])('settles explicit caller withdrawal after a $kind client handler begins by the Action contract', async ({ kind, readOnly }) => {
         let handlerEntered!: () => void;
         const handlerEnteredPromise = new Promise<void>((resolve) => { handlerEntered = resolve; });
+        let finishHandler!: (result: { kept: true }) => void;
         const handler = vi.fn(() => {
             handlerEntered();
-            return new Promise<never>(() => {});
+            return new Promise<{ kept: true }>((resolve) => { finishHandler = resolve; });
         });
-        const fixture = createCurrentUiClientActionFixture({ handler });
+        const fixture = createCurrentUiClientActionFixture({ handler, readOnly });
         const retirement = new AbortController();
         const attempt = new AbortController();
         const current: CurrentUiContextResolvedCommand = {
@@ -3615,7 +3702,10 @@ describe('current UI context Voice tool port', () => {
                 });
                 await handlerEnteredPromise;
                 attempt.abort(new Error('the caller withdrew after its client Action entered'));
-                await expect(pending).resolves.toEqual({ ok: false, code: 'outcome_unknown' });
+                if (kind === 'mutation') finishHandler({ kept: true });
+                await expect(pending).resolves.toEqual(kind === 'mutation'
+                    ? { ok: true, result: { kept: true } }
+                    : { ok: false, code: 'unavailable', errorCode: 'plugin_action_aborted', message: 'Plugin action invocation was aborted' });
             } finally {
                 restoreAbortSignalAny();
             }
