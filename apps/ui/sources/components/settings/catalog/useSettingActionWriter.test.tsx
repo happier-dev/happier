@@ -6,6 +6,7 @@ import 'fake-indexeddb/auto';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
@@ -1087,8 +1088,7 @@ describe('declared setting Action writer', () => {
             metadata: { ...createMachineFixture().metadata!, displayName: 'Machine A1', host: 'a.local', platform: 'darwin' } });
         try {
             routerPush.mockClear();
-            storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] },
-                machineListStatusByServerId: { [serverId]: 'idle' } });
+            await publishMachineInventoryForTest(account.scope, [machine]);
             storage.getState().applyLocalSettings({ machinesIndexViewV1: 'list' });
             const screen = await renderScreen(<AllMachinesIndex />);
             const tree = screen.tree;
@@ -1097,15 +1097,12 @@ describe('declared setting Action writer', () => {
             await act(async () => { viewSwitch().props.onSelectTab('grid'); });
             await vi.waitFor(() => expect(tree.findAll(node => node.props?.testID === 'machines.index.collection'
                 && node.props?.presentation === 'grid').length).toBeGreaterThan(0));
-            // React Native's layout callback is the renderer boundary; the Collection model stays real.
-            await act(async () => {
-                for (const node of tree.findAll(candidate => typeof candidate.props?.onLayout === 'function')) {
-                    node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 900 } } });
-                }
-            });
-            expect(tree.findAll(node => node.props?.testID === `machines.index.card.machine:${serverId}:${machine.id}`).length).toBeGreaterThan(0);
-            const card = tree.findAll(node => node.props?.testID === `machines.index.row.machine:${serverId}:${machine.id}`
+            const stage = tree.findAll(node => node.props?.testID === 'machines.index.collection:stage'
+                && typeof node.props?.onLayout === 'function')[0]!;
+            await act(async () => stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 900 } } }));
+            const card = stage.findAll(node => node.props?.testID === `machines.index.row.machine:${serverId}:${machine.id}`
                 && typeof node.props?.onPress === 'function')[0]!;
+            expect(card).toBeDefined();
             await act(async () => { await pressTestInstanceAsync(card); });
             expect(routerPush).toHaveBeenCalledWith(`/settings/machines/${machine.id}?serverId=${encodeURIComponent(serverId)}`);
             expect(storage.getState().localSettings.machinesIndexViewV1).toBe('grid');
