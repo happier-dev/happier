@@ -5,7 +5,7 @@ import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAcc
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { ConnectedAccountCatalogRowMutationV1Schema, ConnectedAccountCatalogRowReadResponseV1Schema, sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { encodeBase64 } from '@/encryption/base64';
-import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { AccountSettingsV2HistoryMutationRequestSchema, AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { PluginConnectedAccountAuthenticationModeV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { executeConnectedServiceConfigurationActionV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -271,13 +271,17 @@ describe('Connected configuration Account transport', () => {
 
     it.each(['current-settings', 'history-only'] as const)('publishes an existing purpose catalog and transfers obsolete Agent maps from %s', async source => {
         const accountId = 'purpose-cutover-owner';
-        let raw: Record<string, unknown> = {
-            ...(source === 'current-settings' ? {
-                connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
-                connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
-            } : {}),
-            connectedServicesDefaultProfileByServiceId: { github: 'work' },
+        const agentMaps = {
+            connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
+            connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
         };
+        const retainedSetting = { connectedServicesDefaultProfileByServiceId: { github: 'work' } };
+        let raw: Record<string, unknown> = {
+            ...(source === 'current-settings' ? agentMaps : {}),
+            ...retainedSetting,
+        };
+        const createdAt = '2026-01-01T00:00:00.000Z';
+        let historical = { t: 'plain' as const, v: { ...agentMaps, ...retainedSetting } as Record<string, unknown> };
         let version = 8;
         const serverId = await home.addHome({ name: 'Purpose cutover', serverUrl: 'https://purpose-cutover.test',
             accountId, currentAccount: true, accountEncryptionMode: 'plain', active: false });
@@ -291,11 +295,20 @@ describe('Connected configuration Account transport', () => {
             body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: version }),
         }) });
         home.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { version, content: { t: 'plain', v: raw } } }) });
-        let historyRead = false;
-        home.answer(serverId, 'GET /v2/account/settings/history', { select: () => {
-            historyRead = true;
-            return { body: { snapshots: [] } };
+        home.answer(serverId, 'GET /v2/account/settings/history', { select: () => ({ body: {
+            snapshots: [{ version: 7, createdAt, contentKind: 'plain', byteLength: JSON.stringify(historical).length }],
+        } }) });
+        home.answer(serverId, 'GET /v2/account/settings/history/7', { select: () => ({ body: {
+            version: 7, createdAt, content: historical,
+        } }) });
+        home.answer(serverId, 'POST /v2/account/settings/history/7/mutate', { select: input => {
+            expect(delivered).toMatchObject({ status: 'ready', revision: 3, record });
+            const { operation } = AccountSettingsV2HistoryMutationRequestSchema.parse(input);
+            if (operation.kind !== 'normalize' || operation.content?.t !== 'plain') throw new Error('Expected history normalization');
+            historical = operation.content;
+            return { body: { status: 'applied' } };
         } });
+        home.answer(serverId, 'GET /v1/account/entity-rows/profiles/transfer', { body: { status: 'absent' } });
         let delivered: unknown;
         home.answer(serverId, 'POST /v2/account/settings', { select: input => {
             const mutation = AccountSettingsV2UpdateRequestSchema.parse(input);
@@ -307,11 +320,14 @@ describe('Connected configuration Account transport', () => {
         } });
         const result = await readConnectedAccountCatalog({ serverId, accountId }, 'purposes', undefined, undefined, {
             onReady: catalog => { delivered = catalog; },
+            // The previous pass had contracted Settings before history settled.
+            sourceCleanupPending: source === 'history-only',
         });
+        expect(delivered).toMatchObject({ status: 'ready', revision: 3, record });
         expect(result).toMatchObject({ status: 'ready', revision: 3, record, cleanup: { status: 'complete' } });
-        expect(historyRead).toBe(true);
         expect(version).toBe(source === 'current-settings' ? 9 : 8);
-        expect(raw).toEqual({ connectedServicesDefaultProfileByServiceId: { github: 'work' } });
+        expect(raw).toEqual(retainedSetting);
+        expect(historical).toEqual({ t: 'plain', v: retainedSetting });
     });
 
     it.each(['absent', 'absent_lost_receipt', 'deleted'] as const)('prepares a direct no-machine configuration Action through captured %s Account authority', async initial => {

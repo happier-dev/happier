@@ -113,6 +113,7 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
                 throwIfAborted(signal);
                 context.assertCurrent();
             };
+            const sourceCleanupPending = publication?.sourceCleanupPending === true;
             let emptySourceInitialization = false;
             let publishedEarly = false;
             const catalog = await loadConnectedAccountCatalogV1({ key, mode, material, signal,
@@ -137,10 +138,11 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
                 ...(key === 'purposes' ? { hasPendingCleanup: publication?.hasPendingCleanup } : {}),
                 ...(publication === null ? {} : { transfer: {
                     cleanup,
+                    sourceCleanupPending,
                     needsSourceCleanup: () => connectedAccountCatalogSourceNeedsCleanupV1({
                         key,
                         rawSettings: readRetainedAccountSettingsRaw({ serverId: context.serverId, accountId: context.accountId }),
-                        cleanupPending: publication.sourceCleanupPending === true,
+                        cleanupPending: sourceCleanupPending,
                     }),
                     readSourceSnapshot: async ({ purpose }) => {
                         const source = await readCurrentAccountSettingsRawSnapshot({ serverId: context.serverId, accountId: context.accountId }, {

@@ -27,6 +27,8 @@ type ConnectedAccountCatalogSourceSnapshotV1 = Readonly<{ raw: Readonly<Record<s
   purposeDefaultAgents?: readonly AgentConnectedAccountPurposeMigrationDescriptor[] | null }>;
 export type ConnectedAccountCatalogSourceCutoverV1 = Readonly<{
   cleanup?: 'after-initialization';
+  /** A previous pass may have removed the live roots while history cleanup remained pending. */
+  sourceCleanupPending?: boolean;
   /** A current source owner can prove cleanup unnecessary; absent rows still initialize. */
   needsSourceCleanup?(): boolean;
   readSourceSnapshot(input: Readonly<{ purpose: 'initialization' | 'cleanup' }>):
@@ -101,7 +103,7 @@ async function cleanupSource(input: LoadInput,
     } catch { return { status: 'cleanup-pending', reason: input.signal?.aborted ? 'cancelled' : 'source-unavailable' }; }
   }
   if (input.signal?.aborted) return { status: 'cleanup-pending', reason: 'cancelled' };
-  if (!hasTransferredRoots) return { status: 'complete' };
+  if (!hasTransferredRoots && !transfer.sourceCleanupPending) return { status: 'complete' };
   if (!transfer.normalizeHistory) return { status: 'cleanup-pending', reason: 'history-incomplete' };
   try {
     return (await transfer.normalizeHistory({ activeTransferredRoots: transferredRoots })).status === 'complete'
