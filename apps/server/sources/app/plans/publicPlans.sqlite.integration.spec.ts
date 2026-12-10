@@ -24,7 +24,9 @@ it('serves the configured Home prices and limits anonymously, then disappears wh
         const enabled = await app.inject({ method: 'GET', url: '/v1/plans' });
         expect(enabled.statusCode).toBe(200);
         expect(enabled.headers['cache-control']).toContain('stale-while-revalidate');
-        expect(enabled.json()).toMatchObject({ v: 1, teams: { freeSeats: 4, seatPrices: [{ amountMinor: 1 }] }, plans: [
+        expect(enabled.json()).toMatchObject({ v: 1, teams: {
+            freeSeats: 4, seatPrices: [{ amountMinor: 1 }], limits: { pinnedSessions: 42 },
+        }, plans: [
             { id: 'lite', prices: [{ amountMinor: 1 }] },
             { id: 'plus', prices: [{ amountMinor: 1 }] },
             { id: 'pro', limits: { pinnedSessions: 42 }, prices: [{ amountMinor: 1 }] },

@@ -5,7 +5,8 @@ import { findPlanReductions } from '@happier-dev/protocol/plans/planLowerings';
 
 import { readPlansFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 
-import { capPinLimit, CLOUD_TEAM_MEMBER_LIMITS } from './accountLimits';
+import { CLOUD_TEAM_MEMBER_LIMITS } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { capPinLimit } from './accountLimits';
 import { applyPlansOverrideValues, isCloudPlansCatalog, parsePlansOverrideDocument, readPlansBaselineConfig,
     type PlansOverrideDocument, type PlansOverrideValues } from './plansConfig';
 

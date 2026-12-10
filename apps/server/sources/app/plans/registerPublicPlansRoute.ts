@@ -20,6 +20,7 @@ const PublicPlansResponseSchema = z.object({
     plans: z.array(PlanDefinitionV1Schema),
     teams: z.nullable(z.object({
         freeSeats: z.number(), limitsFromPlanId: z.string(),
+        limits: AccountLimitsV1Schema,
         hostedAnalyticsEventsPerMonthPooled: z.optional(z.number()),
         seatPrices: z.array(PlanPriceV1Schema),
     })),
@@ -46,9 +47,10 @@ export function registerPublicPlansRoute(app: Fastify): void {
         const plans = [...limits.plans.values()].map(({ id, name, limits: planLimits, prices }) =>
             ({ id, name, limits: planLimits, prices: monthlyPrices(prices) }));
         const teamConfig = limits.config?.teams;
-        const teams = teamConfig ? {
+        const teams = teamConfig && limits.teamPlan ? {
             freeSeats: teamConfig.freeSeats,
             limitsFromPlanId: teamConfig.limitsFromPlanId,
+            limits: limits.teamPlan.limits,
             hostedAnalyticsEventsPerMonthPooled: teamConfig.hostedAnalyticsEventsPerMonthPooled,
             seatPrices: monthlyPrices(teamConfig.seatPrices),
         } : null;

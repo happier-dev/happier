@@ -1,7 +1,27 @@
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as catalog } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { expect, it } from 'vitest';
 
-import { catalogWithPublicLimits } from './cloudPlans';
+import { catalogWithPublicLimits, CLOUD_PLAN_COLUMNS, planFacts } from './cloudPlans';
+
+it('prints the enforced cap for Pro session pins', () => {
+  const pro = CLOUD_PLAN_COLUMNS.find(column => column.id === 'pro')!;
+  expect(planFacts(catalog.analytics).find(fact => fact.id === 'pins')?.value(pro)).toEqual({ value: '1,000' });
+});
+
+it('uses the published Team entitlement and Vault checkout price', () => {
+  const pro = catalog.config.plans.find(plan => plan.id === 'pro')!;
+  const live = catalogWithPublicLimits({
+    v: 1, baseLimits: catalog.free.limits, graceDays: 30, plans: [pro],
+    teams: {
+      ...catalog.config.teams,
+      limits: { ...pro.limits, includedManagedServers: 4, voiceMinutesPerMonth: 80 },
+      seatPrices: [{ interval: 'month', currency: 'usd', amountMinor: 2600 }],
+    },
+    addOns: { backupVault: [{ storageGb: 100, amountMinor: 600, interval: 'month', currency: 'usd' }] },
+  });
+  expect(live.team).toMatchObject({ includedManagedServers: 4, voiceMinutesPerMemberPerMonth: 80, seatPriceMinor: 2600 });
+  expect(live.addOns.backupVault).toEqual([{ storageGb: 100, amountMinor: 600, interval: 'month', currency: 'usd' }]);
+});
 
 it('uses live Cloud limits while keeping catalog prices and the catalog fallback', () => {
   const lite = catalog.config.plans.find((plan) => plan.id === 'lite')!;

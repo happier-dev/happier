@@ -1,5 +1,6 @@
 import type { AccountLimitsV1, PlanDefinitionV1 } from '@happier-dev/protocol';
 import { SERVER_MONITOR_ADD_ON_PACK_SIZE, type AlwaysOnAddOnV1, type AlwaysOnLimitFailureV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { CLOUD_TEAM_MEMBER_LIMITS } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { Prisma } from '@prisma/client';
 
 import { afterTx, type Tx } from '@/storage/inTx';
@@ -16,7 +17,6 @@ import { publishHomeMonitorWake, resumeParkedHomeMonitorsInTx } from '@/app/work
 import { isSandboxPlanSource, SANDBOX_PLAN_SOURCES, writeAccountPlanStateInTx } from './accountPlanState';
 
 import {
-    CLOUD_TEAM_MEMBER_LIMITS,
     resolveAccountAllowances,
     resolveAccountPlan,
     resolveLimitTable,

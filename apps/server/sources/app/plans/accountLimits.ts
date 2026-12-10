@@ -5,7 +5,7 @@ import {
     SPEND_BEARING_HOSTED_LIMIT_KEYS_V1,
 } from "@happier-dev/protocol";
 import type { AccountLimitsV1, PlanDefinitionV1, PlansConfigV1 } from "@happier-dev/protocol";
-import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
+import { CLOUD_TEAM_MEMBER_LIMITS, HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
@@ -117,15 +117,6 @@ export type ResolvedAccountPlan = Readonly<{
 }>;
 
 const cloudTeam = HAPPIER_CLOUD_PLANS_CATALOG_V1.team;
-
-/** Cloud Team allowances that have their own catalog amounts instead of following the configured tier. */
-export const CLOUD_TEAM_MEMBER_LIMITS = Object.freeze({
-    registeredPersistentMachinesMax: cloudTeam.registeredPersistentMachinesPerSeat,
-    concurrentInteractiveRuns: cloudTeam.concurrentInteractiveRunsPerSeat,
-    hostedIngressEventsPerMonth: cloudTeam.hostedIngressEventsPerSeatPerMonth,
-    includedManagedServers: cloudTeam.includedManagedServers,
-    voiceMinutesPerMonth: cloudTeam.voiceMinutesPerMemberPerMonth,
-} satisfies Partial<AccountLimitsV1>);
 
 function parseOptionalPositiveIntEnv(raw: string | undefined): number | undefined {
     if (typeof raw !== "string" || raw.trim().length === 0) return undefined;

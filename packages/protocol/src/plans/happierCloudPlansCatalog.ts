@@ -1,4 +1,5 @@
 import { PlansConfigV1Schema, SERVER_MONITOR_ADD_ON_PACK_SIZE, type AccountLimitsV1, type PlansConfigV1 } from './accountPlanV1.js';
+import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '../sessions/organization/constants.js';
 
 const GB = 1_000_000_000;
 const MB = 1_000_000;
@@ -97,7 +98,7 @@ export const HAPPIER_CLOUD_PLANS_CONFIG_V1: Readonly<PlansConfigV1> = PlansConfi
         sessionRetentionDays: 365,
         subagentRetentionDays: 90,
         toolOutputRetentionDays: 90,
-        pinnedSessions: null,
+        pinnedSessions: SESSION_ORGANIZATION_MAX_PINNED_SESSIONS,
         artifactStorageBytes: 5 * GB,
         registeredPersistentMachinesMax: 50,
         concurrentInteractiveRuns: 250,
@@ -209,3 +210,13 @@ export const HAPPIER_CLOUD_PLANS_CATALOG_V1 = Object.freeze({
 });
 
 export type HappierCloudPlansCatalogV1 = typeof HAPPIER_CLOUD_PLANS_CATALOG_V1;
+
+/** Cloud Team allowances defined per member by the catalog, independently of its configured tier. */
+const cloudTeam = HAPPIER_CLOUD_PLANS_CATALOG_V1.team;
+export const CLOUD_TEAM_MEMBER_LIMITS = Object.freeze({
+  registeredPersistentMachinesMax: cloudTeam.registeredPersistentMachinesPerSeat,
+  concurrentInteractiveRuns: cloudTeam.concurrentInteractiveRunsPerSeat,
+  hostedIngressEventsPerMonth: cloudTeam.hostedIngressEventsPerSeatPerMonth,
+  includedManagedServers: cloudTeam.includedManagedServers,
+  voiceMinutesPerMonth: cloudTeam.voiceMinutesPerMemberPerMonth,
+} satisfies Partial<AccountLimitsV1>);
