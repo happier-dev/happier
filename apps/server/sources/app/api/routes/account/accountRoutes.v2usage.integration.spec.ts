@@ -151,6 +151,30 @@ describe("accountRoutes v2 usage", () => {
         });
     });
 
+    it('settles prior reported money exactly at a cumulative checkpoint', async () => {
+        const account = await db.account.create({ data: { publicKey: 'pk-usage-reported-exact' } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: 'usage-reported-exact', metadata: '{}', agentState: '{}',
+        } });
+        await db.usageEvent.createMany({ data: [
+            { observedAt: new Date(100), scope: 'session_cumulative', isCumulative: true, totalTokens: 10, reportedCostUsd: 0.00004 },
+            { observedAt: new Date(150), scope: 'turn_delta', isCumulative: false, totalTokens: 5, reportedCostUsd: 0.00002 },
+            { observedAt: new Date(200), scope: 'session_cumulative', isCumulative: true, totalTokens: 20, reportedCostUsd: 0.00431 },
+        ].map(reading => ({ ...reading, accountId: account.id, sessionId: session.id, agentId: 'claude', source: 'runtime',
+            costSource: 'provider_reported', currency: 'USD',
+            metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } },
+        })) });
+
+        await withAuthenticatedTestApp(accountRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v2/usage/query',
+                headers: { 'x-test-user-id': account.id },
+                payload: { costMode: 'reported', dateRange: { startMs: 200, endMs: 300 } } });
+            expect(response.statusCode).toBe(200);
+            const result = UsageAnalyticsQueryResponseSchema.parse(response.json());
+            expect(result.totals).toMatchObject({ tokens: { total: 5 }, cost: { reportedUsd: 0.00425, effectiveUsd: 0.00425 } });
+        });
+    });
+
     it.each(['/v1/usage/query', '/v2/usage/query', '/v2/usage/query-batch'])(
         'reads raw Usage without building a projection through %s', async url => {
         const account = await db.account.create({ data: { publicKey: `pk-usage-lazy-${url}` } });

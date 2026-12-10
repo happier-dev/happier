@@ -1,6 +1,6 @@
 import type { UsageObservationCost } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { vendorApiEquivalentUsageCostSource } from '@happier-dev/protocol/usage/usageCostFacts';
-import { addUsageMoney, readUsageMoney, usageMoneyFromNumber, usageMoneyToNumber,
+import { addUsageMoney, readUsageMoney, subtractUsageMoney, usageMoneyFromNumber, usageMoneyToNumber, withUsageMoney,
     type ExactUsageMoney } from '@happier-dev/protocol/usage/usageMoney';
 
 const costFields = ['reportedUsd', 'estimatedUsd', 'invoiceUsd'] as const;
@@ -27,7 +27,7 @@ function currencyKey(currency: string): string {
 
 /** Keep sparse checkpoint and turn operands by denomination and the Protocol's raw-money provenance. */
 export function createScopedUsageCheckpointCost() {
-    const previous = new Map<string, number>();
+    const previous = new Map<string, ExactUsageMoney>();
     const unsettled = new Map<string, ExactUsageMoney>();
 
     return (cost: UsageObservationCost, deltas: readonly { cost: UsageObservationCost }[], reset: boolean) => {
@@ -52,29 +52,36 @@ export function createScopedUsageCheckpointCost() {
         }
 
         let newlyMeasured = false;
-        const settle = (key: string, next: number): number => {
+        const settle = (key: string, next: ExactUsageMoney): ExactUsageMoney => {
             const baseline = previous.get(key);
             newlyMeasured ||= baseline === undefined;
-            const alreadyCounted = unsettled.get(key);
+            const alreadyCounted = addUsageMoney(baseline ?? zero, unsettled.get(key) ?? zero);
             previous.set(key, next);
             unsettled.delete(key);
-            return Math.max(0, next - (baseline ?? 0) - (alreadyCounted ? usageMoneyToNumber(alreadyCounted) : 0));
+            const remaining = subtractUsageMoney(next, alreadyCounted);
+            return remaining.units < 0n ? zero : remaining;
         };
         const residual: UsageObservationCost = { reportedUsd: cost.reportedUsd, estimatedUsd: cost.estimatedUsd,
             invoiceUsd: cost.invoiceUsd ?? null, billingContext: cost.billingContext ?? 'unknown',
             costSource: cost.costSource ?? 'none', currency: cost.currency, breakdown: undefined };
+        const exact: Partial<Record<typeof costFields[number], ExactUsageMoney>> = {};
         const denomination = currencyKey(cost.currency);
         for (const field of costFields) {
             const amount = cost[field];
             if (amount == null) continue;
-            residual[field] = settle(`${denomination}:${amountIdentity(cost, field)}`, amount);
+            const remaining = settle(`${denomination}:${amountIdentity(cost, field)}`, readUsageMoney(cost, field, amount));
+            exact[field] = remaining;
+            residual[field] = usageMoneyToNumber(remaining);
         }
         const breakdown = cost.breakdown;
         if (breakdown) {
-            residual.breakdown = Object.fromEntries(Object.entries(breakdown).map(([component, amount]) =>
-                [component, settle(`${denomination}:breakdown:${cost.costSource}:${component}`, amount)]));
+            const exactBreakdown = Object.fromEntries(Object.entries(breakdown).map(([component, amount]) => [component,
+                settle(`${denomination}:breakdown:${cost.costSource}:${component}`, readUsageMoney(breakdown, component, amount)),
+            ]));
+            residual.breakdown = withUsageMoney(Object.fromEntries(Object.entries(exactBreakdown).map(([component, remaining]) =>
+                [component, usageMoneyToNumber(remaining)])), exactBreakdown);
         }
         if (reset) unsettled.clear();
-        return { cost: residual, newlyMeasured };
+        return { cost: withUsageMoney(residual, exact), newlyMeasured };
     };
 }
