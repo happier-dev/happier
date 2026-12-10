@@ -78,16 +78,23 @@ function captureAdmission(context: FiniteTransferContextV1, manifest: FiniteTran
   }
   const { manifestHash, totalChunks, sizeBytes } = manifest;
   const facts = { homeId, accountId, transferId, grantId, direction };
+  // Validate and serialize the admission context once through canonical JSON; then precompute the
+  // constant lexicographically ordered chunk AAD segments so chunkAad() does zero per-chunk sorting/JSON work.
+  const contextBytes = textEncoder.encode(createCanonicalJsonSigningInput(facts));
+  const aadPrefix = `{"accountId":${JSON.stringify(accountId)},"direction":${JSON.stringify(direction)},"final":`;
+  const aadMiddle = `,"grantId":${JSON.stringify(grantId)},"homeId":${JSON.stringify(homeId)},"sequence":`;
+  const aadSuffix = `,"transferId":${JSON.stringify(transferId)},"v":${CHUNK_TAG}}`;
+  const aadNonFinalPrefix = `${aadPrefix}false${aadMiddle}`;
+  const aadFinalPrefix = `${aadPrefix}true${aadMiddle}`;
+  const finalSequence = totalChunks - 1;
   return {
     manifest: { transferId, manifestHash, totalChunks, sizeBytes },
-    context: textEncoder.encode(createCanonicalJsonSigningInput(facts)),
+    context: contextBytes,
     chunkAad(sequence: number): Uint8Array {
       if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence >= totalChunks) {
         throw new Error('Invalid finite transfer chunk index');
       }
-      return textEncoder.encode(createCanonicalJsonSigningInput({
-        ...facts, v: CHUNK_TAG, sequence, final: sequence === totalChunks - 1,
-      }));
+      return textEncoder.encode(`${sequence === finalSequence ? aadFinalPrefix : aadNonFinalPrefix}${sequence}${aadSuffix}`);
     },
   };
 }

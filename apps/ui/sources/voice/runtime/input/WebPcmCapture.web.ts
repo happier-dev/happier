@@ -151,20 +151,26 @@ function mixToMono(
   if (channelCount === 1) return { samples: reference, scratch };
   const mixed = scratch.length === reference.length ? scratch : new Float32Array(reference.length);
   mixed.fill(0);
+  const invChannels = 1 / channelCount;
+  const length = mixed.length;
   for (let channel = 0; channel < channelCount; channel += 1) {
     const channelData = inputBuffer.getChannelData(channel);
-    for (let index = 0; index < mixed.length; index += 1) {
-      mixed[index] += (channelData[index] ?? 0) / channelCount;
+    for (let index = 0; index < length; index += 1) {
+      mixed[index] += (channelData[index] ?? 0) * invChannels;
     }
   }
   return { samples: mixed, scratch: mixed };
 }
 
 function calculateLevel(samples: Float32Array): number {
-  if (samples.length === 0) return 0;
+  const length = samples.length;
+  if (length === 0) return 0;
   let sum = 0;
-  for (const sample of samples) sum += sample * sample;
-  return normalizeLevel(Math.sqrt(sum / samples.length));
+  for (let index = 0; index < length; index += 1) {
+    const sample = samples[index]!;
+    sum += sample * sample;
+  }
+  return normalizeLevel(Math.sqrt(sum / length));
 }
 
 function createStreamingLinearResampler(targetRate: number): Readonly<{
@@ -305,27 +311,38 @@ class HappierWebPcmCaptureProcessor extends AudioWorkletProcessor {
   }
 
   mixToMono(channels) {
-    if (channels.length === 1) return channels[0];
+    const channelCount = channels.length;
+    if (channelCount === 1) return channels[0];
     const length = channels[0].length;
     if (this.mono.length !== length) this.mono = new Float32Array(length);
     this.mono.fill(0);
-    for (const channel of channels) {
-      for (let index = 0; index < length; index++) this.mono[index] += (channel[index] || 0) / channels.length;
+    const invChannels = 1 / channelCount;
+    for (let c = 0; c < channelCount; c++) {
+      const channel = channels[c];
+      for (let index = 0; index < length; index++) this.mono[index] += (channel[index] || 0) * invChannels;
     }
     return this.mono;
   }
 
   process(inputs, outputs) {
     const output = outputs[0];
-    if (output) for (const channel of output) channel.fill(0);
+    if (output) {
+      for (let c = 0; c < output.length; c++) output[c].fill(0);
+    }
     const channels = inputs[0];
     if (!channels || !channels[0] || channels[0].length === 0) return true;
     const mono = this.mixToMono(channels);
+    const monoLen = mono.length;
     let sum = 0;
-    for (const sample of mono) sum += sample * sample;
-    const level = Math.max(0, Math.min(1, Math.sqrt(sum / mono.length)));
+    for (let i = 0; i < monoLen; i++) {
+      const sample = mono[i];
+      sum += sample * sample;
+    }
+    const level = Math.max(0, Math.min(1, Math.sqrt(sum / monoLen)));
     const resampled = this.resampler.push(mono, sampleRate);
-    for (const sample of resampled) {
+    const resampledLen = resampled.length;
+    for (let i = 0; i < resampledLen; i++) {
+      const sample = resampled[i];
       const value = Math.max(-1, Math.min(1, sample));
       const int16 = value < 0 ? Math.round(value * 32768) : Math.round(value * 32767);
       if (this.pendingSamples) {
@@ -528,8 +545,9 @@ export function createWebPcmCapture(options: WebPcmCaptureOptions): WebPcmCaptur
     const mono = mixed.samples;
     const level = calculateLevel(mono);
     const resampled = resampler.push(mono, event.inputBuffer.sampleRate);
-    for (const sample of resampled) {
-      pendingSamples[pendingSampleCount++] = floatToInt16(sample);
+    const resampledLength = resampled.length;
+    for (let index = 0; index < resampledLength; index += 1) {
+      pendingSamples[pendingSampleCount++] = floatToInt16(resampled[index]!);
       if (pendingSampleCount === targetSamplesPerChunk) {
         pendingSampleCount = 0;
         enqueueChunk({ bytes: encodePcm16Le(pendingSamples, pendingSampleBytes), level });

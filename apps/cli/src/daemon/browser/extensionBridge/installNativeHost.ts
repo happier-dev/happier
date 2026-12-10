@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { access, chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -329,36 +329,66 @@ export async function installNativeHostManifests(input: Readonly<{
       })
     : null;
 
-  mkdirSync(dirname(wrapperPath), { recursive: true });
-  writeFileSync(wrapperPath, wrapperContent, 'utf8');
+  const pathExists = async (targetPath: string): Promise<boolean> => {
+    try {
+      await access(targetPath);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  await mkdir(dirname(wrapperPath), { recursive: true });
+  await writeFile(wrapperPath, wrapperContent, 'utf8');
   if (platform !== 'win32') {
-    chmodSync(wrapperPath, 0o755);
+    await chmod(wrapperPath, 0o755);
   }
 
   const chromiumSerialized = chromiumPayload ? `${JSON.stringify(chromiumPayload, null, 2)}\n` : '';
   const firefoxSerialized = firefoxPayload ? `${JSON.stringify(firefoxPayload, null, 2)}\n` : '';
-  const written: NativeHostManifestTarget[] = [];
   const writeRegistry =
     input.writeWindowsRegistryKey ?? (platform === 'win32' ? writeWindowsRegistryKeyDefault : undefined);
 
-  for (const target of targets) {
-    const hostDir = dirname(target.manifestPath);
-    const browserRootDir = dirname(hostDir);
-    if (input.onlyExistingBrowserDirs && !existsSync(browserRootDir)) {
-      continue;
+  const eligibleFlags = input.onlyExistingBrowserDirs
+    ? await Promise.all(targets.map((target) => pathExists(dirname(dirname(target.manifestPath)))))
+    : targets.map(() => true);
+  const eligibleTargets = targets.filter((_, index) => eligibleFlags[index]);
+
+  for (const target of eligibleTargets) {
+    if (target.registryKey && !writeRegistry) {
+      throw new Error(`Unable to register Windows native messaging host registry key: ${target.registryKey}`);
     }
-    mkdirSync(hostDir, { recursive: true });
-    writeFileSync(target.manifestPath, target.browser === 'firefox' ? firefoxSerialized : chromiumSerialized, 'utf8');
-    if (target.registryKey) {
-      if (!writeRegistry) {
-        throw new Error(`Unable to register Windows native messaging host registry key: ${target.registryKey}`);
-      }
-      await writeRegistry(target.registryKey, target.manifestPath);
-    }
-    written.push(target);
   }
 
-  return { written, wrapperPath };
+  // Deduplicate shared manifest files (e.g. win32 Chromium targets share one manifestPath) and write in parallel.
+  const uniqueManifestWrites = new Map<string, string>();
+  for (const target of eligibleTargets) {
+    if (!uniqueManifestWrites.has(target.manifestPath)) {
+      uniqueManifestWrites.set(
+        target.manifestPath,
+        target.browser === 'firefox' ? firefoxSerialized : chromiumSerialized,
+      );
+    }
+  }
+  await Promise.all(
+    [...uniqueManifestWrites.entries()].map(async ([manifestPath, serialized]) => {
+      await mkdir(dirname(manifestPath), { recursive: true });
+      await writeFile(manifestPath, serialized, 'utf8');
+    }),
+  );
+
+  // Start registry updates in deterministic target order while overlapping async reg.exe invocations.
+  const registryPromises: Array<Promise<void> | void> = [];
+  for (const target of eligibleTargets) {
+    if (target.registryKey && writeRegistry) {
+      registryPromises.push(writeRegistry(target.registryKey, target.manifestPath));
+    }
+  }
+  if (registryPromises.length > 0) {
+    await Promise.all(registryPromises);
+  }
+
+  return { written: eligibleTargets, wrapperPath };
 }
 
 export async function uninstallNativeHostManifests(input?: Readonly<{
@@ -382,23 +412,47 @@ export async function uninstallNativeHostManifests(input?: Readonly<{
     input?.deleteWindowsRegistryKey ??
     (platform === 'win32' && process.platform === 'win32' ? deleteWindowsRegistryKeyDefault : undefined);
 
+  const pathExists = async (targetPath: string): Promise<boolean> => {
+    try {
+      await access(targetPath);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // Preserve exact semantics when multiple win32 targets share a manifestPath: only the first removes the file.
+  const uniquePaths = [...new Set(targets.map((target) => target.manifestPath))];
+  const existingPathSet = new Set<string>(
+    (await Promise.all(uniquePaths.map(async (p) => ((await pathExists(p)) ? p : null)))).filter(
+      (p): p is string => p !== null,
+    ),
+  );
+  const claimedPaths = new Set<string>();
   const removed: NativeHostManifestTarget[] = [];
   for (const target of targets) {
-    if (existsSync(target.manifestPath)) {
-      rmSync(target.manifestPath, { force: true });
+    if (existingPathSet.has(target.manifestPath) && !claimedPaths.has(target.manifestPath)) {
+      claimedPaths.add(target.manifestPath);
       removed.push(target);
     }
-    if (target.registryKey && deleteRegistry) {
-      await deleteRegistry(target.registryKey);
-    }
   }
+
   const wrapperPath = resolveNativeHostWrapperPath({
     platform,
     homeDir: input?.homeDir,
     localAppDataDir: input?.localAppDataDir,
   });
-  if (existsSync(wrapperPath)) {
-    rmSync(wrapperPath, { force: true });
+  const deleteTasks: Array<Promise<void> | void> = [
+    ...[...claimedPaths].map((manifestPath) => rm(manifestPath, { force: true })),
+    rm(wrapperPath, { force: true }),
+  ];
+  if (deleteRegistry) {
+    for (const target of targets) {
+      if (target.registryKey) {
+        deleteTasks.push(deleteRegistry(target.registryKey));
+      }
+    }
   }
+  await Promise.all(deleteTasks);
   return { removed };
 }

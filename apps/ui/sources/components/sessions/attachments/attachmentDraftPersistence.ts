@@ -4,7 +4,7 @@ import { encodeBase64, decodeBase64 } from '@/encryption/base64';
 import { resolveDeviceLocalSettingsSecretsKey } from '@/auth/storage/deviceLocalSecretKey';
 import { encryptSecretString, decryptSecretString, EncryptedStringSchema } from '@/sync/encryption/secretSettings';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
-import { listBrowserRecords, readBrowserRecord, updateBrowserRecords, writeBrowserRecord } from '@/sync/domains/state/browserRecordStorage';
+import { listBrowserRecords, readBrowserRecord, readBrowserRecords, updateBrowserRecords } from '@/sync/domains/state/browserRecordStorage';
 import { serverAccountScopedStorageKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { AttachmentsUploadFileSource, AttachmentUploadSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 import type { AttachmentDraft } from './attachmentDraftModel';
@@ -68,10 +68,13 @@ async function restoreFile(source: SavedFile): Promise<AttachmentsUploadFileSour
         const native = await import('@/desktop/capture/nativeCapture');
         bytes = await (source.content === 'prepared' ? native.readPreparedCapturePng(source.captureRef) : native.readCaptureSource(source.captureRef));
     }
+    const previewBase64 = source.mimeType?.startsWith('image/')
+        ? (source.kind === 'memory' ? source.base64 : encodeBase64(bytes))
+        : null;
     return { kind: 'memory', name: source.name, mimeType: source.mimeType, bytes,
         ...(source.kind === 'memory' && source.pastedTextNumber !== undefined ? { pastedTextNumber: source.pastedTextNumber } : {}),
         ...(source.kind === 'memory' ? {} : { savedFile: { kind: 'capture', captureRef: source.captureRef, content: source.content } }),
-        ...(source.mimeType?.startsWith('image/') ? { previewUri: `data:${source.mimeType};base64,${encodeBase64(bytes)}` } : {}) };
+        ...(previewBase64 !== null ? { previewUri: `data:${source.mimeType};base64,${previewBase64}` } : {}) };
 }
 async function restoreSource(source: SavedSource): Promise<AttachmentUploadSource> {
     return source.kind === 'folder' ? { kind: 'folder', name: source.name, mimeType: 'inode/directory',
@@ -96,10 +99,6 @@ export function releaseAttachmentDraftRecordProjection(key: string, scope: Serve
 
 function readRecord(key: string): Promise<string | undefined> {
     return Platform.OS === 'web' ? readBrowserRecord(key) : Promise.resolve(getPersistenceStorage().getString(key));
-}
-async function writeRecord(key: string, value: string): Promise<void> {
-    if (Platform.OS === 'web') await writeBrowserRecord(key, value);
-    else getPersistenceStorage().set(key, value);
 }
 async function deleteDraftRecords(storageKey: string): Promise<void> {
     const prefix = sourcePrefix(storageKey);
@@ -154,13 +153,29 @@ export async function readAttachmentDraftRecord(key: string, scope: ServerAccoun
     if (!secret) throw new Error('Attachment recovery key is unavailable');
     const record = recordSchema.parse(openRecord(raw, secret));
     if (record.key !== key) throw new Error('Attachment recovery record belongs to another draft');
-    const drafts = record.v === 1 ? record.drafts : await Promise.all(record.drafts.map(async ({ id }) => {
-        const rawSource = await readRecord(sourceKey(storageKey, id));
-        if (!rawSource) throw new Error('Attachment recovery source record is missing');
-        const saved = sourceRecordSchema.parse(openRecord(rawSource, secret));
-        if (saved.key !== key || saved.id !== id) throw new Error('Attachment recovery source belongs to another draft');
-        return saved;
-    }));
+    let drafts: readonly { id: string; source: SavedSource }[];
+    if (record.v === 1) {
+        drafts = record.drafts;
+    } else if (Platform.OS === 'web') {
+        const keys = record.drafts.map(({ id }) => sourceKey(storageKey, id));
+        const rawByKey = keys.length > 0 ? await readBrowserRecords(keys) : new Map<string, string>();
+        drafts = record.drafts.map(({ id }, index) => {
+            const rawSource = rawByKey.get(keys[index]!);
+            if (!rawSource) throw new Error('Attachment recovery source record is missing');
+            const saved = sourceRecordSchema.parse(openRecord(rawSource, secret));
+            if (saved.key !== key || saved.id !== id) throw new Error('Attachment recovery source belongs to another draft');
+            return saved;
+        });
+    } else {
+        const storage = getPersistenceStorage();
+        drafts = record.drafts.map(({ id }) => {
+            const rawSource = storage.getString(sourceKey(storageKey, id));
+            if (!rawSource) throw new Error('Attachment recovery source record is missing');
+            const saved = sourceRecordSchema.parse(openRecord(rawSource, secret));
+            if (saved.key !== key || saved.id !== id) throw new Error('Attachment recovery source belongs to another draft');
+            return saved;
+        });
+    }
     const restored = await Promise.all(drafts.map(async draft => {
         try {
             const source = await restoreSource(draft.source);
@@ -204,14 +219,33 @@ export async function writeAttachmentDraftRecord(key: string, scope: ServerAccou
     const secret = await resolveDeviceLocalSettingsSecretsKey(scope);
     if (!secret) throw new Error('Attachment recovery key is unavailable');
     const next = new Map(drafts.map(draft => [draft.id, draft.source]));
-    await Promise.all(drafts.map(async draft => {
-        if (previous.get(draft.id) === draft.source) return;
+    const sealedSources = (await Promise.all(drafts.map(async draft => {
+        if (previous.get(draft.id) === draft.source) return null;
         const source = await saveSource(draft.source);
-        await writeRecord(sourceKey(storageKey, draft.id), JSON.stringify(encryptSecretString(JSON.stringify({ key, id: draft.id, source }), secret)));
-    }));
+        return [
+            sourceKey(storageKey, draft.id),
+            JSON.stringify(encryptSecretString(JSON.stringify({ key, id: draft.id, source }), secret)),
+        ] as const;
+    }))).filter((entry): entry is readonly [string, string] => entry !== null);
     const record = { v: 2, key, drafts: drafts.map(draft => ({ id: draft.id })) };
     const sealed = JSON.stringify(encryptSecretString(JSON.stringify(record), secret));
-    await writeRecord(storageKey, sealed);
+    if (Platform.OS === 'web') {
+        const prefix = sourcePrefix(storageKey);
+        const keepKeys = new Set([...next.keys()].map(id => sourceKey(storageKey, id)));
+        const staleKeys = hasWarmProjection
+            ? [...previous.keys()].filter(id => !next.has(id)).map(id => sourceKey(storageKey, id))
+            : [...(await listBrowserRecords(prefix)).keys()].filter(existingKey => !keepKeys.has(existingKey));
+        const values = new Map<string, string | undefined>();
+        for (const [entryKey, entryValue] of sealedSources) values.set(entryKey, entryValue);
+        values.set(storageKey, sealed);
+        for (const staleKey of staleKeys) values.set(staleKey, undefined);
+        await updateBrowserRecords([], () => ({ values, result: undefined }));
+        persistedSources.set(storageKey, next);
+        return;
+    }
+    const storage = getPersistenceStorage();
+    for (const [entryKey, entryValue] of sealedSources) storage.set(entryKey, entryValue);
+    storage.set(storageKey, sealed);
     persistedSources.set(storageKey, next);
     await deleteStaleSourceRecords(storageKey, new Set(next.keys()), hasWarmProjection ? new Set(previous.keys()) : null);
 }

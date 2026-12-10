@@ -13,7 +13,8 @@ export async function transferPdfToWebView(input: Input): Promise<void> {
         input.signal.throwIfAborted();
         if (readCanonicalPaddedBase64DecodedLength(encoded) !== length || await input.source.getSize() !== size) throw new Error('PDF file changed during download');
         input.signal.throwIfAborted();
-        input.injectJavaScript(`window.__pdfAppend(${JSON.stringify(encoded)});true;`);
+        // `readCanonicalPaddedBase64DecodedLength` strictly admits only `[A-Za-z0-9+/=]`, so direct quoting is safe and avoids a full JSON.stringify escape scan.
+        input.injectJavaScript(`window.__pdfAppend("${encoded}");true;`);
     }
     if (await input.source.getSize() !== size) throw new Error('PDF file changed during download');
     input.signal.throwIfAborted();

@@ -61,22 +61,19 @@ type StartCode = Readonly<{
     length: 3 | 4;
 }>;
 
+const ANNEX_B_START_CODE_3 = Buffer.from([0x00, 0x00, 0x01]);
+
 function findStartCodeRange(bytes: Uint8Array, fromIndex: number, endIndex: number): StartCode | null {
-    const limit = endIndex - 2;
-    for (let index = Math.max(0, fromIndex); index < limit; index += 1) {
-        if (bytes[index] !== 0x00) continue;
-        if (bytes[index + 1] !== 0x00) {
-            index += 1;
-            continue;
-        }
-        if (bytes[index + 2] === 0x01) {
-            return { index, length: 3 };
-        }
-        if (bytes[index + 2] === 0x00 && index + 3 < endIndex && bytes[index + 3] === 0x01) {
-            return { index, length: 4 };
-        }
+    const start = Math.max(0, fromIndex);
+    if (endIndex - start < 3) return null;
+    // Zero-copy Buffer view over [0, endIndex) so Node's SIMD memmem scans for 00 00 01 in native code.
+    const view = Buffer.from(bytes.buffer, bytes.byteOffset, endIndex);
+    const pos = view.indexOf(ANNEX_B_START_CODE_3, start);
+    if (pos === -1) return null;
+    if (pos > start && bytes[pos - 1] === 0x00) {
+        return { index: pos - 1, length: 4 };
     }
-    return null;
+    return { index: pos, length: 3 };
 }
 
 function trailingPotentialStartCodeBytesRange(bytes: Uint8Array, startIndex: number, endIndex: number): number {
@@ -350,12 +347,14 @@ export function createAndroidScrcpyAvccConverter(input: Readonly<{
     let pendingNalUnits: AndroidScrcpyAnnexBNalUnit[] = [];
     let pendingBytes = 0;
     let pendingHasVideoSlice = false;
+    let pendingHasNonVideoSlice = false;
     let pendingKeyframe = false;
 
     const resetPendingAccessUnit = (): void => {
         pendingNalUnits = [];
         pendingBytes = 0;
         pendingHasVideoSlice = false;
+        pendingHasNonVideoSlice = false;
         pendingKeyframe = false;
     };
 
@@ -376,7 +375,9 @@ export function createAndroidScrcpyAvccConverter(input: Readonly<{
             return { sawKeyframe: false };
         }
 
-        const videoNalUnits = pendingNalUnits.filter((nalUnit) => isVideoSlice(nalUnit.nalType));
+        const videoNalUnits = pendingHasNonVideoSlice
+            ? pendingNalUnits.filter((nalUnit) => isVideoSlice(nalUnit.nalType))
+            : pendingNalUnits;
         const accessUnitKeyframe = pendingKeyframe;
         resetPendingAccessUnit();
 
@@ -410,6 +411,8 @@ export function createAndroidScrcpyAvccConverter(input: Readonly<{
         if (isVideoSlice(nalUnit.nalType)) {
             pendingHasVideoSlice = true;
             pendingKeyframe = pendingKeyframe || nalUnit.keyframe;
+        } else {
+            pendingHasNonVideoSlice = true;
         }
         return pendingBytes <= maxBufferedBytes;
     };

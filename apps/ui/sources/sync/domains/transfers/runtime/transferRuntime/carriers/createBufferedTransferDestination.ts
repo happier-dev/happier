@@ -1,10 +1,18 @@
 import { encodeBase64 } from '@/encryption/base64';
 
+const EMPTY_BYTES = new Uint8Array(0);
+
 function mergeTransferChunks(chunks: readonly Uint8Array[]): Uint8Array {
-    const totalLength = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+    if (chunks.length === 0) return EMPTY_BYTES;
+    if (chunks.length === 1) return chunks[0]!;
+    let totalLength = 0;
+    for (let index = 0; index < chunks.length; index += 1) {
+        totalLength += chunks[index]!.byteLength;
+    }
     const merged = new Uint8Array(totalLength);
     let offset = 0;
-    for (const chunk of chunks) {
+    for (let index = 0; index < chunks.length; index += 1) {
+        const chunk = chunks[index]!;
         merged.set(chunk, offset);
         offset += chunk.byteLength;
     }

@@ -30,13 +30,26 @@ export function createCollectorHtmlStream(input: Readonly<{
         }
         if (value) await input.write(Buffer.from(value));
     };
+    const canPassthroughUtf8Body = input.decoder.encoding === 'utf-8' && !input.decoder.fatal;
+    let passthroughUtf8Body = false;
     const consume = async (stream: AsyncIterable<Uint8Array>) => {
         for await (const chunk of stream) {
             bytes += chunk.byteLength;
             if (input.maxBytes !== undefined && bytes > input.maxBytes) throw new Error('response_body_too_large');
+            if (passthroughUtf8Body) {
+                if (chunk.byteLength > 0) await input.write(chunk);
+                continue;
+            }
             await text(input.decoder.decode(chunk, { stream: true }));
+            // Once <head> has been admitted and the chunk ended on a 1-byte ASCII code point
+            // (guaranteeing zero pending UTF-8 bytes in the decoder), pass body bytes straight through.
+            if (parser === null && canPassthroughUtf8Body && chunk.byteLength > 0 && chunk[chunk.byteLength - 1]! < 0x80) {
+                passthroughUtf8Body = true;
+            }
         }
-        await text(input.decoder.decode(), true);
+        if (!passthroughUtf8Body) {
+            await text(input.decoder.decode(), true);
+        }
     };
     const finished = decompressor ? pipeline(source, decompressor, consume) : pipeline(source, consume);
     // A stream may fail between writes. Keep the rejection observed until end/write reports it.

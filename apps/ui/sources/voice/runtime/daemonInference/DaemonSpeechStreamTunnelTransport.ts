@@ -103,6 +103,36 @@ function decodeSubstreamResponseBytes(
 }
 
 const textDecoder = new TextDecoder();
+const STREAM_ID_MAX_LENGTH = 256;
+
+/**
+ * Exact structural fast-path matching `DaemonVoiceInferenceSttStreamChunkResponseSchema` for the
+ * hot steady-state empty-event ACK shape (`ok: true`, valid `streamId`/`generation`/`ackSeq`,
+ * empty or omitted `events`), delegating event-bearing, error, or malformed payloads to Zod.
+ */
+function parseSttStreamChunkResponse(raw: unknown): DaemonVoiceInferenceSttStreamChunkResponse {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const record = raw as Record<string, unknown>;
+    if (
+      record.ok === true
+      && typeof record.streamId === 'string'
+      && record.streamId.length >= 1
+      && record.streamId.length <= STREAM_ID_MAX_LENGTH
+      && typeof record.generation === 'number'
+      && Number.isSafeInteger(record.generation)
+      && record.generation >= 0
+      && typeof record.ackSeq === 'number'
+      && Number.isSafeInteger(record.ackSeq)
+      && record.ackSeq >= -1
+      && (record.events === undefined || (Array.isArray(record.events) && record.events.length === 0))
+    ) {
+      return (record.events === undefined
+        ? { ...record, events: [] }
+        : record) as DaemonVoiceInferenceSttStreamChunkResponse;
+    }
+  }
+  return SttStreamChunkResponseSchema.parse(raw);
+}
 
 type SubstreamResponse = Uint8Array | Extract<DaemonVoiceInferenceSttStreamChunkResponse, { ok: false }>;
 
@@ -370,7 +400,7 @@ export function createDaemonSpeechStreamTunnelTransport(
         }
         if ('ok' in responseBytes) return responseBytes;
         try {
-          return SttStreamChunkResponseSchema.parse(JSON.parse(textDecoder.decode(responseBytes)));
+          return parseSttStreamChunkResponse(JSON.parse(textDecoder.decode(responseBytes)));
         } catch {
           return { ok: false, error: 'daemon_voice_inference_invalid_substream_response', errorCode: 'internal_error' };
         }
@@ -398,7 +428,7 @@ export function createDaemonSpeechStreamTunnelTransport(
           ciphertext: responseBytes,
         });
         step = 'parse';
-        const response = SttStreamChunkResponseSchema.parse(JSON.parse(textDecoder.decode(plaintext)));
+        const response = parseSttStreamChunkResponse(JSON.parse(textDecoder.decode(plaintext)));
         if (response.ok) options.onRelayAuthenticatedEvidence?.({ phase: 'data', ackSeq: response.ackSeq });
         return response;
       } catch (error) {

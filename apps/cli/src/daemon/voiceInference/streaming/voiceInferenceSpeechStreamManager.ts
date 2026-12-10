@@ -52,6 +52,7 @@ type BaseStreamSession = {
   tail: Promise<void>;
   abortController: AbortController;
   expiryTimer: ReturnType<typeof setTimeout> | null;
+  lastActivityAtMs: number;
   diagnostics: VoiceSpeechDiagnosticsCaptureContextV1 | null;
   diagnosticWavFilePath: string | null;
   diagnosticWavHandle: FileHandle | null;
@@ -192,12 +193,20 @@ function encodeWavHeader(dataBytes: number): Buffer {
 }
 
 function decodePcm16Base64(value: string): Buffer | null {
-  // Compatibility ingress accepts omitted or extra trailing padding. Restore
-  // standard padding for the canonical validator without re-encoding the PCM.
-  const unpadded = value.trim().replace(/=+$/u, '');
+  // Fast path: standard canonical padded base64 (avoids trim/regex/padEnd allocations per chunk).
+  const directLength = readCanonicalPaddedBase64DecodedLength(value);
+  if (directLength !== null) {
+    if (directLength === 0 || (directLength & 1) !== 0) return null;
+    return Buffer.from(value, 'base64');
+  }
+  // Compatibility ingress accepts whitespace, omitted, or extra trailing padding.
+  const trimmed = value.trim();
+  let end = trimmed.length;
+  while (end > 0 && trimmed.charCodeAt(end - 1) === 61) end -= 1;
+  const unpadded = end === trimmed.length ? trimmed : trimmed.slice(0, end);
   const padded = unpadded.padEnd(Math.ceil(unpadded.length / 4) * 4, '=');
   const decodedLength = readCanonicalPaddedBase64DecodedLength(padded);
-  if (decodedLength === null || decodedLength === 0 || decodedLength % 2 !== 0) {
+  if (decodedLength === null || decodedLength === 0 || (decodedLength & 1) !== 0) {
     return null;
   }
   return Buffer.from(padded, 'base64');
@@ -397,9 +406,16 @@ export function createVoiceInferenceSpeechStreamManager(
     }
   }
 
-  function scheduleExpiry(session: StreamSession): void {
+  function armExpiryTimer(session: StreamSession, delayMs: number): void {
     clearExpiry(session);
     session.expiryTimer = setTimeout(() => {
+      session.expiryTimer = null;
+      if (session.state !== 'open') return;
+      const elapsedMs = Date.now() - session.lastActivityAtMs;
+      if (elapsedMs < sessionTtlMs) {
+        armExpiryTimer(session, Math.max(1, sessionTtlMs - elapsedMs));
+        return;
+      }
       logger.warnLocalFile('[VoiceInference] Streaming STT idle expiry', {
         streamId: session.streamId,
         ackSeq: session.ackSeq,
@@ -407,7 +423,14 @@ export function createVoiceInferenceSpeechStreamManager(
         pendingFrames: session.pendingFrames,
       });
       void closeSession(session, { cancelWorker: true });
-    }, sessionTtlMs);
+    }, delayMs);
+  }
+
+  function scheduleExpiry(session: StreamSession): void {
+    session.lastActivityAtMs = Date.now();
+    // Keep one timer per TTL window instead of clearing and re-arming setTimeout on every 20ms PCM chunk.
+    if (session.expiryTimer !== null) return;
+    armExpiryTimer(session, sessionTtlMs);
   }
 
   const manager: VoiceInferenceSpeechStreamManager = {
@@ -489,6 +512,7 @@ export function createVoiceInferenceSpeechStreamManager(
             tail: Promise.resolve(),
             abortController,
             expiryTimer: null,
+            lastActivityAtMs: Date.now(),
             diagnostics,
             diagnosticWavFilePath,
             diagnosticWavHandle: null,
@@ -526,6 +550,7 @@ export function createVoiceInferenceSpeechStreamManager(
             tail: Promise.resolve(),
             abortController,
             expiryTimer: null,
+            lastActivityAtMs: Date.now(),
             diagnostics,
             diagnosticWavFilePath: null,
             diagnosticWavHandle: null,

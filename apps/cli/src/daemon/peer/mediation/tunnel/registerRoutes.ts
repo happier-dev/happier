@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import fastifyWebsocket from '@fastify/websocket';
 
 import { DEFAULT_MACHINE_TUNNEL_SUBSTREAM_CAPABILITIES, normalizeMachineTunnelPositiveInt } from '@happier-dev/protocol/features/payload/capabilities/machineTunnelCapabilities';
-import { decodePeerTcpTunnelBinaryFrameHeaderV2, decodePeerTcpTunnelBinaryFrameV2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/v2';
+import { decodePeerTcpTunnelBinaryFrameHeaderV2, type PeerTcpTunnelBinaryFrameDecodeFailureReasonV2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/v2';
 import { PEER_TCP_TUNNEL_DEFAULT_MAX_FRAME_BYTES, PEER_TCP_TUNNEL_STREAM_PATH } from '@happier-dev/protocol/machines/peer/mediation/tunnel/v1';
 import { PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/encoding';
 import { PEER_TCP_TUNNEL_OPEN_PATH_V2, PeerTcpTunnelOpenV2Schema } from '@happier-dev/protocol/machines/peer/mediation/tunnel/openAuthorizationV2';
@@ -12,7 +12,6 @@ import { openPeerTcpTunnel, SERVICE_EXPORT_POLICY_CLOSE_CODE, type OpenPeerTcpTu
 import {
     createPeerTcpTunnelApplicationSubstreamSession,
     createPeerTcpTunnelSubstreamMuxSession,
-    decodePeerTcpTunnelBinaryFrameForSession,
     peerTcpTunnelBinaryDecodeFailureReason,
 } from './frames';
 import { connectPeerTcpTunnelTcp } from './open';
@@ -258,12 +257,16 @@ export function registerPeerTcpTunnelLoopbackRoutes(
                             closeSocket(socket);
                             return;
                         }
-                        const decodedHeader = decodePeerTcpTunnelBinaryFrameV2({
-                            frame: binaryPayload,
-                            maxHeaderBytes: entry.maxFrameBytes,
-                            // Routing only: the owning parent/substream session applies its own payload cap.
-                            maxPayloadBytes: Number.MAX_SAFE_INTEGER,
-                        });
+                        // Validate the session-specific header/payload bounds from the already-decoded
+                        // routingHeader without UTF-8 decoding and JSON-parsing the same frame a second/third time.
+                        const headerBytes = routingHeader.payloadOffset - 4;
+                        const payloadLength = binaryPayload.byteLength - routingHeader.payloadOffset;
+                        const headerFailureReason: PeerTcpTunnelBinaryFrameDecodeFailureReasonV2 | null =
+                            headerBytes > entry.maxFrameBytes
+                                ? 'header_too_large'
+                                : payloadLength !== routingHeader.header.payloadLength
+                                    ? 'payload_length_mismatch'
+                                    : null;
                         if (routingHeader.header.substreamId) {
                             const substreamId = routingHeader.header.substreamId;
                             if (
@@ -274,10 +277,10 @@ export function registerPeerTcpTunnelLoopbackRoutes(
                                 && options.voiceBinaryAppendConsumer
                                 && parseDaemonVoiceInferenceSttSubstreamId(substreamId)
                             ) {
-                                if (!decodedHeader.ok) {
+                                if (headerFailureReason !== null) {
                                     await entry.applicationSubstreams.denySubstream(
                                         substreamId,
-                                        peerTcpTunnelBinaryDecodeFailureReason(decodedHeader.reasonCode),
+                                        peerTcpTunnelBinaryDecodeFailureReason(headerFailureReason),
                                     );
                                     return;
                                 }
@@ -304,29 +307,30 @@ export function registerPeerTcpTunnelLoopbackRoutes(
                                 });
                                 return;
                             }
-                            if (!decodedHeader.ok) {
+                            if (headerFailureReason !== null) {
                                 closeSocket(socket);
                                 return;
                             }
                             await entry.substreamMux?.acceptBinaryFrame(binaryPayload);
                             return;
                         }
-                        const decoded = decodePeerTcpTunnelBinaryFrameForSession({
-                            frame: binaryPayload,
-                            maxBinaryHeaderBytes: entry.maxFrameBytes,
-                            maxRawPayloadBytes: entry.maxFrameBytes,
-                        });
-                        if (!decoded.ok) {
-                            closeSocket(socket);
-                            return;
-                        }
-                        if (!entry.substreamMux || (decoded.frame.kind !== 'close' && decoded.frame.kind !== 'abort')) {
+                        if (
+                            headerFailureReason !== null
+                            || payloadLength > entry.maxFrameBytes
+                            || !entry.substreamMux
+                            || (routingHeader.header.kind !== 'close' && routingHeader.header.kind !== 'abort')
+                            || !routingHeader.header.reasonCode
+                        ) {
                             closeSocket(socket);
                             return;
                         }
                         await entry.substreamMux.close();
                         sessions.delete(tunnelId);
-                        releaseTunnel(tunnelId, decoded.frame.kind === 'abort' ? 'flow.aborted' : 'flow.closed', decoded.frame.reasonCode);
+                        releaseTunnel(
+                            tunnelId,
+                            routingHeader.header.kind === 'abort' ? 'flow.aborted' : 'flow.closed',
+                            routingHeader.header.reasonCode,
+                        );
                         return;
                     }
 

@@ -107,12 +107,17 @@ export async function downloadBulkPayloadViaMachineRpcToDestination(params: Read
         }
     }
 
+    const totalChunks = Number.isSafeInteger(init.chunkSizeBytes) && init.chunkSizeBytes > 0
+        && Number.isSafeInteger(init.sizeBytes) && init.sizeBytes > 0
+        ? Math.ceil(init.sizeBytes / init.chunkSizeBytes)
+        : null;
     const download = await downloadInChunks<
         BulkTransferDownloadInitResponse,
         BulkTransferDownloadChunkResponse,
         BulkTransferDownloadFinalizeResponse
     >({
         init: async () => init,
+        totalChunks,
         readChunk: async (request, signal) => signal
             ? await params.readChunk(request, signal)
             : await params.readChunk(request),

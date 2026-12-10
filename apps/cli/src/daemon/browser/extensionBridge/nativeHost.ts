@@ -97,8 +97,80 @@ export function createNativeMessageFrameDecoder(
   onMessage: (message: unknown) => void,
   onError?: (error: Error) => void,
 ): NativeMessageFrameDecoder {
-  let pendingBuffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  const pendingChunks: Buffer[] = [];
+  let pendingOffset = 0;
+  let pendingBytes = 0;
+  let expectedFrameLength = -1;
   const chunkBuckets = new Map<string, { total: number; parts: Array<string | undefined>; received: number }>();
+
+  function clearPending(): void {
+    pendingChunks.length = 0;
+    pendingOffset = 0;
+    pendingBytes = 0;
+    expectedFrameLength = -1;
+  }
+
+  function peekHeaderLength(): number {
+    const first = pendingChunks[0]!;
+    const avail = first.length - pendingOffset;
+    if (avail >= 4) {
+      return first.readUInt32LE(pendingOffset);
+    }
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    let b3 = 0;
+    let chunkIdx = 0;
+    let offset = pendingOffset;
+    for (let i = 0; i < 4; i += 1) {
+      while (offset >= pendingChunks[chunkIdx]!.length) {
+        chunkIdx += 1;
+        offset = 0;
+      }
+      const byte = pendingChunks[chunkIdx]![offset]!;
+      if (i === 0) b0 = byte;
+      else if (i === 1) b1 = byte;
+      else if (i === 2) b2 = byte;
+      else b3 = byte;
+      offset += 1;
+    }
+    return ((b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0);
+  }
+
+  function consumeBytes(length: number): Buffer {
+    const first = pendingChunks[0]!;
+    const avail = first.length - pendingOffset;
+    if (avail >= length) {
+      const slice = first.subarray(pendingOffset, pendingOffset + length);
+      pendingOffset += length;
+      pendingBytes -= length;
+      if (pendingOffset >= first.length) {
+        pendingChunks.shift();
+        pendingOffset = 0;
+      }
+      return slice;
+    }
+    const parts: Buffer[] = [];
+    let remaining = length;
+    while (remaining > 0) {
+      const head = pendingChunks[0]!;
+      const headAvail = head.length - pendingOffset;
+      const take = Math.min(remaining, headAvail);
+      parts.push(
+        pendingOffset === 0 && take === head.length
+          ? head
+          : head.subarray(pendingOffset, pendingOffset + take),
+      );
+      pendingOffset += take;
+      pendingBytes -= take;
+      remaining -= take;
+      if (pendingOffset >= head.length) {
+        pendingChunks.shift();
+        pendingOffset = 0;
+      }
+    }
+    return Buffer.concat(parts, length);
+  }
 
   function emitError(error: Error): void {
     if (onError) {
@@ -150,24 +222,32 @@ export function createNativeMessageFrameDecoder(
 
   return {
     push(chunk: Buffer): void {
-      pendingBuffer = pendingBuffer.length === 0 ? chunk : Buffer.concat([pendingBuffer, chunk]);
+      if (chunk.length === 0) return;
+      pendingChunks.push(chunk);
+      pendingBytes += chunk.length;
 
-      while (pendingBuffer.length >= 4) {
-        const frameLength = pendingBuffer.readUInt32LE(0);
-        if (frameLength === 0 || frameLength > NATIVE_MESSAGING_MAX_FRAME_BYTES) {
-          pendingBuffer = Buffer.alloc(0);
-          emitError(
-            new Error(
-              `Invalid native messaging frame size (${frameLength} bytes; max ${NATIVE_MESSAGING_MAX_FRAME_BYTES}).`,
-            ),
-          );
+      while (pendingBytes >= 4) {
+        if (expectedFrameLength === -1) {
+          const frameLength = peekHeaderLength();
+          if (frameLength === 0 || frameLength > NATIVE_MESSAGING_MAX_FRAME_BYTES) {
+            clearPending();
+            emitError(
+              new Error(
+                `Invalid native messaging frame size (${frameLength} bytes; max ${NATIVE_MESSAGING_MAX_FRAME_BYTES}).`,
+              ),
+            );
+            return;
+          }
+          expectedFrameLength = frameLength;
+        }
+        const frameLength = expectedFrameLength;
+        if (pendingBytes < 4 + frameLength) {
           return;
         }
-        if (pendingBuffer.length < 4 + frameLength) {
-          return;
-        }
-        const payloadSlice = pendingBuffer.subarray(4, 4 + frameLength);
-        pendingBuffer = pendingBuffer.subarray(4 + frameLength);
+        // Advance past the 4-byte length prefix without extra copies.
+        consumeBytes(4);
+        const payloadSlice = consumeBytes(frameLength);
+        expectedFrameLength = -1;
         try {
           const parsed = JSON.parse(payloadSlice.toString('utf8')) as unknown;
           deliverParsed(parsed);
@@ -178,7 +258,7 @@ export function createNativeMessageFrameDecoder(
       }
     },
     reset(): void {
-      pendingBuffer = Buffer.alloc(0);
+      clearPending();
       chunkBuckets.clear();
     },
   };
@@ -240,7 +320,8 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
                 return;
               }
               try {
-                const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+                const responseBuf = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
+                const parsed = JSON.parse(responseBuf.toString('utf8')) as unknown;
                 resolve(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null);
               } catch {
                 resolve(null);
@@ -374,10 +455,11 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
         res.setEncoding('utf8');
         res.on('data', (chunk: string) => {
           ndjsonBuffer += chunk;
-          let newlineIndex = ndjsonBuffer.indexOf('\n');
+          let cursor = 0;
+          let newlineIndex = ndjsonBuffer.indexOf('\n', cursor);
           while (newlineIndex !== -1) {
-            const line = ndjsonBuffer.slice(0, newlineIndex).trim();
-            ndjsonBuffer = ndjsonBuffer.slice(newlineIndex + 1);
+            const line = ndjsonBuffer.slice(cursor, newlineIndex).trim();
+            cursor = newlineIndex + 1;
             if (line.length > 0) {
               try {
                 const parsed = JSON.parse(line) as unknown;
@@ -386,7 +468,10 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
                 // Ignore malformed keepalive/empty lines
               }
             }
-            newlineIndex = ndjsonBuffer.indexOf('\n');
+            newlineIndex = ndjsonBuffer.indexOf('\n', cursor);
+          }
+          if (cursor > 0) {
+            ndjsonBuffer = cursor >= ndjsonBuffer.length ? '' : ndjsonBuffer.slice(cursor);
           }
         });
         res.on('end', () => close());
