@@ -328,6 +328,8 @@ export function createExternalMcpServer(params: Readonly<{
             }) : null;
             if (placement && !placement.ok) return placement;
             const executionPlacement = placement?.placement ?? null;
+            // The linked source's daemon owns the Agent source-key resolver.
+            const linkedSourceSession = builtInSpec?.originalExecution?.sessionReceiver === 'linked_source_machine';
             const workflowActionId = WorkflowActionIdV1Schema.safeParse(actionId);
             const repositoryWorkflow = workflowActionId.success && workflowActionAddressesRepositoryV1(workflowActionId.data, input);
             const controlControllerTarget = await resolveManagedControlControllerTarget({ actionId, rawInput: input,
@@ -354,6 +356,7 @@ export function createExternalMcpServer(params: Readonly<{
             }
             if (!builtInActionId.success || !builtInSpec || (
               executionPlacement !== 'client'
+              && !linkedSourceSession
               && !(hasDeclaredActionDaemonIngress(builtInSpec, 'cli')
                 && (!workflowActionId.success || executionPlacement !== 'account')
                 && (daemonControlTarget !== null || builtInSpec.originalExecution?.accountRoot !== 'allowed'))
@@ -378,6 +381,7 @@ export function createExternalMcpServer(params: Readonly<{
               rawInput: input,
               target: requestedTarget ?? (params.machineId ? { kind: 'machine', machineId: params.machineId } : undefined),
               currentMachineId: params.machineId ?? '',
+              ...(linkedSourceSession && sessionId && !requestedTarget ? { selectedSessionId: sessionId } : {}),
               context: { actionCaller: context?.actionCaller, surface: toolSurface },
             });
             if (reconciliation.kind === 'rejected') return reconciliation.execution;

@@ -25,6 +25,8 @@ import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/pr
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent,
   encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { SIGNED_ROOT_ACTION_EXECUTE_PATH, SignedRootActionExecuteRequestSchema } from '@/daemon/externalActions/signedRootActionControl';
 
 // test-policy-boundary: authenticated local-daemon HTTP is the Computer effect boundary. MCP admission,
 // policy, runtime dispatch and control-envelope validation stay real.
@@ -44,6 +46,45 @@ describe('standalone MCP machine placement', () => {
       settingsVersion: ++settingsVersion, settings: accountSettingsParse(rawSettings), rawSettings,
       settingsSecretsReadKeys: [], approvalProfileCatalog: [], loadedAtMs: 1 });
   }
+
+  it('uses the selected Session for a native transcript delta with no Session operand', async () => {
+    const actionId = EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID;
+    const sessionId = 'c1234567890123456789012345';
+    const machineId = 'linked-source-machine';
+    const token = 'session-placed-reader';
+    const input = { machineId, agentId: 'claude', source: { kind: 'claudeConfig', configDir: '/tmp/owned-native' },
+      remoteSessionId: 'native-session', cursor: 'prior-cursor' };
+    const delta = { ok: true, items: [], hasMore: false, truncated: false, nextCursor: 'advanced-cursor' };
+    publishAccountPolicy(token, { v: 1, actions: { [actionId]: { enabled: true } } });
+    vi.mocked(daemonPost).mockReset();
+    vi.mocked(daemonPost).mockImplementation(async (path, body) => {
+      expect(path).toBe(SIGNED_ROOT_ACTION_EXECUTE_PATH);
+      expect(SignedRootActionExecuteRequestSchema.parse(body)).toMatchObject({
+        actionId, input, surface: 'mcp', target: { kind: 'session', sessionId },
+      });
+      return { ok: true, result: delta };
+    });
+    const { mcp } = createExternalMcpServer({
+      credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+      machineId, defaultSessionId: sessionId,
+    });
+    const client = new Client({ name: 'selected-session-reader-test', version: '1' });
+    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+    await mcp.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const result = await client.callTool({ name: 'action_execute', arguments: { actionId, input } });
+      const { content, isError } = CallToolResultSchema.parse(result);
+      const answer = content.find(entry => entry.type === 'text');
+      expect(answer?.type === 'text' ? JSON.parse(answer.text) : null).toEqual(delta);
+      expect(isError).not.toBe(true);
+      expect(daemonPost).toHaveBeenCalledTimes(1);
+    } finally {
+      await client.close();
+      await mcp.close();
+      vi.mocked(daemonPost).mockReset();
+    }
+  });
 
   it.each([
     ['localServices.launcher.start', 'localServices_launcher_start'],
