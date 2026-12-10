@@ -90,6 +90,7 @@ const { buildProjectPaneScopeId } = await import('@/components/projects/detail/p
 const { useWorkspaceFileEditorState } = await import('@/components/workspaces/files/details/workspaceFileDetails/useWorkspaceFileEditorState');
 const { readWorkspaceFileEditorDraft } = await import('@/components/workspaces/files/details/workspaceFileDetails/workspaceFileEditorDraft');
 const { ChatFindSeedHost } = await import('@/components/appShell/panes/fileFindSeedHost');
+const { useBooleanSignal } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { createTranscriptFindModel } = await import('@/components/sessions/transcript/find/useTranscriptFind');
 const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
@@ -1332,7 +1333,8 @@ describe('UniversalSearchController exact Home scope', () => {
         function Destination() {
             // A reused Session keeps the browser profile qualifier, whereas
             // Search addresses the same Home by its portable identity.
-            return <ChatFindSeedHost sessionId="session-b" serverId={localHomeB} active>{input =>
+            const eligible = useBooleanSignal(true);
+            return <ChatFindSeedHost sessionId="session-b" serverId={localHomeB} eligible={eligible}>{input =>
                 <ApplySeed {...input} />}</ChatFindSeedHost>;
         }
         function ApplySeed(input: import('@/components/appShell/panes/fileFindSeedHost').ChatFindSeedHostInput) {
@@ -1408,10 +1410,10 @@ describe('UniversalSearchController exact Home scope', () => {
         await act(async () => {
             option?.onSelect?.();
             selectionListProps()?.onSelect?.(option!.id, option!);
-            await vi.waitFor(() => {
-                if (hosted) expect(navigation?.state.tabs['retained-session'].target.params.jumpSeq).toBe('7');
-                else expect(harness.routerNavigate).toHaveBeenCalledWith('/session/session-b?serverId=srv_fsp_controller_b&jumpSeq=7', expect.objectContaining({ dangerouslySingular: expect.any(Function) }));
-            });
+        });
+        await vi.waitFor(() => {
+            if (hosted) expect(navigation?.state.tabs['retained-session'].target.params.jumpSeq).toBe('7');
+            else expect(harness.routerNavigate).toHaveBeenCalledWith('/session/session-b?serverId=srv_fsp_controller_b&jumpSeq=7', expect.objectContaining({ dangerouslySingular: expect.any(Function) }));
         });
         await flushHookEffects();
         await model.settled();
