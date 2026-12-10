@@ -12,8 +12,9 @@ import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactSt
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
+  waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -41,6 +42,8 @@ installHomeGovernanceBoundaries(harness);
 installDisconnectedServerSocketBoundary();
 const { resetTeamsSnapshotsForTests } =
   await import('@/sync/store/teams/teamsSnapshots');
+const { resetTeamsDirectoryEngineForTests } =
+  await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { resetTeamActionClientForTests } =
   await import('@/sync/ops/teams/teamActionClient');
 const { TeamSharedKindScreen } = await import('./TeamSharedKindScreen');
@@ -48,22 +51,29 @@ const { t } = await import('@/text');
 const { formatShortRelativeTimeAt } = await import('@/utils/time/formatShortRelativeTime');
 
 const NOW = Date.UTC(2026, 10, 21, 12);
+const HOME_URL = 'https://shared-rows.example';
+let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 const FIRST_PAGE_FILLERS = Array.from({ length: 49 }, (_, index) => `review-filler-${index}`);
 
 async function addHome(): Promise<string> {
   const serverId = await harness.addHome({
     name: 'Home A',
-    serverUrl: 'https://shared-rows.example',
+    serverUrl: HOME_URL,
     accountId: 'account-ada',
     currentAccount: true,
     teamsEnabled: true,
   });
-  await harness.selectHomes([serverId]);
   harness.answer(serverId, '/v1/teams/get', {
     body: teamSummaryFixture({
       capabilities: teamCapabilitiesFixture({ viewRoster: true }),
     }),
   });
+  const home = harness.findByServerUrl(HOME_URL);
+  if (!home?.token) throw new Error('Expected the Team Home credential');
+  connection = await restoreServerAccountForTest({ serverUrl: HOME_URL, accountId: 'account-ada',
+    credentials: { token: home.token }, request: harness.request });
+  installHomeGovernanceBoundaries(harness);
+  await harness.selectHomes([serverId]);
   return serverId;
 }
 
@@ -106,13 +116,16 @@ function answerArtifacts(
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'], now: NOW });
   resetTeamsSnapshotsForTests();
+  resetTeamsDirectoryEngineForTests();
   resetTeamActionClientForTests();
   await harness.reset();
   await harness.selectHomes([]);
 });
-afterEach(() => {
+afterEach(async () => {
   standardCleanup();
   vi.useRealTimers();
+  await connection?.dispose();
+  connection = undefined;
 });
 
 describe('Team shared Artifact rows', () => {
@@ -135,7 +148,7 @@ describe('Team shared Artifact rows', () => {
         kind="workflows"
       />,
     );
-    await vi.waitFor(() =>
+    await waitForHomeGovernance(() =>
       expect(screen.getTextContent()).toContain('Repository correctness Hunt'),
     );
     expect(screen.getTextContent()).not.toContain(
@@ -165,7 +178,7 @@ describe('Team shared Artifact rows', () => {
     });
     const screen = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId="team-1" kind="reviews" />);
     const failed = t('reviewWalkthrough.collection.stateFailed');
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain(failed));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(failed));
     const age = formatShortRelativeTimeAt(NOW - 2 * 60 * 60 * 1000, NOW);
     const row = screen.findHostByTestId(`team-shared-kind-row:${reviewId}`)!;
     const texts = row.findAll((node) => typeof node.type === 'string' && typeof node.props.children === 'string')
@@ -237,17 +250,17 @@ describe('Team shared Artifact rows', () => {
         kind="reviews"
       />,
     );
-    await vi.waitFor(() =>
+    await waitForHomeGovernance(() =>
       expect(screen.getTextContent()).toContain('Relay handshake'),
     );
-    await vi.waitFor(() =>
+    await waitForHomeGovernance(() =>
       expect(screen.getTextContent()).toContain(
         t('reviewWalkthrough.detail.glanceToDecide', { count: 2 }),
       ),
     );
     expect(screen.getTextContent()).toContain(formatShortRelativeTimeAt(NOW - 2 * 60 * 60 * 1000, NOW));
     await screen.pressByTestIdAsync('team-shared-kind-more');
-    await vi.waitFor(() => {
+    await waitForHomeGovernance(() => {
       expect(screen.getTextContent()).toContain('Queue repair');
       expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.glanceToDecide', { count: 3 }));
     });
