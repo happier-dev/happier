@@ -4,7 +4,6 @@ import type { ActionExecutorContext } from '../executor/types.js';
 import type { ApprovalActionReference } from '../actionApprovalPresentation.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { projectWorkflowTriggerArmingObservation } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, workflowActionAddressesRepositoryV1, type WorkflowActionIdV1 } from '../../workflows/actionsV1.js';
 import type { WorkflowStepSelectionV1 } from '../../workflows/workflowV1.js';
@@ -179,9 +178,6 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     },
     ...(deletesRetainedContent || actionId === 'workflow.trigger.remove'
       ? { irreversible: true as const, confirmVerb: { key: 'common.delete', fallback: 'Delete' } } : {}),
-    ...((actionId === 'workflow.trigger.add' || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID) ? {
-      projectObservationInput: (input: unknown) => projectWorkflowTriggerArmingObservation(readRecord(input)),
-    } : {}),
     approvalPresentation: {
       referenceForField: workflowApprovalReferenceForField(actionId),
       // A start preallocates its new Run's id: nothing exists to name yet, so it waits in Technical details.

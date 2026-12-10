@@ -5,11 +5,10 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { ArmedWorkflowRunMaterialV1Schema } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import {
     projectManagedMachinePresetForRecipientV1,
@@ -75,7 +74,6 @@ describe('Hosted Workflow arming through managed preset custody', () => {
         if (!verified || !currentness.contentKeyFingerprint) throw new Error('Expected the Account recipient fixture');
 
         const sourceKey = new Uint8Array(32).fill(21);
-        const copyKey = new Uint8Array(32).fill(22);
         const resourceId = 'c123456789abcdefghijklmn';
         const resourceRevision = 3;
         const ref = { service: { pluginId: 'happier.machine.e2b', localId: 'e2b-account' }, accountId: 'selected-login' };
@@ -99,6 +97,7 @@ describe('Hosted Workflow arming through managed preset custody', () => {
             }],
         });
         const account = await captureLazyActionAccountContext(serverId);
+        const prepareArm = vi.spyOn(account, 'prepareAutomationArmingGrant');
         try {
             const credentialContent = await createUiConnectedAccountContent(account).seal('credential', 'e2ee', {
                 v: 1, values: { token },
@@ -152,9 +151,6 @@ describe('Hosted Workflow arming through managed preset custody', () => {
                 },
                 authoring: {
                     requesterBinding, requesterXWingPublicKey, nowMs: 1000, expiresAtMs: 2000, resources: [],
-                    randomBytes: vi.fn(getRandomBytes).mockReturnValueOnce(copyKey),
-                    signDelegation: (scope: Parameters<typeof signRestrictedArmingDelegationV1>[0]['scope']) =>
-                        signRestrictedArmingDelegationV1({ scope, accountMlDsa65Pk: binding.mlDsa65Pk, recoverySecret, randomBytes: getRandomBytes }),
                 },
             };
             await expect(custody.prepareHostedWorkflowAutomationArmV1({ ...input,
@@ -163,19 +159,22 @@ describe('Hosted Workflow arming through managed preset custody', () => {
 
             answerConsent([{ ...consent, purpose: 'api_deploy' }]);
             await expect(custody.prepareHostedWorkflowAutomationArmV1(input)).resolves.toBeNull();
+            expect(prepareArm).not.toHaveBeenCalled();
             answerConsent([consent]);
             const grant = await custody.prepareHostedWorkflowAutomationArmV1(input);
+            expect(prepareArm).toHaveBeenCalledOnce();
             if (!grant || grant.issuerMode !== 'hosted_escrow') throw new Error('Expected the hosted Workflow arm');
             const { scopedPreset, hostedWakeCredential } = ArmedWorkflowRunMaterialV1Schema.parse(grant.hostedMaterial);
-            expect(scopedPreset).toEqual({ homeId, id: presetId, revision: 4, setupRevision: 2,
-                copyDataKey: encodeBase64(new Uint8Array(32).fill(22)), content });
+            expect(scopedPreset).toMatchObject({ homeId, id: presetId, revision: 4, setupRevision: 2, content });
+            if (!scopedPreset) throw new Error('Expected the scoped preset copy');
+            expect(decodeBase64(scopedPreset.copyDataKey)).toHaveLength(32);
+            expect(scopedPreset.copyDataKey).not.toBe(encodeBase64(sourceKey));
             expect(hostedWakeCredential).toEqual({ ref, credentialRevision, token });
             expect(grant.resources).toEqual([
                 { kind: 'savedSecret', ownerAccountId: accountId, resourceId, resourceRevision },
                 { kind: 'connectedService', ownerAccountId: accountId, ref, credentialRevision },
             ]);
             expect(JSON.stringify(grant)).not.toContain(encodeBase64(sourceKey));
-            expect(copyKey).toEqual(new Uint8Array(32));
         } finally {
             account.dispose();
             encryption.retireAccountMaterial();

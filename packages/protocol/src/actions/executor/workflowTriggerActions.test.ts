@@ -87,33 +87,74 @@ it('accepts authored dispatch settings on trigger creation and clears the cap on
   }).patch).toEqual({ priority: 'normal', maxActiveRuns: null });
 });
 
-it('writes an arm with the trigger only after the Action admits a present user', async () => {
+it('prepares an arm from the final preset context only after present-user admission', async () => {
   const f = fixture();
   const create = vi.fn(f.deps.automations.create);
   const reconcile = vi.fn(f.deps.automations.reconcile);
-  const actions = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations, create, reconcile } });
+  const sealContext = vi.fn(f.deps.sealContext);
   const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
   const unattended = { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' } } as const;
-  const initialArm = { v: 1 as const, homeId: 'srv_home', automationId: 'automation-arm', templateVersion: 1,
+  const presetTarget = { homeId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', presetId: 'hosted-preset' };
+  const makeArm = ({ automationId, templateVersion }: { automationId: string; templateVersion: number }) => ({
+    v: 1 as const, homeId: presetTarget.homeId, automationId, templateVersion,
     armingGrantId: '39a83d13-855f-48ae-be88-d67404f2f47d', recipientBindingDigest: 'A'.repeat(43),
-    sealedContent: 'installation-sealed-content', resources: [] };
-  const add = { workflow, project, trigger, restrictedArmingGrant: initialArm };
+    sealedContent: 'installation-sealed-content', resources: [],
+  });
+  const prepareArm = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>>(async input => makeArm(input));
+  const actions = createWorkflowTriggerActions({ ...f.deps, prepareArm, sealContext,
+    automations: { ...f.deps.automations, create, reconcile } });
+  const arming = { armingCustody: 'device' as const };
+  const add = { workflow, project: { ...project, sessionPlacement: { kind: 'preset' as const, ...presetTarget } },
+    trigger, ...arming };
+  expect(WorkflowTriggerAddRequestV1Schema.safeParse({ ...add, restrictedArmingGrant: makeArm({
+    automationId: 'untrusted', templateVersion: 1,
+  }) }).success).toBe(false);
   await expect(actions.add(add, unattended)).rejects.toMatchObject({ code: 'present_user_required' });
+  expect(prepareArm).not.toHaveBeenCalled();
   expect(create).not.toHaveBeenCalled();
   const saved = await actions.add(add, caller);
-  expect(saved.set.automationId).toBe(initialArm.automationId);
-  expect(create).toHaveBeenCalledWith(expect.objectContaining({ automationId: initialArm.automationId,
-    restrictedArmingGrant: initialArm }), undefined, undefined);
+  const identity = { automationId: saved.set.automationId, templateVersion: 1 };
+  expect(prepareArm).toHaveBeenNthCalledWith(1, expect.objectContaining({
+    ...identity, presetTarget, resources: [], context: sealContext.mock.calls[0]?.[0].context,
+  }), undefined);
+  expect(prepareArm.mock.invocationCallOrder[0]).toBeLessThan(sealContext.mock.invocationCallOrder[0]);
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ automationId: identity.automationId, restrictedArmingGrant: makeArm(identity) }), undefined, undefined);
 
-  const refreshed = { ...initialArm, armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae', templateVersion: 2 };
   const update = { automationId: saved.set.automationId, expectedRevision: saved.set.revision,
-    patch: { priority: 'high' as const }, restrictedArmingGrant: refreshed };
+    patch: { display: { name: 'New name', description: null } }, ...arming };
   await expect(actions.update(update, unattended)).rejects.toMatchObject({ code: 'present_user_required' });
+  await expect(actions.update({ ...update, expectedRevision: saved.set.revision + 1 }, caller))
+    .rejects.toMatchObject({ code: 'currentness_conflict' });
+  expect(prepareArm).toHaveBeenCalledTimes(1);
   expect(reconcile).not.toHaveBeenCalled();
   await actions.update(update, caller);
+  const refreshed = { ...identity, templateVersion: 2 };
+  expect(prepareArm).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    ...refreshed, presetTarget, resources: [], context: sealContext.mock.calls[1]?.[0].context,
+  }), undefined);
+  expect(sealContext.mock.calls[1]?.[0].context.display?.name).toBe('New name');
+  expect(prepareArm.mock.invocationCallOrder[1]).toBeLessThan(sealContext.mock.invocationCallOrder[1]);
   expect(reconcile).toHaveBeenCalledWith(saved.set.automationId, expect.objectContaining({
-    expectedTemplateVersion: saved.set.revision, restrictedArmingGrant: refreshed,
+    expectedTemplateVersion: saved.set.revision, restrictedArmingGrant: makeArm(refreshed),
   }), expect.anything(), undefined, undefined);
+
+  const rearm = { ...update, expectedRevision: refreshed.templateVersion, patch: {} };
+  prepareArm.mockResolvedValueOnce(null);
+  await expect(actions.update(rearm, caller)).rejects.toMatchObject({ code: 'automation_rearm_required' });
+  expect(sealContext).toHaveBeenCalledTimes(2);
+  expect(f.rows.get(saved.set.automationId)?.templateVersion).toBe(refreshed.templateVersion);
+  await actions.update(rearm, caller);
+  expect(reconcile).toHaveBeenLastCalledWith(saved.set.automationId, expect.objectContaining({
+    restrictedArmingGrant: makeArm({ ...identity, templateVersion: 3 }),
+  }), expect.anything(), undefined, undefined);
+
+  const merged = await actions.add({ ...add, display: { name: 'Merged name', description: null } }, caller);
+  expect(merged.set.automationId).toBe(saved.set.automationId);
+  expect(prepareArm).toHaveBeenCalledTimes(5);
+  expect(prepareArm).toHaveBeenLastCalledWith(expect.objectContaining({
+    automationId: saved.set.automationId, templateVersion: 4, presetTarget,
+    context: expect.objectContaining({ display: { name: 'Merged name', description: null } }),
+  }), undefined);
 });
 
 it('keeps Cloud Social placement on the Automation while authoring from a Machine project', async () => {

@@ -2,7 +2,7 @@ import { isPluginAutomationActionSubjectV1, readPluginAutomationSubjectV1 } from
 import { encodeBase64 } from '../../crypto/base64.js';
 import { collectWorkflowTriggerEventReferencesV1, createWorkflowActionTriggerEventDeclarationV1, type WorkflowTriggerEventDeclarationV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
 import type {
-  AutomationDefinitionCreateRequest, AutomationDefinitionDetail, AutomationTriggerDetail, AutomationTriggerListItem, AutomationDefinitionListResponse,
+  AutomationArmingGrantV1, AutomationCloudDataViewTarget, AutomationDefinitionCreateRequest, AutomationDefinitionDetail, AutomationTriggerDetail, AutomationTriggerListItem, AutomationDefinitionListResponse,
   AutomationDefinitionDetailsResponse, AutomationTriggerEventDeclarationsRequest, AutomationTriggerEventDeclarationsResponse,
   AutomationDefinitionReconcileRequest, AutomationTriggerReconcileExistingItem, AutomationDefinitionListRequest, AutomationDeleteResponse,
 } from '../../automations/automationApiV3.js';
@@ -15,10 +15,11 @@ import type { AutomationEventTriggerDefinitionStoredPayloadV1 } from '../../auto
 import { createActionAutomationPrivateMatchingV1 } from './actionAutomationPrivateMatching.js';
 import type { ActionAutomationPrepareMatchingV1 } from './actionAutomationAdmission.js';
 import { readAutomationTemplateStoredEnvelopeV1 } from '../../automations/automationTemplateStoredV1.js';
+import { hasWorkflowTriggerArmingInputV1 } from '../presentUserApprovalAuthority.js';
 import {
   AutomationStoredWorkflowDefinitionV2Schema,
   AutomationStoredWorkflowDefinitionV2ReadSchema,
-  type AutomationStoredWorkflowDefinitionRecipeV2, type WorkflowTriggerContextV1,
+  type AutomationObservationOnlyDefinitionV1, type AutomationStoredWorkflowDefinitionRecipeV2, type WorkflowTriggerContextV1,
 } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { isKeepGoingTriggerTargetV1, readTriggerTargetV1, type TriggerTargetV1 } from '../../workflows/triggers/triggerTargetV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
@@ -30,7 +31,6 @@ import { resolveWorkflowRunVisibleTeamV1 } from '../../workflows/workflowRunVisi
 import { deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
 import {
   WorkflowTriggerAddRequestV1Schema, WorkflowTriggerListRequestV1Schema,
-  projectWorkflowTriggerArmingObservation,
   WorkflowSubjectsListRequestV1Schema, type WorkflowSubjectsListRequestV1, type WorkflowSubjectsListResultV1,
   WorkflowAttachedTriggerPageV1Schema,
   WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerRemoveRequestV1Schema,
@@ -151,6 +151,19 @@ export type WorkflowTriggerWorkflowContentV1 = Readonly<{
   sealAssociatedContent(value: unknown): Promise<WorkflowArtifactAssociatedContentV1>;
   openAssociatedContent(content: WorkflowArtifactAssociatedContentV1): Promise<unknown>;
 }>;
+export type WorkflowTriggerArmInput = Readonly<{
+  automationId: string;
+  templateVersion: number;
+  armingCustody: NonNullable<WorkflowTriggerAddRequestV1['armingCustody']>;
+  resources: AutomationArmingGrantV1['resources'];
+}> & (Readonly<{
+  context: WorkflowTriggerContextV1;
+  presetTarget: NonNullable<AutomationStoredWorkflowDefinitionRecipeV2['presetTarget']>;
+}> | Readonly<{
+  context: Readonly<{ observationOnly: AutomationObservationOnlyDefinitionV1; cloudDataView: AutomationCloudDataViewTarget }>;
+  presetTarget: undefined;
+}>);
+
 export type WorkflowTriggerActionsDependencies = Readonly<{
   automations: WorkflowTriggerAutomationOperations;
   listContributedActionDefinitions?: (selection: Readonly<{ id: QualifiedPluginActionId }>, caller?: Caller,
@@ -164,6 +177,8 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   resolveAgentStartContext?: ActionExecutorDeps['resolveAgentStartContext'];
   resolveServerProfileScopeId?: ActionExecutorDeps['resolveServerProfileScopeId'];
   openContext: (automation: AutomationDefinitionDetail) => Promise<unknown>;
+  /** Prepares one scoped arm from the exact definition that this Action will write. */
+  prepareArm?: (input: WorkflowTriggerArmInput, signal?: AbortSignal) => Promise<AutomationArmingGrantV1 | null>;
   sealContext: (input: Readonly<{ automationId: string; templateVersion: number; context: WorkflowTriggerContextV1;
     caller?: Caller; deploymentEnvironment?: AutomationStoredWorkflowDefinitionRecipeV2['deploymentEnvironment'];
   }>) => Promise<AutomationStoredWorkflowDefinitionRecipeV2>;
@@ -751,16 +766,47 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   };
   const approvalInput = (input: Readonly<Record<string, unknown>>) => {
     return z.record(z.string(), StrictJsonValueSchema)
-      .parse(projectNativeJsonValueForTransport(projectWorkflowTriggerArmingObservation(input)));
+      .parse(projectNativeJsonValueForTransport(input));
   };
   const admitArming = (actionId: typeof WORKFLOW_TRIGGER_ADD_ACTION_ID | typeof WORKFLOW_TRIGGER_UPDATE_ACTION_ID,
     input: WorkflowTriggerAddRequestV1 | WorkflowTriggerUpdateRequestV1, caller: Caller | undefined, scope: AdmittedSessionWrite | undefined) => {
-    const { restrictedArmingGrant, termsAcceptance } = input;
-    if ((restrictedArmingGrant !== undefined || termsAcceptance !== undefined)
+    if (hasWorkflowTriggerArmingInputV1(actionId, input)
       && (!caller || !hasPresentUserActionConsentV1(actionId, input, caller))) refuse('present_user_required');
-    if (restrictedArmingGrant !== undefined && scope) refuse('automation_rearm_required');
-    return { ...(restrictedArmingGrant === undefined ? {} : { restrictedArmingGrant }),
-      ...(termsAcceptance === undefined ? {} : { termsAcceptance }) };
+    if (input.armingCustody !== undefined && scope) refuse('automation_rearm_required');
+  };
+  const prepareArming = async (input: Pick<WorkflowTriggerAddRequestV1, 'armingCustody' | 'termsAcceptance'>,
+    identity: Pick<WorkflowTriggerArmInput, 'automationId' | 'templateVersion'>,
+    context: WorkflowTriggerContextV1 | Readonly<{
+      observationOnly: AutomationObservationOnlyDefinitionV1; cloudDataView?: AutomationCloudDataViewTarget;
+    }>, signal?: AbortSignal): Promise<Pick<AutomationDefinitionCreateRequest, 'restrictedArmingGrant' | 'termsAcceptance'>> => {
+    const { armingCustody, termsAcceptance } = input;
+    const terms = termsAcceptance === undefined ? {} : { termsAcceptance };
+    if (armingCustody === undefined) return terms;
+    if (!deps.prepareArm) refuse('automation_rearm_required');
+    const scope = { ...identity, armingCustody, resources: [] };
+    let request: WorkflowTriggerArmInput;
+    if ('observationOnly' in context) {
+      if (armingCustody !== 'hosted' || !context.cloudDataView) refuse('automation_rearm_required');
+      request = { ...scope, context: { ...context, cloudDataView: context.cloudDataView }, presetTarget: undefined };
+    } else {
+      const placement = context.workspace?.sessionPlacement;
+      if (placement?.kind !== 'preset') refuse('automation_rearm_required');
+      const { homeId, presetId } = placement;
+      request = { ...scope, context, presetTarget: { homeId, presetId } };
+    }
+    signal?.throwIfAborted();
+    const grant = await deps.prepareArm(request, signal);
+    signal?.throwIfAborted();
+    if (!grant || grant.automationId !== identity.automationId || grant.templateVersion !== identity.templateVersion
+      || (grant.issuerMode === 'hosted_escrow') !== (armingCustody === 'hosted')) refuse('automation_rearm_required');
+    const pin = grant.issuerMode === 'hosted_escrow' ? grant.hostedDelivery : undefined;
+    if (request.presetTarget) {
+      if (grant.homeId !== request.presetTarget.homeId || pin !== undefined) refuse('automation_rearm_required');
+    } else {
+      const view = request.context.cloudDataView;
+      if (!pin || pin.dataViewId !== view.dataViewId || pin.dataViewRevision !== view.revision) refuse('automation_rearm_required');
+    }
+    return { ...terms, restrictedArmingGrant: grant };
   };
   const prepareActionConsent = async (input: Readonly<{
     context: WorkflowTriggerContextV1; definition: WorkflowDefinitionV1; project: WorkflowProjectTargetV1 | undefined; target: TriggerTargetV1;
@@ -1023,7 +1069,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       description: context.display !== undefined ? context.display.description : row.description,
       enabled,
       workflowDefinitionId: target.kind === 'workflow' ? target.ref : null,
-      ...(storedContext !== undefined && sameStrictJsonValue(storedContext, context)
+      ...(changes.restrictedArmingGrant === undefined && storedContext !== undefined && sameStrictJsonValue(storedContext, context)
         && (row.executionRecipe?.v !== 2 || (row.executionRecipe.visibleTeamId ?? null) === (context.visibleTeamId ?? null)) ? {} : {
         executionRecipe: await deps.sealContext({ automationId: row.id, templateVersion: row.templateVersion + 1, context, caller,
           deploymentEnvironment: row.executionRecipe?.v === 2 ? row.executionRecipe.deploymentEnvironment : undefined }),
@@ -1441,8 +1487,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     },
     add: async (raw: WorkflowTriggerAddRequestV1, caller?: Caller, scope?: AdmittedSessionWrite) => {
       const parsed = WorkflowTriggerAddRequestV1Schema.parse(raw);
-      const arming = admitArming(WORKFLOW_TRIGGER_ADD_ACTION_ID, parsed, caller, scope);
-      const grant = arming.restrictedArmingGrant;
+      admitArming(WORKFLOW_TRIGGER_ADD_ACTION_ID, parsed, caller, scope);
       const input = { ...parsed, trigger: AutomationTriggerDefinitionInputSchema.parse(parsed.trigger) };
       if (input.trigger.kind === 'sessionLifecycle' && input.trigger.policy.kind === 'currentTurn'
         && (!('subject' in input.trigger) || input.trigger.subject?.kind !== 'session')) refuseInput('session_trigger_current_turn_requires_session');
@@ -1450,15 +1495,15 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         if (scope) refuse('invalid_input');
         const requestId = caller?.actionRequestId;
         const identity = requestId ? [WORKFLOW_TRIGGER_ADD_ACTION_ID, caller?.runtimeAccountId ?? '', requestId] : null;
-        if (grant && (grant.templateVersion !== 1 || grant.issuerMode !== 'hosted_escrow' || !grant.hostedDelivery)) {
-          refuse('automation_rearm_required');
-        }
-        const automationId = grant?.automationId ?? (identity ? deriveWorkflowReplacementId([...identity, 'automation']) : deps.newId('automation'));
+        const automationId = identity ? deriveWorkflowReplacementId([...identity, 'automation']) : deps.newId('automation');
         const triggerId = AutomationTriggerIdSchema.parse(
           identity ? deriveWorkflowReplacementId([...identity, 'trigger']) : deps.newId('trigger'));
+        const observationOnly = { ...input.observationOnly, templateVersion: 1 };
+        const arming = await prepareArming(input, { automationId, templateVersion: 1 },
+          { observationOnly, cloudDataView: input.cloudDataView }, caller?.signal);
         const row = await deps.automations.create({ automationId,
           name: input.name ?? 'Event observation',
-          description: null, enabled: true, observationOnly: { ...input.observationOnly, templateVersion: 1 },
+          description: null, enabled: true, observationOnly,
           ...(input.cloudDataView === undefined ? {} : { cloudDataView: input.cloudDataView }),
           assignments: [], triggers: [{ triggerId, trigger: input.trigger }], ...arming }, undefined, caller?.signal);
         return writeResult(row, row.triggers[0]?.id ?? triggerId, input.includeEventDefinition === true);
@@ -1478,9 +1523,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const existing = target.kind === 'workflow' ? (await scopedRows(deps.automations, scope?.sessionId,
         { workflowDefinitionId: target.ref })).filter(row => row.workflowDefinitionId === target.ref) : [];
       for (const candidate of existing) {
-        if (grant && candidate.id !== grant.automationId) continue;
         const row = await read(candidate.id, scope?.sessionId);
-        if (grant && grant.templateVersion !== row.templateVersion + 1) refuse('automation_rearm_required');
         const usesInvocationPlacement = row.executionRecipe?.v === 2 && row.executionRecipe.placement === 'action_invocation';
         if (usesInvocationPlacement !== (targetProject === undefined)) continue;
         const current = await opened(row, false, caller);
@@ -1510,7 +1553,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           enabled: input.trigger.enabled, mode: input.actionApproval,
           initialDeployment: input.trigger.kind === 'pluginEvent' && input.deployment !== undefined,
           parent: { actionId: 'workflow.trigger.add', input: approvalInput(input) }, caller });
+        if (input.armingCustody !== undefined) mergedContext.display ??= { name: row.name, description: row.description };
         const prepared = await prepareTriggerProjection({ target, context: mergedContext }, scope?.sessionId, admittedSource);
+        const arming = await prepareArming(input, { automationId: row.id, templateVersion: row.templateVersion + 1 },
+          mergedContext, caller?.signal);
         const committed = await reconcile(row, mergedContext, target, targetProject, {
           triggers: [...retainedTriggers(row), { kind: 'new', triggerId, trigger: input.trigger,
             ...('managedGithubRepositoryId' in input && input.managedGithubRepositoryId !== undefined
@@ -1526,12 +1572,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const triggerEvents = await readInlineTriggerEvents(target, [input.trigger]);
       const admittedSource = await assertWrite(target, context, targetProject, caller, scope?.sessionId, false, false, scope,
         triggerEvents, [{ triggerId, trigger: input.trigger, authoredFilterPath: '/trigger/filter' }]);
-      if (grant && grant.templateVersion !== 1) refuse('automation_rearm_required');
-      const automationId = grant?.automationId ?? deps.newId('automation');
+      const automationId = deps.newId('automation');
       await prepareActionConsent({ context, definition: admittedSource.definition, project: targetProject, target, triggerId, enabled: input.trigger.enabled,
         mode: input.actionApproval, initialDeployment: input.trigger.kind === 'pluginEvent' && input.deployment !== undefined,
         parent: { actionId: 'workflow.trigger.add', input: approvalInput(input) }, caller });
+      if (input.armingCustody !== undefined) context.display ??= { name: WORKFLOW_TRIGGER_SET_STORAGE_NAME, description: null };
       const prepared = await prepareTriggerProjection({ target, context }, scope?.sessionId, admittedSource);
+      const arming = await prepareArming(input, { automationId, templateVersion: 1 }, context, caller?.signal);
       const deploymentEnvironment = 'deploymentEnvironment' in input ? input.deploymentEnvironment : undefined;
       const executionRecipe = await deps.sealContext({ automationId, templateVersion: 1, context, caller,
         ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }) });
@@ -1549,24 +1596,22 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     },
     update: async (raw: WorkflowTriggerUpdateRequestV1, caller?: Caller, scope?: AdmittedSessionWrite) => {
       const input = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
-      const arming = admitArming(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input, caller, scope);
-      const grant = arming.restrictedArmingGrant;
-      if (grant && (grant.automationId !== input.automationId || grant.templateVersion !== input.expectedRevision + 1)) {
-        refuse('automation_rearm_required');
-      }
+      admitArming(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input, caller, scope);
       if ((input.patch.trigger?.kind === 'prComment' || input.patch.trigger?.kind === 'ciFailed') && !scope) refuseInput('session_trigger_scope_required');
       const row = await read(input.automationId, scope?.sessionId, caller);
       if (row.templateVersion !== input.expectedRevision) refuse('currentness_conflict', { revision: row.templateVersion });
       if (input.triggerId && !row.triggers.some((item) => item.id === input.triggerId)) refuse('content_unavailable');
       if (row.observationOnly) {
         const { cloudDataView, enabled, trigger, ...otherChanges } = input.patch;
-        if (grant && (grant.issuerMode !== 'hosted_escrow' || !grant.hostedDelivery)) refuse('automation_rearm_required');
         if (scope || Object.keys(otherChanges).length > 0
           || (cloudDataView === undefined && trigger !== undefined && trigger.kind !== 'pluginEvent')) refuse('invalid_input');
         const enablingDisabledSet = input.triggerId !== undefined && enabled === true && !row.enabled;
         const triggers = retainedTriggers(row).map((item, index) => item.triggerId === input.triggerId
           ? { ...item, ...(enabled === undefined ? {} : { enabled }), ...(trigger === undefined ? {} : { trigger }) }
           : enablingDisabledSet && row.triggers[index]?.enabled ? { ...item, enabled: false } : item);
+        const templateVersion = row.templateVersion + 1;
+        const arming = await prepareArming(input, { automationId: row.id, templateVersion },
+          { observationOnly: { ...row.observationOnly, templateVersion }, cloudDataView }, caller?.signal);
         return writeResult(await deps.automations.reconcile(row.id, { expectedTemplateVersion: row.templateVersion,
           name: row.name, description: row.description,
           enabled: enablingDisabledSet ? true : input.triggerId === undefined ? enabled ?? row.enabled : row.enabled,
@@ -1626,7 +1671,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const target = nextTarget ?? current.target;
       const triggerEvents = await readInlineTriggerEvents(target, row.triggers.map(item =>
         item.id === input.triggerId && trigger !== undefined ? trigger : item));
-      if (row.executionRecipe?.v === 2 && caller?.authority === 'present_user'
+      if (input.armingCustody === undefined && row.executionRecipe?.v === 2 && caller?.authority === 'present_user'
         && caller.actionCaller?.kind === 'host' && !isWorkflowTriggerAgentCallerV1(caller)
         && scope?.onComplete === undefined
         && !current.context.actionApprovals?.some(approval => input.triggerId === undefined
@@ -1644,7 +1689,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           expectedTemplateVersion: row.templateVersion, name: row.name, description: row.description, enabled: setEnabled,
           assignments: row.assignments.map(({ machineId, enabled, priority }) => ({ machineId, enabled, priority })),
           triggers, removedTriggers: [], ...dispatchSettings({ priority, maxActiveRuns }),
-          ...arming,
+          ...(input.termsAcceptance === undefined ? {} : { termsAcceptance: input.termsAcceptance }),
         }, row, undefined, caller?.signal), input.triggerId, false, prepared);
       }
       if (!scope && current.target.kind === 'workflow' && nextTarget && (nextTarget.kind !== 'workflow' || nextTarget.ref !== current.target.ref)) refuseInput('workflow_trigger_target_mismatch');
@@ -1701,7 +1746,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           && (trigger?.kind ?? row.triggers.find(item => item.id === input.triggerId)?.kind) === 'pluginEvent',
         mode: actionApproval, parent: { actionId: 'workflow.trigger.update', input: approvalInput(input) }, caller });
       else if (!setEnabled) delete context.actionApprovals;
+      if (input.armingCustody !== undefined) context.display ??= { name: row.name, description: row.description };
       const prepared = await prepareTriggerProjection({ target, context }, row.scopeSessionId, admittedSource);
+      const arming = await prepareArming(input, { automationId: row.id, templateVersion: row.templateVersion + 1 },
+        context, caller?.signal);
       const savedTriggers = registrationRepository === undefined ? triggers : triggers.map(item => item.triggerId === input.triggerId
         ? { ...item, managedGithubRepositoryId: registrationRepository } : item);
       return writeResult(await reconcile(row, context, target, targetProject, { triggers: savedTriggers, removedTriggers: [], ...dispatchSettings({ priority, maxActiveRuns }),

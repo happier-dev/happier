@@ -1,8 +1,6 @@
 import type { AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import {
-    prepareAutomationArmingGrantV1,
     projectArmedWorkflowRunMaterialV1,
-    type PrepareAutomationArmingGrantV1Input,
     type ProjectArmedWorkflowRunMaterialV1Input,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -33,6 +31,7 @@ import {
     captureLazyActionAccountContext,
     type LazyActionAccountContext,
 } from '@/sync/ops/actions/actionAccountContext';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageContext';
 import {
     captureSavedSecretReferenceRevisionsInContext, readSavedSecretContentsInContext, readSavedSecretReferenceInContext,
@@ -230,7 +229,8 @@ export type PrepareHostedWorkflowAutomationArmV1Input = Readonly<{
         & Pick<ManagedMachinePresetV1, 'owner' | 'controller' | 'controllerPoolId' | 'contentEncryptionMode'>
         & Readonly<{ recipientProjection: ManagedMachinePresetRecipientProjectionV1 }>;
     material: Omit<ProjectArmedWorkflowRunMaterialV1Input, 'preset' | 'scopedPreset' | 'hostedWakeCredential'>;
-    authoring: Omit<Extract<PrepareAutomationArmingGrantV1Input, { kind: 'hosted-workflow' }>, 'kind' | 'material'>;
+    authoring: Omit<Extract<Parameters<LazyActionAccountContext['prepareAutomationArmingGrant']>[0],
+        { kind: 'hosted-workflow' }>, 'kind' | 'material'>;
     signal?: AbortSignal;
 }>;
 
@@ -342,9 +342,8 @@ export async function prepareHostedWorkflowAutomationArmV1(
     assertCurrent();
     if (!wake) return null;
 
-    const copyDataKey = authoring.randomBytes(32);
+    const copyDataKey = getRandomBytes(32);
     try {
-        if (copyDataKey.length !== 32) return null;
         const { homeId, id, revision, setupRevision } = preset;
         const projected = projectArmedWorkflowRunMaterialV1({
             ...material, preset,
@@ -352,9 +351,9 @@ export async function prepareHostedWorkflowAutomationArmV1(
             hostedWakeCredential: wake.hostedWakeCredential,
         });
         if (!projected) return null;
-        const grant = await prepareAutomationArmingGrantV1({
+        const grant = await account.prepareAutomationArmingGrant({
             ...authoring, resources: wake.resources, kind: 'hosted-workflow', material: projected,
-        });
+        }, signal);
         assertCurrent();
         return grant;
     } finally {

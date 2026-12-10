@@ -34,8 +34,9 @@ export function isPublicLinkCreationActionV1(actionId: string): boolean {
  * user waived runs them like any other Action.
  */
 export function hasWorkflowTriggerArmingInputV1(actionId: string, input: unknown): boolean {
-  return (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID)
-    && readRecord(input).restrictedArmingGrant !== undefined;
+  if (actionId !== WORKFLOW_TRIGGER_ADD_ACTION_ID && actionId !== WORKFLOW_TRIGGER_UPDATE_ACTION_ID) return false;
+  const { armingCustody, termsAcceptance } = readRecord(input);
+  return armingCustody !== undefined || termsAcceptance !== undefined;
 }
 
 export function requiresPresentUserExecutionAuthorityForActionInputV1(
@@ -49,8 +50,7 @@ export function requiresPresentUserExecutionAuthorityForActionInputV1(
     || isPublicLinkCreationActionV1(spec.id)
     || isLegacyWorkflowConversionInputV1(spec, input)
     || hasWorkflowTriggerArmingInputV1(spec.id, input)
-    || ((spec.id === WORKFLOW_TRIGGER_ADD_ACTION_ID || spec.id === WORKFLOW_TRIGGER_UPDATE_ACTION_ID
-      || spec.id === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1)
+    || ((spec.id === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1)
       && readRecord(input).termsAcceptance !== undefined)
     || isSessionMessageHumanReturnInputV1(spec, input)
     || (Array.isArray(initialDocParticipants) && initialDocParticipants.length > 0)

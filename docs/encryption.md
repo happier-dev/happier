@@ -4571,8 +4571,11 @@ Home skips that legal confirmation. Both check the selected resources'
 `hostedWorkerConsents`. Account opt-out and retirement withdraw the arm through
 the queued-start owner. On the arming device, managed preset custody opens the
 exact selected revision with the current Account key. The source preset data
-key stays on the device. The device generates a fresh key for the arm's
-encrypted preset copy. The Home uses that copy key to verify opaque placement
+key stays on the device. Trigger add and update accept the custody choice and
+any applicable Terms acceptance. After resolving the final Workflow definition
+and next template version, the Action requests a scoped arm before sealing the
+definition. Managed preset custody generates a fresh key for the arm's
+encrypted copy and uses the captured Account to authorize the grant. The Home uses that copy key to verify opaque placement
 and to open the retained snapshot for teardown. The cleanup owner erases it with
 the terminal record.
 

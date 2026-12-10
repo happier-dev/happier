@@ -1037,7 +1037,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     onEffectDispatch?: () => void;
   }>): Promise<Readonly<{ ok: true; request: StoredApprovalRequestV2; artifactId: string }> | ActionExecuteFailure> {
     const { actionId, input, context } = args;
-    // Arming material accompanies a live save and cannot become a retained approval's operands.
+    // Arming requires the person's current authority during the save.
     if (hasWorkflowTriggerArmingInputV1(actionId, input)) {
       return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
     }

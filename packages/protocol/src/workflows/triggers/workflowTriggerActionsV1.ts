@@ -17,7 +17,7 @@ import { HostedTermsAcceptanceSchema } from '../../auth/hostedTermsAcceptance.js
 import { AutomationEventSourceStatusV1Schema } from '../../automations/automationEventSourceStatusV1.js';
 import { AutomationHealthCheckSubjectV1Schema } from '../../automations/automationSubjectV1.js';
 import { AutomationTriggerReferenceV1Schema } from '../../automations/automationTriggerIdentity.js';
-import { AutomationArmingGrantV1Schema, AutomationCloudDataViewTargetSchema, AutomationCloudGrowthTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListRequestSchema, AutomationEnvironmentHealthCheckSelectionV1Schema, AutomationScheduleHoldV1Schema, AutomationV3RulePrioritySchema, AutomationV3RuleMaxConcurrentRunsSchema } from '../../automations/automationApiV3.js';
+import { AutomationCloudDataViewTargetSchema, AutomationCloudGrowthTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListRequestSchema, AutomationEnvironmentHealthCheckSelectionV1Schema, AutomationScheduleHoldV1Schema, AutomationV3RulePrioritySchema, AutomationV3RuleMaxConcurrentRunsSchema } from '../../automations/automationApiV3.js';
 import { AutomationRunStateV3Schema } from '../../automations/automationRunStateV3.js';
 import { WorkflowRunLastStartedSummaryV1Schema } from '../workflowProgressV1.js';
 import { AutomationSubjectV1Schema, type AutomationSubjectV1 } from '../../automations/automationSubjectV1.js';
@@ -289,13 +289,10 @@ const workflowTriggerDispatchFields = () => ({
   maxActiveRuns: z.optional(z.nullable(AutomationV3RuleMaxConcurrentRunsSchema)),
 });
 
-export function projectWorkflowTriggerArmingObservation(input: Readonly<Record<string, unknown>>) {
-  const { restrictedArmingGrant: _privateArm, ...rest } = input;
-  return rest;
-}
+const workflowTriggerArmingCustodySchema = lazyZodSchema(() => z.enum(['device', 'hosted']));
 
 const triggerArmingFields = () => ({
-  restrictedArmingGrant: z.optional(AutomationArmingGrantV1Schema),
+  armingCustody: z.optional(workflowTriggerArmingCustodySchema),
   termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
 });
 
@@ -313,7 +310,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
     cloudGrowth: z.ZodMiniOptional<typeof AutomationCloudGrowthTargetSchema>;
     lifetimeSession: z.ZodMiniOptional<typeof WorkflowTriggerLifetimeSessionV1Schema>;
     observationOnly: z.ZodMiniOptional<z.ZodMiniNever>;
-    restrictedArmingGrant: z.ZodMiniOptional<typeof AutomationArmingGrantV1Schema>;
+    armingCustody: z.ZodMiniOptional<typeof workflowTriggerArmingCustodySchema>;
     termsAcceptance: z.ZodMiniOptional<typeof HostedTermsAcceptanceSchema>;
     priority: z.ZodMiniOptional<typeof AutomationV3RulePrioritySchema>;
     maxActiveRuns: z.ZodMiniOptional<z.ZodMiniNullable<typeof AutomationV3RuleMaxConcurrentRunsSchema>>;
@@ -370,7 +367,7 @@ export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
         includeEventDefinition: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
         name: z.ZodMiniOptional<z.ZodMiniString<string>>;
         trigger: typeof AutomationTriggerDefinitionInputSchema;
-        restrictedArmingGrant: z.ZodMiniOptional<typeof AutomationArmingGrantV1Schema>;
+        armingCustody: z.ZodMiniOptional<typeof workflowTriggerArmingCustodySchema>;
         termsAcceptance: z.ZodMiniOptional<typeof HostedTermsAcceptanceSchema>;
         workflow: z.ZodMiniOptional<z.ZodMiniNever>;
         target: z.ZodMiniOptional<z.ZodMiniNever>;
@@ -411,7 +408,7 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
     onComplete: z.optional(AutomationStoredWorkflowDefinitionV2Schema.shape.onComplete),
   }),
 }).check(z.superRefine((value, ctx) => {
-  if (value.restrictedArmingGrant === undefined && Object.keys(value.patch).length === 0) {
+  if (value.armingCustody === undefined && Object.keys(value.patch).length === 0) {
     ctx.addIssue({ code: 'custom', path: ['patch'], message: 'A trigger update needs a change' });
   }
   if (value.patch.trigger !== undefined && value.triggerId === undefined) {
