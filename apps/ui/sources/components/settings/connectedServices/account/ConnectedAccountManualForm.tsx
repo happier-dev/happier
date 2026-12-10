@@ -54,6 +54,12 @@ type ManualAuthenticationField =
     & Omit<PluginSettingFieldV2, 'secret'>
     & Readonly<{ secret?: boolean }>;
 
+function readFixedManualFieldDefault(field: ManualAuthenticationField): string | undefined {
+    if (field.secret === true || field.schema.type !== 'string' || typeof field.default !== 'string') return undefined;
+    const values = field.schema.enum;
+    return values?.length === 1 && values[0] === field.default ? field.default : undefined;
+}
+
 function compareFields(left: ManualAuthenticationField, right: ManualAuthenticationField): number {
     const leftOrder = left.presentation?.order ?? Number.POSITIVE_INFINITY;
     const rightOrder = right.presentation?.order ?? Number.POSITIVE_INFINITY;
@@ -167,7 +173,7 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
             values: {},
         });
         return Object.fromEntries(props.fields.map(field => {
-            const value = choiceDefaults[field.id];
+            const value = choiceDefaults[field.id] ?? readFixedManualFieldDefault(field);
             return [field.id, typeof value === 'string' ? value : ''] as const;
         }));
     }, [props.fields]);
@@ -318,6 +324,8 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
     const advancedFields = fields.filter((field) => field.presentation?.advanced === true);
     const renderFieldRow = (field: ManualAuthenticationField) => {
         // A choice with one option is no choice: its declared value is submitted without asking.
+        const fixedDefault = readFixedManualFieldDefault(field);
+        if (fixedDefault !== undefined && draft[field.id] === fixedDefault) return null;
         if (field.presentation?.control === 'select' && field.secret !== true
             && (field.presentation.options ?? []).length === 1 && draft[field.id]) return null;
         if (field.presentation?.control === 'select' && field.secret !== true) {

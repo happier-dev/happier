@@ -2376,6 +2376,27 @@ describe('ConnectedAccountSetupController real ownership', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('imports a single-source native login without asking the user to type the declared value', async () => {
+        installDescription({ ...described, descriptor: { ...described.descriptor, authentication: {
+            defaultModeId: 'native-import',
+            modes: [{ id: 'native-import', title: 'Import native login', kind: 'manual', outcomeReconciliation: 'none',
+                credentialOrigin: 'native_import', fields: [{
+                    id: 'source', title: 'Source', secret: false,
+                    schema: { type: 'string', enum: ['native'] }, default: 'native',
+                }],
+            }],
+        } } });
+        await installNativeConfigurationAttemptBoundary();
+        const screen = await renderScreen(element());
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:submit')).not.toBeNull());
+            expect(screen.findHostByTestId('connected-account-manual:source')).toBeNull();
+            await screen.pressByTestIdAsync('connected-account-manual:submit');
+            await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith({ service, accountId: 'new-account' }));
+            expect(authenticationCommands).toContainEqual({ operation: 'submitManual', attemptId: 'attempt-1', fields: { source: 'native' } });
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps Claude setup-token and native-import methods distinguishable in the sign-in switch', async () => {
         const claudeService = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
         installDescription({ ...described, service: claudeService, descriptor: { ...described.descriptor,
