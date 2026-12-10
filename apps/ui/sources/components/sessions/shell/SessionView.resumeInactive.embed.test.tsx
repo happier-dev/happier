@@ -31,7 +31,17 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
     const { createFrontDoorActionExecuteForVitest } = await import('@/dev/testkit/harness/frontDoorActionExecutorBoundary');
     return { ...original, createFrontDoorActionExecute: createFrontDoorActionExecuteForVitest(original) };
 });
-const modalState = vi.hoisted(() => ({ current: null as ReturnType<typeof createModalModuleMock> | null }));
+const modalState = vi.hoisted(() => {
+    const state = {
+        current: null as ReturnType<typeof createModalModuleMock> | null,
+        resolve: async () => {
+            state.current ??= (await import('@/dev/testkit/mocks/modal')).createModalModuleMock();
+            return state.current.module;
+        },
+        resolveText: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }),
+    };
+    return state;
+});
 vi.mock('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons', Octicons: 'Octicons' }));
 vi.mock('react-native-safe-area-context', async () =>
@@ -39,13 +49,11 @@ vi.mock('react-native-safe-area-context', async () =>
 vi.mock('expo-router/build/react-navigation/native/index', () => ({
     ...createReactNavigationNativeMock(), useFocusEffect: () => {}, useIsFocused: () => true,
 }));
-installSessionShellCommonModuleMocks({
-    text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }),
-    modal: async () => {
-        modalState.current = (await import('@/dev/testkit/mocks/modal')).createModalModuleMock();
-        return modalState.current.module;
-    },
-});
+// Registered here, hoisted above the static graph: the shared helper registers its mocks only when it
+// evaluates, after statically imported consumers (the Action failure alert) already hold the real Modal and text.
+vi.mock('@/modal', () => modalState.resolve());
+vi.mock('@/text', () => modalState.resolveText());
+installSessionShellCommonModuleMocks({ text: modalState.resolveText, modal: modalState.resolve });
 vi.doUnmock('@/sync/domains/state/storage');
 vi.doUnmock('@/hooks/session/useDraft');
 vi.doUnmock('@/agents/registry/registryUiBehavior');
