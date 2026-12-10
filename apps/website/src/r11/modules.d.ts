@@ -98,6 +98,8 @@ declare module '*.js' {
     // engines/alpha-shim.js: the quiet link to the 0.2 site under every 0.3 call to action.
     export const ZERO_TWO: { href: string; ask: string; go: string };
     export const ALPHA_MODE: boolean;
+    // engines/alpha-shim.js: the alpha call to action, rendered on the server so it holds its space from first paint.
+    export function alphaCtaHTML(place: string): string;
     // pages/why-loop.js: the stops of /why's line of work (#loop), read by its markup and its walk.
     export const LOOP_STOPS: Array<{ id: string; t: string; icon: string; gate?: boolean; say: string; cap?: string; crop?: string; alt?: string; slot?: string; marks?: boolean }>;
     export const LOOP_START: number;
