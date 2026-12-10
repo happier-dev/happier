@@ -31,6 +31,7 @@ import {
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
+import { createAutomationTriggerInstallationEvidenceWriter } from './automationTriggerInstallationEvidence';
 import {
   readCurrentPluginWebhookInvocationReferenceV1,
   readCurrentPluginWebhookInvocationSignalV1,
@@ -118,6 +119,7 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
   randomBytes?: (length: number) => Uint8Array;
 }>): ExecuteAutomationConversationAction {
   const transport = params.transport ?? createDefaultTransport(params.credentials);
+  const writeInstallationEvidence = createAutomationTriggerInstallationEvidenceWriter(params.credentials);
   const revalidateCallerMaterialization = params.revalidateCallerMaterialization;
   const revalidateCallerOccurrence = params.revalidateCallerOccurrence;
   const tokenAccountId = readAccountIdFromToken(params.credentials.token);
@@ -359,6 +361,13 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
       const { pullRequest: _privateSelection, ...correspondence } = input.hostEvidence;
       return correspondence;
     })();
+    const accountEnvelope = sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({ material, writeRule, evidence, randomBytes });
+    const executionEvidence = { ...evidence, observationReceivedAt: Date.now() };
+    const installationEvidence = scopedTrigger && await writeInstallationEvidence?.({
+      accountId, automationId: input.automationId, material, writeRule, randomBytes, accountEnvelope,
+      evidence: executionEvidence, signal: args.signal,
+      occurrence: { triggerId: scopedTrigger.triggerId, triggerRevision: scopedTrigger.triggerRevision, occurrenceKey },
+    });
     const request = AutomationConversationAdmitEncryptedHttpRequestV1Schema.parse({
       v: 1,
       caller,
@@ -370,20 +379,12 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
         occurrenceKey,
         occurredAt: input.occurredAt,
         ...(scopedTrigger === undefined ? {} : { scopedTrigger }),
-        triggerEvidenceEnvelope: sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
-          material,
-          writeRule,
-          evidence,
-          randomBytes,
-        }),
+        triggerEvidenceEnvelope: installationEvidence ?? accountEnvelope,
         executionTriggerEvidenceEnvelope: sealAutomationRunTriggerEvidenceEnvelopeV1({
           material,
           writeRule,
           randomBytes,
-          evidence: {
-            ...evidence,
-            observationReceivedAt: Date.now(),
-          },
+          evidence: executionEvidence,
         }),
         ...deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1({
           encryption: accountEncryption,

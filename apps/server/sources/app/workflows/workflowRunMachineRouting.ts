@@ -4,6 +4,7 @@ import { db } from '@/storage/db';
 import { prismaRuntime } from '@/storage/prisma';
 import { workflowRunSqlIdentifier } from './workflowRunAttention';
 import { afterTx, type Tx } from '@/storage/inTx';
+import { AccountArmedWorkflowGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { Socket } from 'socket.io';
 import { log } from '@/utils/logging/log';
@@ -12,10 +13,21 @@ type AdmittedWorkflowMachineTarget = Pick<Extract<MachineAdmission, { kind: 'adm
 type WorkflowWakeRun = Parameters<typeof emitAutomationRunUpdatedToMachineOnly>[0]['run']
     & Readonly<{ triggerId?: string | null; causeKind?: string | null }>;
 
-function requesterCustodyWake(run: WorkflowWakeRun, accountId: string, custodianAccountId: string): Pick<
-    Parameters<typeof emitAutomationRunUpdatedToMachineOnly>[0], 'requesterScope' | 'workflowAutomationRequesterAccountId'
+function isTeamArmedRule(rule: Readonly<{ scopeSessionId: string | null; armedWorkflowGrant: unknown }> | null): boolean {
+    if (!rule || rule.scopeSessionId !== null || !rule.armedWorkflowGrant) return false;
+    const grant = AccountArmedWorkflowGrantV1Schema.safeParse(rule.armedWorkflowGrant);
+    return grant.success && grant.data.issuerMode !== 'hosted_escrow'
+        && grant.data.armingDelegation?.delegate.kind === 'teamController';
+}
+
+function requesterCustodyWake(
+    run: Pick<WorkflowWakeRun, 'id' | 'automationId' | 'state' | 'attempt' | 'causeKind' | 'triggerId'>,
+    accountId: string, custodianAccountId: string, teamArmed: boolean,
+): Pick<
+    Parameters<typeof emitAutomationRunUpdatedToMachineOnly>[0], 'requesterScope' | 'workflowAutomationRequesterAccountId' | 'teamArmedFirstStart'
 > {
     if (accountId === custodianAccountId) return {};
+    if (teamArmed && run.state === 'queued' && run.attempt === 0) return { teamArmedFirstStart: true };
     // Run now is admitted for the saved Automation, with no individual trigger as its cause.
     return run.automationId && run.causeKind === 'manual' ? { workflowAutomationRequesterAccountId: accountId }
         : { requesterScope: { kind: 'workflow_trigger', id: run.triggerId ?? run.id } };
@@ -32,6 +44,7 @@ export async function replayWorkflowRunMachineWakes(input: Readonly<{
         id: true, accountId: true, automationId: true, triggerId: true, causeKind: true, state: true,
         scheduledAt: true, startedAt: true, finishedAt: true, updatedAt: true,
         claimedByMachineId: true, attempt: true, account: { select: { seq: true } },
+        automation: { select: { scopeSessionId: true, armedWorkflowGrant: true } },
     } } } });
     for (const { run } of assignments) {
         if (!input.socket.connected) return;
@@ -39,7 +52,7 @@ export async function replayWorkflowRunMachineWakes(input: Readonly<{
             timestamp: new Date().toISOString(), machineId: input.machineId });
         input.socket.emit('update', buildAutomationRunMachineWakeUpdate({ accountId: input.custodianAccountId,
             machineId: input.machineId, run, cursor: run.account.seq,
-            ...requesterCustodyWake(run, run.accountId, input.custodianAccountId),
+            ...requesterCustodyWake(run, run.accountId, input.custodianAccountId, isTeamArmedRule(run.automation)),
         }));
     }
 }
@@ -51,9 +64,14 @@ export async function publishWorkflowRunMachineWakeInTx(tx: Tx, params: Readonly
     cursor: { resolveCursor(): number };
     workflowControl?: 'cancel_requested' | 'review_resolved';
     admittedTargets?: readonly AdmittedWorkflowMachineTarget[];
+    teamArmed?: boolean;
 }>) {
     const targets = params.admittedTargets ?? await readWorkflowRunMachineTargetsInTx(tx, params);
     if (targets.length === 0) return;
+    const teamArmed = params.teamArmed ?? (params.run.state === 'queued' && params.run.attempt === 0
+        && params.run.automationId !== null && targets.some(target => target.custodianAccountId !== params.accountId)
+        && isTeamArmedRule(await tx.automation.findUnique({ where: { id: params.run.automationId },
+            select: { scopeSessionId: true, armedWorkflowGrant: true } })));
     afterTx(tx, () => {
         const cursor = params.cursor.resolveCursor();
         for (const target of targets) {
@@ -61,7 +79,7 @@ export async function publishWorkflowRunMachineWakeInTx(tx: Tx, params: Readonly
                 timestamp: new Date().toISOString(), machineId: target.machineId });
             emitAutomationRunUpdatedToMachineOnly({ accountId: target.custodianAccountId,
                 machineId: target.machineId, run: params.run, cursor,
-                ...requesterCustodyWake(params.run, params.accountId, target.custodianAccountId),
+                ...requesterCustodyWake(params.run, params.accountId, target.custodianAccountId, teamArmed),
                 ...(params.workflowControl ? { workflowControl: params.workflowControl } : {}),
             });
         }
@@ -81,6 +99,8 @@ export async function publishQueuedAutomationRuleMachineWakesInTx(tx: Tx, params
         scheduledAt: Timestamp; startedAt: Timestamp | null; finishedAt: Timestamp | null; updatedAt: Timestamp;
         machineId: string; accountId: string; installationId: string | null; admittedMachineInstallationId: string | null;
     }>;
+    const teamArmed = isTeamArmedRule(await tx.automation.findUnique({ where: { id: params.automationId },
+        select: { scopeSessionId: true, armedWorkflowGrant: true } }));
     const rows = await tx.$queryRaw<WakeRow[]>(prismaRuntime.sql`
         WITH ${automationRunClaimExclusionsCte(params.accountId, params.automationId)}, ranked AS (
             SELECT r.${id('id')}, r.${id('automationId')}, r.${id('triggerId')}, r.${id('causeKind')},
@@ -88,7 +108,9 @@ export async function publishQueuedAutomationRuleMachineWakesInTx(tx: Tx, params
                 r.${id('claimedByMachineId')}, r.${id('attempt')}, a.${id('machineId')}, a.${id('admittedMachineInstallationId')},
                 m.${id('accountId')}, m.${id('installationId')},
                 ROW_NUMBER() OVER (PARTITION BY a.${id('machineId')}, a.${id('admittedMachineInstallationId')},
-                    CASE WHEN m.${id('accountId')} = r.${id('accountId')} OR r.${id('causeKind')} = 'manual' THEN NULL
+                    CASE WHEN m.${id('accountId')} = r.${id('accountId')} THEN NULL
+                        WHEN ${teamArmed} AND r.${id('attempt')} = 0 THEN r.${id('id')}
+                        WHEN r.${id('causeKind')} = 'manual' THEN NULL
                         ELSE COALESCE(r.${id('triggerId')}, r.${id('id')}) END
                     ORDER BY r.${id('id')}) AS ordinal
             FROM ${id('AutomationRun')} r JOIN ${id('AutomationRunAssignment')} a ON a.${id('runId')} = r.${id('id')}
@@ -105,10 +127,11 @@ export async function publishQueuedAutomationRuleMachineWakesInTx(tx: Tx, params
     for (const row of rows) {
         const target = workflowRunAdmittedMachineTarget(params.accountId, row, { ...row, id: row.machineId });
         if (!target) continue;
-        const route = JSON.stringify([target.machineId, requesterCustodyWake(row, params.accountId, target.custodianAccountId)]);
+        const wake = requesterCustodyWake({ ...row, state: 'queued' }, params.accountId, target.custodianAccountId, teamArmed);
+        const route = JSON.stringify([target.machineId, wake.teamArmedFirstStart ? row.id : wake]);
         if (emittedRoutes.has(route)) continue;
         emittedRoutes.add(route);
-        await publishWorkflowRunMachineWakeInTx(tx, { ...params, admittedTargets: [target], run: {
+        await publishWorkflowRunMachineWakeInTx(tx, { ...params, teamArmed, admittedTargets: [target], run: {
             ...row, state: 'queued', scheduledAt: timestamp(row.scheduledAt), updatedAt: timestamp(row.updatedAt),
             startedAt: row.startedAt === null ? null : timestamp(row.startedAt),
             finishedAt: row.finishedAt === null ? null : timestamp(row.finishedAt),

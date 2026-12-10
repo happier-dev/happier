@@ -29,6 +29,8 @@ import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnve
 import { AutomationAccountCurrentnessWitnessV1Schema } from './automationAccountCurrentnessV1.js';
 import { AutomationArmingGrantV1Schema, automationArmingGrantXWingContextV1,
   type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
+import { openAutomationRunTriggerEvidenceForInstallationV1,
+  type AutomationTriggerInstallationOccurrenceV1 } from './automationEventTriggerEvidence.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from './automationWorkflowRecipeSchemaV2.js';
 
 type LaunchSettings = Pick<AccountSettings,
@@ -242,9 +244,12 @@ export async function openTeamControllerArmedWorkflowGrantV1<T>(input: Readonly<
   installationXWingSeed: Uint8Array;
   /** Verified current requester proof from the private enrollment fence. */
   requesterBinding: AccountPqCurrentBindingProof;
+  /** Required when Home admits an occurrence with installation-encrypted trigger evidence. */
+  trigger?: Readonly<{ envelope: unknown; occurrence: AutomationTriggerInstallationOccurrenceV1 }>;
   use: (opened: Readonly<{ material: ArmedWorkflowRunMaterialV1;
     delegation: NonNullable<Awaited<ReturnType<typeof readTeamControllerArmingDelegationV1>>>;
-    delegateSigningSeed: Uint8Array }>) => Promise<T>;
+    delegateSigningSeed: Uint8Array;
+    trigger: Awaited<ReturnType<typeof openAutomationRunTriggerEvidenceForInstallationV1>> }>) => Promise<T>;
 }>): Promise<T | null> {
   const { grant, installation, requesterBinding, installationEd25519SecretKey } = input;
   if (installation.homeId !== grant.homeId || requesterBinding.binding.accountId !== grant.accountId
@@ -258,6 +263,10 @@ export async function openTeamControllerArmedWorkflowGrantV1<T>(input: Readonly<
     machineId: installation.machineId, installationId: installation.installationId,
     accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk, nowMs: input.nowMs });
   if (!delegation || delegation.delegate.accountId !== installation.accountId) return null;
+  const trigger = input.trigger ? await openAutomationRunTriggerEvidenceForInstallationV1({ ...input.trigger,
+    grant, installation, requesterBinding, presetId: input.presetId, nowMs: input.nowMs,
+    installationXWingSeed: input.installationXWingSeed }) : null;
+  if (input.trigger && !trigger) return null;
   const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: grant.sealedContent,
     recipientXWingSeed: input.installationXWingSeed, expectedRecipientXWingPk: installation.installationXWingPk,
     context: automationArmingGrantXWingContextV1(grant) });
@@ -274,7 +283,7 @@ export async function openTeamControllerArmedWorkflowGrantV1<T>(input: Readonly<
     installationId: installation.installationId, installationSecretKey: installationEd25519SecretKey });
   if (!delegateSigningSeed) return null;
   try {
-    return await input.use({ material, delegation, delegateSigningSeed });
+    return await input.use({ material, delegation, delegateSigningSeed, trigger });
   } finally {
     delegateSigningSeed.fill(0);
   }

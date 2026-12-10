@@ -1,5 +1,9 @@
 import type { AutomationV3WorkerClaimRequest } from '@happier-dev/protocol/automations/automationApiV3';
-import { verifyRestrictedWorkflowClaimGrantInTx } from '@/app/automations/automationArmingGrant';
+import {
+    readArmedWorkflowStartForRunInTx,
+    verifyRestrictedWorkflowClaimGrantInTx,
+    type ArmedWorkflowStartInstalledController,
+} from '@/app/automations/automationArmingGrant';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
@@ -773,20 +777,30 @@ export async function recordWorkflowRequesterCustodyUnavailable(input: Readonly<
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'workflow-requester-custody-refusal' });
 }
 
-/** An exact active claim may settle a key refusal before any private execution begins. */
-export async function failUninitializedWorkflowRunForMissingKey(input: Readonly<{
+/** An exact active claim may settle a key or Team rearm refusal before any private execution begins. */
+export async function failUninitializedWorkflowRunForPrivateRefusal(input: Readonly<{
     accountId: string; runId: string; machineId: string; installationId: string;
     attempt: number; accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-}> & WorkflowLifecyclePoolInput): Promise<boolean> {
+}> & (Readonly<{ errorCode: 'waiting_for_keys' }> | Readonly<{
+    errorCode: 'automation_rearm_required'; installedController: ArmedWorkflowStartInstalledController;
+}>) & WorkflowLifecyclePoolInput): Promise<boolean> {
     try {
         return await inTx(async tx => {
             const mode = await loadCurrentWorkflowAccountModeTx(tx, input.accountId, input.accountCurrentness, input.runId);
             if (mode !== "e2ee") return false;
             const now = new Date();
+            const team = input.errorCode === 'automation_rearm_required';
+            if (team) {
+                if (input.attempt !== 1 || input.installedController.accountId === input.accountId) return false;
+                const start = await readArmedWorkflowStartForRunInTx(tx, {
+                    accountId: input.accountId, runId: input.runId, installedController: input.installedController,
+                }, { machineId: input.machineId, now, requireClaim: 'snapshot' });
+                if (start.status !== 'available' || !start.teamController) return false;
+            }
             const result = await failAutomationRunWithoutContentInTx({ tx, accountId: input.accountId, runId: input.runId,
-                previousState: 'claimed', errorCode: 'waiting_for_keys', settleWorkflowCustody: true, now,
+                previousState: 'claimed', errorCode: input.errorCode, settleWorkflowCustody: true, now,
                 where: { ...automationRunWithoutExecutionWhere, workflowCustodyState: 'pending',
-                    workflowAcceptedSnapshotEnvelope: { not: null }, claimedByMachineId: input.machineId,
+                    workflowAcceptedSnapshotEnvelope: team ? null : { not: null }, claimedByMachineId: input.machineId,
                     attempt: input.attempt, leaseExpiresAt: workerLeaseActiveWhere(now), assignments: { some: {
                         machineId: input.machineId, admittedMachineInstallationId: input.installationId,
                     } } } });
@@ -836,6 +850,38 @@ export async function publishAdmittedAutomationWorkflowRunChangeTx(tx: Tx, param
 }
 
 /** Freezes resolved Automation inputs once, before any root or effect is admitted. */
+type TeamWorkflowFirstStart = Readonly<{
+    armingGrantId: string;
+    controller: ArmedWorkflowStartInstalledController;
+}>;
+
+async function verifyWorkflowPrivateFirstStartInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    runId: string;
+    machineId: string;
+    restrictedRunGrant?: AutomationV3WorkerClaimRequest["restrictedRunGrant"];
+    teamFirstStart?: TeamWorkflowFirstStart;
+}>, now: Date, operation: "snapshot" | "initialize"): Promise<string | undefined> {
+    const { restrictedRunGrant: grant, teamFirstStart: team } = input;
+    if (grant) {
+        if (team || !await verifyRestrictedWorkflowClaimGrantInTx(tx, { grant, now, firstAttempt: operation })) {
+            throw new WorkflowRunServiceError("run_access_denied");
+        }
+        return grant.installationId;
+    }
+    if (!team) return undefined;
+    if (team.controller.machineId !== input.machineId || team.controller.accountId === input.accountId) {
+        throw new WorkflowRunServiceError("run_access_denied");
+    }
+    const start = await readArmedWorkflowStartForRunInTx(tx, {
+        accountId: input.accountId, runId: input.runId, installedController: team.controller,
+    }, { machineId: input.machineId, now, requireClaim: operation });
+    if (start.status !== 'available' || !start.teamController || start.grant.armingGrantId !== team.armingGrantId) {
+        throw new WorkflowRunServiceError("run_access_denied");
+    }
+    return team.controller.installationId;
+}
+
 export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly<{
     accountId: string; runId: string; automationId: string; machineId: string;
     expectedAttempt: number; expectedRevision: number;
@@ -848,12 +894,17 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
     recipientKeyEnvelopes?: readonly WorkflowRunRecipientKeyEnvelopeV1[];
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
     restrictedRunGrant?: AutomationV3WorkerClaimRequest["restrictedRunGrant"];
+    teamFirstStart?: TeamWorkflowFirstStart;
 }> & WorkflowLifecyclePoolInput) {
     if (!Number.isSafeInteger(params.expectedAttempt) || params.expectedAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
     const grant = params.restrictedRunGrant;
     if (grant && (grant.accountId !== params.accountId || grant.runId !== params.runId
         || grant.automationId !== params.automationId || grant.machineId !== params.machineId
         || params.expectedAttempt !== 1)) throw new WorkflowRunServiceError("run_access_denied");
+    if (params.teamFirstStart && (params.expectedAttempt !== 1 || params.originSessionId !== undefined
+        || params.resultDelivery !== undefined || params.sourceArtifactId != null || params.visibleTeamId != null)) {
+        throw new WorkflowRunServiceError("run_access_denied");
+    }
     return await inTx(async (tx) => {
         // Only unresolved snapshots have a prospective audience. Rejoin keeps
         // the frozen Team even when current grants require a new choice.
@@ -867,15 +918,13 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
                 ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }) },
         }));
         const now = new Date();
-        if (grant && !await verifyRestrictedWorkflowClaimGrantInTx(tx, { grant, now, firstAttempt: "snapshot" })) {
-            throw new WorkflowRunServiceError("run_access_denied");
-        }
-        const restriction = grant ? {
+        const installationId = await verifyWorkflowPrivateFirstStartInTx(tx, params, now, "snapshot");
+        const restriction = installationId ? {
             state: "claimed" as const,
             leaseExpiresAt: { gt: now },
         } : {};
         const assignment = { machineId: params.machineId,
-            ...(grant ? { admittedMachineInstallationId: grant.installationId } : {}) };
+            ...(installationId ? { admittedMachineInstallationId: installationId } : {}) };
         const mode = unresolved
             ? await assertCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness)
             : await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
@@ -1036,20 +1085,22 @@ export async function initializeWorkflowRunExecution(params: Readonly<{
     rootLifecycle?: "running";
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
     restrictedRunGrant?: AutomationV3WorkerClaimRequest["restrictedRunGrant"];
+    teamFirstStart?: TeamWorkflowFirstStart;
 }>) {
     const grant = params.restrictedRunGrant;
     if (grant && (grant.accountId !== params.accountId || grant.runId !== params.runId
         || grant.machineId !== params.machineId || params.parentAttempt !== 1)) {
         throw new WorkflowRunServiceError("run_access_denied");
     }
+    if (params.teamFirstStart && (params.parentAttempt !== 1 || params.rootLifecycle !== "running")) {
+        throw new WorkflowRunServiceError("run_access_denied");
+    }
     return await inTx(async (tx) => {
         if (!WorkflowInvocationRecordIdSchema.safeParse(params.rootInvocation.id).success || !Number.isSafeInteger(params.parentAttempt) || params.parentAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
         const mode = await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
-        if (grant && !await verifyRestrictedWorkflowClaimGrantInTx(tx, { grant, now: new Date(), firstAttempt: "initialize" })) {
-            throw new WorkflowRunServiceError("run_access_denied");
-        }
+        const installationId = await verifyWorkflowPrivateFirstStartInTx(tx, params, new Date(), "initialize");
         const assignment = { machineId: params.machineId,
-            ...(grant ? { admittedMachineInstallationId: grant.installationId } : {}) };
+            ...(installationId ? { admittedMachineInstallationId: installationId } : {}) };
         assertWorkflowStoredEnvelopeOuterForMode({ raw: params.checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.runId } });
         assertWorkflowStoredEnvelopeOuterForMode({ raw: params.rootInvocation.contentEnvelope, mode, binding: { v: 1, purpose: "invocation_progress", accountId: params.accountId, runId: params.runId, recordId: params.rootInvocation.id, sequence: "0", parentRecordId: null, memberOrdinal: "0", attempt: "0" } });
         const destinationWrites = params.rootInvocation.destinationWrites ?? [];
@@ -1061,13 +1112,13 @@ export async function initializeWorkflowRunExecution(params: Readonly<{
         });
         if (existing && existing.workflowCheckpointEnvelope !== null) {
             const roots = existing.workflowInvocations as InvocationRow[];
-            if ((!grant || (existing.state === "running" && existing.revision === params.expectedRevision + 1
+            if ((!installationId || (existing.state === "running" && existing.revision === params.expectedRevision + 1
                     && roots[0]?.lifecycle === (params.rootLifecycle ?? "pending")))
                 && roots.length === 1
                 && roots[0]!.id === params.rootInvocation.id
                 && roots[0]!.contentEnvelope === params.rootInvocation.contentEnvelope
                 && decodeStoredText(existing.workflowCheckpointEnvelope, existing.workflowCheckpointEnvelopeBytes) === params.checkpointEnvelope) {
-                if (grant || destinationWrites.length) {
+                if (installationId || destinationWrites.length) {
                     const storedRows = await tx.workflowRunDestination.findMany({
                         where: { rootRecordId: roots[0]!.id }, select: { ordinal: true, contentEnvelope: true },
                     });
@@ -1084,7 +1135,7 @@ export async function initializeWorkflowRunExecution(params: Readonly<{
         }
         if (!existing
             || existing.revision !== params.expectedRevision
-            || (existing.state !== "claimed" && (grant || (existing.state !== "queued" && existing.state !== "running")))
+            || (existing.state !== "claimed" && (installationId || (existing.state !== "queued" && existing.state !== "running")))
             || existing.workflowCustodyState !== "pending"
             || existing.workflowInvocations.length !== 0) {
             throw new WorkflowRunServiceError("currentness_conflict");
@@ -1106,7 +1157,7 @@ export async function initializeWorkflowRunExecution(params: Readonly<{
                 claimedByMachineId: params.machineId,
                 attempt: params.parentAttempt,
                 revision: params.expectedRevision,
-                ...(grant ? { state: "claimed", leaseExpiresAt: { gt: now },
+                ...(installationId ? { state: "claimed", leaseExpiresAt: { gt: now },
                     assignments: { some: assignment }, workflowAcceptedSnapshotEnvelope: { not: null } }
                     : { state: { in: ["queued", "claimed", "running"] } }),
                 workflowCustodyState: "pending",

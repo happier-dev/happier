@@ -28,6 +28,7 @@ import {
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
+import { createAutomationTriggerInstallationEvidenceWriter } from './automationTriggerInstallationEvidence';
 
 import {
   AutomationEventStoredDefinitionsConflictError,
@@ -361,6 +362,7 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
     onAdopted: params.onAdopted,
     revalidateCallerMaterialization: params.revalidateCallerMaterialization,
     resolveAccountEncryption,
+    writeInstallationEvidence: createAutomationTriggerInstallationEvidenceWriter(params.credentials),
     resolveAdmissionAccountEncryption: (mode, signal) =>
       resolveAccountEncryptionFrom((currentnessSignal) => resolveAdmissionAccountEncryptionCurrentness(mode, currentnessSignal))(signal),
     readStoredDefinitions: async (request) => {

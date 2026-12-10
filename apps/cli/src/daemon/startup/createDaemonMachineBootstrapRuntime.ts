@@ -307,6 +307,7 @@ export function createDaemonMachineBootstrapRuntime(
     externalActionIngressOwner?: ExternalActionIngressOwner;
     createWorkflowRunCoordinatorForMachine?: (input: Readonly<{
       machineId: string;
+      teamArmedFirstStart?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['teamArmedFirstStart'];
       onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
       requesterCredentials?: StoredCredentials;
       requesterWorkAttributionV1?: RequesterWorkAttributionV1;
@@ -870,12 +871,54 @@ export function createDaemonMachineBootstrapRuntime(
           }
         }
         : null;
+      const homeIdentity = await params.resolveCurrentServerIdentityId?.();
+      const createCoordinator = params.createWorkflowRunCoordinatorForMachine;
+      const claimTeamArmedStart: Parameters<typeof startAutomationWorker>[0]['claimTeamArmedStart'] =
+        automationApiMachine && requesterWorkAttributionV1 && homeIdentity && createCoordinator
+          ? async ({ runId, claimRun, failRun, leaseDurationMs, signal }) => {
+              const isCurrent = () => !signal.aborted && connectedApiMachine === automationApiMachine
+                && !params.isShuttingDown() && configuration.activeServerId === automationHomeId;
+              if (params.getServerFeaturesSnapshot?.()?.status !== 'ready') await params.refreshServerFeaturesSnapshot?.();
+              const installation = readInstallationIdentityIfExistsSync();
+              if (!isCurrent() || params.isWorkflowFeatureEnabled?.() !== true
+                || !installation || installation.installationId !== requesterWorkAttributionV1.installationId
+                || await params.resolveCurrentServerIdentityId?.() !== homeIdentity) return {
+                  state: 'failed', reason: 'automation_rearm_required', admission: 'refused',
+                };
+              const [{ runInstalledRestrictedWorkflowFirstStart }, { readOrCreateInstallationXWingSeed }] = await Promise.all([
+                import('../workflows/runInstalledRestrictedWorkflowFirstStart'),
+                import('../identity/store'),
+              ]);
+              return await runInstalledRestrictedWorkflowFirstStart({
+                ...requesterWorkAttributionV1, homeId: homeIdentity, teamArmedRunId: runId,
+                signal, leaseDurationMs, claimRun, failRun,
+                loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(installation),
+                loadInstallationEd25519SecretKey: async () => Buffer.from(installation.privateKey, 'base64url'),
+                coordinate: async claim => {
+                  const firstStart = claim.restrictedFirstStart;
+                  if (!isCurrent() || !firstStart?.teamArmingGrantId) return {
+                    state: 'failed', reason: 'automation_rearm_required', admission: 'refused',
+                  };
+                  const coordinate = await createCoordinator({
+                    machineId: runtimeMachineId, teamArmedFirstStart: { runId, accountId: firstStart.accountId },
+                    machineAdmissionTransport: async () => { throw new Error('restricted_run_session_admission_unavailable'); },
+                    machineActionDirectTargetTransport: {
+                      machineId: runtimeMachineId,
+                      invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, options),
+                    },
+                  });
+                  return await coordinate(claim);
+                },
+              });
+            }
+          : undefined;
       const worker = startAutomationWorker({
         admissionDrain: params.admissionDrain,
+        claimTeamArmedStart,
         token: params.credentials.token,
         credentials: params.credentials,
         machineId: runtimeMachineId,
-        requesterHomeServerIdentityId: await params.resolveCurrentServerIdentityId?.() ?? undefined,
+        requesterHomeServerIdentityId: homeIdentity ?? undefined,
         ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
         ...(coordinateWorkflowRun ? { coordinateWorkflowRun } : {}),
         recoverWorkflowRuns: async (runId, requester, signal) => {

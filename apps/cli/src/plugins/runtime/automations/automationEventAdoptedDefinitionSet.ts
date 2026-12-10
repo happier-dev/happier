@@ -21,6 +21,7 @@ import {
   type AdmittedAutomationAccountEncryptionV1,
 } from './automationAccountCurrentness';
 import { readCurrentPluginWebhookInvocationReferenceV1 } from '../webhooks/pluginWebhookInvocationReference';
+import type { createAutomationTriggerInstallationEvidenceWriter } from './automationTriggerInstallationEvidence';
 
 /** HTTP transport marks the parsed object without extending the strict JSON result. */
 export const automationEventWorkflowSubjectIndexSupport = Symbol('automationEventWorkflowSubjectIndexSupport');
@@ -497,16 +498,16 @@ function projectionMatchesStoredDefinition(
  * modes partition here, so the count of positions a request carries is decided
  * once, by the transport owner, and never by an Automation-local ceiling.
  */
-function collectBoundedRequestItems<TItem>(params: Readonly<{
+async function collectBoundedRequestItems<TItem>(params: Readonly<{
   /** The exact body this run will be sent in, with its item array still empty. */
   bodyWithoutItems: unknown;
   /** Supplies the next ordered item, or `null` once the snapshot is exhausted. */
-  readNextItem: () => TItem | null;
-}>): Readonly<{ items: readonly TItem[]; carried: TItem | null }> {
+  readNextItem: () => TItem | null | Promise<TItem | null>;
+}>): Promise<Readonly<{ items: readonly TItem[]; carried: TItem | null }>> {
   const budget = createServerHttpRequestBodyItemBudgetV1(params.bodyWithoutItems);
   const items: TItem[] = [];
   for (;;) {
-    const item = params.readNextItem();
+    const item = await params.readNextItem();
     if (item === null) return { items, carried: null };
     if (!budget.tryAdmit(item)) return { items, carried: item };
     items.push(item);
@@ -547,6 +548,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     mode: AutomationAccountCurrentnessWitnessV1['mode'],
     signal?: AbortSignal,
   ): Promise<AdmittedAutomationAccountEncryptionV1 | null>;
+  writeInstallationEvidence?: ReturnType<typeof createAutomationTriggerInstallationEvidenceWriter>;
   readStoredDefinitions(params: Readonly<{
     caller: PluginMachineMaterializationRefV1;
     input: AutomationEventSourcesListInputV1;
@@ -1468,7 +1470,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
 
             const hostEvidence = { ...hostEvidenceBase, accountCurrentness };
             let cursor = definitionIndex;
-            const run = collectBoundedRequestItems({
+            const run = await collectBoundedRequestItems({
               bodyWithoutItems: {
                 v: 1,
                 caller: request.caller,
@@ -1540,9 +1542,9 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           payloadValidationCache.set(validator, valid);
           return valid;
         };
-        const buildEncryptedDefinition = (
+        const buildEncryptedDefinition = async (
           selectedDefinition: AutomationEventAdoptedDefinitionSnapshotRecordV1,
-        ): AutomationEventAdmitEncryptedDefinitionEvidenceV1 => {
+        ): Promise<AutomationEventAdmitEncryptedDefinitionEvidenceV1> => {
           const definition = selectedDefinition.definition;
           const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
             eventRef: admissionInput.eventRef,
@@ -1611,7 +1613,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             return sealSkipped('filtered');
           }
 
-          const triggerEvidence = sealAutomationRunTriggerEvidenceEnvelopeV1({
+          const sealInput = {
             material: accountMaterial,
             writeRule,
             randomBytes: request.randomBytes,
@@ -1626,7 +1628,11 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
                 result: 'matched',
               },
             },
-          });
+          } as const;
+          const triggerEvidence = await params.writeInstallationEvidence?.({
+            ...sealInput, accountId: request.accountId, automationId: definition.automationId, signal,
+            occurrence: { triggerId: definition.triggerId, triggerRevision: definition.triggerRevision, occurrenceKey },
+          }) ?? sealAutomationRunTriggerEvidenceEnvelopeV1(sealInput);
           return {
             ...baseWithoutEnvelope,
             triggerEvidenceEnvelope: triggerEvidence,
@@ -1642,7 +1648,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             signal.throwIfAborted();
             if (!await isCurrent(signal)) return;
 
-            const run = collectBoundedRequestItems({
+            const run = await collectBoundedRequestItems({
               bodyWithoutItems: {
                 v: 1,
                 caller: request.caller,
@@ -1654,16 +1660,14 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
               },
               // Evidence rejected by the budget stays sealed and is carried
               // into the next request rather than being derived twice.
-              readNextItem: (): AutomationEventAdmitEncryptedDefinitionEvidenceV1 | null => {
+              readNextItem: (): AutomationEventAdmitEncryptedDefinitionEvidenceV1 | null | Promise<AutomationEventAdmitEncryptedDefinitionEvidenceV1> => {
                 if (carriedEvidence !== null) {
                   const carried = carriedEvidence;
                   carriedEvidence = null;
                   return carried;
                 }
                 if (definitionIndex >= selected.length) return null;
-                const next = buildEncryptedDefinition(selected[definitionIndex]!);
-                definitionIndex += 1;
-                return next;
+                return buildEncryptedDefinition(selected[definitionIndex++]!);
               },
             });
             carriedEvidence = run.carried;

@@ -51,17 +51,19 @@ import type { Tx } from '@/storage/inTx';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { prismaRuntime } from '@/storage/prisma';
 import type { Prisma } from '@prisma/client';
+import { AutomationTriggerInstallationOccurrenceV1Schema, type AutomationTriggerInstallationOccurrenceV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 
 import { fetchAutomationAccountCurrentnessWitnessTx } from './automationAccountCurrentness';
 import { hasExplicitAutomationRunTarget, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { failAutomationRunWithoutContentInTx } from './automationRunSucceeded';
+import { readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefinitionEnvelopeOuterForMode } from './automationStoredContentRead';
 import { AutomationValidationError } from './automationValidation';
 
 async function readGrantAccountBindingInTx(
     tx: Tx,
     accountId: string,
     grant: Readonly<{ homeId: string; recipientBindingDigest?: string }>,
-): Promise<{ tokenEpoch: number; mlDsa65Pk: string; recipientBindingDigest: string } | null> {
+) {
     const [homeId, signing, account] = await Promise.all([
         readCurrentServerIdentityId(process.env, tx),
         readCurrentAccountPqBindingInTx(tx, accountId),
@@ -70,7 +72,7 @@ async function readGrantAccountBindingInTx(
     if (!account || account.status !== 'active' || !signing || homeId !== grant.homeId || signing.binding.homeId !== grant.homeId) return null;
     const recipientBindingDigest = computeAccountPqBindingDigestV1(signing.proof);
     if (grant.recipientBindingDigest !== undefined && grant.recipientBindingDigest !== recipientBindingDigest) return null;
-    return { tokenEpoch: account.tokenEpoch, mlDsa65Pk: signing.binding.mlDsa65Pk, recipientBindingDigest };
+    return { tokenEpoch: account.tokenEpoch, mlDsa65Pk: signing.binding.mlDsa65Pk, recipientBindingDigest, proof: signing.proof };
 }
 
 type HostedEscrowArm = Extract<AccountArmedWorkflowGrantV1, { issuerMode: 'hosted_escrow' }>;
@@ -369,6 +371,62 @@ async function readVerifiedTeamControllerArmingInstallationInTx(
     return recipient?.installation?.homeId === homeId ? recipient.installation : null;
 }
 
+/** Provides an Account author the current installation and private definition for one trigger revision. */
+export async function readAutomationTriggerRecipientContextInTx(tx: Tx, input: Readonly<{
+    accountId: string; automationId: string; triggerId: string; triggerRevision: number;
+}>) {
+    if (!pqcWriterActivationEnabled) return null;
+    const { accountId, automationId, triggerId, triggerRevision } = input;
+    const trigger = await tx.automationTrigger.findFirst({
+        where: {
+            id: triggerId, automationId, revision: triggerRevision, enabled: true, deletedAt: null,
+            kind: { in: ['pluginEvent', 'prComment', 'ciFailed'] },
+            automation: { accountId, enabled: true, deletedAt: null, scopeSessionId: null },
+        },
+        select: {
+            kind: true, eventPluginId: true, eventLocalId: true, sourceSelectorId: true, definitionEnvelope: true,
+            automation: { select: { templateCiphertext: true, templateVersion: true, armedWorkflowGrant: true } },
+        },
+    });
+    if (!trigger?.definitionEnvelope) return null;
+    const arm = AccountArmedWorkflowGrantV1Schema.safeParse(trigger.automation.armedWorkflowGrant);
+    if (!arm.success || arm.data.issuerMode === 'hosted_escrow') return null;
+    const grant = arm.data;
+    const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(trigger.automation.templateCiphertext);
+    const preset = recipe.kind === 'available' ? recipe.recipe.presetTarget : undefined;
+    if (grant.accountId !== accountId || grant.automationId !== automationId
+        || grant.templateVersion !== trigger.automation.templateVersion
+        || recipe.kind !== 'available' || recipe.recipe.templateVersion !== grant.templateVersion
+        || preset?.homeId !== grant.homeId || !preset.controllerMachineId) return null;
+    const requester = await readGrantAccountBindingInTx(tx, accountId, grant);
+    if (!requester || requester.tokenEpoch !== grant.tokenEpoch) return null;
+    const delegation = await readTeamControllerArmingDelegationV1({
+        grant, presetId: preset.presetId, machineId: preset.controllerMachineId,
+        accountMlDsa65Pk: requester.mlDsa65Pk, nowMs: Date.now(),
+    });
+    if (!delegation) return null;
+    const installationBinding = await readTeamControllerArmingInstallationInTx(tx, delegation);
+    if (!installationBinding) return null;
+    const controller = await readCurrentAccountPqBindingInTx(tx, delegation.delegate.accountId);
+    if (!controller || controller.binding.homeId !== grant.homeId) return null;
+    const binding = readAutomationTriggerDefinitionBinding({
+        automationId, triggerId, triggerRevision, triggerKind: trigger.kind,
+        triggerEventPluginId: trigger.eventPluginId, triggerEventLocalId: trigger.eventLocalId,
+        triggerSourceSelectorId: trigger.sourceSelectorId,
+    });
+    if (!binding) return null;
+    const definition = validateAutomationTriggerDefinitionEnvelopeOuterForMode({ raw: trigger.definitionEnvelope, mode: 'e2ee', binding });
+    if (definition.kind !== 'available' || definition.envelope.t !== 'encrypted') return null;
+    return {
+        grant,
+        presetId: preset.presetId,
+        requesterBinding: requester.proof,
+        installationBinding,
+        controllerAccountMlDsa65Pk: controller.binding.mlDsa65Pk,
+        triggerDefinition: { binding, envelope: definition.envelope },
+    };
+}
+
 export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     accountId: string;
     automationId: string;
@@ -513,6 +571,7 @@ type FrozenArmedWorkflowRunInputs = Readonly<{
     triggerEvidenceEnvelope: string | null;
     triggerDefinitionEnvelope: string | null;
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
+    triggerOccurrence?: AutomationTriggerInstallationOccurrenceV1;
 }>;
 
 type ArmedWorkflowStartPlacement = Readonly<{
@@ -521,31 +580,56 @@ type ArmedWorkflowStartPlacement = Readonly<{
     controllerMachineId: string | null;
     controllerInstallationId: string | null;
 }>;
-type ArmedWorkflowRunReplay = Readonly<{ machineId: string; now: Date; state?: 'running' }>;
+export type ArmedWorkflowStartInstalledController = Readonly<{
+    accountId: string;
+    machineId: string;
+    installationId: string;
+}>;
+type ArmedWorkflowRunReplay = Readonly<{
+    machineId: string;
+    now: Date;
+    state?: 'running';
+    requireClaim?: 'snapshot' | 'initialize';
+}>;
+type TeamControllerArmedWorkflowStart = Readonly<{
+    presetId: string;
+    installation: MachineInstallationBindingPayloadV1;
+    requesterBinding: AccountPqCurrentBindingProof;
+}>;
+const privateStartRequired = { ...rearmRequired, privateStartRequired: true } as const;
 type AvailableArmedWorkflowStart = Readonly<{
     status: 'available';
     grant: AccountArmedWorkflowGrantV1;
     frozenInputs: FrozenArmedWorkflowRunInputs;
+    teamController?: TeamControllerArmedWorkflowStart;
 }>;
 
 /** Currentness for both cold enrollment and an ordinary first claim, against the queued input. */
 export async function readArmedWorkflowStartForRunInTx(
     tx: Tx,
-    input: Readonly<{ accountId: string; runId: string; placedTarget?: ArmedWorkflowStartPlacement }>,
+    input: Readonly<{
+        accountId: string; runId: string; placedTarget?: ArmedWorkflowStartPlacement;
+        installedController?: ArmedWorkflowStartInstalledController;
+    }>,
     replay?: ArmedWorkflowRunReplay,
-): Promise<typeof rearmRequired | AvailableArmedWorkflowStart | Readonly<{ status: 'no_run' | 'unarmed' }>> {
-    const { accountId, runId, placedTarget } = input;
+): Promise<typeof rearmRequired | typeof privateStartRequired | AvailableArmedWorkflowStart | Readonly<{ status: 'no_run' | 'unarmed' }>> {
+    const { accountId, runId, placedTarget, installedController } = input;
     const run = await tx.automationRun.findFirst({
         where: { id: runId, accountId },
         select: {
             automationId: true, state: true, attempt: true, errorCode: true, claimedByMachineId: true, leaseExpiresAt: true,
             admittedPresetPlacement: true,
+            workflowCheckpointEnvelope: true,
             executionInputEnvelope: true,
             triggerEvidenceEnvelope: true,
             triggerId: true,
+            causeKind: true,
+            causeTriggerKind: true,
             causeTriggerRevision: true,
+            occurrenceKey: true,
             automation: { select: {
-                enabled: true, deletedAt: true, templateVersion: true, templateCiphertext: true, armedWorkflowGrant: true,
+                enabled: true, deletedAt: true, scopeSessionId: true, templateVersion: true,
+                templateCiphertext: true, armedWorkflowGrant: true,
             } },
         },
     });
@@ -553,9 +637,11 @@ export async function readArmedWorkflowStartForRunInTx(
     if (run.state === 'failed' && run.attempt === 0 && run.errorCode === rearmRequired.status) return rearmRequired;
     const row = run.automation;
     if (!row || row.armedWorkflowGrant === null) return { status: 'unarmed' };
-    const firstStart = run.state === 'queued' && run.attempt === 0;
+    const firstStart = !replay?.requireClaim && run.state === 'queued' && run.attempt === 0;
+    const recordedInitialization = replay?.requireClaim === 'initialize'
+        && run.state === 'running' && run.workflowCheckpointEnvelope !== null;
     const sameClaim = replay !== undefined
-        && run.state === (replay.state ?? 'claimed') && run.attempt === 1
+        && (run.state === (replay.state ?? 'claimed') || recordedInitialization) && run.attempt === 1
         && run.claimedByMachineId === replay.machineId && run.leaseExpiresAt !== null && run.leaseExpiresAt > replay.now;
     if ((!firstStart && !sameClaim) || !row.enabled || row.deletedAt !== null || !run.executionInputEnvelope) {
         return rearmRequired;
@@ -571,8 +657,17 @@ export async function readArmedWorkflowStartForRunInTx(
     const preset = recipe.recipe.presetTarget;
     if (!preset || preset.homeId !== grant.homeId) return rearmRequired;
 
+    const expiresNow = replay?.now ?? new Date();
+    const isTeamArm = grant.issuerMode !== 'hosted_escrow' && grant.armingDelegation?.delegate.kind === 'teamController';
+    if (isTeamArm) {
+        if (row.scopeSessionId !== null || !pqcWriterActivationEnabled) return rearmRequired;
+        if (!placedTarget && !installedController) return privateStartRequired;
+    }
+    if (installedController && (!isTeamArm || placedTarget)) return rearmRequired;
+
     const placement = readAutomationRunPresetPlacement({ admittedPresetPlacement: run.admittedPresetPlacement });
     if (placement) {
+        if (installedController) return rearmRequired;
         if (placement.homeId !== preset.homeId || placement.presetId !== preset.presetId
             || placement.controllerMachineId !== preset.controllerMachineId
             || placement.templateVersion !== grant.templateVersion) return rearmRequired;
@@ -587,8 +682,31 @@ export async function readArmedWorkflowStartForRunInTx(
     if (!binding || binding.tokenEpoch !== grant.tokenEpoch
         || await selectedResourceRefusalInTx(tx, accountId, grant.resources) !== null) return rearmRequired;
 
-    if (grant.issuerMode === 'hosted_escrow') {
-        if (!grant.armingDelegation
+    let teamController: TeamControllerArmedWorkflowStart | undefined;
+    if (isTeamArm) {
+        if (!preset.controllerMachineId) return rearmRequired;
+        const delegation = await readTeamControllerArmingDelegationV1({
+            grant, presetId: preset.presetId, machineId: preset.controllerMachineId,
+            accountMlDsa65Pk: binding.mlDsa65Pk, nowMs: expiresNow.getTime(),
+        });
+        if (!delegation) return rearmRequired;
+        let installationId = placement?.controllerInstallationId;
+        if (installedController) {
+            if (installedController.accountId !== delegation.delegate.accountId
+                || installedController.machineId !== delegation.delegate.machineId) return rearmRequired;
+            const assignment = await tx.automationRunAssignment.findFirst({ where: {
+                runId, machineId: installedController.machineId, admittedMachineInstallationId: installedController.installationId,
+            }, select: { runId: true } });
+            if (!assignment) return rearmRequired;
+            installationId = installedController.installationId;
+        }
+        if (installationId !== delegation.delegate.installationId) return rearmRequired;
+        const verified = await readVerifiedTeamControllerArmingInstallationInTx(tx, delegation);
+        if (!verified) return rearmRequired;
+        const { accountSignature: _signature, ...installation } = verified;
+        teamController = { presetId: preset.presetId, installation, requesterBinding: binding.proof };
+    } else if (grant.issuerMode === 'hosted_escrow') {
+        if (!grant.armingDelegation || grant.hostedDelivery !== undefined
             || grant.armingDelegation.presetId !== preset.presetId || !placement
             || preset.controllerMachineId || placement.controllerInstallationId
             || !await isHostedMachinePresetTargetInTx(tx, { accountId, ...preset })
@@ -608,19 +726,36 @@ export async function readArmedWorkflowStartForRunInTx(
                 where: {
                     id: run.triggerId, automationId: grant.automationId, deletedAt: null, revision: run.causeTriggerRevision,
                 },
-                select: { definitionEnvelope: true },
+                select: { definitionEnvelope: true, enabled: true, kind: true },
             }),
     ]);
     if (accountCurrentness?.mode !== 'e2ee' || (run.triggerId !== null && trigger === null)) return rearmRequired;
+
+    let triggerOccurrence: AutomationTriggerInstallationOccurrenceV1 | undefined;
+    if (teamController && trigger) {
+        if (!trigger.enabled || run.causeKind !== 'trigger' || trigger.kind !== run.causeTriggerKind) return rearmRequired;
+        if (trigger.kind === 'pluginEvent' || trigger.kind === 'prComment' || trigger.kind === 'ciFailed') {
+            const occurrence = AutomationTriggerInstallationOccurrenceV1Schema.safeParse({
+                triggerId: run.triggerId, triggerRevision: run.causeTriggerRevision, occurrenceKey: run.occurrenceKey,
+            });
+            if (!occurrence.success || !run.triggerEvidenceEnvelope) return rearmRequired;
+            triggerOccurrence = occurrence.data;
+        } else if (trigger.kind !== 'schedule') {
+            return rearmRequired;
+        }
+    }
+
     return {
         status: 'available',
         grant,
+        ...(teamController ? { teamController } : {}),
         frozenInputs: {
             runId,
             automationRunId: runId,
             definitionEnvelope: run.executionInputEnvelope,
             triggerEvidenceEnvelope: run.triggerEvidenceEnvelope,
             triggerDefinitionEnvelope: trigger?.definitionEnvelope ?? null,
+            ...(triggerOccurrence ? { triggerOccurrence } : {}),
             accountCurrentness,
         },
     };

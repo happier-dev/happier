@@ -1,4 +1,5 @@
 import tweetnacl from 'tweetnacl';
+import { AxiosError, type AxiosResponse } from 'axios';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -130,6 +131,29 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
 afterEach(() => vi.restoreAllMocks());
 
 describe('scoped workflow claim admission', () => {
+  it('surfaces a typed installed Team arm refusal before reading any private material', async () => {
+    const { runInstalledRestrictedWorkflowFirstStart } = await import('./runInstalledRestrictedWorkflowFirstStart');
+    const claimRun = vi.fn(async () => { throw Object.assign(new AxiosError('Home refused the retained arm'), {
+      response: { status: 409, data: { error: 'automation_rearm_required' } } satisfies Partial<AxiosResponse>,
+    }); });
+    const failRun = vi.fn(async () => { throw new Error('unexpected settlement'); });
+    const readGrant = vi.fn(async () => { throw new Error('managed_grant_read'); });
+    const loadInstallationXWingSeed = vi.fn(async () => { throw new Error('private_seed_read'); });
+    const coordinate = vi.fn(async () => { throw new Error('workflow_start'); });
+    const input = { serverId: 'server-1', homeId: 'home', accountId, machineId, installationId: 'installation',
+      teamArmedRunId: runId, leaseDurationMs: 30_000, readGrant, loadInstallationXWingSeed, claimRun, failRun, coordinate,
+      loadInstallationEd25519SecretKey: async () => { throw new Error('installation_key_read'); } };
+    await expect(runInstalledRestrictedWorkflowFirstStart(input)).resolves.toEqual({
+      state: 'failed', reason: 'automation_rearm_required', admission: 'refused',
+    });
+    expect(claimRun).toHaveBeenCalledExactlyOnceWith({ machineId, teamArmedRunId: runId,
+      scope: 'workflow', leaseDurationMs: 30_000 });
+    expect(failRun).not.toHaveBeenCalled();
+    expect(readGrant).not.toHaveBeenCalled();
+    expect(loadInstallationXWingSeed).not.toHaveBeenCalled();
+    expect(coordinate).not.toHaveBeenCalled();
+  });
+
   it('starts the exact first Restricted Run with its scoped key and no Account key read', async () => {
     const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'owner-currentness' };
     const runDataKey = new Uint8Array(32).fill(5);

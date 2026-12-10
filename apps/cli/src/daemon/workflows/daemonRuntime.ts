@@ -317,6 +317,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     isAcceptedAuthorizationCurrent,
     createCoordinatorForMachine(input: Readonly<{
       machineId: string;
+      teamArmedFirstStart?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['teamArmedFirstStart'];
       onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
       sessionStartup?: import('./sessionStepExecutor').WorkflowSessionStartup;
       postWorkflowMessage?: import('./production').WorkflowProductionExecutionDeps['postWorkflowMessage'];
@@ -470,7 +471,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       return createProductionWorkflowRunCoordinator({
         token: params.credentials.token,
         ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
-        accountId: params.accountId,
+        accountId: input.teamArmedFirstStart?.accountId ?? params.accountId,
+        teamArmedFirstStart: input.teamArmedFirstStart,
         machineId: input.machineId,
         onCommittedTransition: async transition => {
           await input.onCommittedTransition?.(transition);

@@ -2085,6 +2085,7 @@ export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
  * row sealing, and delegates every leaf effect to the Session executor.
  */
 export function createProductionWorkflowRunCoordinator(params: Readonly<{
+  teamArmedFirstStart?: Readonly<{ runId: string; accountId: string }>;
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
   token: string;
   accountId: string;
@@ -2149,6 +2150,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? AbortSignal.any([claim.storageSignal, options.signal]) : claim.storageSignal } : {}),
     }) };
     const restricted = claim.restrictedFirstStart;
+    const teamStart = params.teamArmedFirstStart;
+    if (teamStart ? (!restricted?.teamArmingGrantId || claim.runId !== teamStart.runId
+      || restricted.accountId !== teamStart.accountId) : Boolean(restricted?.teamArmingGrantId)) {
+      return refuseWorkflowTriggerAdmission('content_unavailable');
+    }
     if (restricted && (claim.attempt !== 1 || restricted.runId !== claim.runId
       || restricted.automationRunId !== claim.runId || restricted.automationId !== claim.automationId
       || restricted.accountId !== params.accountId || !sameStrictJsonValue(restricted.accountCurrentness, claim.accountCurrentness)
@@ -2157,15 +2163,17 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       || claim.acceptedEnvelope !== undefined || claim.workflowSnapshot !== undefined)) {
       return refuseWorkflowTriggerAdmission('content_unavailable');
     }
+    const startAuthorization = restricted?.teamArmingGrantId
+      ? { teamArmingGrantId: restricted.teamArmingGrantId }
+      : restricted ? { restrictedRunGrant: restricted.grant } : {};
     const initializeFreshRoot = async ({ accepted, encryption, revision, destinations, startsRunning,
-      priorAlertConditionStates, grant }: Readonly<{
+      priorAlertConditionStates }: Readonly<{
         accepted: WorkflowAcceptedSnapshotV1;
         encryption: WorkflowRunEncryptionV1;
         revision: number;
         destinations: ReturnType<typeof deriveWorkflowDestinationsV1>['leaves'];
         startsRunning: boolean;
         priorAlertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
-        grant?: NonNullable<WorkflowClaimForCoordination['restrictedFirstStart']>['grant'];
       }>) => {
       const rootRecordId = randomUUID();
       const checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({
@@ -2194,9 +2202,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         parentAttempt: claim.attempt, accountCurrentness: encryption.witness,
         expectedRevision: revision, checkpointEnvelope,
         rootInvocation: { id: rootRecordId, contentEnvelope: rootEnvelope, destinationWrites: publication.destinationWrites },
-        ...(grant ? { restrictedRunGrant: grant } : {}),
+        ...startAuthorization,
         ...(startsRunning ? { rootLifecycle: 'running' } : {}),
-      }, grant && claim.signal ? { signal: claim.signal } : undefined));
+      }, restricted && claim.signal ? { signal: claim.signal } : undefined));
       const run = WorkflowRunSummaryV1Schema.parse(initialized.run);
       const root = initialized.initialization === 'created' && initialized.rootInvocation !== undefined
         ? asRecord(initialized.rootInvocation) : undefined;
@@ -2618,7 +2626,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       });
       const resolution = asRecord(await storage.execute({
         operation: 'accepted-snapshot.resolve',
-        ...(restricted ? { restrictedRunGrant: restricted.grant } : {}),
+        ...startAuthorization,
         accountCurrentness: accountWitness,
         runId: claim.runId,
         automationId: claim.automationId,
@@ -2649,7 +2657,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const destinations = deriveWorkflowDestinationsV1({ definition: accepted.authoredDefinition, children: accepted.frozenChildren,
           materializedLeaves: accepted.materializedLeaves, originSessionId: accepted.origin?.originSessionId }).leaves;
         const initialized = await initializeFreshRoot({ accepted, revision: exact.revision, destinations, startsRunning: true,
-          encryption: { witness: accountWitness, runCrypto: prepared.runCrypto }, grant: restricted.grant });
+          encryption: { witness: accountWitness, runCrypto: prepared.runCrypto } });
         const started = initialized.run;
         if (started.id !== exact.id || started.ownerAccountId !== exact.ownerAccountId || started.machineId !== exact.machineId
           || started.state !== 'running' || started.revision !== exact.revision + 1) {

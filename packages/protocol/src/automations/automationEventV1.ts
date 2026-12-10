@@ -118,7 +118,7 @@ import {
 import { AutomationOccurredAtV1Schema } from './automationOccurredAtV1.js';
 import { AutomationDefinitionDisplayV1Schema } from './automationDefinitionDisplayV1.js';
 import {
-  addAutomationStoredEnvelopeUtf8LimitIssue,
+  AutomationEncryptedTriggerEvidenceEnvelopeV1Schema,
   AutomationStoredContentEnvelopeV1Schema,
   ENCRYPTED_STORED_CONTENT_SCHEMA,
   MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES,
@@ -917,12 +917,7 @@ export type AutomationEventStoredDefinitionsReadResultV1 = z.infer<
  * evidence through this schema so the ciphertext-blind server applies one
  * cipher-domain and framing rule.
  */
-const AutomationAdmitEncryptedTriggerEvidenceEnvelopeV1Schema = ENCRYPTED_STORED_CONTENT_SCHEMA.check(zMini.superRefine((value, context) => {
-    addAutomationStoredEnvelopeUtf8LimitIssue(
-      value,
-      context,
-      'Encrypted admission envelope exceeds its UTF-8 byte limit',
-    );
+const AutomationAdmitEncryptedTriggerEvidenceEnvelopeV1Schema = AutomationEncryptedTriggerEvidenceEnvelopeV1Schema.check(zMini.superRefine((value, context) => {
     if (readAccountScopedCiphertextKindByte(value.c, 'canonical')
       !== getAccountScopedBlobKindByte('automation_trigger_evidence')) {
       context.addIssue({

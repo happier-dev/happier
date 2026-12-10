@@ -4529,8 +4529,18 @@ That installation attests its per-arm delegate key with its enrolled Ed25519 key
 The Account signs the exact delegation, including a digest of the sealed content.
 Home checks the current Workflow-purpose Machine grant and selected resource
 consent. The pinned opener checks both installation keys and the current Account
-recipient before releasing the scoped material. The Team cold-start path remains
-closed pending trigger recipient delivery and the delegated enrollment and claim.
+recipient before releasing the scoped material.
+
+Private trigger evidence can also carry one optional copy for that installation.
+The writer uses the same X-Wing recipient-envelope codec as the arm. The Account's
+current ML-DSA signing key binds the copy to the signed arm, exact trigger revision
+and occurrence, and installation fingerprint. The installed reader checks current
+admission and verifies the Account signature before opening the copy. The copy
+carries the trigger's approval-profile selection. A verified omitted selection
+allows normal Workflow precedence. An explicit null suppresses the fallback for the trigger source.
+Missing or unverifiable evidence requires rearming. Account rejoin continues to
+use the original Account ciphertext. The delegated enrollment and first claim
+are required to complete the Team cold-start path.
 
 For the first cold Run, the user's Full controller verifies the guest's installation
 keys over its pinned native provider connection and opens the grant with its existing

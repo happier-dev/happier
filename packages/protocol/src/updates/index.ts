@@ -171,6 +171,8 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
     // Current producers publish the Run lease generation so a worker can
     // reject a same-machine reclaim. Older supported producers omit it.
     attempt: z.optional(z.number().check(z.int(), z.minimum(0))),
+    /** The queued attempt belongs to the exact installed Team arming path. */
+    teamArmedFirstStart: z.optional(z.literal(true)),
     /** Exact machine wake for persisted Workflow cancellation custody. */
     workflowControl: z.optional(z.enum(['cancel_requested', 'review_resolved'])),
     requesterScope: z.optional(WorkflowRequesterScopeV1Schema),

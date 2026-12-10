@@ -121,6 +121,18 @@ export async function resolveExactAutomationWorkerPublisher(params: Readonly<{
     return resolveExactVerifiedPublisher(params);
 }
 
+/** Locates the requester for an exact installation assignment. The start transaction checks the arm. */
+export async function readTeamArmedWorkflowRunRequester(
+    runId: string,
+    publisher: ExactAutomationWorkerPublisher,
+): Promise<string | null> {
+    const assignment = await db.automationRunAssignment.findFirst({ where: {
+        runId, machineId: publisher.machineId, admittedMachineInstallationId: publisher.machineInstallationId,
+        run: { originKind: 'automation', managedCreationId: null },
+    }, select: { run: { select: { accountId: true } } } });
+    return assignment?.run.accountId ?? null;
+}
+
 async function resolvePublisherWithMachineAccount(params: Parameters<typeof resolveExactAutomationWorkerPublisher>[0]): Promise<Readonly<{
     publisher: ExactAutomationWorkerPublisher;
     machineAccountId: string;

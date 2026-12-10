@@ -12,14 +12,16 @@ import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsRe
 import { AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationExecutionRunLifecycleReportRequestSchema, AutomationExecutionRunLifecycleSourcesResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
 import { AutomationManualIdempotencyKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { type Fastify } from "../../types";
-import { failUninitializedWorkflowRunForMissingKey, getWorkflowRun, readAutomationLastRunAtById } from '@/app/workflows/workflowRunService';
+import { failUninitializedWorkflowRunForPrivateRefusal, getWorkflowRun, readAutomationLastRunAtById } from '@/app/workflows/workflowRunService';
 import { prepareWorkflowRunLifecyclePoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
 import { loadAutomationScheduleOccurrences } from '@/app/automations/automationScheduleOccurrenceProjection';
 import { loadAutomationScheduleHolds } from '@/app/automations/automationRunQueueService';
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { readAutomationTriggerRecipientContextInTx } from '@/app/automations/automationArmingGrant';
 import { admitExecutionRunLifecycleAutomationRunsTx, readExecutionRunLifecycleCandidateAutomationIds } from "@/app/automations/automationRunLifecycleAdmission";
 import { resolveAutomationPresetPoolSelections } from '@/app/automations/automationPresetPoolSelection';
 import { decodeAutomationRunLifecycleConfiguration } from "@/app/automations/automationRunLifecycleConfigurationCodec";
@@ -100,7 +102,7 @@ import {
     resolveExactAutomationWorkerPublisher,
     type AutomationWorkerPublisherDependencies,
 } from "./automationWorkerPublisher";
-import { resolveWorkflowAutomationWorkerPublisher, resolveAutomationRunWorkerPublisher } from './automationWorkerPublisher';
+import { readTeamArmedWorkflowRunRequester, resolveWorkflowAutomationWorkerPublisher, resolveAutomationRunWorkerPublisher } from './automationWorkerPublisher';
 import { registerHostedDataViewInvalidationRoute } from '@/app/dataViews/hostedDataViewInvalidationRoute';
 import { registerHostedDataViewRemovalRoute } from '@/app/dataViews/hostedDataViewRemovalRoute';
 
@@ -922,15 +924,26 @@ export function registerAutomationV3Routes(
             path: AUTOMATION_WORKER_CLAIM_HTTP_PATH,
             machineId: body.machineId,
         };
-        const publisher = request.restrictedMachineRunAdmission?.publisher ?? await (body.scope === 'workflow'
+        const publisher = request.restrictedMachineRunAdmission?.publisher ?? await (body.scope === 'workflow' && !body.teamArmedRunId
             ? resolveWorkflowAutomationWorkerPublisher({ ...publisherInput, purpose: 'claim', captureVerifiedMachine: true })
             : resolveExactAutomationWorkerPublisher({ ...publisherInput, captureVerifiedMachine: true }));
         if (!publisher || publisher.kind !== "publisherProof") {
+            if (body.teamArmedRunId) return reply.code(409).send({ error: 'automation_rearm_required' });
             return reply.code(401).send(null);
         }
-        const includeWorkflowSnapshot = request.headers[AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER] === '1';
+        let accountId = request.userId;
+        if (body.teamArmedRunId) {
+            const requesterAccountId = await readTeamArmedWorkflowRunRequester(body.teamArmedRunId, publisher);
+            if (!requesterAccountId) return reply.code(409).send({ error: 'automation_rearm_required' });
+            accountId = requesterAccountId;
+        }
+        const includeWorkflowSnapshot = !body.teamArmedRunId && request.headers[AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER] === '1';
         const result = await claimAutomationRun({
-            accountId: request.userId,
+            accountId,
+            ...(body.teamArmedRunId ? { teamArmedClaim: {
+                runId: body.teamArmedRunId, accountId: request.userId, machineId: body.machineId,
+                installationId: publisher.machineInstallationId,
+            } } : {}),
             machineId: body.machineId,
             leaseDurationMs: body.leaseDurationMs ?? 30_000,
             recipeFeaturePolicy: await resolveAutomationRecipeFeaturePolicy({ request }),
@@ -944,7 +957,8 @@ export function registerAutomationV3Routes(
                 expiresAt: publisher.proofExpiresAt,
             },
         });
-        const claim = toAutomationV3WorkerClaimResponse(result, request.userId);
+        if (result.teamArmedRefusal) return reply.code(409).send({ error: result.teamArmedRefusal });
+        const claim = toAutomationV3WorkerClaimResponse(result, accountId);
         if (!includeWorkflowSnapshot
             || !claim.run?.workflowAcceptedSnapshotEnvelope || claim.run.attempt > 1) return claim;
         if (result.workflowSnapshot
@@ -1108,10 +1122,25 @@ export function registerAutomationV3Routes(
             runId: request.params.runId,
         });
         if (!publisher) return reply.code(401).send(null);
+        if (body.errorCode === 'automation_rearm_required' && body.errorDetailEnvelope === null
+            && body.producedSessionId == null && body.terminalState === undefined && body.attempt === 1) {
+            const runId = request.params.runId;
+            const accountId = await readTeamArmedWorkflowRunRequester(runId, publisher);
+            if (accountId && accountId !== request.userId) {
+                const settled = await failUninitializedWorkflowRunForPrivateRefusal({
+                    accountId, runId, machineId: publisher.machineId, installationId: publisher.machineInstallationId,
+                    installedController: { accountId: request.userId, machineId: publisher.machineId,
+                        installationId: publisher.machineInstallationId },
+                    errorCode: 'automation_rearm_required', attempt: body.attempt, accountCurrentness: body.accountCurrentness,
+                });
+                if (settled) return reply.code(204).send();
+                return reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
+            }
+        }
         if (body.errorCode === 'waiting_for_keys' && body.errorDetailEnvelope === null
             && body.producedSessionId == null && body.terminalState === undefined
-            && await failUninitializedWorkflowRunForMissingKey({
-                accountId: request.userId, runId: request.params.runId, machineId: body.machineId,
+            && await failUninitializedWorkflowRunForPrivateRefusal({
+                errorCode: 'waiting_for_keys', accountId: request.userId, runId: request.params.runId, machineId: body.machineId,
                 installationId: publisher.machineInstallationId, attempt: body.attempt, accountCurrentness: body.accountCurrentness,
                 ...(app.machineDaemonPresence && app.forwardRpcForUser ? { lifecyclePoolSelections: await prepareWorkflowRunLifecyclePoolSelections({
                     runId: request.params.runId, io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
@@ -1179,6 +1208,22 @@ export function registerAutomationV3Routes(
         return reply.send({
             run: await toCurrentAutomationRunListDto(request.userId, run),
         } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
+    });
+
+    app.get("/v3/automations/:id/trigger-recipient-context", {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: {
+            params: z.object({ id: z.string() }),
+            querystring: z.strictObject({
+                triggerId: AutomationTriggerIdSchema,
+                triggerRevision: z.pipe(z.coerce.number(), AutomationTriggerRevisionSchema),
+            }),
+        },
+    }, async (request, reply) => {
+        const context = await inReadSnapshot(tx => readAutomationTriggerRecipientContextInTx(tx, {
+            accountId: request.userId, automationId: request.params.id, ...request.query,
+        }));
+        return context ?? reply.code(404).send({ error: "automation_trigger_recipient_unavailable" });
     });
 
     app.get("/v3/automations/:id", {

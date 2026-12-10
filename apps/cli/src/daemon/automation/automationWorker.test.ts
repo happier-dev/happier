@@ -344,6 +344,40 @@ describe('automationWorker', () => {
     } finally { worker.stop(); }
   });
 
+  it('uses the installed private first claim for the exact Team wake without requester custody', async () => {
+    const now = Date.now();
+    mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
+    mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
+    const admissionDrain = createDaemonAdmissionDrain();
+    const releaseDrain = admissionDrain.beginTemporaryDrain();
+    const claimTeamArmedStart: NonNullable<Parameters<typeof startAutomationWorker>[0]['claimTeamArmedStart']> =
+      async ({ runId, claimRun, leaseDurationMs }) => {
+        await claimRun({ machineId: 'machine-1', scope: 'workflow', teamArmedRunId: runId, leaseDurationMs });
+        return { state: 'failed', reason: 'automation_rearm_required', admission: 'refused' };
+      };
+    const worker = startCapacityAutomationWorker({
+      token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      admissionDrain, machineId: 'machine-1', claimTeamArmedStart,
+    });
+    try {
+      await worker.catchUp();
+      await settleRequestDispatch();
+      mockPost.mockClear();
+      worker.handleServerUpdate({ id: 'team-first-start', seq: 1, createdAt: now, body: {
+        t: 'automation-run-updated', runId: 'exact-team-run', automationId: 'automation',
+        state: 'queued', attempt: 0, scheduledAt: now, updatedAt: now, targetMachineId: 'machine-1',
+        teamArmedFirstStart: true,
+      } } satisfies Update);
+      releaseDrain();
+      await waitForCondition(() => mockPost.mock.calls.some(([url]) => String(url).endsWith('/runs/claim')));
+      expect(mockPost.mock.calls).toEqual([[
+        expect.stringContaining('/runs/claim'),
+        expect.objectContaining({ machineId: 'machine-1', scope: 'workflow', teamArmedRunId: 'exact-team-run' }),
+        expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer custodian-token' }) }),
+      ]]);
+    } finally { await worker.stop(); releaseDrain(); }
+  });
+
   it.each(['queued', 'succeeded'] as const)('reports missing requester custody without claiming or reading Workflow content with the custodian bearer (%s)', async state => {
     mockPost.mockClear();
     const now = Date.now();

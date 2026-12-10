@@ -29,9 +29,11 @@ import {
 } from './automationEventJsonBoundsV1.js';
 import {
   AutomationStoredContentEnvelopeV1Schema,
-  AutomationStoredContentEnvelopeV1ReadSchema,
+  AutomationEncryptedTriggerEvidenceEnvelopeV1Schema,
+  addAutomationStoredEnvelopeUtf8LimitIssue,
   MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES,
   MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES,
+  PLAIN_STORED_CONTENT_SCHEMA,
 } from './automationStoredContentEnvelopeV1.js';
 import {
   MENTION_BOUNDS,
@@ -140,9 +142,16 @@ export type AutomationRunTriggerEvidenceV1 = z.infer<
 >;
 const AutomationRunTriggerEvidenceV1ReadSchema = createStoredReadSchema(AutomationRunTriggerEvidenceV1Schema);
 
+const automationRunTriggerEvidenceEnvelope = lazyZodSchema(() => z.union([
+  AutomationEncryptedTriggerEvidenceEnvelopeV1Schema,
+  PLAIN_STORED_CONTENT_SCHEMA.check(z.superRefine((value, context) =>
+    addAutomationStoredEnvelopeUtf8LimitIssue(value, context, 'Stored Automation envelope exceeds its UTF-8 byte limit'))),
+]));
+const automationRunTriggerEvidenceEnvelopeRead = createStoredReadSchema(automationRunTriggerEvidenceEnvelope);
+
 /** One retained evidence projection for the recipe and its separately stored sibling. */
 export const AutomationRunTriggerEvidenceEnvelopeV1ReadSchema = lazyZodSchema(() =>
-  z.pipe(AutomationStoredContentEnvelopeV1ReadSchema, z.transform((envelope, context) => {
+  z.pipe(automationRunTriggerEvidenceEnvelopeRead, z.transform((envelope, context) => {
     if (envelope.t === 'encrypted') return envelope;
     const evidence = AutomationRunTriggerEvidenceV1ReadSchema.safeParse(envelope.v);
     if (!evidence.success) {
@@ -410,7 +419,7 @@ const AutomationExecutionRecipeBaseShapeV1 = {
   v: z.literal(1),
   templateVersion: z.number().check(z.int(), z.nonnegative(), z.int()),
   template: AutomationStoredContentEnvelopeV1Schema,
-  triggerEvidence: z.nullable(AutomationStoredContentEnvelopeV1Schema),
+  triggerEvidence: z.nullable(automationRunTriggerEvidenceEnvelope),
   target: AutomationRunExecutionTargetV1Schema,
 } as const;
 
@@ -650,7 +659,7 @@ export function freezeAutomationRunPluginEventExecutionRecipeV1(params: Readonly
   ) {
     return { kind: 'contentInvalid' };
   }
-  const triggerEvidence = AutomationStoredContentEnvelopeV1Schema.safeParse(params.triggerEvidence);
+  const triggerEvidence = automationRunTriggerEvidenceEnvelope.safeParse(params.triggerEvidence);
   if (
     !triggerEvidence.success
     || (

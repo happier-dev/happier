@@ -1,15 +1,19 @@
+import { randomBytes } from 'node:crypto';
 import {
   automationRunGrantXWingContextV1,
   type AutomationV3WorkerClaimRequest,
 } from '@happier-dev/protocol/automations/automationApiV3';
 import { openMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 
+import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import type { AutomationWorkerHandle } from '../automation/automationWorker';
 import type { LiveWorkListenerV1 } from '../lifecycle/managedActivity';
 import type { AutomationClaimClient } from '../automation/automationClaimClient';
 import type { WorkflowClaimCoordinationResult } from './production';
 import { readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { WorkflowClaimForCoordination } from './worker';
+import { useTeamArmedWorkflowFirstStart } from './restrictedWorkflowRunClaimPlaintext';
 
 type RunGrant = NonNullable<AutomationV3WorkerClaimRequest['restrictedRunGrant']>;
 type RegisteredInstallation = Readonly<{
@@ -20,17 +24,29 @@ type RegisteredInstallation = Readonly<{
   installationId: string;
 }>;
 const unavailable = { state: 'failed', reason: 'content_unavailable', admission: 'refused' } as const;
+const rearmRequired = { state: 'failed', reason: 'automation_rearm_required', admission: 'refused' } as const;
 
-/** Runs after the daemon has verified its own Restricted registration. */
-export async function runInstalledRestrictedWorkflowFirstStart(input: RegisteredInstallation & Readonly<{
-  managedEnrollment?: Readonly<{ managedId: string; requestId: string }>;
+type PrivateFirstStartTransport = RegisteredInstallation & Readonly<{
   leaseDurationMs: number;
-  readGrant: (scope: RegisteredInstallation & Readonly<{ runId: string; automationRunId: string }>) => Promise<RunGrant | null>;
   loadInstallationXWingSeed: () => Promise<Uint8Array>;
   claimRun: AutomationClaimClient['claimRun'];
   coordinate: (claim: WorkflowClaimForCoordination) => Promise<WorkflowClaimCoordinationResult>;
   signal?: AbortSignal;
-}>): Promise<WorkflowClaimCoordinationResult | null> {
+}>;
+type ManagedFirstStart = Readonly<{
+  managedEnrollment?: Readonly<{ managedId: string; requestId: string }>;
+  readGrant: (scope: RegisteredInstallation & Readonly<{ runId: string; automationRunId: string }>) => Promise<RunGrant | null>;
+}>;
+type TeamFirstStart = Readonly<{
+  teamArmedRunId: string;
+  failRun: AutomationClaimClient['failRun'];
+  loadInstallationEd25519SecretKey: () => Promise<Uint8Array>;
+}>;
+
+/** Runs with the exact installed identity on the private first-claim path. */
+export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFirstStartTransport & (ManagedFirstStart | TeamFirstStart)):
+  Promise<WorkflowClaimCoordinationResult | null> {
+  if ('teamArmedRunId' in input) return await runInstalledTeamArmedFirstStart(input);
   const { managedEnrollment, serverId, homeId, accountId, machineId, installationId, signal } = input;
   if (!managedEnrollment) return null;
   const { requestId: runId, managedId } = managedEnrollment;
@@ -75,9 +91,67 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: Registered
   }
 }
 
+async function runInstalledTeamArmedFirstStart(input: PrivateFirstStartTransport & TeamFirstStart):
+  Promise<WorkflowClaimCoordinationResult | null> {
+  const { teamArmedRunId: runId, homeId, accountId, machineId, installationId, signal } = input;
+  signal?.throwIfAborted();
+  const claim = await input.claimRun({ machineId, teamArmedRunId: runId, scope: 'workflow',
+    leaseDurationMs: input.leaseDurationMs }).catch(error => {
+    if (readAxiosResponseErrorCode(error) === rearmRequired.reason) return null;
+    throw error;
+  });
+  if (claim === null) return rearmRequired;
+  const { run, automation } = claim;
+  if (run === null && automation === null) return null;
+  if (!run || !automation || !('teamArmedStart' in claim) || !claim.teamArmedStart) return rearmRequired;
+  const { teamArmedStart: start } = claim;
+  const { frozenInputs, grant, teamController } = start;
+  const { installation } = teamController;
+  const occurrence = frozenInputs.triggerOccurrence;
+  if (installation.homeId !== homeId || installation.accountId !== accountId || installation.machineId !== machineId
+    || installation.installationId !== installationId || run.id !== runId || run.attempt !== 1
+    || automation.id !== grant.automationId || automation.scopeSessionId != null
+    || run.automationId !== grant.automationId || grant.accountId === accountId || grant.homeId !== homeId
+    || run.recipeKind !== 'workflow-v2' || run.executionInputEnvelope !== frozenInputs.definitionEnvelope
+    || frozenInputs.runId !== runId || frozenInputs.automationRunId !== runId
+    || run.workflowAcceptedSnapshotEnvelope !== undefined
+    || !sameAutomationAccountContentIdentityV1(claim.accountCurrentness, frozenInputs.accountCurrentness)) return rearmRequired;
+  if (occurrence && (run.cause.kind !== 'trigger' || occurrence.triggerRevision !== run.cause.triggerRevision
+    || occurrence.triggerId !== run.cause.triggerId || occurrence.occurrenceKey !== run.cause.occurrenceKey)) return rearmRequired;
+  if (run.cause.kind !== 'manual' && (run.cause.kind !== 'trigger' || (run.cause.triggerKind !== 'schedule' && !occurrence))) {
+    return rearmRequired;
+  }
+
+  signal?.throwIfAborted();
+  const installationXWingSeed = await input.loadInstallationXWingSeed();
+  let result: WorkflowClaimCoordinationResult | null;
+  try {
+    const installationEd25519SecretKey = await input.loadInstallationEd25519SecretKey();
+    try {
+      result = await useTeamArmedWorkflowFirstStart({ ...start, installationXWingSeed, installationEd25519SecretKey,
+        randomBytes, signal, use: async material => await input.coordinate({ runId, automationId: automation.id,
+          automationName: automation.name, attempt: run.attempt, expectedRevision: run.revision,
+          accountCurrentness: claim.accountCurrentness, definitionEnvelope: run.executionInputEnvelope ?? undefined,
+          automationCause: run.cause, causeWorkDepth: run.causeWorkDepth, workflowDefinitionId: automation.workflowDefinitionId,
+          restrictedFirstStart: { ...material, accountCurrentness: claim.accountCurrentness, teamArmingGrantId: grant.armingGrantId }, signal,
+        }),
+      });
+    } finally {
+      installationEd25519SecretKey.fill(0);
+    }
+  } finally {
+    installationXWingSeed.fill(0);
+  }
+  if (result !== null) return result;
+  signal?.throwIfAborted();
+  await input.failRun({ protocol: 'v3', runId, machineId, attempt: run.attempt,
+    accountCurrentness: claim.accountCurrentness, errorCode: rearmRequired.reason, errorDetailEnvelope: null });
+  return rearmRequired;
+}
+
 /** The registered guest receives the exact assignment over its existing Machine socket. */
 export function createInstalledRestrictedWorkflowFirstStartWorker(input:
-  Parameters<typeof runInstalledRestrictedWorkflowFirstStart>[0] & Readonly<{
+  PrivateFirstStartTransport & ManagedFirstStart & Readonly<{
     canStart: () => boolean | Promise<boolean>;
     reportResult: (result: WorkflowClaimCoordinationResult) => void;
     reportError: (error: unknown) => void;

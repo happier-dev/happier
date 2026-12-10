@@ -24,9 +24,13 @@ export type WorkflowClaimForCoordination = Readonly<{
   /** Recorded boundary Resume, consumed atomically by this successful claim. */
   workflowResumeRequestedRevision?: number;
   accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-  restrictedFirstStart?: RestrictedWorkflowFirstStart & Readonly<{
+  restrictedFirstStart?: RestrictedWorkflowFirstStart & (Readonly<{
     grant: NonNullable<AutomationV3WorkerClaimRequest['restrictedRunGrant']>;
-  }>;
+    teamArmingGrantId?: never;
+  }> | Readonly<{
+    grant?: never;
+    teamArmingGrantId: string;
+  }>);
   /** Automation origin carries sealed trigger context; direct origin carries an accepted snapshot. */
   definitionEnvelope?: string;
   /** Automation-owned live source and optional session scope, copied from the claim receipt. */
