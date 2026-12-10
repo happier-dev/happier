@@ -106,7 +106,9 @@ describe('exact Account post-auth continuation', () => {
             isSelectionExplicit: focus.isSelectionExplicit,
         });
         expect(focusSwitch).not.toHaveBeenCalled();
-        expect(fixture.state.calls.map(({ path }) => path)).toEqual(['/v1/account-directory/homes']);
+        expect(fixture.state.calls.map(({ path }) => path)).toEqual([
+            '/v1/account-directory/homes', '/v1/account-directory/me',
+        ]);
         focusSwitch.mockRestore();
     });
 
@@ -246,7 +248,9 @@ describe('exact Account post-auth continuation', () => {
             targetHomeServerIdentityId: fixture.home.homeServerIdentityId,
             homeCredentialCommitted: false,
         });
-        expect(fixture.state.calls.map(({ path }) => path)).toEqual(['/v1/account-directory/homes']);
+        expect(fixture.state.calls.map(({ path }) => path)).toEqual([
+            '/v1/account-directory/homes', '/v1/account-directory/me',
+        ]);
     });
 
     it('refreshes and re-resolves the exact Home before a new enrollment retry', async () => {

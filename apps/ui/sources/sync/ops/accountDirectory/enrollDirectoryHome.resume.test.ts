@@ -277,7 +277,9 @@ describe('exact Directory approval continuation', () => {
     it('read-only remount hydration never enrolls a Home from credential presence', async () => {
         const attempt = await input();
         expect((await refreshAccountHomeDirectory(attempt.session)).status).toBe('ready');
-        expect(fixture.state.calls.map(({ path }) => path)).toEqual(['/v1/account-directory/homes']);
+        expect(fixture.state.calls.map(({ path }) => path)).toEqual([
+            '/v1/account-directory/homes', '/v1/account-directory/me',
+        ]);
         expect(getPendingDirectoryHomeEnrollment()).toBeNull();
     });
 
