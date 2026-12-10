@@ -909,8 +909,9 @@ export function registerProductionTelemetrySetupJourney(support: Readonly<{
                         source: captureSource, id: query.id }));
                     expect(detail.ok).toBe(true);
                     if (!detail.ok) throw new Error(`F14 query unavailable: ${detail.code}`);
-                    expect(detail.detail).not.toBeNull();
-                    expect(JSON.stringify(detail.detail)).not.toContain('must-be-masked');
+                    expect(detail.detail).toMatchObject({
+                        span: { database: { maskedParameters: { 'db.query.parameter.1': '[redacted]' } } },
+                    });
                 }
                 const beforeReaders = await readEnvironment();
                 await accepted('deployments.environments.update', { serverId: home.serverId, environmentId,

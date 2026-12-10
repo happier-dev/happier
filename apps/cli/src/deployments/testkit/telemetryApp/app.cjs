@@ -164,8 +164,9 @@ const server = createServer(async (request, response) => {
                 const captureStep = pacedCapture ? new Promise(resolve => { continueCapture = resolve; }) : null;
                 await tracer.startActiveSpan('SELECT order', {
                     kind: SpanKind.CLIENT,
+                    // Report the same bound operand that PostgreSQL receives for this execution.
                     attributes: { 'db.system': 'postgresql', 'db.query.text': 'SELECT $1::integer AS id',
-                        'db.query.parameter.1': 'must-be-masked' },
+                        'db.query.parameter.1': id },
                 }, async query => {
                     if (pacedCapture) pendingCaptureSpans.push(query);
                     const executionId = randomUUID();
