@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import { DaemonExecutionRunEntrySchema, DaemonExecutionRunListResponseSchema, type DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/executionRuns';
 import { ExecutionRunStopRequestSchema} from '@happier-dev/protocol/execution/runs/index';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -12,7 +13,7 @@ import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { flushHookEffects, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { createExpoRouterMock, createStackOptionsCapture } from '@/dev/testkit/mocks/router';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
@@ -101,6 +102,9 @@ function serveMachineInventory(serverId: string, machines: readonly Machine[]) {
     // Runs supplies the captured Account id, so its real RPC owner uses the
     // scoped transport and freshly opens this exact Machine before issuance.
     for (const machine of rows) homes.answer(profileId, `/v1/machines/${machine.id}`, { body: { machine } });
+    homes.answer(profileId, 'POST /v1/machines/read-batch', { select: async input => ({
+        body: await createMachineReadBatchResponseFixture(input, id => rows.find(machine => machine.id === id) ?? null).json(),
+    }) });
 }
 function AccountBoundary({ children }: React.PropsWithChildren) {
     const bindings = useServerCredentialAccountScopeBindings([HOME_A, HOME_B]);
@@ -165,12 +169,7 @@ describe('Runs screen', () => {
         connection = await restoreServerAccountForTest({ serverUrl: homeUrls[HOME_A]!, serverIdentityId: HOME_A,
             accountId: ACCOUNT, credentials, additionalRequestOrigins: [homeUrls[HOME_B]!], request: createSessionReadBatchFetchBoundary(homes.request) });
         await sync.awaitBootstrapForegroundAcquisition();
-        // Foreground acquisition does not join the background Machine census.
-        // Let its real publication settle before later cases change the inventory.
-        await waitForHomeGovernance(() => {
-            expect(storage.getState().machineListStatusByServerId[HOME_A]).toBe('idle');
-            expect(storage.getState().machines[machine.id]).toBeDefined();
-        });
+        // Machine inventory is acquired on demand, after each case configures its rows.
         installSessionActionFixture({ homes, storage, serverId: homeProfileIds[HOME_A]!,
             session: { id: 'sess-1', serverId: HOME_A, metadata: { path: '/repo', host: 'a.local', machineId: 'machine-1' } } });
     });
@@ -317,8 +316,9 @@ describe('Runs screen', () => {
 
     it('confirms an empty list only when every Machine was read', async () => {
         const owned = machineListState.byServerId[HOME_A]![0]!;
-        machineListState.byServerId[HOME_A] = [owned, createMachineFixture({ id: 'offline-machine', activeAt: Date.now() })];
-        recordMachineRequestFailed({ serverId: HOME_A, accountId: ACCOUNT, machineId: 'offline-machine' });
+        machineListState.byServerId[HOME_A] = [owned, createMachineFixture({
+            id: 'offline-machine', active: false, activeAt: Date.now() - 3_600_000,
+        })];
         const partial = await renderRunsScreen();
         expect(daemonListRpc.mock.calls.map(([machineId]) => machineId)).toEqual(['machine-1']);
         expect(partial.findAllHostsByTestId('runs.empty')).toHaveLength(0);
@@ -548,7 +548,14 @@ describe('Runs screen', () => {
     it('checks recent machines first without opening an ambiguous bare Run link', async () => {
         routerMock.state.router.setParams({ runId: 'same-run' });
         machineListState.byServerId[HOME_B] = [createMachineFixture({ id: 'machine-b', activeAt: Date.now() })];
-        storage.getState().applyAuthoringMemory({ recentMachinePaths: [{ machineId: 'machine-1', path: '/repo' }] });
+        homes.answer(homeProfileIds[HOME_A]!, `GET ${AUTHORING_MEMORY_ROUTE_V1}`, {
+            body: AuthoringMemoryListResponseV1Schema.parse({ rows: [{
+                key: 'recentMachinePaths', revision: 1,
+                content: { t: 'plain', v: [{ machineId: 'machine-1', path: '/repo' }] },
+            }] }),
+        });
+        // Join the real projection before resolving the Run against both Homes.
+        await sync.applyAuthoringMemoryDelta({});
         const recent = createDeferred<{ runs: DaemonExecutionRunEntry[] }>();
         const runs = [createExecutionRun({ runId: 'same-run' })];
         daemonListRpc.mockImplementation(async (machineId) => machineId === 'machine-1' ? recent.promise : { runs });
