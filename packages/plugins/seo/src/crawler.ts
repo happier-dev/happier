@@ -249,8 +249,8 @@ export async function crawlSite(
         }
     }
     const useSitemap = sitemapStatus === 'present' || sitemapPages.size > 0;
-    const queue = useSitemap ? [...sitemapPages] : [base.href];
-    const queued = new Set<string>(queue);
+    const queued = new Set([...sitemapPages, base.href]);
+    const queue = [...queued];
     const claimed = new Set<string>(pages.keys());
     const pageLimit = Math.min(options.maxPages ?? Infinity, useSitemap ? Infinity : site.noSitemapPageLimit);
     let cursor = 0;
@@ -266,16 +266,18 @@ export async function crawlSite(
         }
     };
 
+    const discoverFrom = (page: Page) => {
+        for (const outgoing of links.get(page.url) ?? []) enqueue(outgoing);
+        if (page.redirectUrl) enqueue(page.redirectUrl);
+    };
+
     const launchNext = () => {
         while (!stopped && !hasError && inFlight.size < MAX_CRAWL_CONCURRENCY && cursor < queue.length) {
             const url = queue[cursor++]!;
             const existing = pages.get(url);
             if (existing) {
-                existing.inSitemap ||= useSitemap;
-                if (!useSitemap) {
-                    for (const outgoing of links.get(url) ?? []) enqueue(outgoing);
-                    if (existing.redirectUrl) enqueue(existing.redirectUrl);
-                }
+                existing.inSitemap ||= sitemapPages.has(url);
+                discoverFrom(existing);
                 continue;
             }
             if (claimed.has(url)) continue;
@@ -289,12 +291,7 @@ export async function crawlSite(
                 break;
             }
             claimed.add(url);
-            const task = visit(url, useSitemap).then(page => {
-                if (!useSitemap) {
-                    for (const outgoing of links.get(url) ?? []) enqueue(outgoing);
-                    if (page.redirectUrl) enqueue(page.redirectUrl);
-                }
-            }).catch(error => {
+            const task = visit(url, sitemapPages.has(url)).then(discoverFrom).catch(error => {
                 if (!hasError) {
                     hasError = true;
                     firstError = error;

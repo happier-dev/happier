@@ -96,6 +96,25 @@ it('counts documents and page reads against the explicit crawl request limit', a
     expect(request).toHaveBeenCalledTimes(4);
 });
 
+it('follows navigation and redirects alongside sitemap entries without marking them as sitemap members', async () => {
+    const bodyForPath = new Map([
+        ['/sitemap.xml', '<urlset><url><loc>/listed</loc></url></urlset>'],
+        ['/', '<html><a href="/home-link">Home link</a></html>'],
+        ['/landing', '<html><a href="/deep">Deep link</a></html>'],
+    ]);
+    const request = vi.fn<HttpService['request']>(async ({ url }) => {
+        const { pathname } = new URL(url);
+        if (pathname === '/listed') return reply(url, 301, { location: '/landing' });
+        const body = bodyForPath.get(pathname);
+        return body ? { ...reply(url), body: Buffer.from(body) } : reply(url, pathname.endsWith('.txt') ? 404 : 200);
+    });
+
+    const result = await crawlSite(site, { request }, new AbortController().signal, undefined, { minHostDelayMs: 0 });
+    expect(result.pages.map(page => [new URL(page.url).pathname, page.inSitemap]).sort()).toEqual([
+        ['/', false], ['/deep', false], ['/home-link', false], ['/landing', false], ['/listed', true],
+    ]);
+});
+
 it('settles an unanswered homepage request when its deadline expires', async () => {
     const deadline = new AbortController();
     vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
