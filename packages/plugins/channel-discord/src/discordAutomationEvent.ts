@@ -366,24 +366,27 @@ export async function setupDiscordAutomationMessageSource(
     });
   }
   const api = createDiscordBotApi({ token, http: context.services.http });
-  const identity = await api.getIdentity({ signal: context.signal });
-  if ('kind' in identity) {
-    throw new PluginError({
-      code: `discord_bot_${identity.reason}`,
-      message: identity.diagnostic ?? 'Discord is unavailable.',
-    });
-  }
-  let currentConnections: unknown;
-  try {
-    currentConnections = await context.services.actions.execute(
+  const [identityOutcome, connectionsOutcome] = await Promise.allSettled([
+    api.getIdentity({ signal: context.signal }),
+    context.services.actions.execute(
       {
         pluginId: CONVERSATION_CORE_PLUGIN_ID_V1,
         localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList,
       },
       {},
       { signal: context.signal },
-    );
-  } catch (error) {
+    ),
+  ]);
+  if (identityOutcome.status === 'rejected') throw identityOutcome.reason;
+  const identity = identityOutcome.value;
+  if ('kind' in identity) {
+    throw new PluginError({
+      code: `discord_bot_${identity.reason}`,
+      message: identity.diagnostic ?? 'Discord is unavailable.',
+    });
+  }
+  if (connectionsOutcome.status === 'rejected') {
+    const error = connectionsOutcome.reason;
     if (context.signal.aborted) throw context.signal.reason ?? error;
     throw new PluginError({
       code: 'discord_automation_channels_connection_unavailable',
@@ -392,6 +395,7 @@ export async function setupDiscordAutomationMessageSource(
       remediation: { kind: 'retry' },
     }, { cause: error });
   }
+  const currentConnections: unknown = connectionsOutcome.value;
   const connections = ConversationProviderConnectionsSnapshotV1Schema.safeParse(currentConnections);
   if (!connections.success) {
     throw new PluginError({

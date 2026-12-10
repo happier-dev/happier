@@ -412,29 +412,66 @@ export function readCloudCrawlRow(item: GrowthRow, siteId: string) {
 }
 
 /** Older Cloud summaries contain only a total. Use detail when the imported crawl is complete. */
+const ASCII_ROBOTS_SAFE_PREDICATE = 'length(CAST(robots_meta AS BLOB))=length(robots_meta) AND instr(robots_meta,char(11))=0 AND instr(robots_meta,char(12))=0';
+const NORMALIZED_ASCII_ROBOTS_EXPR = "' ' || replace(replace(replace(replace(lower(robots_meta),',',' '),char(9),' '),char(10),' '),char(13),' ') || ' '";
+
 export async function finalizeGrowthHistoryImport(db: DaemonDatabase, siteId: string, signal: AbortSignal) {
     type LegacyCrawl = { id: string; total: number };
+    type CrawlAggregateRow = {
+        pages_total: number;
+        pages_2xx: number;
+        pages_3xx: number;
+        pages_4xx: number;
+        pages_5xx: number;
+        pages_fetch_error: number;
+        pages_noindex_ascii: number;
+        pages_noindex_exotic: number;
+    };
     const crawls = await collectPages<LegacyCrawl>(last => readJsonPage(db, `
         SELECT id, json_object('id',id,'total',pages_total) AS value FROM crawls
         WHERE site_id=? AND graph_observed=0 AND id>?
     `, [siteId, last?.id ?? ''], 'id', signal));
     for (const { id, total } of crawls) {
-        const counts = emptyPageCounts();
-        let after = '';
-        for (;;) {
-            type PageCounts = Pick<Page, 'url' | 'statusCode' | 'fetchError' | 'robotsMeta'>;
-            const page = await readJsonPage<PageCounts>(db, `
-                SELECT url, json_object('url',url,'statusCode',status_code,'fetchError',fetch_error,'robotsMeta',robots_meta) AS value
-                FROM crawl_pages WHERE crawl_id=? AND url>?
-            `, [id, after], 'url', signal);
-            for (const row of page.items) countPage(counts, row);
-            if (!page.hasMore) break;
-            after = page.items.at(-1)!.url;
+        const [summary] = await db.query<CrawlAggregateRow>(`
+            SELECT
+                COUNT(*) AS pages_total,
+                COALESCE(SUM(CASE WHEN status_code>=200 AND status_code<300 THEN 1 ELSE 0 END), 0) AS pages_2xx,
+                COALESCE(SUM(CASE WHEN status_code>=300 AND status_code<400 THEN 1 ELSE 0 END), 0) AS pages_3xx,
+                COALESCE(SUM(CASE WHEN status_code>=400 AND status_code<500 THEN 1 ELSE 0 END), 0) AS pages_4xx,
+                COALESCE(SUM(CASE WHEN status_code>=500 AND status_code<600 THEN 1 ELSE 0 END), 0) AS pages_5xx,
+                COALESCE(SUM(CASE WHEN fetch_error IS NOT NULL AND fetch_error!='' THEN 1 ELSE 0 END), 0) AS pages_fetch_error,
+                COALESCE(SUM(CASE WHEN robots_meta IS NOT NULL AND ${ASCII_ROBOTS_SAFE_PREDICATE}
+                    AND (instr(${NORMALIZED_ASCII_ROBOTS_EXPR},' noindex ')>0 OR instr(${NORMALIZED_ASCII_ROBOTS_EXPR},' none ')>0)
+                    THEN 1 ELSE 0 END), 0) AS pages_noindex_ascii,
+                COALESCE(SUM(CASE WHEN robots_meta IS NOT NULL AND NOT (${ASCII_ROBOTS_SAFE_PREDICATE})
+                    AND (instr(lower(robots_meta),'noindex')>0 OR instr(lower(robots_meta),'none')>0)
+                    THEN 1 ELSE 0 END), 0) AS pages_noindex_exotic
+            FROM crawl_pages WHERE crawl_id=?
+        `, [id], { signal });
+        const pagesTotal = Number(summary?.pages_total ?? 0);
+        if (pagesTotal !== total) continue;
+        let pagesNoindex = Number(summary?.pages_noindex_ascii ?? 0);
+        if (Number(summary?.pages_noindex_exotic ?? 0) > 0) {
+            let after = '';
+            for (;;) {
+                type ExoticRobotsRow = { url: string; robotsMeta: string | null };
+                const page = await readJsonPage<ExoticRobotsRow>(db, `
+                    SELECT url, json_object('url',url,'robotsMeta',robots_meta) AS value
+                    FROM crawl_pages
+                    WHERE crawl_id=? AND url>? AND robots_meta IS NOT NULL AND NOT (${ASCII_ROBOTS_SAFE_PREDICATE})
+                        AND (instr(lower(robots_meta),'noindex')>0 OR instr(lower(robots_meta),'none')>0)
+                `, [id, after], 'url', signal);
+                for (const row of page.items) {
+                    if (noindex(row.robotsMeta)) pagesNoindex += 1;
+                }
+                if (!page.hasMore) break;
+                after = page.items.at(-1)!.url;
+            }
         }
-        if (counts.pagesTotal !== total) continue;
         await db.execute(`UPDATE crawls SET pages_2xx=?,pages_3xx=?,pages_4xx=?,pages_5xx=?,pages_fetch_error=?,pages_noindex=?,
             graph_observed=EXISTS(SELECT 1 FROM crawl_links WHERE crawl_id=?) WHERE id=? AND site_id=?`,
-        [counts.pages2xx, counts.pages3xx, counts.pages4xx, counts.pages5xx, counts.pagesFetchError, counts.pagesNoindex,
+        [Number(summary?.pages_2xx ?? 0), Number(summary?.pages_3xx ?? 0), Number(summary?.pages_4xx ?? 0),
+            Number(summary?.pages_5xx ?? 0), Number(summary?.pages_fetch_error ?? 0), pagesNoindex,
             id, id, siteId], { signal });
     }
 }

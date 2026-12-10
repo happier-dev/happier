@@ -49,17 +49,24 @@ const manualMode = { kind: 'manual', async complete(input, context, options) {
   const global = context.configuration.values.region === 'global';
   const platform = context.configuration.values.apiKind === 'platform';
   const apiBase = platform ? (global ? 'https://api.moonshot.ai/v1' : 'https://api.moonshot.cn/v1') : (global ? regions.global.apiBase : regions.cn.apiBase);
-  for (const [key, value] of Object.entries({ accessToken: token, credentialKind: 'token', apiBase, apiKind: platform ? 'platform' : 'code' })) await context.attemptCredentials.set(key, value, options);
+  await Promise.all(Object.entries({ accessToken: token, credentialKind: 'token', apiBase, apiKind: platform ? 'platform' : 'code' }).map(([key, value]) => context.attemptCredentials.set(key, value, options)));
   return { status: 'connected', credentialKind: 'token', displayName: platform ? 'Moonshot platform API key' : 'Kimi Code API key', scopes: [] };
 } } satisfies ConnectedAccountPortableRuntime['authentication']['modes'][string];
 
 export async function materializeKimiCredentials(request: ConnectedAccountMaterializationRequest, context: MaterializationContext, apiBase: string,
   options?: { signal?: AbortSignal; existingFiles?: Readonly<Record<string, Uint8Array>> }): Promise<ConnectedAccountMaterialization> {
-  const token = await context.credentials.get('accessToken', options);
-  if (!token) throw Object.assign(new Error('Kimi credentials are unavailable'), { code: 'kimi_credentials_unavailable' });
-  const [kind, apiKind] = await Promise.all([
-    context.credentials.get('credentialKind', options), context.credentials.get('apiKind', options),
+  const [token, kind, apiKind, deviceId, extraValue] = await Promise.all([
+    context.credentials.get('accessToken', options),
+    context.credentials.get('credentialKind', options),
+    context.credentials.get('apiKind', options),
+    request.kind === 'environment' ? Promise.resolve(null) : context.credentials.get('deviceId', options),
+    request.kind === 'httpHeaders'
+      ? context.credentials.get('expiresAtMs', options)
+      : request.kind === 'files' && request.fileIds.includes('config.toml')
+        ? context.credentials.get('nativeConfig', options)
+        : Promise.resolve(null),
   ]);
+  if (!token) throw Object.assign(new Error('Kimi credentials are unavailable'), { code: 'kimi_credentials_unavailable' });
   if (request.kind === 'environment') {
     const codeCredentialRequested = request.keys.some(key => key === KIMI_CODE_API_KEY_ENV || key === KIMI_SELECTED_CODE_API_KEY_ENV);
     const codeEndpointRequested = request.keys.some(key => key === KIMI_CODE_API_BASE_ENV || key === KIMI_CODE_ANTHROPIC_BASE_ENV);
@@ -80,7 +87,6 @@ export async function materializeKimiCredentials(request: ConnectedAccountMateri
     };
     return { kind: 'environment', env: Object.fromEntries(request.keys.filter(key => key in available).map(key => [key, available[key]])) };
   }
-  const deviceId = await context.credentials.get('deviceId', options);
   if (request.kind === 'files') {
     if (!request.fileIds.includes('config.toml')) return { kind: 'files', files: {} };
     const response = await requestKimiModels({ http: context.services.http, apiBase, token, deviceId, signal: options?.signal ?? context.signal });
@@ -94,7 +100,7 @@ export async function materializeKimiCredentials(request: ConnectedAccountMateri
     const { materializeKimiConfig } = await import('./nativeConfig.js');
     return { kind: 'files', files: { 'config.toml': await materializeKimiConfig({
       modelResponse: JSON.parse(new TextDecoder().decode(response.body)), apiBase, accessToken: token,
-      selectedConfig: await context.credentials.get('nativeConfig', options), existingConfig: options?.existingFiles?.['config.toml'],
+      selectedConfig: extraValue, existingConfig: options?.existingFiles?.['config.toml'],
     }) } };
   }
   // The gateway declares the CN origin for both regions; selected facts retain the actual regional base.
@@ -107,7 +113,7 @@ export async function materializeKimiCredentials(request: ConnectedAccountMateri
     else if (name.toLowerCase() === 'x-msh-device-id') { if (deviceId) headers['X-Msh-Device-Id'] = deviceId; }
     else throw new Error('Unsupported Kimi request header');
   }
-  const expiry = await context.credentials.get('expiresAtMs', options);
+  const expiry = extraValue;
   return { kind: 'httpHeaders', headers, facts: { domain: new URL(apiBase).hostname.replace(/^api\./u, ''), apiBase,
     ...(kind ? { credentialKind: kind } : {}), ...(apiKind ? { apiKind } : {}), ...(deviceId ? { deviceId } : {}) }, ...(expiry ? { expiresAt: Number(expiry) } : {}) };
 }
@@ -115,10 +121,12 @@ export async function materializeKimiCredentials(request: ConnectedAccountMateri
 const testConnection: NonNullable<ConnectedAccountPortableRuntime['testConnection']> = async (context, options) => {
   const signal = options?.signal ?? context.signal;
   signal.throwIfAborted();
-  const token = await context.credentials.get('accessToken', { signal });
+  const [token, deviceId, apiBase] = await Promise.all([
+    context.credentials.get('accessToken', { signal }),
+    context.credentials.get('deviceId', { signal }),
+    selectedBase(context),
+  ]);
   if (!token) return { status: 'needsReauth', code: 'kimi_credentials_unavailable', reason: 'Reconnect Kimi to test its connection.' };
-  const deviceId = await context.credentials.get('deviceId', { signal });
-  const apiBase = await selectedBase(context);
   let response;
   try {
     response = await requestKimiModels({ http: context.services.http, apiBase, token, deviceId, signal });
@@ -138,10 +146,13 @@ export const kimiPortableAccountRuntime: ConnectedAccountPortableRuntime = {
   async materialize(request, context, options) { return materializeKimiCredentials(request, context, await selectedBase(context), options); },
 };
 async function health(context: ReadContext) {
-  const kind = await context.credentials.get('credentialKind') === 'oauth' ? 'oauth' as const : 'token' as const;
-  const token = await context.credentials.get('accessToken');
+  const [rawKind, token, expiry] = await Promise.all([
+    context.credentials.get('credentialKind'),
+    context.credentials.get('accessToken'),
+    context.credentials.get('expiresAtMs'),
+  ]);
+  const kind = rawKind === 'oauth' ? 'oauth' as const : 'token' as const;
   if (!token) return { status: 'unavailable' as const, diagnostic: diagnostic('kimi_credentials_unavailable') };
-  const expiry = await context.credentials.get('expiresAtMs');
   return { status: expiry && Number(expiry) <= context.invokedAtMs ? 'expired' as const : 'connected' as const,
     credentialKind: kind, ...(expiry ? { expiresAt: Number(expiry) } : {}) };
 }
@@ -159,7 +170,7 @@ export function createKimiConnectedAccountRuntime(): ConnectedAccountRuntime {
             const result = z.object({ device_code: z.string().min(1), user_code: z.string().min(1), verification_uri: z.url(), verification_uri_complete: z.url().optional(), expires_in: z.number().positive(), interval: z.number().positive() }).safeParse(body);
             if (!result.success) return { status: 'unavailable' as const, diagnostic: diagnostic('kimi_device_response_invalid') };
             const data = result.data;
-            for (const [key, value] of Object.entries({ deviceCode: data.device_code, deviceId, devicePollIntervalMs: String(data.interval * 1000), apiBase: region.apiBase })) await context.attemptCredentials.set(key, value, options);
+            await Promise.all(Object.entries({ deviceCode: data.device_code, deviceId, devicePollIntervalMs: String(data.interval * 1000), apiBase: region.apiBase }).map(([key, value]) => context.attemptCredentials.set(key, value, options)));
             return { status: 'awaitingDeviceAuthorization' as const, verificationUri: data.verification_uri,
               ...(data.verification_uri_complete ? { verificationUriComplete: data.verification_uri_complete } : {}),
               userCode: data.user_code, pollIntervalMs: data.interval * 1000, expiresAtMs: context.invokedAtMs + data.expires_in * 1000 };
@@ -167,10 +178,13 @@ export function createKimiConnectedAccountRuntime(): ConnectedAccountRuntime {
         }, { signal: options?.signal ?? context.signal });
         return result.status === 'pending' ? { status: 'unavailable', diagnostic: diagnostic('kimi_device_response_invalid') } : result;
       }, async poll(context, options) {
-        const code = await context.attemptCredentials.get('deviceCode', options);
-        const deviceId = await context.attemptCredentials.get('deviceId', options);
-        const apiBase = await context.attemptCredentials.get('apiBase', options);
-        const interval = Number(await context.attemptCredentials.get('devicePollIntervalMs', options));
+        const [code, deviceId, apiBase, rawInterval] = await Promise.all([
+          context.attemptCredentials.get('deviceCode', options),
+          context.attemptCredentials.get('deviceId', options),
+          context.attemptCredentials.get('apiBase', options),
+          context.attemptCredentials.get('devicePollIntervalMs', options),
+        ]);
+        const interval = Number(rawInterval);
         if (!code || !deviceId || !apiBase || !interval) return { status: 'unavailable', diagnostic: diagnostic('kimi_device_attempt_unavailable') };
         const authBase = apiBase === regions.global.apiBase ? regions.global.authBase : regions.cn.authBase;
         const result = await requestDeviceGrantStep<ConnectedAccountAuthCompletionResult>({ http: context.services.http, headers: { 'X-Msh-Device-Id': deviceId }, url: `${authBase}/api/oauth/token`,
@@ -179,31 +193,40 @@ export function createKimiConnectedAccountRuntime(): ConnectedAccountRuntime {
             const parsed = z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1), expires_in: z.coerce.number().positive(), scope: z.string().optional(), token_type: z.string().optional() }).safeParse(body);
             if (!parsed.success) return { status: 'unavailable', diagnostic: diagnostic('kimi_token_response_invalid') };
             const token = parsed.data;
-            for (const [key, value] of Object.entries({ accessToken: token.access_token, refreshToken: token.refresh_token, credentialKind: 'oauth', apiKind: 'code', oauthHost: authBase,
-              expiresAtMs: String(context.invokedAtMs + token.expires_in * 1000), ...(token.scope === undefined ? {} : { scope: token.scope }), ...(token.token_type === undefined ? {} : { tokenType: token.token_type }) })) await context.attemptCredentials.set(key, value, options);
-            await context.attemptCredentials.delete('deviceCode', options);
-            await context.attemptCredentials.delete('devicePollIntervalMs', options);
+            const entries = Object.entries({ accessToken: token.access_token, refreshToken: token.refresh_token, credentialKind: 'oauth', apiKind: 'code', oauthHost: authBase,
+              expiresAtMs: String(context.invokedAtMs + token.expires_in * 1000), ...(token.scope === undefined ? {} : { scope: token.scope }), ...(token.token_type === undefined ? {} : { tokenType: token.token_type }) });
+            await Promise.all([
+              ...entries.map(([key, value]) => context.attemptCredentials.set(key, value, options)),
+              context.attemptCredentials.delete('deviceCode', options),
+              context.attemptCredentials.delete('devicePollIntervalMs', options),
+            ]);
             return { status: 'connected', credentialKind: 'oauth', displayName: 'Kimi Code', scopes: token.scope?.split(' ').filter(Boolean) ?? [] };
           },
         }, { signal: options?.signal ?? context.signal });
         if (result.status === 'pending') await context.attemptCredentials.set('devicePollIntervalMs', String(result.retryAfterMs), options);
         return result;
       }, async cancel(context) {
-        await context.attemptCredentials.delete('deviceCode');
-        await context.attemptCredentials.delete('devicePollIntervalMs');
+        await Promise.all([
+          context.attemptCredentials.delete('deviceCode'),
+          context.attemptCredentials.delete('devicePollIntervalMs'),
+        ]);
       } },
       'api-key': manualMode,
     } },
     testConnection,
     async status(context) { return health(context); },
     async enrichCredentialContext(context, options) {
-      if (await context.credentials.get('apiKind', options) === 'platform') return { status: 'unavailable', diagnostic: diagnostic('kimi_identity_unavailable') };
-      const token = await context.credentials.get('accessToken', options);
+      const [apiKind, token, deviceId, apiBase] = await Promise.all([
+        context.credentials.get('apiKind', options),
+        context.credentials.get('accessToken', options),
+        context.credentials.get('deviceId', options),
+        selectedBase(context),
+      ]);
+      if (apiKind === 'platform') return { status: 'unavailable', diagnostic: diagnostic('kimi_identity_unavailable') };
       if (!token) return { status: 'unavailable', diagnostic: diagnostic('kimi_credentials_unavailable') };
-      const deviceId = await context.credentials.get('deviceId', options);
       const signal = options?.signal ?? context.signal;
       try {
-        const response = await context.services.http.request({ url: `${await selectedBase(context)}/me`, method: 'GET', redirect: 'error',
+        const response = await context.services.http.request({ url: `${apiBase}/me`, method: 'GET', redirect: 'error',
           headers: { Authorization: `Bearer ${token}`, ...(deviceId ? { 'X-Msh-Device-Id': deviceId } : {}) } }, { signal });
         signal.throwIfAborted();
         if (response.status !== 200) return { status: 'unavailable', diagnostic: { ...diagnostic('kimi_identity_unavailable'), details: { providerHttpStatus: response.status } } };
@@ -217,13 +240,17 @@ export function createKimiConnectedAccountRuntime(): ConnectedAccountRuntime {
       }
     },
     async refresh(context, options) {
-      if (await context.credentials.get('credentialKind', options) !== 'oauth') return health(context);
-      const refreshToken = await context.credentials.get('refreshToken', options);
+      const [credentialKind, refreshToken, apiBase, oauthHost, deviceId] = await Promise.all([
+        context.credentials.get('credentialKind', options),
+        context.credentials.get('refreshToken', options),
+        selectedBase(context),
+        context.credentials.get('oauthHost', options),
+        context.credentials.get('deviceId', options),
+      ]);
+      if (credentialKind !== 'oauth') return health(context);
       if (!refreshToken) return { status: 'unavailable', diagnostic: diagnostic('kimi_refresh_unavailable') };
-      const apiBase = await selectedBase(context);
-      const authBase = await context.credentials.get('oauthHost', options) ?? (apiBase === regions.global.apiBase ? regions.global.authBase : regions.cn.authBase);
+      const authBase = oauthHost ?? (apiBase === regions.global.apiBase ? regions.global.authBase : regions.cn.authBase);
       let response;
-      const deviceId = await context.credentials.get('deviceId', options);
       try {
         response = await context.services.http.request({ url: `${authBase}/api/oauth/token`, method: 'POST',
           redirect: 'error', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', ...(deviceId ? { 'X-Msh-Device-Id': deviceId } : {}) },
@@ -243,20 +270,26 @@ export function createKimiConnectedAccountRuntime(): ConnectedAccountRuntime {
       try { data = schema.parse(JSON.parse(new TextDecoder().decode(response.body))); }
       catch { return { status: 'outcomeUnknown', diagnostic: diagnostic('kimi_token_response_invalid') }; }
       const expiresAt = context.invokedAtMs + data.expires_in * 1000;
-      await context.stagedCredentials.set('accessToken', data.access_token, options);
-      await context.stagedCredentials.set('refreshToken', data.refresh_token ?? refreshToken, options);
-      await context.stagedCredentials.set('expiresAtMs', String(expiresAt), options);
-      if (data.scope !== undefined) await context.stagedCredentials.set('scope', data.scope, options);
-      if (data.token_type !== undefined) await context.stagedCredentials.set('tokenType', data.token_type, options);
+      await Promise.all([
+        context.stagedCredentials.set('accessToken', data.access_token, options),
+        context.stagedCredentials.set('refreshToken', data.refresh_token ?? refreshToken, options),
+        context.stagedCredentials.set('expiresAtMs', String(expiresAt), options),
+        ...(data.scope !== undefined ? [context.stagedCredentials.set('scope', data.scope, options)] : []),
+        ...(data.token_type !== undefined ? [context.stagedCredentials.set('tokenType', data.token_type, options)] : []),
+      ]);
       return { status: 'connected', credentialKind: 'oauth', expiresAt };
     },
     async revoke() { return { status: 'remoteUnsupported' }; },
     async quota(context, options) {
-      const platform = await context.credentials.get('apiKind', options) === 'platform';
-      const token = await context.credentials.get('accessToken', options);
+      const [apiKind, token, deviceId, baseUrl] = await Promise.all([
+        context.credentials.get('apiKind', options),
+        context.credentials.get('accessToken', options),
+        context.credentials.get('deviceId', options),
+        selectedBase(context),
+      ]);
+      const platform = apiKind === 'platform';
       if (!token) throw new QuotaFetchError('Kimi credentials are unavailable', { quotaFetchErrorCode: 'missing_auth' });
-      const deviceId = await context.credentials.get('deviceId', options);
-      return fetchKimiQuota({ ...(platform ? { apiKind: 'platform' } : {}), http: context.services.http, baseUrl: await selectedBase(context), headers: { Authorization: `Bearer ${token}`, ...(deviceId ? { 'X-Msh-Device-Id': deviceId } : {}) }, observedAtMs: context.invokedAtMs, signal: options?.signal ?? context.signal });
+      return fetchKimiQuota({ ...(platform ? { apiKind: 'platform' } : {}), http: context.services.http, baseUrl, headers: { Authorization: `Bearer ${token}`, ...(deviceId ? { 'X-Msh-Device-Id': deviceId } : {}) }, observedAtMs: context.invokedAtMs, signal: options?.signal ?? context.signal });
     },
     async materialize(request, context, options) {
       return materializeKimiCredentials(request, context, await selectedBase(context), options);

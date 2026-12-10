@@ -152,14 +152,15 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
   const resolveConnectedSnapshot = async (
     source: Extract<TeamCredentialSourceBindingV1, { kind: 'connected_account' }>,
     account: QualifiedConnectedAccountRef,
-    profiles: readonly QualifiedConnectedAccountProfileV4[],
+    profilesByAccountId: ReadonlyMap<string, QualifiedConnectedAccountProfileV4>,
     signal: AbortSignal,
   ): Promise<TeamCredentialSourceSnapshot | null> => {
-    const profile = profiles.find((candidate) => (
-      candidate.ref.accountId === account.accountId
+    const candidate = profilesByAccountId.get(account.accountId);
+    const profile = candidate
       && candidate.ref.service.pluginId === account.service.pluginId
       && candidate.ref.service.localId === account.service.localId
-    ));
+      ? candidate
+      : undefined;
     if (!profile || profile.status !== 'connected') return null;
     const material = await params.establishedRuntimeOwner.readMaterialSnapshot({ account, signal });
     return createConnectedAccountTeamCredentialSourceSnapshot({
@@ -182,6 +183,7 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
       const failures: TeamCredentialDirectMaterialReconcileOutputV1['failures'][number][] = [];
       const accountsByService = new Map<string, Promise<Readonly<{
         accounts: readonly QualifiedConnectedAccountProfileV4[];
+        byAccountId: ReadonlyMap<string, QualifiedConnectedAccountProfileV4>;
       }>>>();
       const groupsByTarget = new Map<string, ReturnType<typeof params.readGroup>>();
       const readGroup: typeof params.readGroup = (source, currentSignal) => {
@@ -211,12 +213,18 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
           let listed = accountsByService.get(key);
           if (!listed) {
             readsIssued.qualifiedAccountLists++;
-            listed = params.listAccounts(service, currentSignal);
+            listed = params.listAccounts(service, currentSignal).then((response) => {
+              const byAccountId = new Map<string, QualifiedConnectedAccountProfileV4>();
+              for (const candidate of response.accounts) {
+                if (!byAccountId.has(candidate.ref.accountId)) byAccountId.set(candidate.ref.accountId, candidate);
+              }
+              return { accounts: response.accounts, byAccountId };
+            });
             accountsByService.set(key, listed);
           }
           return listed;
         };
-        for (const resource of resources) {
+        const resolvedMembersByResource = await Promise.all(resources.map(async (resource) => {
           signal?.throwIfAborted();
           const source = resource.source;
           let members: readonly TeamCredentialSourceMemberV1[];
@@ -224,7 +232,7 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
             members = [connectedMember(source.target.account)];
           } else if (source.kind === 'connected_pool') {
             const group = await readGroup(source, signal ?? new AbortController().signal);
-            if (!group || group.incarnation !== source.poolIncarnation) continue;
+            if (!group || group.incarnation !== source.poolIncarnation) return { resource, members: [] as readonly TeamCredentialSourceMemberV1[] };
             members = group.members.filter((member) => member.enabled).map((member) => connectedMember({
               service: source.target.service,
               accountId: member.connectedAccountId,
@@ -236,105 +244,117 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
               credentialSlotId: source.credentialSlotId,
             }];
           }
-          for (const member of members) {
-            const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(member);
-            const result = await reconcileTeamCredentialDirectMaterial({
-              teamId: resource.teamId,
-              resourceId: resource.id,
-              sourceMemberKey,
-              fetchPreparation: (request) => {
-                readsIssued.preparationPages++;
-                return fetchTeamCredentialDirectMaterialPreparation({
-                  token: params.token,
-                  ...(params.serverUrl ? { serverUrl: params.serverUrl } : {}),
-                  ...request,
-                });
-              },
-              resolveSourceSnapshot: async ({
-                source: currentSource,
-                sourceMember,
-                sourceCredentialIncarnation,
-                signal: currentSignal,
-              }) => {
-                const effectiveSignal = currentSignal ?? new AbortController().signal;
-                if (currentSource.kind === 'connected_account' && sourceMember.kind === 'connected_account') {
-                  const account = currentSource.target.account;
-                  const listed = await listAccounts(account.service, effectiveSignal);
-                  return await resolveConnectedSnapshot(currentSource, account, listed.accounts, effectiveSignal);
-                }
-                if (currentSource.kind === 'provider_connection' && sourceMember.kind === 'provider_credential_slot') {
-                  return await params.resolveProviderSource(currentSource, effectiveSignal);
-                }
-                if (currentSource.kind !== 'connected_pool' || sourceMember.kind !== 'connected_account') return null;
-                const group = await readGroup(currentSource, effectiveSignal);
-                const groupMember = group?.members.find((candidate) => (
-                  candidate.connectedAccountId === sourceMember.connectedAccountId && candidate.enabled
-                ));
-                if (
-                  !group
-                  || group.incarnation !== currentSource.poolIncarnation
-                  || !groupMember
-                  || !sourceCredentialIncarnation
-                ) return null;
-                const account = { service: currentSource.target.service, accountId: sourceMember.connectedAccountId };
+          return { resource, members };
+        }));
+        const memberWork = resolvedMembersByResource.flatMap(({ resource, members }) => (
+          members.map((member) => ({ resource, member, sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(member) }))
+        ));
+        const memberOutcomes = await Promise.all(memberWork.map(async ({ resource, sourceMemberKey }) => {
+          signal?.throwIfAborted();
+          const result = await reconcileTeamCredentialDirectMaterial({
+            teamId: resource.teamId,
+            resourceId: resource.id,
+            sourceMemberKey,
+            fetchPreparation: (request) => {
+              readsIssued.preparationPages++;
+              return fetchTeamCredentialDirectMaterialPreparation({
+                token: params.token,
+                ...(params.serverUrl ? { serverUrl: params.serverUrl } : {}),
+                ...request,
+              });
+            },
+            resolveSourceSnapshot: async ({
+              source: currentSource,
+              sourceMember,
+              sourceCredentialIncarnation,
+              signal: currentSignal,
+            }) => {
+              const effectiveSignal = currentSignal ?? new AbortController().signal;
+              if (currentSource.kind === 'connected_account' && sourceMember.kind === 'connected_account') {
+                const account = currentSource.target.account;
                 const listed = await listAccounts(account.service, effectiveSignal);
-                const profile = listed.accounts.find((candidate) => candidate.ref.accountId === account.accountId);
-                if (!profile || profile.status !== 'connected') return null;
-                const material = await params.establishedRuntimeOwner.readMaterialSnapshot({ account, signal: effectiveSignal });
-                return createConnectedPoolMemberTeamCredentialSourceSnapshot({
-                  source: currentSource,
-                  sourceAccount: account,
-                  sourceCredentialIncarnation,
-                  memberEnabled: true,
-                  material,
-                  authenticationKind: 'manual',
-                  // The Home checks Pool membership and credential incarnation
-                  // on preparation and in the write transaction.
-                  isPersistedSourceCurrent: () => true,
-                });
-              },
-              upsert: async (body) =>
-                await upsertTeamCredentialDirectMaterial({
-                  token: params.token,
-                  teamId: resource.teamId,
-                  resourceId: resource.id,
-                  body,
-                  ...(params.serverUrl ? { serverUrl: params.serverUrl } : {}),
-                  ...(signal ? { signal } : {}),
-                }),
-              withdrawPublication: async (body) => {
-                await withdrawTeamCredentialDirectMaterial({
-                  token: params.token,
-                  teamId: resource.teamId,
-                  resourceId: resource.id,
-                  body,
-                  ...(params.serverUrl ? { serverUrl: params.serverUrl } : {}),
-                  ...(signal ? { signal } : {}),
-                });
-                return { ok: true };
-              },
-              ...(signal ? { signal } : {}),
-            });
-            prepared += result.prepared;
-            if (!result.ok) failures.push({ sourceMemberKey, reason: result.reason });
-          }
+                return await resolveConnectedSnapshot(currentSource, account, listed.byAccountId, effectiveSignal);
+              }
+              if (currentSource.kind === 'provider_connection' && sourceMember.kind === 'provider_credential_slot') {
+                return await params.resolveProviderSource(currentSource, effectiveSignal);
+              }
+              if (currentSource.kind !== 'connected_pool' || sourceMember.kind !== 'connected_account') return null;
+              const group = await readGroup(currentSource, effectiveSignal);
+              const groupMember = group?.members.find((candidate) => (
+                'connectedAccountId' in candidate && candidate.connectedAccountId === sourceMember.connectedAccountId && candidate.enabled
+              ));
+              if (
+                !group
+                || group.incarnation !== currentSource.poolIncarnation
+                || !groupMember
+                || !sourceCredentialIncarnation
+              ) return null;
+              const account = { service: currentSource.target.service, accountId: sourceMember.connectedAccountId };
+              const listed = await listAccounts(account.service, effectiveSignal);
+              const profile = listed.byAccountId.get(account.accountId);
+              if (!profile || profile.status !== 'connected') return null;
+              const material = await params.establishedRuntimeOwner.readMaterialSnapshot({ account, signal: effectiveSignal });
+              return createConnectedPoolMemberTeamCredentialSourceSnapshot({
+                source: currentSource,
+                sourceAccount: account,
+                sourceCredentialIncarnation,
+                memberEnabled: true,
+                material,
+                authenticationKind: 'manual',
+                // The Home checks Pool membership and credential incarnation
+                // on preparation and in the write transaction.
+                isPersistedSourceCurrent: () => true,
+              });
+            },
+            upsert: async (body) =>
+              await upsertTeamCredentialDirectMaterial({
+                token: params.token,
+                teamId: resource.teamId,
+                resourceId: resource.id,
+                body,
+                ...(params.serverUrl ? { serverUrl: params.serverUrl } : {}),
+                ...(signal ? { signal } : {}),
+              }),
+            withdrawPublication: async (body) => {
+              await withdrawTeamCredentialDirectMaterial({
+                token: params.token,
+                teamId: resource.teamId,
+                resourceId: resource.id,
+                body,
+                ...(params.serverUrl ? { serverUrl: params.serverUrl } : {}),
+                ...(signal ? { signal } : {}),
+              });
+              return { ok: true };
+            },
+            ...(signal ? { signal } : {}),
+          });
+          return { sourceMemberKey, result };
+        }));
+        for (const { sourceMemberKey, result } of memberOutcomes) {
+          prepared += result.prepared;
+          if (!result.ok) failures.push({ sourceMemberKey, reason: result.reason });
         }
         let remaining = 0;
-        for (const resource of wakeReason === 'request' ? resources : []) {
-          let cursor: string | undefined;
-          do {
-            readsIssued.censusPages++;
-            const page = await fetchTeamCredentialDirectMaterialCensus({
-              token: params.token,
-              teamId: resource.teamId,
-              resourceId: resource.id,
-              ...(cursor ? { cursor } : {}),
-              ...(params.serverUrl ? { serverUrl: params.serverUrl } : {}),
-              ...(signal ? { signal } : {}),
-            });
-            remaining += page.recipients.filter((recipient) => recipient.readiness !== 'ready').length;
-            cursor = page.nextCursor ?? undefined;
-          } while (cursor);
+        if (wakeReason === 'request' && resources.length > 0) {
+          const perResourceRemaining = await Promise.all(resources.map(async (resource) => {
+            let count = 0;
+            let cursor: string | undefined;
+            do {
+              readsIssued.censusPages++;
+              const page = await fetchTeamCredentialDirectMaterialCensus({
+                token: params.token,
+                teamId: resource.teamId,
+                resourceId: resource.id,
+                ...(cursor ? { cursor } : {}),
+                ...(params.serverUrl ? { serverUrl: params.serverUrl } : {}),
+                ...(signal ? { signal } : {}),
+              });
+              count += page.recipients.filter((recipient) => recipient.readiness !== 'ready').length;
+              cursor = page.nextCursor ?? undefined;
+            } while (cursor);
+            return count;
+          }));
+          for (const count of perResourceRemaining) remaining += count;
         }
         return { prepared, remaining, failures };
       } finally {

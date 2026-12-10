@@ -34,7 +34,7 @@ function normalizeSession(value: unknown): string | null {
   return token.startsWith('eyJ') && token.split('.').length === 3 ? sessionPrefix + token : null;
 }
 async function save(context: ConnectedAccountAuthenticationContext, values: Readonly<Record<string, string>>, signal: AbortSignal) {
-  for (const [key, value] of Object.entries(values)) await context.attemptCredentials.set(key, value, { signal });
+  await Promise.all(Object.entries(values).map(([key, value]) => context.attemptCredentials.set(key, value, { signal })));
 }
 async function localHealth(context: ReadContext, options?: { signal?: AbortSignal }) {
   const mode = await context.credentials.get('credentialMode', options);
@@ -59,13 +59,22 @@ export async function testDevinConnection(
 ): ReturnType<NonNullable<ConnectedAccountRuntime['testConnection']>> {
   const signal = options?.signal ?? context.signal;
   signal.throwIfAborted();
-  const mode = await context.credentials.get('credentialMode', { signal });
+  const [mode, sessionToken, seatToken, personalAccessToken, rawNativeMetadata] = await Promise.all([
+    context.credentials.get('credentialMode', { signal }),
+    context.credentials.get('sessionToken', { signal }),
+    context.credentials.get('seatToken', { signal }),
+    context.credentials.get(DEVIN_PERSONAL_ACCESS_TOKEN_KEY, { signal }),
+    context.credentials.get('nativeMetadata', { signal }),
+  ]);
+  const tokenByKey: Readonly<Record<string, string | null>> = {
+    sessionToken, seatToken, [DEVIN_PERSONAL_ACCESS_TOKEN_KEY]: personalAccessToken,
+  };
   const key = credentialKey(mode);
-  const token = key ? await context.credentials.get(key, { signal }) : null;
+  const token = key ? tokenByKey[key] ?? null : null;
   if (!token) return { status: 'needsReauth', code: 'devin_credentials_unavailable', reason: 'Reconnect Devin to test its connection.' };
   if (mode === 'enterprise') return { status: 'unsupported', code: 'devin_seat_test_unsupported', reason: 'A read-only connection check is not available for Devin enterprise seat credentials.' };
   if (mode === 'session') {
-    const metadata = object(new TextEncoder().encode(await context.credentials.get('nativeMetadata', { signal }) ?? '{}'));
+    const metadata = object(new TextEncoder().encode(rawNativeMetadata ?? '{}'));
     if (metadata?.devin_api_url !== undefined && metadata.devin_api_url !== 'https://api.devin.ai') return { status: 'unsupported', code: 'devin_test_endpoint_unsupported', reason: 'A connection check is not available for this Devin API server.' };
   }
   let response;
@@ -166,22 +175,30 @@ export function createDevinConnectedAccountRuntime(): ConnectedAccountRuntime {
       if (request.kind === 'files' && request.fileIds.some(id => id !== DEVIN_NATIVE_FILE)) {
         throw new PluginError({ code: 'unsupported', message: 'The requested Devin credential destination is unsupported.' });
       }
-      const mode = await context.credentials.get('credentialMode', options);
+      const isFiles = request.kind === 'files';
+      const [mode, rawApiServerUrl, sessionToken, seatToken, patToken, nativeGeneration, rawNativeMetadata] = await Promise.all([
+        context.credentials.get('credentialMode', options),
+        context.credentials.get('apiServerUrl', options),
+        context.credentials.get('sessionToken', options),
+        context.credentials.get('seatToken', options),
+        isFiles ? context.credentials.get(DEVIN_PERSONAL_ACCESS_TOKEN_KEY, options) : Promise.resolve(null),
+        isFiles ? context.credentials.get('nativeGeneration', options) : Promise.resolve(null),
+        isFiles ? context.credentials.get('nativeMetadata', options) : Promise.resolve(null),
+      ]);
       if (mode === DEVIN_PERSONAL_ACCESS_TOKEN_MODE) {
         if (request.kind !== 'files') throw new PluginError({ code: 'unsupported', message: 'A Devin personal access token uses the native Devin launch.' });
         if (!request.fileIds.includes(DEVIN_NATIVE_FILE)) return { kind: 'files', files: {} };
-        const token = await context.credentials.get(DEVIN_PERSONAL_ACCESS_TOKEN_KEY, options);
-        if (!token) throw new PluginError({ code: 'credentials_unavailable', message: 'The selected Devin credential is unavailable.' });
+        if (!patToken) throw new PluginError({ code: 'credentials_unavailable', message: 'The selected Devin credential is unavailable.' });
         return { kind: 'files', files: { [DEVIN_NATIVE_FILE]: serializeDevinSelectedCredentials({
-          token, apiServerUrl: DEVIN_DEFAULT_API_SERVER, metadata: DEVIN_SESSION_METADATA,
+          token: patToken, apiServerUrl: DEVIN_DEFAULT_API_SERVER, metadata: DEVIN_SESSION_METADATA,
         }) } };
       }
-      const base = apiBase(await context.credentials.get('apiServerUrl', options));
+      const base = apiBase(rawApiServerUrl);
       if ((mode !== 'session' && mode !== 'enterprise') || !base) throw new PluginError({ code: 'unsupported', message: 'The selected Devin credential mode or API server is unsupported.' });
       if (request.kind === 'httpHeaders' && (request.origin !== new URL(base).origin || request.headerNames.some(name => name !== 'authorization'))) {
         throw new PluginError({ code: 'unsupported', message: 'The selected Devin API server does not match this gateway delivery target. Use its native route.' });
       }
-      const token = await context.credentials.get(credentialKeys[mode], options);
+      const token = mode === 'session' ? sessionToken : seatToken;
       if (!token) throw new PluginError({ code: 'credentials_unavailable', message: 'The selected Devin credential is unavailable.' });
       if (request.kind === 'environment') {
         // The native environment driver addresses these API servers; custom servers retain native-file delivery.
@@ -191,11 +208,11 @@ export function createDevinConnectedAccountRuntime(): ConnectedAccountRuntime {
         return { kind: 'environment', env: Object.fromEntries(request.keys.filter(key => key === 'DEVIN_API_KEY').map(key => [key, token])) };
       }
       if (request.kind === 'files') {
-        if (await context.credentials.get('nativeGeneration', options) !== DEVIN_NATIVE_GENERATION) {
+        if (nativeGeneration !== DEVIN_NATIVE_GENERATION) {
           throw new PluginError({ code: 'unsupported', message: 'The selected Devin native credential generation is unsupported. Reconnect or import it again.' });
         }
         let metadata: unknown;
-        try { metadata = JSON.parse(await context.credentials.get('nativeMetadata', options) ?? '{}'); } catch {}
+        try { metadata = JSON.parse(rawNativeMetadata ?? '{}'); } catch {}
         const native = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
           ? parseDevinNativeCredentials({ ...metadata, windsurf_api_key: token, api_server_url: base }) : null;
         if (!native || native.mode !== mode) throw new PluginError({ code: 'unsupported', message: 'The selected Devin native credential mode is unsupported.' });

@@ -36,8 +36,12 @@ export async function selectRequiredAgentLaunchFiles(input: Readonly<{
     return source && isAbsolute(source) && isAbsolute(target) && source !== target
       && withinTarget(target) ? [{ source, target }] : [];
   }).sort((a, b) => b.source.length - a.source.length);
+  const argSet = new Set(input.args);
+  const envValueSet = new Set(Object.values(input.environment));
   const generatedRoots = new Map<string, string>();
   const paths = new Map<string, string>();
+  const pendingReads: Array<Readonly<{ source: string; target: string }>> = [];
+  const plannedTargets = new Set<string>(selected.keys());
   for (const source of new Set(input.requiredFiles)) {
     input.signal.throwIfAborted();
     // An already-native path must be supplied by its incumbent materializer.
@@ -49,7 +53,7 @@ export async function selectRequiredAgentLaunchFiles(input: Readonly<{
     const root = roots.find(root => isCanonicalAbsolutePathInsideRoot(root.source, source));
     let target: string;
     if (root) target = mapSource(root.target, root.source, source);
-    else if (!input.args.includes(source) && !Object.values(input.environment).includes(source)) {
+    else if (!argSet.has(source) && !envValueSet.has(source)) {
       // A directory-based dependency requires the incumbent native-root
       // projection; copying its leaf alone cannot establish native discovery.
       paths.set(source, source);
@@ -64,21 +68,31 @@ export async function selectRequiredAgentLaunchFiles(input: Readonly<{
       target = targetPath.join(targetParent, basename(source));
     }
     paths.set(source, target);
-    if (selected.has(target)) continue;
-    let bytes: Buffer;
-    try { bytes = await readFile(source, { signal: input.signal }); }
-    catch (error) {
-      input.signal.throwIfAborted();
-      const causeCode = (error as NodeJS.ErrnoException).code;
-      throw new PluginError({ code: 'agent_launch_required_file_unavailable',
-        message: 'Required Agent extension or configuration could not be selected for the native launch', retryable: false,
-        failureCause: projectActionFailureCauseV1(error),
-        details: { phase: 'materialization', reason: 'unreadable',
-          ...(causeCode ? { causeCode } : {}) } });
+    if (plannedTargets.has(target)) continue;
+    plannedTargets.add(target);
+    pendingReads.push({ source, target });
+  }
+  if (pendingReads.length > 0) {
+    const readOutcomes = await Promise.allSettled(pendingReads.map(async ({ source, target }) => {
+      const bytes = await readFile(source, { signal: input.signal });
+      return { target, bytes };
+    }));
+    input.signal.throwIfAborted();
+    for (const outcome of readOutcomes) {
+      if (outcome.status === 'rejected') {
+        const error = outcome.reason;
+        const causeCode = (error as NodeJS.ErrnoException).code;
+        throw new PluginError({ code: 'agent_launch_required_file_unavailable',
+          message: 'Required Agent extension or configuration could not be selected for the native launch', retryable: false,
+          failureCause: projectActionFailureCauseV1(error),
+          details: { phase: 'materialization', reason: 'unreadable',
+            ...(causeCode ? { causeCode } : {}) } });
+      }
+      const { target, bytes } = outcome.value;
+      const relativePath = targetPath.relative(input.runtimeHome, target);
+      selected.set(target, { relativePath: input.targetPathStyle === 'posix' ? relativePath : relativePath.split('\\').join('/'),
+        contentBase64: bytes.toString('base64') });
     }
-    const relativePath = targetPath.relative(input.runtimeHome, target);
-    selected.set(target, { relativePath: input.targetPathStyle === 'posix' ? relativePath : relativePath.split('\\').join('/'),
-      contentBase64: bytes.toString('base64') });
   }
   const rewrites = [...roots, ...[...generatedRoots].map(([source, target]) => ({ source, target }))]
     .sort((a, b) => b.source.length - a.source.length);

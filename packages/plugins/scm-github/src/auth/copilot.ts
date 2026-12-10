@@ -46,13 +46,17 @@ function parseTokenGrant(value: unknown): TokenGrant | null {
   return { accessToken, ...(refreshToken ? { refreshToken } : {}), ...(lifetime ? { expiresAt: Date.now() + lifetime } : {}) };
 }
 async function stageTokenGrant(store: ConnectedAccountCredentialStore, grant: TokenGrant, clientId: string,
-  options?: Readonly<{ signal?: AbortSignal }>) {
-  await store.set(GITHUB_TOKEN_CREDENTIAL_KEY, grant.accessToken, options);
-  await store.set(CLIENT_KEY, clientId, options);
-  await store.set('credentialKind', 'oauth', options);
-  if (grant.refreshToken) await store.set(REFRESH_KEY, grant.refreshToken, options);
-  if (grant.expiresAt !== undefined) await store.set('expiresAtMs', String(grant.expiresAt), options);
-  else await store.delete('expiresAtMs', options);
+  options?: Readonly<{ signal?: AbortSignal }>, deleteKeys: readonly string[] = []) {
+  await Promise.all([
+    store.set(GITHUB_TOKEN_CREDENTIAL_KEY, grant.accessToken, options),
+    store.set(CLIENT_KEY, clientId, options),
+    store.set('credentialKind', 'oauth', options),
+    ...(grant.refreshToken ? [store.set(REFRESH_KEY, grant.refreshToken, options)] : []),
+    grant.expiresAt !== undefined
+      ? store.set('expiresAtMs', String(grant.expiresAt), options)
+      : store.delete('expiresAtMs', options),
+    ...deleteKeys.map(key => store.delete(key, options)),
+  ]);
 }
 async function post(context: Pick<ConnectedAccountPortableAuthenticationContext, 'services'>, url: string,
   fields: Readonly<Record<string, string>>, signal: AbortSignal) {
@@ -123,8 +127,7 @@ export function createGithubCopilotAuthentication(confirmIdentity: ConfirmIdenti
           if (!token) return unavailable('github_copilot_token_response_invalid', 'GitHub did not return a usable access token.');
           const identity = await confirmIdentity(token.accessToken, context, { signal });
           if (identity.status !== 'confirmed') return identity;
-          await stageTokenGrant(context.attemptCredentials, token, grant.clientId, { signal });
-          await context.attemptCredentials.delete(DEVICE_GRANT_KEY, { signal });
+          await stageTokenGrant(context.attemptCredentials, token, grant.clientId, { signal }, [DEVICE_GRANT_KEY]);
           return { status: 'connected' as const, credentialKind: 'oauth' as const,
             providerIdentity: { accountId: identity.providerAccountId, ...(identity.email ? { email: identity.email } : {}) },
             displayName: identity.displayName, scopes: identity.scopes };
@@ -145,9 +148,11 @@ export async function refreshGithubCopilotCredential(
 ): Promise<ConnectedAccountHealthResult | null> {
   const signal = options?.signal ?? context.signal;
   signal.throwIfAborted();
-  const refreshToken = await context.credentials.get(REFRESH_KEY, { signal });
+  const [refreshToken, clientId] = await Promise.all([
+    context.credentials.get(REFRESH_KEY, { signal }),
+    context.credentials.get(CLIENT_KEY, { signal }),
+  ]);
   if (!refreshToken) return null;
-  const clientId = await context.credentials.get(CLIENT_KEY, { signal });
   if (!clientId) return unavailable('github_copilot_client_unavailable', 'The original GitHub OAuth client is unavailable; reconnect this account.');
   let response;
   try {

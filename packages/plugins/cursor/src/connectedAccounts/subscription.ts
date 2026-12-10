@@ -41,17 +41,21 @@ function expiry(token: string): number | undefined {
     return typeof row.exp === 'number' && Number.isSafeInteger(row.exp) && row.exp > 0 && Number.isSafeInteger(row.exp * 1000) ? row.exp * 1000 : undefined;
   } catch { return undefined; }
 }
-async function writeTokens(store: ConnectedAccountCredentialStore, tokens: Tokens, options?: { signal?: AbortSignal }) {
-  await store.set('accessToken', tokens.accessToken, options);
-  await store.set('refreshToken', tokens.refreshToken, options);
-  await store.set('credentialKind', 'oauth', options);
+async function writeTokens(store: ConnectedAccountCredentialStore, tokens: Tokens, options?: { signal?: AbortSignal }, deleteKeys: readonly string[] = []) {
   const expiresAt = expiry(tokens.accessToken);
-  if (expiresAt === undefined) await store.delete('expiresAtMs', options);
-  else await store.set('expiresAtMs', String(expiresAt), options);
+  await Promise.all([
+    store.set('accessToken', tokens.accessToken, options),
+    store.set('refreshToken', tokens.refreshToken, options),
+    store.set('credentialKind', 'oauth', options),
+    expiresAt === undefined
+      ? store.delete('expiresAtMs', options)
+      : store.set('expiresAtMs', String(expiresAt), options),
+    ...deleteKeys.map(key => store.delete(key, options)),
+  ]);
   return expiresAt;
 }
-export async function saveCursorSubscriptionCredential(tokens: Tokens, context: ConnectedAccountPortableAuthenticationContext, options?: { signal?: AbortSignal }): Promise<ConnectedAccountAuthCompletionResult> {
-  await writeTokens(context.attemptCredentials, tokens, options);
+export async function saveCursorSubscriptionCredential(tokens: Tokens, context: ConnectedAccountPortableAuthenticationContext, options?: { signal?: AbortSignal }, deleteKeys: readonly string[] = []): Promise<ConnectedAccountAuthCompletionResult> {
+  await writeTokens(context.attemptCredentials, tokens, options, deleteKeys);
   return { status: 'connected', credentialKind: 'oauth', displayName: 'Cursor subscription', scopes: [],
     ...(context.attempt.kind === 'reconnect' ? { accountId: context.attempt.account.accountId } : {}) };
 }
@@ -84,9 +88,7 @@ export const cursorSubscriptionMode = {
       if (response.status === 404) return { status: 'pending', retryAfterMs: POLL_INTERVAL_MS };
       if ([401, 403, 410].includes(response.status)) return { status: 'rejected', diagnostic: cursorDiagnostic(`cursor_poll_${response.status}`) };
       if (response.status !== 200) return { status: 'unavailable', diagnostic: cursorDiagnostic(`cursor_poll_http_${response.status}`) };
-      const result = await saveCursorSubscriptionCredential(parseTokens(response.body), context, { signal });
-      await context.attemptCredentials.delete(POLL_KEY, { signal });
-      return result;
+      return await saveCursorSubscriptionCredential(parseTokens(response.body), context, { signal }, [POLL_KEY]);
     } catch (error) {
       if (signal.aborted) throw error;
       return { status: 'rejected', diagnostic: cursorDiagnostic('cursor_poll_invalid') };

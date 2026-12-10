@@ -95,14 +95,18 @@ export function activate(api: PluginAccountApi): void {
 }
 
 const readHealth: ConnectedAccountRuntime['status'] = async (context, options) => {
-  if (await context.credentials.get('credentialKind', options) === 'oauth') {
-    const token = await context.credentials.get('accessToken', options);
+  const [credentialKind, token, expiry, rawApiKey] = await Promise.all([
+    context.credentials.get('credentialKind', options),
+    context.credentials.get('accessToken', options),
+    context.credentials.get('expiresAtMs', options),
+    context.credentials.get(API_KEY_CREDENTIAL_KEY, options),
+  ]);
+  if (credentialKind === 'oauth') {
     if (!token) return { status: 'unavailable', diagnostic: { code: 'credentials_unavailable', severity: 'error', message: 'Reconnect the Cursor subscription.' } };
-    const expiry = await context.credentials.get('expiresAtMs', options);
     const expiresAt = expiry ? Number(expiry) : undefined;
     return { status: expiresAt !== undefined && expiresAt <= context.invokedAtMs ? 'expired' : 'connected', credentialKind: 'oauth', ...(expiresAt === undefined ? {} : { expiresAt }) };
   }
-  const apiKey = (await context.credentials.get(API_KEY_CREDENTIAL_KEY, options))?.trim();
+  const apiKey = rawApiKey?.trim();
   // Connected means stored material is available, not vendor identity or entitlement.
   return apiKey
     ? { status: 'connected', credentialKind: 'token', displayName: 'Cursor API key', scopes: [] }

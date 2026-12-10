@@ -39,7 +39,8 @@ export function createBrowserExtensionRegistryUpdateTracker(input: Readonly<{
         if (report.status === 'rejected') throw report.reason;
         const { profileId, result } = report.value;
         if (!result.ok) continue;
-        items.push(...result.extensions.filter(extension => !selected || selected.get(profileId)?.includes(extension.id)).map(extension => ({ key: JSON.stringify([profileId, extension.id]),
+        const selectedForProfile = selected ? new Set(selected.get(profileId)) : undefined;
+        items.push(...result.extensions.filter(extension => !selectedForProfile || selectedForProfile.has(extension.id)).map(extension => ({ key: JSON.stringify([profileId, extension.id]),
           installedVersion: extension.version,
           ...(extension.provenance ? { provenance: extension.provenance } : {}),
           ...(extension.upstream ? { upstream: extension.upstream } : {}) })));
@@ -49,59 +50,72 @@ export function createBrowserExtensionRegistryUpdateTracker(input: Readonly<{
     async check(items) {
       const observations = new Map<string, RegistryUpstreamCheckV1>();
       const selected = new Map<string, string[]>();
-      let chromeVersion: string | null | undefined;
-      for (const item of items) {
-        const [profileId, extensionId] = JSON.parse(item.key) as [string, string];
-        const ids = selected.get(profileId) ?? [];
-        ids.push(extensionId); selected.set(profileId, ids);
-      }
-      const profiles = new Map<string, Awaited<ReturnType<BrowserProfileStore['listExtensions']>>>();
-      for (const item of items) {
-        input.signal?.throwIfAborted();
+      const parsedItems = items.map(item => {
         // Keys originate in list(), not from external input.
         const [profileId, extensionId] = JSON.parse(item.key) as [string, string];
-        let profile = profiles.get(profileId);
-        if (!profile) { profile = await store.listExtensions(profileId, selected.get(profileId)); profiles.set(profileId, profile); }
-        const extension = profile.ok ? profile.extensions.find(value => value.id === extensionId) : undefined;
+        const ids = selected.get(profileId) ?? [];
+        ids.push(extensionId);
+        selected.set(profileId, ids);
+        return { item, profileId, extensionId };
+      });
+      input.signal?.throwIfAborted();
+      const profileEntries = await Promise.all([...selected.entries()].map(async ([profileId, ids]) => {
+        const listed = await store.listExtensions(profileId, ids);
+        const byId = listed.ok ? new Map(listed.extensions.map(value => [value.id, value])) : null;
+        return [profileId, byId] as const;
+      }));
+      input.signal?.throwIfAborted();
+      const extensionsByProfile = new Map(profileEntries);
+      let chromeVersionPromise: Promise<string | null> | undefined;
+      const getChromeVersion = (): Promise<string | null> => {
+        chromeVersionPromise ??= resolveChromeForTestingVersionForExtension(input.signal);
+        return chromeVersionPromise;
+      };
+      const results = await Promise.all(parsedItems.map(async ({ item, profileId, extensionId }): Promise<readonly [string, RegistryUpstreamCheckV1]> => {
+        input.signal?.throwIfAborted();
+        const extension = extensionsByProfile.get(profileId)?.get(extensionId);
         if (!extension) {
-          observations.set(item.key, { state: 'unchecked', reason: { state: 'unreachable' } });
-          continue;
+          return [item.key, { state: 'unchecked', reason: { state: 'unreachable' } }];
         }
-        if (extension.source.kind === 'webStore' && chromeVersion === undefined) {
-          chromeVersion = await resolveChromeForTestingVersionForExtension(input.signal);
-        }
-        if (extension.source.kind === 'webStore' && !chromeVersion) {
-          observations.set(item.key, { state: 'unchecked', reason: { state: 'unreachable' } });
-          continue;
+        let chromeVersion: string | undefined;
+        if (extension.source.kind === 'webStore') {
+          const resolved = await getChromeVersion();
+          if (!resolved) {
+            return [item.key, { state: 'unchecked', reason: { state: 'unreachable' } }];
+          }
+          chromeVersion = resolved;
         }
         const acquired = await acquireBrowserExtension({ source: extension.source,
           storageDirectory: join(store.resolveProfileDirectory(profileId), 'extensions', 'packages'),
-          chromeVersion: chromeVersion ?? undefined, existingDirectory: extension.directory, signal: input.signal });
+          chromeVersion, existingDirectory: extension.directory, signal: input.signal });
         if (!acquired.ok) {
           input.signal?.throwIfAborted();
-          observations.set(item.key, { state: 'unchecked', reason: {
-            state: acquired.errorCode === 'extension_acquisition_failed' ? 'unreachable' : 'invalid_source' } });
-          continue;
+          return [item.key, { state: 'unchecked', reason: {
+            state: acquired.errorCode === 'extension_acquisition_failed' ? 'unreachable' : 'invalid_source' } }];
         }
         try {
           input.signal?.throwIfAborted();
-          observations.set(item.key, acquired.extension.id !== extension.id
+          return [item.key, acquired.extension.id !== extension.id
             ? { state: 'unchecked', reason: { state: 'invalid_source' } }
             : { state: acquired.extension.version === item.installedVersion ? 'current' : 'update_available',
-              latest: { kind: 'version', version: acquired.extension.version } });
+              latest: { kind: 'version', version: acquired.extension.version } }];
         } finally {
           await rm(acquired.extension.directory, { recursive: true, force: true });
         }
-      }
+      }));
+      for (const [key, observation] of results) observations.set(key, observation);
       return observations;
     },
     async record(changes) {
-      for (const change of changes) {
-        input.signal?.throwIfAborted();
+      input.signal?.throwIfAborted();
+      const parsed = changes.map(change => {
         const [profileId, extensionId] = JSON.parse(change.key) as [string, string];
         if (change.installedVersion === undefined) throw new Error('browser_extension_baseline_missing');
-        await store.recordExtensionUpstream(profileId, extensionId, change.installedVersion, change.upstream);
-      }
+        return { profileId, extensionId, installedVersion: change.installedVersion, upstream: change.upstream };
+      });
+      await Promise.all(parsed.map(({ profileId, extensionId, installedVersion, upstream }) => (
+        store.recordExtensionUpstream(profileId, extensionId, installedVersion, upstream)
+      )));
     },
   };
 }

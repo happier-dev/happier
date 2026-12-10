@@ -69,12 +69,18 @@ export async function setupSlackAutomationMessageSource(input: unknown, context:
   const credentials = await materializeExactSlackCredentials(context, credentialRef);
   if ('kind' in credentials) throw new PluginError({ code: `slack_bot_${credentials.reason}`, message: credentials.diagnostic ?? 'Slack credentials are unavailable.' });
   const api = createSlackApi({ credentials, http: context.services.http });
-  const identity = await api.getIdentity({ signal: context.signal });
+  const [identityOutcome, connectionsOutcome] = await Promise.allSettled([
+    api.getIdentity({ signal: context.signal }),
+    context.services.actions.execute({
+      pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList,
+    }, {}, { signal: context.signal }),
+  ]);
   context.signal.throwIfAborted();
+  if (identityOutcome.status === 'rejected') throw identityOutcome.reason;
+  const identity = identityOutcome.value;
   if ('kind' in identity) throw new PluginError({ code: `slack_bot_${identity.reason}`, message: identity.diagnostic ?? 'Slack identity could not be verified.' });
-  const connections = ConversationProviderConnectionsSnapshotV1Schema.parse(await context.services.actions.execute({
-    pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList,
-  }, {}, { signal: context.signal }));
+  if (connectionsOutcome.status === 'rejected') throw connectionsOutcome.reason;
+  const connections = ConversationProviderConnectionsSnapshotV1Schema.parse(connectionsOutcome.value);
   if (!hasCurrentConversationProviderConnectionV1({ connections, credentialRef,
     providerConnectionKey: createSlackConnectionKey(identity) })) {
     throw new PluginError({ code: 'slack_automation_channels_connection_required',

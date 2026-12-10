@@ -39,8 +39,12 @@ async function confirm(context: Pick<ConnectedAccountAuthenticationContext, 'ser
 
 async function health(context: ConnectedAccountReadContext, options?: { signal?: AbortSignal }) {
     const origin = jiraCloudOrigin(context.configuration.values.site);
-    const email = (await context.credentials.get('email', options))?.trim();
-    const token = (await context.credentials.get('token', options))?.trim();
+    const [rawEmail, rawToken] = await Promise.all([
+        context.credentials.get('email', options),
+        context.credentials.get('token', options),
+    ]);
+    const email = rawEmail?.trim();
+    const token = rawToken?.trim();
     if (origin === null || !email || !token) return { status: 'unavailable' as const, diagnostic: diagnostic('jira/credentialsUnavailable') };
     const result = await confirm(context, origin, email, token, options?.signal ?? context.signal);
     return result.status === 'rejected' ? { status: 'reconnectRequired' as const, diagnostic: result.diagnostic } : result;
@@ -51,8 +55,12 @@ const materializeJiraCredentials: NonNullable<ConnectedAccountPortableRuntime['m
         const origin = jiraCloudOrigin(context.configuration.values.site);
         if (request.kind !== 'httpHeaders' || origin === null || request.origin !== origin) throw new Error('Jira credential origin mismatch');
         if (!request.headerNames.some((name) => name.toLowerCase() === 'authorization')) return { kind: 'httpHeaders', headers: {} as Record<string, string> };
-        const email = (await context.credentials.get('email', options))?.trim();
-        const token = (await context.credentials.get('token', options))?.trim();
+        const [rawEmail, rawToken] = await Promise.all([
+            context.credentials.get('email', options),
+            context.credentials.get('token', options),
+        ]);
+        const email = rawEmail?.trim();
+        const token = rawToken?.trim();
         if (!email || !token) throw new Error('Jira credentials are unavailable');
         return { kind: 'httpHeaders', headers: { authorization: authorization(email, token) } };
     };
@@ -65,8 +73,10 @@ export const jiraAccountRuntime: ConnectedAccountRuntime = {
         if (origin === null || !email || !token || /[:\r\n]/u.test(email)) return { status: 'rejected', diagnostic: diagnostic('jira/configurationInvalid') };
         const result = await confirm(context, origin, email, token, options?.signal ?? context.signal);
         if (result.status !== 'connected') return result;
-        await context.attemptCredentials.set('email', email, options);
-        await context.attemptCredentials.set('token', token, options);
+        await Promise.all([
+            context.attemptCredentials.set('email', email, options),
+            context.attemptCredentials.set('token', token, options),
+        ]);
         return result;
     } } } },
     refresh: health, status: health,

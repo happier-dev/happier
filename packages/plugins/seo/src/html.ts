@@ -104,21 +104,113 @@ export type CrawlDomEdge = DomEdge & (
     { kind: 'link' | 'resource' | 'canonical' } | { kind: 'hreflang'; language: string }
 );
 
+const IGNORED_LINK_ANCESTORS = new Set(['script', 'style', 'noscript']);
+const LANDMARK_TAGS = new Set(['header', 'nav', 'main', 'aside', 'footer']);
+const LANDMARK_ROLES = new Set(['banner', 'navigation', 'main', 'complementary', 'contentinfo']);
+
 function documentEdges($: CheerioAPI, sourceUrl: string, documentUrl: string): CrawlDomEdge[] {
     const edges: CrawlDomEdge[] = [];
     const nodes = $('a[href], link[href], [src], video[poster], object[data]').toArray();
-    const paths = new Map<(typeof nodes)[number], string>();
-    const positions = new Map<(typeof nodes)[number], number>();
-    const landmarkSelector = 'header, nav, main, aside, footer, [role=banner], [role=navigation], '
-        + '[role=main], [role=complementary], [role=contentinfo]';
+    type DomElement = (typeof nodes)[number];
+    const paths = new Map<DomElement, string>();
+    const positions = new Map<DomElement, number>();
+    const ignoredCache = new Map<DomElement, boolean>();
+    const landmarkCache = new Map<DomElement, string | null>();
+    const isElementNode = (candidate: unknown): candidate is DomElement => (
+        candidate !== null && typeof candidate === 'object' && 'attribs' in candidate
+        && 'name' in candidate && typeof (candidate as { name: unknown }).name === 'string'
+    );
+    const parentElementOf = (node: DomElement): DomElement | null => (
+        isElementNode(node.parent) ? node.parent : null
+    );
+    const isInsideIgnoredTag = (node: DomElement): boolean => {
+        const trail: DomElement[] = [];
+        let cursor: DomElement | null = node;
+        let result = false;
+        while (cursor !== null) {
+            const cached = ignoredCache.get(cursor);
+            if (cached !== undefined) {
+                result = cached;
+                break;
+            }
+            if (IGNORED_LINK_ANCESTORS.has(cursor.name)) {
+                result = true;
+                ignoredCache.set(cursor, true);
+                break;
+            }
+            trail.push(cursor);
+            cursor = parentElementOf(cursor);
+        }
+        for (const item of trail) ignoredCache.set(item, result);
+        return result;
+    };
+    const resolveLandmarkName = (node: DomElement): string | null => {
+        const trail: DomElement[] = [];
+        let cursor: DomElement | null = node;
+        let result: string | null = null;
+        while (cursor !== null) {
+            const cached = landmarkCache.get(cursor);
+            if (cached !== undefined) {
+                result = cached;
+                break;
+            }
+            const role = cursor.attribs?.role;
+            if (LANDMARK_TAGS.has(cursor.name) || (role !== undefined && LANDMARK_ROLES.has(role))) {
+                result = role ?? cursor.name;
+                landmarkCache.set(cursor, result);
+                break;
+            }
+            trail.push(cursor);
+            cursor = parentElementOf(cursor);
+        }
+        for (const item of trail) landmarkCache.set(item, result);
+        return result;
+    };
+    const resolveDomPath = (node: DomElement): string => {
+        const existing = paths.get(node);
+        if (existing !== undefined) return existing;
+        const missing: DomElement[] = [];
+        let cursor: DomElement | null = node;
+        let domPath = '';
+        while (cursor !== null) {
+            const knownPath = paths.get(cursor);
+            if (knownPath !== undefined) {
+                domPath = knownPath;
+                break;
+            }
+            missing.push(cursor);
+            cursor = parentElementOf(cursor);
+        }
+        for (let i = missing.length - 1; i >= 0; i -= 1) {
+            const ancestor = missing[i]!;
+            if (!positions.has(ancestor)) {
+                const parent = ancestor.parent;
+                if (parent && 'children' in parent && Array.isArray(parent.children)) {
+                    const counts = new Map<string, number>();
+                    for (const child of parent.children) {
+                        if (!isElementNode(child)) continue;
+                        const count = (counts.get(child.name) ?? 0) + 1;
+                        counts.set(child.name, count);
+                        positions.set(child, count);
+                    }
+                } else {
+                    positions.set(ancestor, 1);
+                }
+            }
+            const step = ancestor.name + ':nth-of-type(' + (positions.get(ancestor) ?? 1) + ')';
+            domPath = domPath ? domPath + ' > ' + step : step;
+            paths.set(ancestor, domPath);
+        }
+        return domPath;
+    };
     for (const node of nodes) {
-        const element = $(node);
         const { href, src, poster, data } = node.attribs;
-        const rel = (node.attribs.rel ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const rawRel = node.attribs.rel;
+        const rel = rawRel ? rawRel.trim().toLowerCase().split(/\s+/).filter(Boolean) : [];
         const language = node.attribs.hreflang?.trim().toLowerCase();
         const observations: ({ kind: 'link' | 'resource' | 'canonical'; targetUrl: string }
             | { kind: 'hreflang'; targetUrl: string; language: string })[] = [];
-        if (href !== undefined && node.name === 'a' && !element.closest('script, style, noscript').length) {
+        if (href !== undefined && node.name === 'a' && !isInsideIgnoredTag(node)) {
             const target = httpUrl(href, documentUrl);
             if (target) observations.push({ kind: 'link', targetUrl: target.href });
         }
@@ -137,34 +229,20 @@ function documentEdges($: CheerioAPI, sourceUrl: string, documentUrl: string): C
             if (target) observations.push({ kind: 'resource', targetUrl: target.href });
         }
         if (!observations.length) continue;
-        const landmark = element.closest(landmarkSelector);
-        const landmarkNode = landmark.get(0);
-        const landmarkName = landmark.attr('role') ?? (landmarkNode && 'tagName' in landmarkNode ? landmarkNode.tagName : null);
-        let domPath = '';
-        for (const ancestor of [...element.parents().toArray().reverse(), node]) {
-            const knownPath = paths.get(ancestor);
-            if (knownPath !== undefined) {
-                domPath = knownPath;
-                continue;
+        const landmarkName = resolveLandmarkName(node);
+        const domPath = resolveDomPath(node);
+        const nofollow = rel.includes('nofollow');
+        let anchorText: string | null | undefined;
+        for (const observation of observations) {
+            if (observation.kind === 'link' && anchorText === undefined) {
+                anchorText = evidence($(node).text());
             }
-            if (!positions.has(ancestor)) {
-                const siblings = ancestor.parent ? $(ancestor.parent).children() : $(ancestor);
-                const counts = new Map<string, number>();
-                for (const sibling of siblings) {
-                    const count = (counts.get(sibling.name) ?? 0) + 1;
-                    counts.set(sibling.name, count);
-                    positions.set(sibling, count);
-                }
-            }
-            const step = ancestor.name + ':nth-of-type(' + (positions.get(ancestor) ?? 1) + ')';
-            domPath = domPath ? domPath + ' > ' + step : step;
-            paths.set(ancestor, domPath);
+            edges.push({
+                ...observation, sourceUrl, anchor: observation.kind === 'link' ? anchorText! : null,
+                rel, nofollow, landmark: landmarkName,
+                domPath, origin: 'raw',
+            });
         }
-        for (const observation of observations) edges.push({
-            ...observation, sourceUrl, anchor: observation.kind === 'link' ? evidence(element.text()) : null,
-            rel, nofollow: rel.includes('nofollow'), landmark: landmarkName,
-            domPath, origin: 'raw',
-        });
     }
     return edges;
 }

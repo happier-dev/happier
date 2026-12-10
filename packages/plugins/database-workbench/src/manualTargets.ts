@@ -59,6 +59,21 @@ export async function migrateManualDatabaseTargets(options: Readonly<{
                 ? await storage.getMany(page.items.map(({ key }) => key), { signal })
                 : await Promise.all(page.items.map(({ key }) => storage.get(key, { signal })))
             : undefined;
+        const eligible: Array<Readonly<{
+            key: string;
+            connectionId: string;
+            value: Readonly<{
+                connectionId: string;
+                ownerAccountId: string;
+                label: string;
+                engine: DatabaseEngineIdV1;
+                agentAccess: DatabaseAgentAccessV1;
+                savedSecretRef: string;
+                placement: 'machine';
+                projectKey: string;
+                originScope: DatabaseManualScope;
+            }>;
+        }>> = [];
         for (let index = 0; index < page.items.length; index += 1) {
             const { key } = page.items[index]!;
             const raw = pageValues?.[index] ?? null;
@@ -72,21 +87,30 @@ export async function migrateManualDatabaseTargets(options: Readonly<{
             if (target.accountId !== ownerAccountId || target.installationId !== identity.chosenMachine.installationId
                 || machine.machineId !== identity.chosenMachine.machineId) continue;
             // The original durable key identifies the association across a retry of the move.
-            const connectionId = databaseConnectionId(targetScope(record.target), record.target.savedSecretId);
-            const value = {
-                connectionId, ownerAccountId, label: record.label, engine: record.engine,
-                agentAccess: record.agentAccess, savedSecretRef: target.savedSecretId, placement: 'machine' as const,
-                projectKey: target.projectKey, originScope: targetScope(target),
-            };
-            try {
-                await collection.put(value, { expectedRevision: 'absent', signal });
-            } catch (error) {
-                if (!isPluginError(error) || error.code !== 'plugin_collection_conflict') throw error;
-                const retained = await collection.get(connectionId, { signal });
-                if (!isDeepStrictEqual(retained?.value, value)) throw error;
-            }
-            await storage.delete(key, { signal });
-            migrated += 1;
+            const scope = targetScope(target);
+            const connectionId = databaseConnectionId(scope, target.savedSecretId);
+            eligible.push({
+                key,
+                connectionId,
+                value: {
+                    connectionId, ownerAccountId, label: record.label, engine: record.engine,
+                    agentAccess: record.agentAccess, savedSecretRef: target.savedSecretId, placement: 'machine' as const,
+                    projectKey: target.projectKey, originScope: scope,
+                },
+            });
+        }
+        if (eligible.length > 0) {
+            await Promise.all(eligible.map(async ({ key, connectionId, value }) => {
+                try {
+                    await collection.put(value, { expectedRevision: 'absent', signal });
+                } catch (error) {
+                    if (!isPluginError(error) || error.code !== 'plugin_collection_conflict') throw error;
+                    const retained = await collection.get(connectionId, { signal });
+                    if (!isDeepStrictEqual(retained?.value, value)) throw error;
+                }
+                await storage.delete(key, { signal });
+            }));
+            migrated += eligible.length;
         }
         cursor = page.nextCursor;
     } while (cursor);
