@@ -303,7 +303,11 @@ export function createDemoSessionRuntime(story: DemoStory, clock: DemoClock, sti
         for (const { sessionId, messages } of story.sessionMessages) {
             storage.getState().applyMessages(sessionId, messages.map(normalizeDemoMessage));
         }
-        for (const session of story.sessions) storage.getState().markSessionMessagesHistoryStartLoaded(session.id);
+        for (const session of story.sessions) {
+            const state = storage.getState();
+            state.applyMessagesLoaded(session.id);
+            state.markSessionMessagesHistoryStartLoaded(session.id);
+        }
         playFeatured(story.featuredTurn, story.pendingApproval.id);
         player.play('ambient', story.ambient.map(step => ({
             atMs: step.atMs,

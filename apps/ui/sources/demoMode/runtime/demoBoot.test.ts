@@ -396,6 +396,7 @@ it('settles Session deep-link hydration from the demo store without retries', as
     const { sync } = syncRuntime;
     await expect(sync.ensureSessionVisibleForMessageRoute(id, { serverId: scope.serverId, forceRefresh: true }))
         .resolves.toEqual({ kind: 'available', sessionId: id, serverId: scope.serverId });
+    expect(storage.getState().sessionMessages[id]?.isLoaded).toBe(true);
     await expect(sync.ensureSessionVisibleForMessageRoute('other-session', { serverId: scope.serverId }))
         .resolves.toMatchObject({ kind: 'missing', cause: 'not_found' });
     await expect(sync.ensureSessionVisibleForMessageRoute(id, { serverId: 'other-home' }))
