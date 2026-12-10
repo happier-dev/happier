@@ -1,4 +1,4 @@
-import { acquireAccountChangePublicationLocksInTx, markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
+import { acquireAccountChangePublicationLocksInTx, markAccountChanged, markAccountChangesBatch, type AccountChangePublication, type MarkAccountChangeBatchEntry } from "@/app/changes/markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { buildWorkflowFolderAssignmentChangeEntityIdV1, SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { Tx } from "@/storage/inTx";
@@ -138,41 +138,41 @@ export async function markSessionOrganizationDisplayMigrationChanged(
         sessionIds?: readonly string[];
     }>,
 ): Promise<void> {
+    const entries: MarkAccountChangeBatchEntry[] = [];
     if (params.sessionIds?.length) {
-        await markAccountChanged(tx, {
-            accountId: params.accountId,
-            kind: "account",
+        entries.push({
+            accountIds: [params.accountId],
             entityId: "session-organization-appearances",
             hint: buildSessionOrganizationHint({ scope: "sessionAppearances", sessionIds: params.sessionIds }),
         });
     }
-    await markAccountChanged(tx, {
-        accountId: params.accountId,
-        kind: "account",
-        entityId: SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1,
-        hint: buildSessionOrganizationHint({
-            scope: "folders",
-            folderIds: params.folderIds,
-        }),
-    });
-    await markAccountChanged(tx, {
-        accountId: params.accountId,
-        kind: "account",
-        entityId: "session-organization-tags",
-        hint: buildSessionOrganizationHint({
-            scope: "tags",
-            tagIds: params.tagIds,
-        }),
-    });
-    await markAccountChanged(tx, {
-        accountId: params.accountId,
-        kind: "account",
-        entityId: "session-organization-labels",
-        hint: buildSessionOrganizationHint({
-            scope: "labels",
-            scopeKeys: params.scopeKeys,
-        }),
-    });
+    entries.push(
+        {
+            accountIds: [params.accountId],
+            entityId: SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1,
+            hint: buildSessionOrganizationHint({
+                scope: "folders",
+                folderIds: params.folderIds,
+            }),
+        },
+        {
+            accountIds: [params.accountId],
+            entityId: "session-organization-tags",
+            hint: buildSessionOrganizationHint({
+                scope: "tags",
+                tagIds: params.tagIds,
+            }),
+        },
+        {
+            accountIds: [params.accountId],
+            entityId: "session-organization-labels",
+            hint: buildSessionOrganizationHint({
+                scope: "labels",
+                scopeKeys: params.scopeKeys,
+            }),
+        },
+    );
+    await markAccountChangesBatch(tx, entries);
 }
 
 /**

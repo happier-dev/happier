@@ -2,6 +2,7 @@ import type { ReorderSessionOrganizationRequest, ReorderSessionOrganizationRespo
 
 import { inTx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 import { hashSessionOrganizationKey } from "./hashKeys";
 import { acquireSessionOrganizationMutationAdmissionInTx, markSessionOrganizationChanged } from "./changes";
 import { mapSessionOrganizationOrderEntry } from "./organizationSnapshot";
@@ -74,25 +75,74 @@ export async function reorderSessionPinsInTx(tx: SessionOrganizationTx, params: 
         }
     }
 
+    const desiredEntries: ReorderSessionOrganizationRequest["entries"] = [];
+    const changedSortKeyBySessionId = new Map<string, string>();
     for (const entry of params.request.entries) {
         // Ordering cannot mint membership, including after a last-unpin commits.
         if (!pinnedSortKeys.has(entry.itemKey)) continue;
-        if (pinnedSortKeys.get(entry.itemKey) === entry.sortKey) {
-            reorderedEntries.push(entry);
-            continue;
-        }
-        const updated = await tx.sessionPin.updateMany({
-            where: {
-                accountId: params.accountId,
-                sessionId: entry.itemKey,
-                OR: [{ listPinned: true }, { railPinned: true }],
-            },
-            data: {
-                sortKey: entry.sortKey,
-            },
-        });
-        if (updated.count > 0) {
+        desiredEntries.push(entry);
+        const currentSortKey = pinnedSortKeys.get(entry.itemKey);
+        if (currentSortKey !== entry.sortKey) {
+            changedSortKeyBySessionId.set(entry.itemKey, entry.sortKey);
             pinnedSortKeys.set(entry.itemKey, entry.sortKey);
+        }
+    }
+    const changedUpdates = [...changedSortKeyBySessionId.entries()].map(([sessionId, sortKey]) => ({ sessionId, sortKey }));
+    const rejectedSessionIds = new Set<string>();
+    if (changedUpdates.length > 1 && typeof (tx as { $executeRaw?: unknown }).$executeRaw === "function") {
+        const { sql, identifier } = storageSql();
+        const table = identifier("SessionPin");
+        const sessionIdCol = identifier("sessionId");
+        const sortKeyCol = identifier("sortKey");
+        const updatedAtCol = identifier("updatedAt");
+        const accountIdCol = identifier("accountId");
+        const listPinnedCol = identifier("listPinned");
+        const railPinnedCol = identifier("railPinned");
+        const now = new Date();
+        for (const chunk of portableQueryChunks({ values: changedUpdates, bindingsPerValue: 3, fixedBindings: 5 })) {
+            const sortKeyCases = sql.join(
+                chunk.map(({ sessionId, sortKey }) => sql.sql`WHEN ${sessionId} THEN ${sortKey}`),
+                " ",
+            );
+            const sessionIdList = sql.join(chunk.map(({ sessionId }) => sql.sql`${sessionId}`));
+            const updatedCount = await tx.$executeRaw(sql.sql`
+                UPDATE ${table}
+                SET ${sortKeyCol} = CASE ${sessionIdCol} ${sortKeyCases} ELSE ${sortKeyCol} END,
+                    ${updatedAtCol} = ${now}
+                WHERE ${accountIdCol} = ${params.accountId}
+                    AND ${sessionIdCol} IN (${sessionIdList})
+                    AND (${listPinnedCol} = ${true} OR ${railPinnedCol} = ${true})
+            `);
+            if (updatedCount !== chunk.length) {
+                // Defensive fallback if an external anomaly removed a pin within the chunk.
+                for (const { sessionId, sortKey } of chunk) {
+                    const fallback = await tx.sessionPin.updateMany({
+                        where: {
+                            accountId: params.accountId,
+                            sessionId,
+                            OR: [{ listPinned: true }, { railPinned: true }],
+                        },
+                        data: { sortKey },
+                    });
+                    if (fallback.count === 0) rejectedSessionIds.add(sessionId);
+                }
+            }
+        }
+    } else {
+        for (const { sessionId, sortKey } of changedUpdates) {
+            const updated = await tx.sessionPin.updateMany({
+                where: {
+                    accountId: params.accountId,
+                    sessionId,
+                    OR: [{ listPinned: true }, { railPinned: true }],
+                },
+                data: { sortKey },
+            });
+            if (updated.count === 0) rejectedSessionIds.add(sessionId);
+        }
+    }
+    for (const entry of desiredEntries) {
+        if (!rejectedSessionIds.has(entry.itemKey)) {
             reorderedEntries.push(entry);
         }
     }

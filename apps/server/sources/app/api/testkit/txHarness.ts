@@ -170,6 +170,34 @@ export function createAccountCursorRawQueryTransactionModel(params: Readonly<{
             }
             return ids.map(id => ({ id }));
         }
+        if (query.trimStart().startsWith('WITH requested AS (')) {
+            const [requestsJson, kind, changedAt, hintJson] = values;
+            if (typeof requestsJson !== 'string' || typeof kind !== 'string'
+                || !(changedAt instanceof Date) || !(hintJson === null || typeof hintJson === 'string')) {
+                throw new Error('Invalid batched Account cursor raw query values');
+            }
+            const requested = JSON.parse(requestsJson) as Array<{ accountId: string; entityId: string; hint?: unknown }>;
+            const sharedHint: Prisma.InputJsonValue | undefined = hintJson === null ? undefined : JSON.parse(hintJson);
+            const results: Array<{ accountId: string; cursor: number; entityId: string; hint: unknown; artifactKind: null }> = [];
+            for (const entry of requested) {
+                const { seq: cursor } = await params.account.update({
+                    where: { id: entry.accountId }, data: { seq: { increment: 1 } }, select: { seq: true },
+                });
+                const entryHint = (entry.hint === undefined ? sharedHint : entry.hint) as Prisma.InputJsonValue | undefined;
+                const foreignKeys = {
+                    ...(kind === 'session' ? { sessionId: entry.entityId } : {}),
+                    ...(kind === 'machine' ? { machineId: entry.entityId } : {}),
+                    ...(kind === 'artifact' ? { artifactId: entry.entityId } : {}),
+                };
+                await params.accountChange.upsert({
+                    where: { accountId_kind_entityId: { accountId: entry.accountId, kind, entityId: entry.entityId } },
+                    create: { accountId: entry.accountId, kind, entityId: entry.entityId, changedAt, cursor, hint: entryHint, ...foreignKeys },
+                    update: { changedAt, cursor, hint: entryHint, ...foreignKeys },
+                });
+                results.push({ accountId: entry.accountId, cursor, entityId: entry.entityId, hint: entryHint ?? null, artifactKind: null });
+            }
+            return results;
+        }
         if (!query.trimStart().startsWith('WITH next AS (')) {
             throw new Error('Unsupported raw query in Account cursor transaction fixture');
         }

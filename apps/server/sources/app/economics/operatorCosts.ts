@@ -13,6 +13,7 @@ import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeC
 import { db, isPrismaErrorCode } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
 
 function parseOperatorCostRateCard(value: unknown): HomeEconomicsRateCardV1 | null {
     const parsed = HomeEconomicsRateCardV1Schema.safeParse(value);
@@ -323,11 +324,38 @@ export async function anonymizeAccountDailyCostsInTx(tx: Tx, accountId: string):
             for (const batch of portableQueryChunks({ values: toCreate, bindingsPerValue: 5 })) {
                 await tx.accountDailyCostRollup.createMany({ data: [...batch] });
             }
-            for (const row of toUpdate) {
-                await tx.accountDailyCostRollup.update({
-                    where: { accountId_dayKey: { accountId, dayKey: row.dayKey } },
-                    data: { voiceCents: row.voiceCents, totalCents: row.totalCents, measuredMask: row.measuredMask },
-                });
+            if (toUpdate.length > 1 && typeof (tx as { $executeRaw?: unknown }).$executeRaw === 'function') {
+                const { sql, identifier } = storageSql();
+                const table = identifier('AccountDailyCostRollup');
+                const accountIdCol = identifier('accountId');
+                const dayKeyCol = identifier('dayKey');
+                const voiceCentsCol = identifier('voiceCents');
+                const totalCentsCol = identifier('totalCents');
+                const measuredMaskCol = identifier('measuredMask');
+                const updatedAtCol = identifier('updatedAt');
+                const now = new Date();
+                for (const chunk of portableQueryChunks({ values: toUpdate, bindingsPerValue: 7, fixedBindings: 3 })) {
+                    const voiceCases = sql.join(chunk.map(row => sql.sql`WHEN ${row.dayKey} THEN ${row.voiceCents}`), ' ');
+                    const totalCases = sql.join(chunk.map(row => sql.sql`WHEN ${row.dayKey} THEN ${row.totalCents}`), ' ');
+                    const maskCases = sql.join(chunk.map(row => sql.sql`WHEN ${row.dayKey} THEN ${row.measuredMask}`), ' ');
+                    const dayKeyList = sql.join(chunk.map(row => sql.sql`${row.dayKey}`));
+                    await tx.$executeRaw(sql.sql`
+                        UPDATE ${table}
+                        SET ${voiceCentsCol} = CASE ${dayKeyCol} ${voiceCases} ELSE ${voiceCentsCol} END,
+                            ${totalCentsCol} = CASE ${dayKeyCol} ${totalCases} ELSE ${totalCentsCol} END,
+                            ${measuredMaskCol} = CASE ${dayKeyCol} ${maskCases} ELSE ${measuredMaskCol} END,
+                            ${updatedAtCol} = ${now}
+                        WHERE ${accountIdCol} = ${accountId}
+                            AND ${dayKeyCol} IN (${dayKeyList})
+                    `);
+                }
+            } else {
+                for (const row of toUpdate) {
+                    await tx.accountDailyCostRollup.update({
+                        where: { accountId_dayKey: { accountId, dayKey: row.dayKey } },
+                        data: { voiceCents: row.voiceCents, totalCents: row.totalCents, measuredMask: row.measuredMask },
+                    });
+                }
             }
         }
     }

@@ -7,7 +7,7 @@ import { afterTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 
-import { markAccountChanged } from '@/app/changes/markAccountChanged';
+import { markAccountProjectionChanges, type AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { admitDeploymentMachineInTx, type DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -17,7 +17,7 @@ import { AutomationValidationError } from './automationValidation';
 import { ensureAutomationEventCatalogStateTx } from './automationEnabledTransition';
 import { automationListItemSelect } from './automationPersistenceSelect';
 import { projectAutomationPullRequestWatches } from './automationPullRequestWatch';
-import { markSharedWorkflowTriggerSummariesChangedInTx, publishAutomationMutationInTx } from './automationSharedWorkflowSummaries';
+import { markSharedWorkflowTriggerSummariesChangedInTx, publishAutomationMutationsBatchInTx } from './automationSharedWorkflowSummaries';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { getWorkflowPublicationAudienceInTx, type WorkflowPublicationAudience } from '@/app/workflows/workflowPublicationAudience';
 
@@ -158,7 +158,7 @@ export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, enviro
     }
 
     let wakeHomeMonitor = false;
-    for (const job of enabledJobs) {
+    const prepared = enabledJobs.map(job => {
         const previous = projectAutomationPullRequestWatches<AutomationTriggerRow, AutomationRow>(job.raw);
         const current = projectAutomationPullRequestWatches<AutomationTriggerRow, AutomationRow>({
             ...job.raw,
@@ -170,23 +170,47 @@ export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, enviro
                     : trigger
             )),
         });
-        const cursor = await markAccountChanged(tx, {
-            accountId: job.accountId,
-            kind: 'automation',
-            entityId: job.id,
-            ...(current.deploymentEnvironmentId === undefined
-                ? {}
-                : { hint: { deploymentSavedCheckEnvironmentId: current.deploymentEnvironmentId } }),
-        });
-        await publishAutomationMutationInTx(tx, {
-            previous: previous as Parameters<typeof publishAutomationMutationInTx>[1]['previous'],
-            current: current as Parameters<typeof publishAutomationMutationInTx>[1]['current'],
-            ownerCursor: cursor,
-        });
         if (!wakeHomeMonitor && previous.triggers.some(isHomeMonitorTrigger)) {
             wakeHomeMonitor = true;
         }
+        return { job, previous, current };
+    });
+
+    // Group by uniform deploymentEnvironmentId hint (1 group for an environment disable)
+    // so Account seq UPDATE and AccountChange writes run in O(1) batched SQL instead of N.
+    const groupsByEnvId = new Map<string | null, typeof prepared>();
+    for (const item of prepared) {
+        const key = item.current.deploymentEnvironmentId ?? null;
+        const list = groupsByEnvId.get(key);
+        if (list) list.push(item);
+        else groupsByEnvId.set(key, [item]);
     }
+    const cursorByJobId = new Map<string, AccountChangePublication>();
+    for (const [envId, group] of groupsByEnvId) {
+        const recipientsByEntity = new Map<string, readonly string[]>(
+            group.map(({ job }) => [job.id, [job.accountId]] as const),
+        );
+        const hint = envId === null ? undefined : { deploymentSavedCheckEnvironmentId: envId };
+        const publications = await markAccountProjectionChanges(tx, 'automation', recipientsByEntity, hint);
+        const pubsByAccount = new Map<string, AccountChangePublication[]>();
+        for (const pub of publications) {
+            const list = pubsByAccount.get(pub.accountId);
+            if (list) list.push(pub);
+            else pubsByAccount.set(pub.accountId, [pub]);
+        }
+        const indexByAccount = new Map<string, number>();
+        for (const jobId of [...recipientsByEntity.keys()].sort()) {
+            const accountId = recipientsByEntity.get(jobId)![0]!;
+            const idx = indexByAccount.get(accountId) ?? 0;
+            indexByAccount.set(accountId, idx + 1);
+            cursorByJobId.set(jobId, pubsByAccount.get(accountId)![idx]!);
+        }
+    }
+    await publishAutomationMutationsBatchInTx(tx, prepared.map(({ job, previous, current }) => ({
+        previous: previous as Parameters<typeof publishAutomationMutationsBatchInTx>[1][number]['previous'],
+        current: current as Parameters<typeof publishAutomationMutationsBatchInTx>[1][number]['current'],
+        ownerCursor: cursorByJobId.get(job.id)!,
+    })));
     if (wakeHomeMonitor) afterTx(tx, publishHomeMonitorWake);
 }
 

@@ -15,6 +15,7 @@ import {
 } from "@/app/auth/providers/identityProviderCatalog";
 import { teamIdentityConnectionReferenceKey } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
 
 function normalized(value: string): string {
@@ -65,8 +66,31 @@ export async function resolveCurrentAuthenticationEvidenceInTx(
     const homeMethods = evidence.filter((item) => item.kind === "home_method");
     const providers = evidence.filter((item): item is Extract<AuthTokenAuthenticationEvidenceV1, { kind: "provider" }> =>
         item.kind === "provider");
+    const providerIdentityIds = [...new Set(providers.map((item) => item.identityId))];
+    const providerIdentityIdSet = new Set(providerIdentityIds);
     const teamProviderConnectionIds = [...new Set(providers.flatMap((item) =>
         item.teamConnectionId ? [item.teamConnectionId] : []))];
+    const teamProviderConnectionIdSet = new Set(teamProviderConnectionIds);
+    const readIdentitiesChunked = async () => {
+        const rows: Array<{ id: string; accountId: string; provider: string; eligibilityStatus: string }> = [];
+        for (const ids of portableQueryChunks({ values: providerIdentityIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            rows.push(...await tx.accountIdentity.findMany({
+                where: { id: { in: [...ids] } },
+                select: { id: true, accountId: true, provider: true, eligibilityStatus: true },
+            }));
+        }
+        return rows;
+    };
+    const readTeamConnectionsChunked = async () => {
+        const rows: Array<{ id: string; teamId: string | null }> = [];
+        for (const ids of portableQueryChunks({ values: teamProviderConnectionIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            rows.push(...await tx.teamIdentityConnection.findMany({
+                where: { id: { in: [...ids] } },
+                select: { id: true, teamId: true },
+            }));
+        }
+        return rows;
+    };
     const [effectiveHome, accountFacts, account, identities, teamConnectionRows, homeDescriptors] = await Promise.all([
         (homeMethods.length > 0 || providers.some((item) => !item.teamConnectionId))
             && input.effectiveHomeMethods === undefined
@@ -84,16 +108,10 @@ export async function resolveCurrentAuthenticationEvidenceInTx(
             ? readCapture ? readCapture.account : tx.account.findUnique({ where: { id: input.accountId }, select: { status: true } })
             : null,
         providers.length > 0
-            ? readCapture ? readCapture.identities.filter(identity => providers.some(provider => provider.identityId === identity.id)) : tx.accountIdentity.findMany({
-                where: { id: { in: [...new Set(providers.map((item) => item.identityId))] } },
-                select: { id: true, accountId: true, provider: true, eligibilityStatus: true },
-            })
+            ? readCapture ? readCapture.identities.filter(identity => providerIdentityIdSet.has(identity.id)) : readIdentitiesChunked()
             : [],
         teamProviderConnectionIds.length > 0 && input.teamConnectionDescriptors === undefined
-            ? readCapture ? readCapture.connections.filter(connection => teamProviderConnectionIds.includes(connection.id)) : tx.teamIdentityConnection.findMany({
-                where: { id: { in: teamProviderConnectionIds } },
-                select: { id: true, teamId: true },
-            })
+            ? readCapture ? readCapture.connections.filter(connection => teamProviderConnectionIdSet.has(connection.id)) : readTeamConnectionsChunked()
             : [],
         providers.some((item) => !item.teamConnectionId) && input.homeProviderDescriptors === undefined
             ? listProviderDescriptorsInTx(tx, input.env, undefined, undefined, readCapture)

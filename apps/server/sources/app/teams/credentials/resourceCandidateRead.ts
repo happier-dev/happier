@@ -1,6 +1,6 @@
 import type { TeamCredentialSourceLocatorV1, TeamCredentialResourcesCursorV1 } from '@happier-dev/protocol/teams';
 import type { Tx } from '@/storage/inTx';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { teamCredentialRecipientCatalogSql } from './resourceAccess';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 
@@ -98,5 +98,12 @@ export async function readTeamCredentialResourceCandidatesInTx(tx: Tx, input: Re
         candidateIds = rows.map(row => row.id);
     }
     if (candidateIds.length === 0) return [];
-    return tx.teamCredentialResource.findMany({ where: { id: { in: candidateIds } }, orderBy: { id: 'asc' } });
+    if (candidateIds.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 2 })) {
+        return tx.teamCredentialResource.findMany({ where: { id: { in: candidateIds } }, orderBy: { id: 'asc' } });
+    }
+    const resources: Awaited<ReturnType<typeof tx.teamCredentialResource.findMany>> = [];
+    for (const ids of portableQueryChunks({ values: candidateIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        resources.push(...await tx.teamCredentialResource.findMany({ where: { id: { in: [...ids] } }, orderBy: { id: 'asc' } }));
+    }
+    return resources.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
 }

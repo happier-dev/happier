@@ -6,6 +6,7 @@ import {
     projectAccountDisplayProfileV1,
 } from "@/app/account/profile/accountDisplayProfile";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 
 /**
@@ -21,13 +22,15 @@ export type HomeAdministrationActor =
 
 export type HomeAdministrationTarget = Readonly<{ kind: HomeAdministrationTargetKindV1; id: string }>;
 
+export type HomeAdministrationEventRecordInput = Readonly<{
+    actor: HomeAdministrationActor;
+    target: HomeAdministrationTarget | null;
+    detail: HomeAdministrationEventDetailV1;
+}>;
+
 export async function recordHomeAdministrationEventInTx(
     tx: Tx,
-    input: Readonly<{
-        actor: HomeAdministrationActor;
-        target: HomeAdministrationTarget | null;
-        detail: HomeAdministrationEventDetailV1;
-    }>,
+    input: HomeAdministrationEventRecordInput,
 ): Promise<void> {
     await tx.homeAdministrationEvent.create({
         data: {
@@ -40,6 +43,29 @@ export async function recordHomeAdministrationEventInTx(
         },
         select: { id: true },
     });
+}
+
+/** Batches multiple Home administration audit rows within one transaction via chunked createMany. */
+export async function recordHomeAdministrationEventsBatchInTx(
+    tx: Tx,
+    inputs: readonly HomeAdministrationEventRecordInput[],
+): Promise<void> {
+    if (inputs.length === 0) return;
+    if (inputs.length === 1) {
+        await recordHomeAdministrationEventInTx(tx, inputs[0]!);
+        return;
+    }
+    const data = inputs.map((input) => ({
+        actorKind: input.actor.kind,
+        actorAccountId: input.actor.kind === "account" && "accountId" in input.actor ? input.actor.accountId : null,
+        action: input.detail.action,
+        targetKind: input.target?.kind ?? null,
+        targetId: input.target?.id ?? null,
+        summary: input.detail.summary as object,
+    }));
+    for (const chunk of portableQueryChunks({ values: data, bindingsPerValue: 6 })) {
+        await tx.homeAdministrationEvent.createMany({ data: [...chunk] });
+    }
 }
 
 const HOME_AUDIT_CURSOR_QUERY_V1 = "home-audit:v1";
@@ -147,12 +173,13 @@ export async function listHomeAdministrationEventsInTx(
         if (row.actorAccountId) accountIds.add(row.actorAccountId);
         if (row.targetKind === "account" && row.targetId) accountIds.add(row.targetId);
     }
-    const accounts = accountIds.size === 0
-        ? []
-        : await tx.account.findMany({
-            where: { id: { in: [...accountIds] } },
+    const accounts: Array<Awaited<ReturnType<typeof tx.account.findMany<{ select: typeof ACCOUNT_DISPLAY_PROFILE_SELECT }>>>[number]> = [];
+    for (const ids of portableQueryChunks({ values: [...accountIds], bindingsPerValue: 1, fixedBindings: 1 })) {
+        accounts.push(...await tx.account.findMany({
+            where: { id: { in: [...ids] } },
             select: ACCOUNT_DISPLAY_PROFILE_SELECT,
-        });
+        }));
+    }
     const profiles = new Map(accounts.map((account) => [account.id, projectAccountDisplayProfileV1(account)]));
 
     const items: HomeAdministrationEventV1[] = [];

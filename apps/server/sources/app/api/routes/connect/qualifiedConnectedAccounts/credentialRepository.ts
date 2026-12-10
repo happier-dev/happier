@@ -288,8 +288,11 @@ export function isQualifiedConnectedAccountConfigurationRevision(
         && /^cscr_[A-Za-z0-9_-]{32}$/.test(value);
 }
 
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+
 function encodeUtf8(value: string): Uint8Array<ArrayBuffer> {
-    const encoded = new TextEncoder().encode(value);
+    const encoded = UTF8_ENCODER.encode(value);
     const buffer = new ArrayBuffer(encoded.byteLength);
     const copy = new Uint8Array(buffer);
     copy.set(encoded);
@@ -297,7 +300,7 @@ function encodeUtf8(value: string): Uint8Array<ArrayBuffer> {
 }
 
 function decodeUtf8(value: Uint8Array): string {
-    return new TextDecoder().decode(value);
+    return UTF8_DECODER.decode(value);
 }
 
 /** The Account-mode/envelope agreement rule is owned once, in the protocol package. */

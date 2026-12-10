@@ -12,7 +12,7 @@ import { decodeAutomationActionTriggerConfiguration } from './automationActionTr
 import { decodeAutomationSessionLifecycleConfiguration } from './automationSessionLifecycleConfigurationCodec';
 import { decodeAutomationRunLifecycleConfiguration } from './automationRunLifecycleConfigurationCodec';
 import { projectAutomationPullRequestWatches, type AutomationPullRequestWatchProjectionTrigger } from './automationPullRequestWatch';
-import { artifactReceivedCandidateArms, readArtifactCandidateAccessInTx, resolveArtifactAccessBatchInTx, resolveArtifactAudienceInTx,
+import { artifactReceivedCandidateArms, readArtifactCandidateAccessInTx, resolveArtifactAccessBatchInTx, resolveArtifactAudiencesInTx,
     type ArtifactHeaderForCaller } from '@/app/artifacts/artifactAccessService';
 import { artifactAccessFactsSelect, artifactGrantFacts, withArtifactAccessFactsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
 
@@ -489,46 +489,119 @@ export type AutomationMutationPublication = Readonly<{
     current: PublishedAutomationDefinition | null;
 }>;
 
-/** Routing changes carry complete replacements; ordinary editor changes retain their upsert. */
-export async function publishAutomationMutationInTx(tx: Tx, input: AutomationMutationPublication & Readonly<{
+export type AutomationMutationPublicationEntry = AutomationMutationPublication & Readonly<{
     ownerCursor: AccountChangePublication;
-}>): Promise<void> {
-    const definition = input.current ?? input.previous;
-    if (!definition) return;
-    const revisions = await readAutomationActionWorkflowRevisionsInTx(tx,
-        [input.previous, input.current].filter((row): row is AutomationActionIndexDefinition => row !== null));
-    const oldOwn = input.previous ? projectAutomationActionIndexRows(input.previous, revisions) : [];
-    const newOwn = input.current ? projectAutomationActionIndexRows(input.current, revisions) : [];
-    const currentDefinition = input.current;
-    if (currentDefinition && currentDefinition.deletedAt == null) {
-        afterTx(tx, () => emitAutomationUpsert({ accountId: definition.accountId, automation: currentDefinition,
-            cursor: input.ownerCursor.resolveCursor(),
-            ...(JSON.stringify(oldOwn) !== JSON.stringify(newOwn)
-                ? { actionIndex: { automationId: definition.id, rows: newOwn } } : {}),
-        }));
-    }
-    const oldShared = input.previous ? projectAutomationActionIndexRows(input.previous, revisions, true) : [];
-    const newShared = input.current ? projectAutomationActionIndexRows(input.current, revisions, true) : [];
-    if (JSON.stringify(oldShared) === JSON.stringify(newShared)) return;
-    const oldWorkflowId = oldShared.length ? input.previous?.workflowDefinitionId : null;
-    const newWorkflowId = newShared.length ? input.current?.workflowDefinitionId : null;
-    const oldAudience = oldWorkflowId ? await resolveArtifactAudienceInTx(tx, oldWorkflowId) : [];
-    const newAudience = newWorkflowId === oldWorkflowId ? oldAudience
-        : newWorkflowId ? await resolveArtifactAudienceInTx(tx, newWorkflowId) : [];
-    const previous = new Set(oldAudience);
-    const current = new Set(newAudience);
-    const recipients = [...new Set([...oldAudience, ...newAudience])].filter(id => id !== definition.accountId);
-    const changes = recipients.flatMap(accountId => {
-        const before = previous.has(accountId) ? oldShared : [];
-        const rows = current.has(accountId) ? newShared : [];
-        return JSON.stringify(before) === JSON.stringify(rows) ? [] : [{ accountId, rows }];
+}>;
+
+/** Batched canonical owner for multi-Automation publication (1 revision read + 1 audience read + 1 shared projection batch). */
+export async function publishAutomationMutationsBatchInTx(
+    tx: Tx,
+    inputs: readonly AutomationMutationPublicationEntry[],
+): Promise<void> {
+    const active = inputs.flatMap(input => {
+        const definition = input.current ?? input.previous;
+        return definition ? [{ input, definition }] : [];
     });
-    const cursors = await markAccountsChanged(tx, { accountIds: changes.map(change => change.accountId),
-        kind: 'artifact', entityId: newWorkflowId ?? oldWorkflowId! });
-    const cursorByAccountId = new Map(cursors.map(cursor => [cursor.accountId, cursor]));
-    for (const change of changes) {
-        const cursor = cursorByAccountId.get(change.accountId)!;
-        afterTx(tx, () => emitAutomationUpsert({ accountId: change.accountId, automation: definition,
-            cursor: cursor.resolveCursor(), actionIndex: { automationId: definition.id, rows: change.rows } }));
+    if (active.length === 0) return;
+
+    const allDefinitions = active.flatMap(({ input }) =>
+        [input.previous, input.current].filter((row): row is AutomationActionIndexDefinition => row !== null),
+    );
+    const revisions = await readAutomationActionWorkflowRevisionsInTx(tx, allDefinitions);
+
+    type SharedPending = Readonly<{
+        definition: PublishedAutomationDefinition;
+        oldShared: ReturnType<typeof projectAutomationActionIndexRows>;
+        newShared: ReturnType<typeof projectAutomationActionIndexRows>;
+        oldWorkflowId: string | null;
+        newWorkflowId: string | null;
+        targetWorkflowId: string;
+    }>;
+    const sharedPending: SharedPending[] = [];
+    const workflowIdsToResolve = new Set<string>();
+
+    for (const { input, definition } of active) {
+        const oldOwn = input.previous ? projectAutomationActionIndexRows(input.previous, revisions) : [];
+        const newOwn = input.current ? projectAutomationActionIndexRows(input.current, revisions) : [];
+        const currentDefinition = input.current;
+        if (currentDefinition && currentDefinition.deletedAt == null) {
+            afterTx(tx, () => emitAutomationUpsert({ accountId: definition.accountId, automation: currentDefinition,
+                cursor: input.ownerCursor.resolveCursor(),
+                ...(JSON.stringify(oldOwn) !== JSON.stringify(newOwn)
+                    ? { actionIndex: { automationId: definition.id, rows: newOwn } } : {}),
+            }));
+        }
+        const oldShared = input.previous ? projectAutomationActionIndexRows(input.previous, revisions, true) : [];
+        const newShared = input.current ? projectAutomationActionIndexRows(input.current, revisions, true) : [];
+        if (JSON.stringify(oldShared) === JSON.stringify(newShared)) continue;
+        const oldWorkflowId = oldShared.length ? input.previous?.workflowDefinitionId ?? null : null;
+        const newWorkflowId = newShared.length ? input.current?.workflowDefinitionId ?? null : null;
+        const targetWorkflowId = newWorkflowId ?? oldWorkflowId;
+        if (!targetWorkflowId) continue;
+        if (oldWorkflowId) workflowIdsToResolve.add(oldWorkflowId);
+        if (newWorkflowId) workflowIdsToResolve.add(newWorkflowId);
+        sharedPending.push({ definition, oldShared, newShared, oldWorkflowId, newWorkflowId, targetWorkflowId });
     }
+    if (sharedPending.length === 0) return;
+
+    const audiencesByWorkflowId = await resolveArtifactAudiencesInTx(tx, [...workflowIdsToResolve]);
+    const recipientsByWorkflowId = new Map<string, Set<string>>();
+    const pendingEmits: Array<Readonly<{
+        definition: PublishedAutomationDefinition;
+        targetWorkflowId: string;
+        changes: readonly Readonly<{ accountId: string; rows: ReturnType<typeof projectAutomationActionIndexRows> }>[];
+    }>> = [];
+    for (const entry of sharedPending) {
+        const oldAudience = entry.oldWorkflowId ? audiencesByWorkflowId.get(entry.oldWorkflowId) ?? [] : [];
+        const newAudience = entry.newWorkflowId ? audiencesByWorkflowId.get(entry.newWorkflowId) ?? [] : [];
+        const previous = new Set(oldAudience);
+        const current = new Set(newAudience);
+        const recipients = [...new Set([...oldAudience, ...newAudience])].filter(id => id !== entry.definition.accountId);
+        const changes = recipients.flatMap(accountId => {
+            const before = previous.has(accountId) ? entry.oldShared : [];
+            const rows = current.has(accountId) ? entry.newShared : [];
+            return JSON.stringify(before) === JSON.stringify(rows) ? [] : [{ accountId, rows }];
+        });
+        if (changes.length === 0) continue;
+        const set = recipientsByWorkflowId.get(entry.targetWorkflowId) ?? new Set<string>();
+        for (const change of changes) set.add(change.accountId);
+        recipientsByWorkflowId.set(entry.targetWorkflowId, set);
+        pendingEmits.push({ definition: entry.definition, targetWorkflowId: entry.targetWorkflowId, changes });
+    }
+    if (recipientsByWorkflowId.size === 0) return;
+
+    const sortedRecipientsByWorkflowId = new Map(
+        [...recipientsByWorkflowId.entries()].map(([workflowId, accountIds]) => [workflowId, [...accountIds].sort()] as const),
+    );
+    const allPublications = await markAccountProjectionChanges(tx, 'artifact', sortedRecipientsByWorkflowId);
+    const pubsByAccount = new Map<string, AccountChangePublication[]>();
+    for (const pub of allPublications) {
+        const list = pubsByAccount.get(pub.accountId);
+        if (list) list.push(pub);
+        else pubsByAccount.set(pub.accountId, [pub]);
+    }
+    const cursorIndexByAccount = new Map<string, number>();
+    const cursorByWorkflowAndAccount = new Map<string, Map<string, AccountChangePublication>>();
+    for (const workflowId of [...sortedRecipientsByWorkflowId.keys()].sort()) {
+        const perAccount = new Map<string, AccountChangePublication>();
+        for (const accountId of sortedRecipientsByWorkflowId.get(workflowId)!) {
+            const idx = cursorIndexByAccount.get(accountId) ?? 0;
+            cursorIndexByAccount.set(accountId, idx + 1);
+            perAccount.set(accountId, pubsByAccount.get(accountId)![idx]!);
+        }
+        cursorByWorkflowAndAccount.set(workflowId, perAccount);
+    }
+    for (const emit of pendingEmits) {
+        const perAccount = cursorByWorkflowAndAccount.get(emit.targetWorkflowId)!;
+        for (const change of emit.changes) {
+            const cursor = perAccount.get(change.accountId)!;
+            afterTx(tx, () => emitAutomationUpsert({ accountId: change.accountId, automation: emit.definition,
+                cursor: cursor.resolveCursor(), actionIndex: { automationId: emit.definition.id, rows: change.rows } }));
+        }
+    }
+}
+
+/** Routing changes carry complete replacements; ordinary editor changes retain their upsert. */
+export async function publishAutomationMutationInTx(tx: Tx, input: AutomationMutationPublicationEntry): Promise<void> {
+    await publishAutomationMutationsBatchInTx(tx, [input]);
 }

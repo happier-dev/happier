@@ -25,6 +25,8 @@ import { readPluginCollectionIndexEntriesByRawOrdinalKey, readSharedPluginCollec
 import { diagnosePluginCollectionReadRefusal } from "./readRefusal";
 
 const COLLECTION_CURSOR_VERSION = 1;
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
 const COLLECTION_CURSOR_FINGERPRINT_BYTES = 32;
 const COLLECTION_CURSOR_HEADER_BYTES = 1 + COLLECTION_CURSOR_FINGERPRINT_BYTES + 2;
 
@@ -356,7 +358,7 @@ async function readCollectionRecencyPageInTx(input: Readonly<{
     if (query.cursor) {
         try {
             const key = decodeCursor({ cursor: query.cursor, queryFingerprint });
-            const position: unknown = JSON.parse(new TextDecoder().decode(key));
+            const position: unknown = JSON.parse(UTF8_DECODER.decode(key));
             if (!Array.isArray(position) || position.length !== 2) throw new Error('Invalid row recency position');
             const [time, id]: readonly unknown[] = position;
             if (typeof time !== 'number' || !Number.isSafeInteger(time) || typeof id !== 'string' || !/^[a-z0-9]+$/u.test(id)) {
@@ -393,7 +395,7 @@ async function readCollectionRecencyPageInTx(input: Readonly<{
     return {
         positions: positions.map(({ id, rowId, revision }) => ({ id, rowId, rowRevision: revision })),
         nextCursor: merged.length > query.limit && last
-            ? encodeCursor({ queryFingerprint, lastSortKey: new TextEncoder().encode(JSON.stringify([last.updatedAt.getTime(), last.id])) })
+            ? encodeCursor({ queryFingerprint, lastSortKey: UTF8_ENCODER.encode(JSON.stringify([last.updatedAt.getTime(), last.id])) })
             : null,
     };
 }

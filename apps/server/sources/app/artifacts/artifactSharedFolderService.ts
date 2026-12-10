@@ -6,8 +6,8 @@ import { getArtifactGrantInspectionPolicyV1 } from '@happier-dev/protocol/artifa
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { hasResourceAccessLevelV1, type ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
-import { publishWorkflowActionIndexChangedInTx } from '@/app/automations/automationActionIndex';
-import { markAccountsChanged } from '@/app/changes/markAccountChanged';
+import { publishWorkflowActionIndexChangesBatchInTx } from '@/app/automations/automationActionIndex';
+import { markAccountProjectionChanges, type AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { mayAdmitReviewExternalGrantsInTx } from '@/app/reviews/reviewCreationPolicy';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { notifyHumanPresenceAccessChanged } from '@/app/session/humanPresence/sessionHumanPresenceAccessChanges';
@@ -68,6 +68,12 @@ async function publishArtifactFolderAudienceChangeInTx(tx: Tx, input: FolderActo
 }>): Promise<KeyPreparation[]> {
     const old = new Map(input.before.map(row => [row.id, artifactGrantFacts(row)]));
     const preparation: KeyPreparation[] = [];
+    const recipientsByArtifactId = new Map<string, readonly string[]>();
+    const actionIndexTargets: Array<Readonly<{
+        workflowId: string;
+        admittedAccountIds: readonly string[];
+        previousAccountIds: readonly string[];
+    }>> = [];
     for (const row of input.after) {
         const previous = old.get(row.id);
         if (!previous) continue;
@@ -84,15 +90,44 @@ async function publishArtifactFolderAudienceChangeInTx(tx: Tx, input: FolderActo
             afterTx(tx, () => notifyHumanPresenceAccessChanged({ artifactId: row.id }));
         }
         if (changeRecipients.length > 0) {
-            const recipients = await markAccountsChanged(tx, { accountIds: changeRecipients, kind: 'artifact', entityId: row.id });
-            await publishWorkflowActionIndexChangedInTx(tx, { workflowId: row.id, recipients,
-                admittedAccountIds: audience, previousAccountIds: previousAudience });
+            recipientsByArtifactId.set(row.id, [...changeRecipients].sort());
+            actionIndexTargets.push({
+                workflowId: row.id,
+                admittedAccountIds: audience,
+                previousAccountIds: previousAudience,
+            });
         }
         const callerLevel = levels.get(input.actorAccountId);
         if (callerLevel && facts.encryptionMode === 'e2ee' && added.length && (callerLevel === 'owner'
             || getArtifactGrantInspectionPolicyV1(decodeArtifactKindV1(row.kind).kindHint) === 'all')) {
             preparation.push({ artifactId: row.id, recipientAccountIds: added });
         }
+    }
+    if (recipientsByArtifactId.size > 0) {
+        const allPublications = await markAccountProjectionChanges(tx, 'artifact', recipientsByArtifactId);
+        const pubsByAccount = new Map<string, AccountChangePublication[]>();
+        for (const pub of allPublications) {
+            const list = pubsByAccount.get(pub.accountId);
+            if (list) list.push(pub);
+            else pubsByAccount.set(pub.accountId, [pub]);
+        }
+        const cursorIndexByAccount = new Map<string, number>();
+        const pubsByArtifactId = new Map<string, AccountChangePublication[]>();
+        for (const artifactId of [...recipientsByArtifactId.keys()].sort()) {
+            const artifactPubs: AccountChangePublication[] = [];
+            for (const accountId of recipientsByArtifactId.get(artifactId)!) {
+                const idx = cursorIndexByAccount.get(accountId) ?? 0;
+                cursorIndexByAccount.set(accountId, idx + 1);
+                artifactPubs.push(pubsByAccount.get(accountId)![idx]!);
+            }
+            pubsByArtifactId.set(artifactId, artifactPubs);
+        }
+        await publishWorkflowActionIndexChangesBatchInTx(tx, actionIndexTargets.map(target => ({
+            workflowId: target.workflowId,
+            recipients: pubsByArtifactId.get(target.workflowId) ?? [],
+            admittedAccountIds: target.admittedAccountIds,
+            previousAccountIds: target.previousAccountIds,
+        })));
     }
     return preparation;
 }

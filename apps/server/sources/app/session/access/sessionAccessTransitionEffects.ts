@@ -3,7 +3,7 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { notifySessionHumanPresenceAccessChanged } from "@/app/session/humanPresence/sessionHumanPresenceService";
 import { markAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx, type SessionAccountCursorLockOptions } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
-import { tombstoneSessionDraftForLifecycleInTx } from "@/app/account/sessionDrafts/sessionDraftService";
+import { tombstoneSessionDraftsForLifecycleInTx } from "@/app/account/sessionDrafts/sessionDraftService";
 import { removeAccountSessionFollowsOnAccessLossInTx } from "@/app/session/follow/accountFollowService";
 import { removeUnsafeSessionFollowEdgesForAccessChangeInTx } from "@/app/session/follow/sessionFollowEdgeService";
 import { removeUnsafeSessionManagerEdgesForAccessChangeInTx } from "@/app/session/follow/sessionManagerService";
@@ -144,7 +144,9 @@ export async function applySessionAccessTransitionEffectsInTx(
     }
     // Only final read-access loss retires the person's own draft; Edit-to-View
     // keeps it. Draft and Session cursors share the complete transition fence.
-    for (const accountId of revokedAccountIds) await tombstoneSessionDraftForLifecycleInTx(tx, { accountId, sessionId: params.sessionId });
+    if (revokedAccountIds.length > 0) {
+        await tombstoneSessionDraftsForLifecycleInTx(tx, { accountIds: revokedAccountIds, sessionId: params.sessionId });
+    }
     for (const publication of await markAccountsChanged(tx, { accountIds: changedAccountIds, kind: "session", entityId: params.sessionId })) {
         accountCursors.set(publication.accountId, publication);
     }

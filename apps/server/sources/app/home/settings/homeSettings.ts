@@ -8,7 +8,7 @@ import { type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverC
 import { resolveFeatureDecisionsFromEnv } from "@/app/features/registry";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
-import { recordHomeAdministrationEventInTx, type HomeAdministrationActor } from "@/app/home/audit/homeAdministrationEvents";
+import { recordHomeAdministrationEventsBatchInTx, type HomeAdministrationActor } from "@/app/home/audit/homeAdministrationEvents";
 import { homeAuthenticationPolicyConfigValues } from "@/app/home/governance/homeAuthenticationPolicyEnv";
 import { findRetentionPolicyEnvProblem, withCloudAdministrationRetentionPolicy } from "@/app/retention/config/readRetentionPolicyFromEnv";
 import { SESSION_RETENTION_MODE_KEY } from "@/app/retention/config/retentionDomains";
@@ -53,6 +53,8 @@ export type HomeSettingsRecord = Readonly<{
 }>;
 
 const EMPTY_RECORD: HomeSettingsRecord = Object.freeze({ revision: 0, values: Object.freeze({}), sealedSecrets: Object.freeze({}) });
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
 
 const hasOwn = (record: object, key: string): boolean => Object.prototype.hasOwnProperty.call(record, key);
 
@@ -67,7 +69,7 @@ function readJsonObject(value: unknown): Record<string, unknown> {
 function parseSealedSecrets(bytes: Uint8Array | null): SealedSecrets {
     if (!bytes || bytes.length === 0) return {};
     try {
-        const parsed = readJsonObject(JSON.parse(new TextDecoder().decode(bytes)));
+        const parsed = readJsonObject(JSON.parse(UTF8_DECODER.decode(bytes)));
         const out: Record<string, string> = {};
         for (const [key, value] of Object.entries(parsed)) if (typeof value === "string") out[key] = value;
         return out;
@@ -78,7 +80,7 @@ function parseSealedSecrets(bytes: Uint8Array | null): SealedSecrets {
 
 function encodeSealedSecrets(sealed: SealedSecrets): Uint8Array<ArrayBuffer> | null {
     if (Object.keys(sealed).length === 0) return null;
-    return new TextEncoder().encode(JSON.stringify(sealed)) as Uint8Array<ArrayBuffer>;
+    return UTF8_ENCODER.encode(JSON.stringify(sealed)) as Uint8Array<ArrayBuffer>;
 }
 
 function sealSecret(key: string, text: string): string {
@@ -561,14 +563,22 @@ export async function setHomeSettingsInTx(
     }
 
     const actor: HomeAdministrationActor = { kind: "account", accountId: input.actorAccountId };
-    for (const change of changes) {
-        await recordHomeAdministrationEventInTx(tx, {
-            actor,
-            target: { kind: "setting", id: change.key },
-            detail: { action: discard ? "home.settings.discard" : "home.settings.set", summary: change },
-        });
+    const auditAction = discard ? "home.settings.discard" : "home.settings.set";
+    await recordHomeAdministrationEventsBatchInTx(tx, changes.map((change) => ({
+        actor,
+        target: { kind: "setting", id: change.key },
+        detail: { action: auditAction, summary: change },
+    })));
+    const nextValues: Record<string, unknown> = { ...values };
+    if (nextValues[RETENTION_POLICY_CONTRACT_VERSION_KEY] !== 1 && nextValues[SESSION_RETENTION_MODE_KEY] === "delete_inactive") {
+        nextValues[SESSION_RETENTION_MODE_KEY] = "remove_cloud_copy";
     }
-    const projection = await projectRecordInTx(tx, await readHomeSettingsInTx(tx), registry);
+    const nextRecord: HomeSettingsRecord = {
+        revision: current.revision + 1,
+        values: nextValues,
+        sealedSecrets: sealed,
+    };
+    const projection = await projectRecordInTx(tx, nextRecord, registry);
     await publishHomeGovernanceChangedInTx(tx, { facet: "settings" });
     return { status: "applied", projection };
 }

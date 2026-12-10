@@ -10,7 +10,7 @@ import {
 import type { Tx } from '@/storage/inTx';
 import { encodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
 import { applyUserKvMutationsInTx } from '@/app/kv/kvMutate';
-import { listProjectAccountRowsInTx, markProjectAccountRowChangedInTx } from './projectAccountRowService';
+import { listProjectAccountRowsInTx, markProjectAccountRowsChangedBatchInTx } from './projectAccountRowService';
 
 type Params = Readonly<{
     accountId: string;
@@ -56,12 +56,14 @@ export async function migrateProjectAccountRowsForAccountModeInTx(tx: Tx, params
     }));
     if (!application.success) return { status: 'migration_incomplete' };
     const migrated: ProjectAccountRowV1[] = [];
+    const changeEntries: Array<Readonly<{ key: ProjectAccountRowV1['key']; revision: number }>> = [];
     for (const row of rows) {
         const item = items.get(buildProjectAccountRowPhysicalKeyV1(row.key))!;
         const revision = row.revision + 1;
-        await markProjectAccountRowChangedInTx(tx, { accountId: params.accountId, key: row.key, revision });
+        changeEntries.push({ key: row.key, revision });
         migrated.push({ key: row.key, revision, content: item.content });
     }
+    await markProjectAccountRowsChangedBatchInTx(tx, { accountId: params.accountId, rows: changeEntries });
     return { status: 'applied', rows: migrated };
 }
 

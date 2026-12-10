@@ -15,6 +15,7 @@ import {
     isPrismaErrorCode,
 } from "@/storage/prisma";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 import { recordConnectedServiceAccountProfileChange } from "../connectedServicesAccountProfileChange";
 import {
     createQualifiedConnectedAccountGroupDigest,
@@ -1329,11 +1330,30 @@ export async function patchQualifiedConnectedAccountGroupRuntimeState(
                     ?? current.runtimeStateRevision,
             };
         }
-        for (const member of changedMembers) {
-            await tx.connectedServiceAuthGroupMember.update({
-                where: { id: member.id },
-                data: { stateJson: member.stateJson },
-            });
+        if (changedMembers.length > 1 && typeof (tx as { $executeRaw?: unknown }).$executeRaw === "function") {
+            const { sql, identifier } = storageSql();
+            const table = identifier("ConnectedServiceAuthGroupMember");
+            const idCol = identifier("id");
+            const stateJsonCol = identifier("stateJson");
+            const updatedAtCol = identifier("updatedAt");
+            const now = new Date();
+            for (const chunk of portableQueryChunks({ values: changedMembers, bindingsPerValue: 3, fixedBindings: 2 })) {
+                const stateCases = sql.join(chunk.map(member => sql.sql`WHEN ${member.id} THEN ${member.stateJson}`), " ");
+                const idList = sql.join(chunk.map(member => sql.sql`${member.id}`));
+                await tx.$executeRaw(sql.sql`
+                    UPDATE ${table}
+                    SET ${stateJsonCol} = CASE ${idCol} ${stateCases} ELSE ${stateJsonCol} END,
+                        ${updatedAtCol} = ${now}
+                    WHERE ${idCol} IN (${idList})
+                `);
+            }
+        } else {
+            for (const member of changedMembers) {
+                await tx.connectedServiceAuthGroupMember.update({
+                    where: { id: member.id },
+                    data: { stateJson: member.stateJson },
+                });
+            }
         }
         return await finishQualifiedGroupMutation(tx, {
             accountId: params.accountId,

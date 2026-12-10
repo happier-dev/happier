@@ -11,6 +11,7 @@ import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/a
 
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveResourceGrantAccessInTx } from '@/app/teams/resourceGrantAccess';
 import { openArtifactBlobBytes } from './artifactBlobService';
 import { artifactVisibleWhere } from './artifactClassification';
@@ -47,11 +48,25 @@ export async function admitScheduledArtifactBlobInTx(tx: Tx, handoff: ScheduledA
     if (!access) return { ok: false, error: 'artifact_not_found' };
     const personal = access.level === 'owner' || access.matchedGrants.some(grant =>
         grant.kind === 'account' && grant.accountId === binding.requesterAccountId);
-    const team = binding.teamId !== null && (access.matchedGrants.some(grant =>
-        grant.kind === 'team' && grant.teamId === binding.teamId)
-        || await tx.teamGroup.findFirst({ where: { id: { in: access.matchedGrants.flatMap(grant =>
-            grant.kind === 'group' && grant.teamGroupId ? [grant.teamGroupId] : []) }, teamId: binding.teamId },
-            select: { id: true } }) !== null);
+    let team = false;
+    if (binding.teamId !== null) {
+        if (access.matchedGrants.some(grant => grant.kind === 'team' && grant.teamId === binding.teamId)) {
+            team = true;
+        } else {
+            const matchedGroupIds = [...new Set(access.matchedGrants.flatMap(grant =>
+                grant.kind === 'group' && grant.teamGroupId ? [grant.teamGroupId] : []))];
+            for (const ids of portableQueryChunks({ values: matchedGroupIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                const found = await tx.teamGroup.findFirst({
+                    where: { id: { in: [...ids] }, teamId: binding.teamId },
+                    select: { id: true },
+                });
+                if (found !== null) {
+                    team = true;
+                    break;
+                }
+            }
+        }
+    }
     if (binding.teamId === null ? !personal : !team) return { ok: false, error: 'artifact_not_found' };
     if (access.encryptionMode !== (plain ? 'plain' : 'e2ee')) return { ok: false, error: 'artifact_content_unavailable' };
     const row = await tx.artifact.findFirst({ where: { id: binding.artifactId, ...artifactVisibleWhere },

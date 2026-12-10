@@ -96,8 +96,7 @@ export function projectAutomationActionIndexRows(row: AutomationActionIndexDefin
     }).sort((left, right) => left.triggerId.localeCompare(right.triggerId));
 }
 
-/** Existing Artifact writers pass their already-decided audience and publication cursors. */
-export async function publishWorkflowActionIndexChangedInTx(tx: Tx, input: Readonly<{
+export type WorkflowActionIndexChangeInput = Readonly<{
     workflowId: string;
     recipients: readonly import('@/app/changes/markAccountChanged').AccountChangePublication[];
     admittedAccountIds: readonly string[];
@@ -106,31 +105,94 @@ export async function publishWorkflowActionIndexChangedInTx(tx: Tx, input: Reado
     removed?: boolean;
     /** Grant owners publish only newly admitted or removed readers. */
     previousAccountIds?: readonly string[];
-}>): Promise<void> {
-    if (input.recipients.length === 0) return;
-    const admitted = new Set(input.admittedAccountIds);
-    const previous = input.previousAccountIds ? new Set(input.previousAccountIds) : undefined;
-    const activeRecipients = previous
-        ? input.recipients.filter(recipient => previous.has(recipient.accountId) !== admitted.has(recipient.accountId))
-        : input.recipients;
-    if (activeRecipients.length === 0) return;
-    const definitions = await tx.automation.findMany({ where: { workflowDefinitionId: input.workflowId,
-        triggers: { some: { kind: 'action' } } }, select: automationActionIndexSelect });
-    if (definitions.length === 0) return;
-    const revisions = input.workflowRevision === undefined ? await readAutomationActionWorkflowRevisionsInTx(tx, definitions)
-        : new Map([[input.workflowId, input.workflowRevision]]);
-    for (const definition of definitions) {
-        // Lazily project own/shared index rows only for recipient audiences actually present.
-        let ownRows: AutomationActionIndexRow[] | undefined;
-        let sharedRows: AutomationActionIndexRow[] | undefined;
-        for (const recipient of activeRecipients) {
-            const activeRows = recipient.accountId === definition.accountId
-                ? (ownRows ??= projectAutomationActionIndexRows(definition, revisions).filter(row => !row.consentFor))
-                : (sharedRows ??= projectAutomationActionIndexRows(definition, revisions, true));
-            if (activeRows.length === 0) continue;
-            const rows = input.removed || !admitted.has(recipient.accountId) ? [] : activeRows;
-            afterTx(tx, () => emitAutomationUpsert({ accountId: recipient.accountId, automation: definition,
-                cursor: recipient.resolveCursor(), actionIndex: { automationId: definition.id, rows } }));
+}>;
+
+/** Batched canonical owner for folder/bulk Workflow action-index publication (1 Automation SELECT instead of N). */
+export async function publishWorkflowActionIndexChangesBatchInTx(
+    tx: Tx,
+    inputs: readonly WorkflowActionIndexChangeInput[],
+): Promise<void> {
+    const activeEntries: Array<Readonly<{
+        input: WorkflowActionIndexChangeInput;
+        admitted: ReadonlySet<string>;
+        activeRecipients: readonly import('@/app/changes/markAccountChanged').AccountChangePublication[];
+    }>> = [];
+    for (const input of inputs) {
+        if (input.recipients.length === 0) continue;
+        const admitted = new Set(input.admittedAccountIds);
+        const previous = input.previousAccountIds ? new Set(input.previousAccountIds) : undefined;
+        const activeRecipients = previous
+            ? input.recipients.filter(recipient => previous.has(recipient.accountId) !== admitted.has(recipient.accountId))
+            : input.recipients;
+        if (activeRecipients.length > 0) activeEntries.push({ input, admitted, activeRecipients });
+    }
+    if (activeEntries.length === 0) return;
+
+    const workflowIds = [...new Set(activeEntries.map(entry => entry.input.workflowId))];
+    const definitions: SelectedDefinition[] = [];
+    if (workflowIds.length === 1) {
+        definitions.push(...await tx.automation.findMany({
+            where: { workflowDefinitionId: workflowIds[0]!, triggers: { some: { kind: 'action' } } },
+            select: automationActionIndexSelect,
+        }));
+    } else {
+        for (const ids of portableQueryChunks({ values: workflowIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            definitions.push(...await tx.automation.findMany({
+                where: { workflowDefinitionId: { in: [...ids] }, triggers: { some: { kind: 'action' } } },
+                select: automationActionIndexSelect,
+            }));
         }
     }
+    if (definitions.length === 0) return;
+
+    const definitionsByWorkflowId = new Map<string, SelectedDefinition[]>();
+    for (const definition of definitions) {
+        if (definition.workflowDefinitionId === null) continue;
+        const list = definitionsByWorkflowId.get(definition.workflowDefinitionId);
+        if (list) list.push(definition);
+        else definitionsByWorkflowId.set(definition.workflowDefinitionId, [definition]);
+    }
+    const knownRevisions = new Map<string, number>();
+    const defsNeedingRevision: SelectedDefinition[] = [];
+    for (const { input } of activeEntries) {
+        const matched = definitionsByWorkflowId.get(input.workflowId);
+        if (!matched || matched.length === 0) continue;
+        if (input.workflowRevision !== undefined) {
+            knownRevisions.set(input.workflowId, input.workflowRevision);
+        } else {
+            defsNeedingRevision.push(...matched);
+        }
+    }
+    const revisions = defsNeedingRevision.length > 0
+        ? await readAutomationActionWorkflowRevisionsInTx(tx, defsNeedingRevision, knownRevisions)
+        : knownRevisions;
+
+    for (const { input, admitted, activeRecipients } of activeEntries) {
+        const matched = definitionsByWorkflowId.get(input.workflowId);
+        if (!matched || matched.length === 0) continue;
+        const entryRevisions = input.workflowRevision === undefined ? revisions
+            : new Map([[input.workflowId, input.workflowRevision]]);
+        for (const definition of matched) {
+            // Lazily project own/shared index rows only for recipient audiences actually present.
+            let ownRows: AutomationActionIndexRow[] | undefined;
+            let sharedRows: AutomationActionIndexRow[] | undefined;
+            for (const recipient of activeRecipients) {
+                const activeRows = recipient.accountId === definition.accountId
+                    ? (ownRows ??= projectAutomationActionIndexRows(definition, entryRevisions).filter(row => !row.consentFor))
+                    : (sharedRows ??= projectAutomationActionIndexRows(definition, entryRevisions, true));
+                if (activeRows.length === 0) continue;
+                const rows = input.removed || !admitted.has(recipient.accountId) ? [] : activeRows;
+                afterTx(tx, () => emitAutomationUpsert({ accountId: recipient.accountId, automation: definition,
+                    cursor: recipient.resolveCursor(), actionIndex: { automationId: definition.id, rows } }));
+            }
+        }
+    }
+}
+
+/** Existing Artifact writers pass their already-decided audience and publication cursors. */
+export async function publishWorkflowActionIndexChangedInTx(
+    tx: Tx,
+    input: WorkflowActionIndexChangeInput,
+): Promise<void> {
+    await publishWorkflowActionIndexChangesBatchInTx(tx, [input]);
 }

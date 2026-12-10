@@ -128,7 +128,7 @@ import {
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
-import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
+import { markAccountChanged, markSessionAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import {
     parsePersistedSessionOwnerMetadataEnvelopeV1,
 } from "@/app/session/metadata/sessionOwnerMetadataPersistence";
@@ -451,10 +451,7 @@ export async function migrateSessionAccountEncryptionInTx(
     const rowsById = new Map(
         rows.map((row) => [row.id, row]),
     );
-    const sessions: Array<{
-        session: AccountEncryptionMigrationSessionRow;
-        ownerCursor: AccountChangePublication;
-    }> = [];
+    const updatedSessions: AccountEncryptionMigrationSessionRow[] = [];
     for (const item of directive.items) {
         const row = rowsById.get(item.sessionId);
         if (!row) {
@@ -497,22 +494,24 @@ export async function migrateSessionAccountEncryptionInTx(
             throw new
                 SessionAccountEncryptionMigrationConflictError();
         }
-        const ownerCursor = await markAccountChanged(
-            params.tx,
-            {
-                accountId: params.accountId,
-                kind: "session",
-                entityId: item.sessionId,
-            });
-        sessions.push({
-            session: {
-                ...row,
-                ownerMetadata: nextOwnerMetadata,
-                displayProjectionV1: nextDisplayProjectionV1,
-            },
-            ownerCursor,
+        updatedSessions.push({
+            ...row,
+            ownerMetadata: nextOwnerMetadata,
+            displayProjectionV1: nextDisplayProjectionV1,
         });
     }
+    const recipientsBySession = new Map<string, readonly string[]>(
+        updatedSessions.map((session) => [session.id, [params.accountId]] as const),
+    );
+    const publications = await markSessionAccountsChanged(params.tx, recipientsBySession);
+    const sortedSessionIds = [...recipientsBySession.keys()].sort();
+    const cursorBySessionId = new Map<string, AccountChangePublication>(
+        sortedSessionIds.map((sessionId, index) => [sessionId, publications[index]!] as const),
+    );
+    const sessions = updatedSessions.map((session) => ({
+        session,
+        ownerCursor: cursorBySessionId.get(session.id)!,
+    }));
     return {
         status: "applied",
         sessions,

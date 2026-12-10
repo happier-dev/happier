@@ -14,7 +14,7 @@ import {
     type TeamCredentialUsageLimitUpsertInputV1,
     type TeamCredentialUsageCapabilitiesV1,
 } from '@happier-dev/protocol/teams';
-import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import type { Tx } from '@/storage/inTx';
 import { acquireTeamMutationAccountAdmissionInTx } from '../memberships/sessionAccessEffects';
 import type { Prisma } from '@prisma/client';
@@ -242,32 +242,80 @@ export async function listTeamCredentialUsageLimitsInTx(
         teamId: auth.resource.teamId,
         accountId: input.actorAccountId,
     });
-    const visibleWhere: Prisma.TeamCredentialUsageLimitWhereInput = auth.manager ? {} : {
-        enabled: true,
-        OR: [
-            { subjectKind: 'resource' },
-            { subjectKind: 'each_member' },
-            { subjectKind: 'team_member', subjectId: input.actorAccountId },
-            ...(groupIds.length > 0 ? [{ subjectKind: 'team_group', subjectId: { in: [...groupIds] } }] : []),
-        ],
-    };
-    const rows = await tx.teamCredentialUsageLimit.findMany({
-        where: {
-            resourceId: input.resourceId,
-            ...visibleWhere,
-            ...(afterCreatedAt !== null && afterId !== null ? {
-                AND: [{
-                    OR: [
-                        { createdAt: { gt: new Date(afterCreatedAt) } },
-                        { createdAt: new Date(afterCreatedAt), id: { gt: afterId } },
-                    ],
-                }],
-            } : {}),
-        },
-        select: USAGE_LIMIT_ROW_SELECT,
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        take: parsed.data.limit + 1,
-    });
+    const cursorWhere: Prisma.TeamCredentialUsageLimitWhereInput = afterCreatedAt !== null && afterId !== null
+        ? {
+            AND: [{
+                OR: [
+                    { createdAt: { gt: new Date(afterCreatedAt) } },
+                    { createdAt: new Date(afterCreatedAt), id: { gt: afterId } },
+                ],
+            }],
+        }
+        : {};
+    const limitTake = parsed.data.limit + 1;
+    const maxGroupChunk = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 16 });
+    let rows: Array<Awaited<ReturnType<typeof tx.teamCredentialUsageLimit.findMany<{ select: typeof USAGE_LIMIT_ROW_SELECT }>>>[number]>;
+    if (auth.manager || groupIds.length <= maxGroupChunk) {
+        const visibleWhere: Prisma.TeamCredentialUsageLimitWhereInput = auth.manager ? {} : {
+            enabled: true,
+            OR: [
+                { subjectKind: 'resource' },
+                { subjectKind: 'each_member' },
+                { subjectKind: 'team_member', subjectId: input.actorAccountId },
+                ...(groupIds.length > 0 ? [{ subjectKind: 'team_group', subjectId: { in: [...groupIds] } }] : []),
+            ],
+        };
+        rows = await tx.teamCredentialUsageLimit.findMany({
+            where: {
+                resourceId: input.resourceId,
+                ...visibleWhere,
+                ...cursorWhere,
+            },
+            select: USAGE_LIMIT_ROW_SELECT,
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            take: limitTake,
+        });
+    } else {
+        const byId = new Map<string, (typeof rows)[number]>();
+        const baseRows = await tx.teamCredentialUsageLimit.findMany({
+            where: {
+                resourceId: input.resourceId,
+                enabled: true,
+                OR: [
+                    { subjectKind: 'resource' },
+                    { subjectKind: 'each_member' },
+                    { subjectKind: 'team_member', subjectId: input.actorAccountId },
+                ],
+                ...cursorWhere,
+            },
+            select: USAGE_LIMIT_ROW_SELECT,
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            take: limitTake,
+        });
+        for (const row of baseRows) byId.set(row.id, row);
+        for (const chunk of portableQueryChunks({ values: groupIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+            const chunkRows = await tx.teamCredentialUsageLimit.findMany({
+                where: {
+                    resourceId: input.resourceId,
+                    enabled: true,
+                    subjectKind: 'team_group',
+                    subjectId: { in: [...chunk] },
+                    ...cursorWhere,
+                },
+                select: USAGE_LIMIT_ROW_SELECT,
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                take: limitTake,
+            });
+            for (const row of chunkRows) byId.set(row.id, row);
+        }
+        rows = [...byId.values()]
+            .sort((a, b) => {
+                const timeDiff = a.createdAt.getTime() - b.createdAt.getTime();
+                if (timeDiff !== 0) return timeDiff;
+                return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+            })
+            .slice(0, limitTake);
+    }
     const page = rows.slice(0, parsed.data.limit);
     if (page.length === 0) {
         return { ok: true as const, limits: [], nextCursor: null };

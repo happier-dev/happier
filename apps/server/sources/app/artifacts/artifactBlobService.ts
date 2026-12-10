@@ -172,7 +172,10 @@ export async function discardArtifactBlobCandidate(prepared: PreparedArtifactBlo
 
 /** Retry rejected private deletion at the next upload; Account erasure also consumes this custody. */
 export async function cleanupRejectedArtifactBlobUploads(accountId: string): Promise<void> {
-    const candidates = await db.uploadedFile.findMany({ where: { accountId, reuseKey: { startsWith: artifactBlobRejectedUploadPrefix } } });
+    const candidates = await db.uploadedFile.findMany({
+        where: { accountId, reuseKey: { startsWith: artifactBlobRejectedUploadPrefix } },
+        select: { id: true, path: true, reuseKey: true },
+    });
     await deleteAccountPrivateFileUploads(candidates.map(candidate => ({
         id: candidate.id, accountId, path: candidate.path, reuseKey: candidate.reuseKey,
     })));

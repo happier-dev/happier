@@ -20,7 +20,7 @@ import {
     type ProjectAccountRowV1,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { markAccountChanged } from '@/app/changes/markAccountChanged';
+import { markAccountChanged, markAccountChangesBatch } from '@/app/changes/markAccountChanged';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import {
     listReservedAccountScopedKvRowsInTx,
@@ -39,6 +39,19 @@ export async function markProjectAccountRowChangedInTx(tx: Tx, input: Readonly<{
         accountId: input.accountId, kind: 'account', entityId: buildProjectAccountRowPhysicalKeyV1(input.key),
         hint: ProjectAccountRowChangeHintV1Schema.parse({ projectAccountRow: true, key: input.key, revision: input.revision }),
     });
+}
+
+/** Batches multi-row Project Account change publication into one canonical AccountChange batch. */
+export async function markProjectAccountRowsChangedBatchInTx(
+    tx: Tx,
+    input: Readonly<{ accountId: string; rows: readonly Readonly<{ key: ProjectAccountRowKeyV1; revision: number }>[] }>,
+): Promise<void> {
+    if (input.rows.length === 0) return;
+    await markAccountChangesBatch(tx, input.rows.map(row => ({
+        accountIds: [input.accountId],
+        entityId: buildProjectAccountRowPhysicalKeyV1(row.key),
+        hint: ProjectAccountRowChangeHintV1Schema.parse({ projectAccountRow: true, key: row.key, revision: row.revision }),
+    })));
 }
 
 export async function readProjectAccountRowInTx(tx: Tx, input: Readonly<{ accountId: string; key: ProjectAccountRowKeyV1; includeAuthoringSession?: true }>): Promise<ProjectAccountRowReadResponseV1> {
