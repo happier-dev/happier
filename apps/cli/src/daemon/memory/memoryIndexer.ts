@@ -1,3 +1,4 @@
+import { SESSION_MEMORY_TRANSCRIPT_ROLES } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { existsSync } from 'node:fs';
 
 import type { MemoryExternalTranscriptSourceV1 } from '@happier-dev/protocol/memory/memorySearch';
@@ -308,7 +309,7 @@ export async function createMemoryIndexer(params: Readonly<{
             sessionId: args.sessionId,
             afterSeq: args.afterSeq,
             limit: args.limit,
-            roles: ['user', 'agent'],
+            roles: SESSION_MEMORY_TRANSCRIPT_ROLES,
             scope: 'main',
             ...(args.signal ? { signal: args.signal } : {}),
           });
@@ -774,7 +775,7 @@ export async function createMemoryIndexer(params: Readonly<{
 
   const syncDeepForSessions = async (sessionIds: readonly string[], signal?: AbortSignal, forceSnapshot = false,
     observedSnapshotSeqBySessionId?: ReadonlyMap<string, number>,
-    committedRowsBySessionId?: ReadonlyMap<string, readonly DecryptedTranscriptRow[]>): Promise<ReadonlySet<string>> => {
+    transcriptHandoffs?: ReadonlyMap<string, Pick<MemorySessionInventoryObservation, 'committedRows' | 'indexableAppendUnchangedAfterSeq'>>): Promise<ReadonlySet<string>> => {
     if (stopped || !settings.enabled || settings.indexMode !== 'deep' || !tier1 || !deep || sessionIds.length === 0) return new Set();
 
     const embeddings = (await refreshEmbeddingsDiagnostics(signal))?.provider;
@@ -804,10 +805,15 @@ export async function createMemoryIndexer(params: Readonly<{
       },
       now: () => Date.now(),
       fetchDecryptedTranscriptPageAfterSeq: async args => {
-        const rows = committedRowsBySessionId?.get(args.sessionId)?.filter(row => row.seq > args.afterSeq);
+        const handoff = transcriptHandoffs?.get(args.sessionId);
+        const checkedTailStartsAt = handoff?.indexableAppendUnchangedAfterSeq;
+        // An event-only tail covers no earlier unchecked sequence. A real gap still goes to Home.
+        if (checkedTailStartsAt !== undefined && checkedTailStartsAt <= args.afterSeq) return { rows: [], exhausted: true };
+        const lastNeededSeq = checkedTailStartsAt ?? observedSnapshotSeqBySessionId?.get(args.sessionId);
+        const rows = handoff?.committedRows?.filter(row => row.seq > args.afterSeq);
         if (rows?.length && rows.length <= args.limit
-          && rows.at(-1)?.seq === observedSnapshotSeqBySessionId?.get(args.sessionId)
-          && rows.every((row, index) => row.seq === args.afterSeq + index + 1)) return rows;
+          && rows.at(-1)?.seq === lastNeededSeq
+          && rows.every((row, index) => row.seq === args.afterSeq + index + 1)) return { rows, exhausted: true };
         return await deps.fetchDecryptedTranscriptPageAfterSeq(args);
       },
       fetchRecentDecryptedRows,
@@ -821,7 +827,7 @@ export async function createMemoryIndexer(params: Readonly<{
     sessionIds: readonly string[];
     indexingSessionIds: Set<string>;
     observedSeqBySessionId: ReadonlyMap<string, number>;
-    committedRowsBySessionId?: ReadonlyMap<string, readonly DecryptedTranscriptRow[]>;
+    transcriptHandoffs?: ReadonlyMap<string, Pick<MemorySessionInventoryObservation, 'committedRows' | 'indexableAppendUnchangedAfterSeq'>>;
     allowInitialBackfillSessionIds: readonly string[];
     forcePolicySnapshot?: boolean;
     signal?: AbortSignal;
@@ -919,7 +925,7 @@ export async function createMemoryIndexer(params: Readonly<{
           ...(input.signal ? { signal: input.signal } : {}),
         });
         const completed = await syncDeepForSessions([sessionId], input.signal,
-          isEdited || input.forcePolicySnapshot === true, input.observedSeqBySessionId, input.committedRowsBySessionId);
+          isEdited || input.forcePolicySnapshot === true, input.observedSeqBySessionId, input.transcriptHandoffs);
         if (isEdited && (settings.indexMode === 'deep' ? !completed.has(sessionId)
           : tier1.getSessionCursors({ sessionId, nowMs: Date.now() }).lastHintedSeq === 0)) editedSessionIds.add(sessionId);
       } catch (error) {
@@ -1200,12 +1206,12 @@ export async function createMemoryIndexer(params: Readonly<{
     indexingSessionIds?: Set<string>,
   ): Promise<void> => {
     const observedSeqBySessionId = new Map<string, number>();
-    const committedRowsBySessionId = new Map<string, readonly DecryptedTranscriptRow[]>();
+    const transcriptHandoffs = new Map<string, Pick<MemorySessionInventoryObservation, 'committedRows' | 'indexableAppendUnchangedAfterSeq'>>();
     const allowInitialBackfillSessionIds: string[] = [];
     const excludedSessionIds: string[] = [];
     // Admission precedes the first await: another admitted command may tick in
     // this same child, but must not mistake an addressed source for cold inventory.
-    for (const { sessionId, eligibility, committedRows } of observations) {
+    for (const { sessionId, eligibility, committedRows, indexableAppendUnchangedAfterSeq } of observations) {
       if (!eligibility) {
         excludedSessionIds.push(sessionId);
         continue;
@@ -1219,7 +1225,9 @@ export async function createMemoryIndexer(params: Readonly<{
       updateSessionPublication(sessionId, { observedSeq: eligibility.observedSeq });
       attemptedSessionFrontiers.delete(sessionId);
       observedSeqBySessionId.set(sessionId, eligibility.observedSeq);
-      if (committedRows?.length) committedRowsBySessionId.set(sessionId, committedRows);
+      if (committedRows?.length || indexableAppendUnchangedAfterSeq !== undefined) {
+        transcriptHandoffs.set(sessionId, { committedRows, indexableAppendUnchangedAfterSeq });
+      }
       if (eligibility.allowInitialBackfill) {
         candidateAllowInitialBackfillSessionIds.add(sessionId);
         allowInitialBackfillSessionIds.push(sessionId);
@@ -1245,7 +1253,7 @@ export async function createMemoryIndexer(params: Readonly<{
           await resolveSessionCryptoContext(sessionId, operationSignal, cryptoInputs);
         }
       }
-      await syncEligibleSessions({ sessionIds, indexingSessionIds: included, observedSeqBySessionId, committedRowsBySessionId,
+      await syncEligibleSessions({ sessionIds, indexingSessionIds: included, observedSeqBySessionId, transcriptHandoffs,
         allowInitialBackfillSessionIds, signal: operationSignal });
     };
     if (indexingSessionIds) await sync(indexingSessionIds, signal ?? new AbortController().signal);

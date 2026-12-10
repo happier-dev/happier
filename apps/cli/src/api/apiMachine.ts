@@ -537,7 +537,7 @@ export type SessionChangeNotification = Readonly<{
     /** The consumed Account range proves daemon Memory inputs unchanged (activity/presence/ready only). */
     memoryInputsChanged?: false;
     /** Memory facts the change row carries (`readSessionMemoryPushedFactsV1`). */
-    pushed?: Readonly<{ transcriptSeq?: number; localityUnchanged?: true }>;
+    pushed?: ReturnType<typeof readSessionMemoryPushedFactsV1>;
     /** A removal callback in this batch owns derived-state cleanup. */
     removed?: true;
 }>;
@@ -8183,14 +8183,17 @@ export class ApiMachineClient {
                         const sessionId = change.entityId.trim();
                         if (!sessionId) continue;
                         const availabilityChanged = readSessionFollowReceiverAvailabilityChangedV1(change, after);
+                        const { indexableAppendUnchanged, ...memoryFacts } = readSessionMemoryPushedFactsV1(change, after);
                         sessionChanges.set(change, { sessionId, cursor: change.cursor,
                             ...(availabilityChanged === undefined ? {} : { followReceiverAvailabilityChanged: availabilityChanged }),
                             ...(removedSessionIds.has(sessionId) ? { removed: true as const }
                                 : {
                                     ...(readSessionFollowSourceChangedV1(change, after) ? {} : { followSourceChanged: false as const }),
                                     ...(readSessionUsageLimitWaitChangedV1(change, after) ? { usageLimitWaitChanged: true as const } : {}),
-                                    ...(readSessionMemoryInputsChangedV1(change, after) ? { pushed: readSessionMemoryPushedFactsV1(change, after) }
-                                        : { memoryInputsChanged: false as const }),
+                                    ...(readSessionMemoryInputsChangedV1(change, after) ? { pushed: {
+                                        ...memoryFacts,
+                                        ...(opts.reason === 'live' && indexableAppendUnchanged ? { indexableAppendUnchanged } : {}),
+                                    } } : { memoryInputsChanged: false as const }),
                                 }) });
                     }
                 }

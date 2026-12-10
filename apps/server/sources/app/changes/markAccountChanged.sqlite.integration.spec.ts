@@ -298,6 +298,32 @@ describe("terminal AccountChange publication on SQLite", () => {
         expect((await read()).hint).not.toHaveProperty('memoryInputsUnchangedSinceCursor');
     });
 
+    it('keeps already-consumed indexable appends from hiding a later event-only tail', async () => {
+        const account = await db.account.create({ data: { publicKey: 'memory-indexable-append-floor' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'memory-tail', metadata: '{}', seq: 7 } });
+        const read = () => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: account.id, kind: 'session', entityId: session.id },
+        } });
+        const publish = (hint: object) => inTx(tx => markSessionProjectionRecipientsChanged({
+            tx, sessionId: session.id, recipientAccountIds: [account.id], hint, memoryLocalityChanged: false,
+        }));
+
+        await publish({ lastMessageSeq: 5, memoryIndexableAppendChanged: false });
+        const beforeUser = await read();
+        await publish({ lastMessageSeq: 6, memoryIndexableAppendChanged: true });
+        const user = await read();
+        await publish({ lastMessageSeq: 7, memoryIndexableAppendChanged: false });
+        // A queue-state projection cannot hide either append.
+        await inTx(tx => markPendingStateChangedRecipients({ tx, sessionId: session.id, pendingVersion: 3, pendingCount: 0 }));
+        const head = await read();
+
+        expect(readSessionMemoryPushedFactsV1(head, user.cursor)).toMatchObject({ indexableAppendUnchanged: true });
+        expect(readSessionMemoryPushedFactsV1(head, beforeUser.cursor)).not.toHaveProperty('indexableAppendUnchanged');
+        // An unhinted writer must preserve the older producer's conservative behavior.
+        await publish({ lastMessageSeq: 8 });
+        expect(readSessionMemoryPushedFactsV1(await read(), head.cursor)).not.toHaveProperty('indexableAppendUnchanged');
+    });
+
     it('keeps the Memory-unchanged floor across pending-queue bookkeeping after a consumed transcript change', async () => {
         const account = await db.account.create({ data: { publicKey: 'memory-inputs-pending' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: 'memory-inputs-pending', metadata: '{}' } });

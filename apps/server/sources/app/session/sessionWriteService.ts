@@ -74,7 +74,7 @@ import { SessionUserActionRequiredOccurrenceV1Schema, type SessionUserActionRequ
 import { SessionDisplayProjectionV1Schema, validateSessionDisplayProjectionV1, type SessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { validateSessionOwnerDisplayEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { projectSessionDisplayForRecipient } from './metadata/sessionMetadataRecipientProjection';
-import { type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
+import { mayBeMemoryIndexableMainTranscriptAppend, type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { isDeepStrictEqual } from "node:util";
 import {
     scheduleSessionActivityRemoteAlerts,
@@ -2276,7 +2276,11 @@ async function createSessionMessageAttempt(
             const recipientCursors = await markSessionProjectionRecipientsChanged({
                 tx,
                 sessionId,
-                hint: { lastMessageSeq: created.seq, lastMessageId: created.id },
+                hint: {
+                    lastMessageSeq: created.seq,
+                    lastMessageId: created.id,
+                    memoryIndexableAppendChanged: mayBeMemoryIndexableMainTranscriptAppend({ messageRole: resolvedRole, sidechainId }),
+                },
                 // Transcript rows never change owner metadata (Memory locality).
                 memoryLocalityChanged: false,
                 recipientAccountIds: access.recipientAccountIds,

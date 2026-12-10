@@ -111,7 +111,8 @@ export async function markSessionProjectionRecipientsChanged(params: {
                     ...(hint.value && typeof hint.value === 'object' && !Array.isArray(hint.value) ? hint.value : {}),
                     ...(params.followSourceChanged === false ? { followSourceChanged: false } : {}),
                     ...(params.usageAccountingChanged === false ? { usageAccountingChanged: false } : {}),
-                    ...(params.memoryInputsChanged === false ? { memoryInputsChanged: false } : {}),
+                    ...(params.memoryInputsChanged === false
+                        ? { memoryInputsChanged: false, memoryIndexableAppendChanged: false } : {}),
                     ...(params.memoryInputsChanged === false || params.memoryLocalityChanged === false
                         ? { memoryLocalityChanged: false } : {}),
                     // A pushed fact for unrestricted recipients; a finite recipient's ceiling governs its seq.

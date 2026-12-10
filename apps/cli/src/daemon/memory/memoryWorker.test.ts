@@ -2350,6 +2350,30 @@ describe('memoryWorker', () => {
       await vi.waitFor(() => expect(worker.getWorkerStatus()).toMatchObject({ state: 'idle', activeOperations: [] }));
       expect(fetchEncryptedTranscriptMessagesPage.mock.calls.length - readsBeforeGap).toBe(1);
 
+      const readsBeforeEvent = fetchEncryptedTranscriptMessagesPage.mock.calls.length;
+      observedSeq = 9;
+      const eventOnlyWake = { sessionId: 'sess-1',
+        pushed: { transcriptSeq: 9, localityUnchanged: true as const, indexableAppendUnchanged: true as const } };
+      await worker.noteSessionChanged!(eventOnlyWake);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => {
+        const db = openSummaryShardIndexDb({ dbPath: worker.getTier1DbPath()! });
+        try {
+          const cursors = db.getSessionCursors({ sessionId: 'sess-1', nowMs: Date.now() });
+          expect(cursors.lastObservedSeq).toBe(9);
+          expect(cursors.lastDeepIndexedSeq).toBe(8);
+        } finally { db.close(); }
+      });
+      expect(fetchEncryptedTranscriptMessagesPage.mock.calls.length).toBe(readsBeforeEvent);
+
+      // The applied event checkpoint preserves coverage of the next runner-authored row.
+      await expect(noteCommittedRows({ sessionId: 'sess-1', accountId, rows: [committedRow(10, 'agent')] })).resolves.toBe(true);
+      observedSeq = 10;
+      await worker.noteSessionChanged!({ sessionId: 'sess-1', pushed: { transcriptSeq: 10, localityUnchanged: true } });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(worker.getWorkerStatus()).toMatchObject({ state: 'idle', activeOperations: [] }));
+      expect(fetchEncryptedTranscriptMessagesPage.mock.calls.length).toBe(readsBeforeEvent);
+
       const tier1DbPath = worker.getTier1DbPath()!;
       const deepDbPath = worker.getDeepDbPath()!;
       const stopPromise = worker.stop();
@@ -2357,7 +2381,7 @@ describe('memoryWorker', () => {
       await stopPromise;
 
       const tier1After = openSummaryShardIndexDb({ dbPath: tier1DbPath });
-      expect(tier1After.getSessionCursors({ sessionId: 'sess-1', nowMs: 15_000 }).lastDeepIndexedSeq).toBe(8);
+      expect(tier1After.getSessionCursors({ sessionId: 'sess-1', nowMs: 15_000 }).lastDeepIndexedSeq).toBe(10);
       tier1After.close();
       const { searchTier2Memory } = await import('./searchMemory');
       const indexed = await searchTier2Memory({

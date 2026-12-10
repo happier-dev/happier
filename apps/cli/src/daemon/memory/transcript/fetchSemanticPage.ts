@@ -1,3 +1,4 @@
+import { SESSION_MEMORY_TRANSCRIPT_ROLES } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import {
   fetchTranscriptSemanticPage,
   type FetchTranscriptRawPage,
@@ -53,7 +54,7 @@ export async function fetchMemorySemanticTranscriptPage(params: Readonly<{
     ...(params.direction === 'after' && typeof params.afterSeq === 'number' ? { cursor: String(params.afterSeq) } : {}),
     scope: params.scope ?? 'main',
     ...(params.sidechainId ? { sidechainId: params.sidechainId } : {}),
-    serverRoles: ['user', 'agent'],
+    serverRoles: SESSION_MEMORY_TRANSCRIPT_ROLES,
     mode: 'transcript',
     transcriptRoles: ['user', 'assistant'],
     includeReasoning: policy.includeReasoning,

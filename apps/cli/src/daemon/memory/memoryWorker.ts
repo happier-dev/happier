@@ -182,6 +182,7 @@ export async function prepareMemoryWorker(params: Readonly<{
     sessionId: string; seq: number; messageId?: string; revised?: boolean;
     eligibility?: MemorySessionInventoryObservation['eligibility'];
     cryptoInputs?: MemorySessionInventoryObservation['cryptoInputs'];
+    indexableAppendUnchangedAfterSeq?: number;
   }>>();
   const observation = createMemoryExternalTranscriptObservation({ credentials: params.credentials,
     onChange: (refresh, cause) => {
@@ -321,7 +322,8 @@ export async function prepareMemoryWorker(params: Readonly<{
           if (later.length) committedRowsBySessionId.set(change.sessionId, later);
           else committedRowsBySessionId.delete(change.sessionId);
         }
-        return [{ sessionId: change.sessionId, eligibility: change.eligibility, cryptoInputs: change.cryptoInputs, committedRows }];
+        return [{ sessionId: change.sessionId, eligibility: change.eligibility, cryptoInputs: change.cryptoInputs, committedRows,
+          indexableAppendUnchangedAfterSeq: change.revised ? undefined : change.indexableAppendUnchangedAfterSeq }];
       });
       await Promise.all([
         ...[...revisions.values()].filter(change => change.revised).map(({ sessionId, seq, messageId }) =>
@@ -675,7 +677,10 @@ export async function prepareMemoryWorker(params: Readonly<{
           const eligibility = { ...held.eligibility, observedSeq: pushedSeq };
           pushedAdmissions.set(sessionId, { ...held, eligibility });
           pendingRevisions.set(sessionId, { ...pending, sessionId,
-            seq: Math.max(pending?.seq ?? 0, pushedSeq), eligibility });
+            seq: Math.max(pending?.seq ?? 0, pushedSeq), eligibility,
+            indexableAppendUnchangedAfterSeq: change.pushed.indexableAppendUnchanged
+              ? pending?.indexableAppendUnchangedAfterSeq ?? observed
+              : undefined });
           workLoop?.trigger();
           continue;
         }
@@ -723,6 +728,7 @@ export async function prepareMemoryWorker(params: Readonly<{
         if (observed === eligibility.observedSeq) continue;
         pendingRevisions.set(change.sessionId, { ...pending, sessionId: change.sessionId,
           seq: Math.max(pending?.seq ?? 0, eligibility.observedSeq), eligibility,
+          indexableAppendUnchangedAfterSeq: undefined,
           cryptoInputs: { encryptionMode: session.encryptionMode, dataEncryptionKey: session.dataEncryptionKey,
             effectiveAccess: session.effectiveAccess, share: session.share,
             metadataLayoutVersion: session.metadataLayoutVersion, metadata: session.metadata },

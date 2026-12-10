@@ -5323,6 +5323,14 @@ worker skips its Session read only when the consumed range is covered; missing,
 malformed or withdrawn hints keep the read. 0.3 development only: no migration,
 table or wire epoch, and 0.2 readers never see the field.
 
+An optional Session Account hint can separately prove that there was no
+potentially indexable append in the consumed range. This proof accompanies the
+transcript sequence and leaves eligibility checks independent. The same
+coalescer retains the proof floor. The daemon uses it only on live delivery, and
+the indexer checks the preceding sequence before treating the tail as empty.
+Older Home producers without the hint keep the existing page reads. Older
+change readers can ignore the fields in the open hint object.
+
 Development CLI and UI Usage Session evidence use the query-owned
 `/v2/usage/session-evidence` projection, without inventory or singleton fallbacks.
 It returns only the selected Sessions. The optional 0.3 development request flag

@@ -615,22 +615,34 @@ export function readSessionTranscriptRevisedV1(
     && (!Number.isSafeInteger(afterCursor) || afterCursor < at);
 }
 
+/** The Account cursor preceding coalesced writes with no possibly indexable Memory append. */
+export function readSessionMemoryIndexableAppendUnchangedSinceCursorV1(hint: unknown): number | null {
+  if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return null;
+  const record = hint as Record<string, unknown>;
+  const cursor = record.memoryIndexableAppendUnchangedSinceCursor;
+  return record.memoryIndexableAppendChanged === false && typeof cursor === 'number'
+    && Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : null;
+}
+
 /**
  * Memory facts a coalesced Session change row carries: the Session's current transcript seq
- * (every projection writer stamps it; an append hint carries it too) and whether owner-metadata
- * locality is proven unchanged since `afterCursor`. Absent facts are unknown.
+ * (every projection writer stamps it; an append hint carries it too), plus whether owner-metadata
+ * locality and possibly indexable appends are unchanged since `afterCursor`. Absent facts are unknown.
  */
 export function readSessionMemoryPushedFactsV1(
   change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
-): Readonly<{ transcriptSeq?: number; localityUnchanged?: true }> {
+): Readonly<{ transcriptSeq?: number; localityUnchanged?: true; indexableAppendUnchanged?: true }> {
   if (change.kind !== 'session') return {};
   const hint = change.hint;
   if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return {};
   const record = hint as Record<string, unknown>;
   const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
   const transcriptSeq = count(record.transcriptSeq) ?? count(record.lastMessageSeq);
+  const appendFloor = readSessionMemoryIndexableAppendUnchangedSinceCursorV1(hint);
   return { ...(transcriptSeq !== undefined ? { transcriptSeq } : {}),
-    ...(readSessionMemoryLocalityChangedV1(change, afterCursor) ? {} : { localityUnchanged: true as const }) };
+    ...(readSessionMemoryLocalityChangedV1(change, afterCursor) ? {} : { localityUnchanged: true as const }),
+    ...(appendFloor !== null && Number.isSafeInteger(afterCursor) && appendFloor <= afterCursor && appendFloor < change.cursor
+      ? { indexableAppendUnchanged: true as const } : {}) };
 }
 
 /** The server's existing advisory hint for a durable row revised at unchanged seq. */

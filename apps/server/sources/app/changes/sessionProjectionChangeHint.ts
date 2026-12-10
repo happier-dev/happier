@@ -1,4 +1,4 @@
-import { readSessionFollowProjectionOnlySinceCursorV1, readSessionMemoryInputsProjectionOnlySinceCursorV1, readSessionMemoryLocalityProjectionOnlySinceCursorV1, readSessionTeamSharedResourcesUnchangedSinceCursorV1, readSessionUsageAccountingProjectionOnlySinceCursorV1, readSessionWorkflowOriginUnchangedSinceCursorV1, SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
+import { readSessionFollowProjectionOnlySinceCursorV1, readSessionMemoryInputsProjectionOnlySinceCursorV1, readSessionMemoryIndexableAppendUnchangedSinceCursorV1, readSessionMemoryLocalityProjectionOnlySinceCursorV1, readSessionTeamSharedResourcesUnchangedSinceCursorV1, readSessionUsageAccountingProjectionOnlySinceCursorV1, readSessionWorkflowOriginUnchangedSinceCursorV1, SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
 import { SessionPendingActivationCoalescedHintV1Schema } from '@happier-dev/protocol/sessions/board/changeHint';
 import type { Tx } from '@/storage/inTx';
 
@@ -21,6 +21,7 @@ const PROJECTION_ONLY_FACTS = [
     ['followSourceChanged', 'followSourceUnchangedSinceCursor', readSessionFollowProjectionOnlySinceCursorV1],
     ['usageAccountingChanged', 'usageAccountingUnchangedSinceCursor', readSessionUsageAccountingProjectionOnlySinceCursorV1],
     ['memoryInputsChanged', 'memoryInputsUnchangedSinceCursor', readSessionMemoryInputsProjectionOnlySinceCursorV1],
+    ['memoryIndexableAppendChanged', 'memoryIndexableAppendUnchangedSinceCursor', readSessionMemoryIndexableAppendUnchangedSinceCursorV1],
     ['memoryLocalityChanged', 'memoryLocalityUnchangedSinceCursor', readSessionMemoryLocalityProjectionOnlySinceCursorV1],
 ] as const;
 
@@ -33,6 +34,8 @@ const SOURCE_PROJECTION_FACTS = [
     'usageAccountingUnchangedSinceCursor',
     'memoryInputsChanged',
     'memoryInputsUnchangedSinceCursor',
+    'memoryIndexableAppendChanged',
+    'memoryIndexableAppendUnchangedSinceCursor',
     'memoryLocalityChanged',
     'memoryLocalityUnchangedSinceCursor',
     'teamSharedResourcesAffect',

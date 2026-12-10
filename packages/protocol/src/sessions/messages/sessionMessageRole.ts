@@ -5,6 +5,17 @@ export const SESSION_MESSAGE_ROLES = ['user', 'agent', 'event', 'unknown'] as co
 export const SESSION_LIST_PREVIEW_TEXT_LIMIT = 200;
 export const SESSION_LIST_PREVIEW_MESSAGE_ROLES = ['user', 'agent'] as const;
 
+/** Stored roles requested by Memory transcript pages, including legacy null rows through the user filter. */
+export const SESSION_MEMORY_TRANSCRIPT_ROLES = ['user', 'agent'] as const;
+
+export function mayBeMemoryIndexableMainTranscriptAppend(message: Readonly<{
+  sidechainId: string | null;
+  messageRole: SessionMessageRole | null;
+}>): boolean {
+  return message.sidechainId === null && (message.messageRole === null || message.messageRole === 'unknown'
+    || SESSION_MEMORY_TRANSCRIPT_ROLES.some(role => role === message.messageRole));
+}
+
 export const SessionMessageRoleSchema = lazyZodSchema(() => z.enum(SESSION_MESSAGE_ROLES));
 
 export type SessionMessageRole = z.infer<typeof SessionMessageRoleSchema>;

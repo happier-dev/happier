@@ -763,7 +763,11 @@ already admitted for its Account. The rows are held in memory and consumed with
 the existing Account change observation. When they cover the incremental read
 through the observed frontier, the indexer uses them directly. A gap or an
 Account wake that arrives before the batch uses the existing Home read
-immediately. Snapshot reads and transcript revisions use their existing paths.
+immediately. A live Account change can also prove that its transcript tail has no
+rows eligible for a Memory page. The indexer checks that tail without a page read
+once it has accounted for every preceding sequence. Missing proofs and reconnect
+recovery use the Home read. Initial snapshots and transcript revisions still
+resolve through their existing owners. Snapshot reads and transcript revisions use their existing paths.
 
 In 0.3 development, `persistence.ts` stores observed Home state in
 `server-profile-observations.json` beneath the CLI home, keyed by profile ID.

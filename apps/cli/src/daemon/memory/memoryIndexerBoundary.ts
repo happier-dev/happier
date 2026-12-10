@@ -25,6 +25,8 @@ export type MemorySessionInventoryObservation = Readonly<{
   eligibility: MemoryInventorySessionEligibility | null;
   cryptoInputs?: MemorySessionCryptoInputs;
   committedRows?: readonly DecryptedTranscriptRow[];
+  /** A live Account change proves no potentially indexable append after this seq through the observation. */
+  indexableAppendUnchangedAfterSeq?: number;
 }>;
 
 /** Volatile indexer facts; SQLite remains the authority for retained progress. */
