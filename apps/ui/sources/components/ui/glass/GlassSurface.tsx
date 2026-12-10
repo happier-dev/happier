@@ -174,13 +174,19 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
     const resolveMaterialColor = useGlassMaterialColorResolver(group, props.plane === true);
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const surfaceStyle = surfaceOverridesEnabled ? themeSurfaceStyles.surface(props.themeSurface) : undefined;
-    const effectiveStyle = [props.style, surfaceStyle];
+    const effectiveStyle = surfaceStyle !== undefined ? [props.style, surfaceStyle] : props.style;
     const styleBackground = readSurfaceStyleProperty(props.style, 'backgroundColor');
-    const borderRadius = readSurfaceStyleProperty(effectiveStyle, 'borderRadius');
-    const materialShape: ViewStyle = {};
-    for (const key of WEB_CORNER_RADII) {
-        const radius = readSurfaceStyleProperty(effectiveStyle, key);
-        if (radius !== undefined) materialShape[key] = radius;
+    const isWeb = Platform.OS === 'web';
+    const needsMaterialShape = !isWeb || props.controlEdge === true;
+    const borderRadius = !isWeb ? readSurfaceStyleProperty(effectiveStyle, 'borderRadius') : undefined;
+    let materialShape: ViewStyle | undefined;
+    if (needsMaterialShape) {
+        materialShape = {};
+        for (let i = 0; i < WEB_CORNER_RADII.length; i += 1) {
+            const key = WEB_CORNER_RADII[i]!;
+            const radius = readSurfaceStyleProperty(effectiveStyle, key);
+            if (radius !== undefined) materialShape[key] = radius;
+        }
     }
     const containingSurface = React.useContext(GlassSurfaceGroupContext);
     const containingMaterialRole = useContainingHappierMaterialRole();
@@ -374,8 +380,7 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
     const backedInkStyle = props.noCoat ? null : onPicture && ownInk
         ? { '--colors-text-primary': ownInk.secondary, '--colors-text-secondary': ownInk.secondary, '--colors-text-tertiary': ownInk.secondary } as unknown as ViewStyle
         : backed || inheritedInk !== containingInk
-        ? { ...glassThemeInkWebStyle(theme.colors.text), ...(backed ? Object.fromEntries(GLASS_QUIET_INK_WEB_TOKENS.map(token =>
-            [token, `color-mix(in srgb, ${theme.colors.text.primary} ${GLASS_BACKED_FAINT_INK_SHARE * 100}%, transparent)`])) : null) } as unknown as ViewStyle : null;
+        ? resolveBackedInkWebStyle(theme.colors.text, backed) : null;
     // Web paints the material on its own layer beneath the content, in every tier, so a tier change
     // never moves the content to another parent. A CSS `backdrop-filter` makes its element a backdrop
     // root: on the surface itself it would cut everything inside (a menu, tooltip or popover opened
@@ -398,11 +403,18 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
         : { backgroundColor: layerPaint.background.color };
     // The concrete surface owns local exceptions (an opaque reading ground, an unbacked
     // sidebar card, or a clear content plane); descendants keep the same CSS binding.
-    const innerMaterial = material.opacity === 1 ? material : resolveGlassSurfaceMaterial(settings, group, runtimeEnvironment).material;
+    const sameAsRuntimeEnvironment = environment === runtimeEnvironment && !reduceTransparency;
+    const innerMaterial = material.opacity === 1 || (props.plane !== true && sameAsRuntimeEnvironment)
+        ? material
+        : resolveGlassSurfaceMaterial(settings, group, runtimeEnvironment).material;
+    const planeTransparent = material.opacity < 1 && (
+        props.plane === true && sameAsRuntimeEnvironment && props.atmosphereCoat === undefined
+            ? material.opacity === 0
+            : resolveGlassSurfacePlaneMaterial(settings, group, runtimeEnvironment).opacity === 0
+    );
     const innerPaint = props.noCoat ? null : {
         [`--happier-glass-${group}-nested-opacity`]: innerMaterial.opacity < 1 ? '0%' : '100%',
-        [`--happier-glass-${group}-plane-background-color`]: material.opacity < 1
-            && resolveGlassSurfacePlaneMaterial(settings, group, runtimeEnvironment).opacity === 0 ? 'transparent' : 'initial',
+        [`--happier-glass-${group}-plane-background-color`]: planeTransparent ? 'transparent' : 'initial',
         // A scoped atmosphere (`GlassAtmosphereScope`) is not the window's: this surface carries its own group values.
         ...(atmosphereScoped ? {
             [`--happier-glass-${group}-opacity`]: `${material.opacity * 100}%`,
@@ -424,6 +436,32 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
         </View>
     );
 });
+
+const backedInkStyleByTextTokens = new WeakMap<object, { plain?: ViewStyle; backed?: ViewStyle }>();
+
+function resolveBackedInkWebStyle(textColors: Parameters<typeof glassThemeInkWebStyle>[0], backed: boolean): ViewStyle {
+    let entry = backedInkStyleByTextTokens.get(textColors);
+    if (!entry) {
+        entry = {};
+        backedInkStyleByTextTokens.set(textColors, entry);
+    }
+    const existing = backed ? entry.backed : entry.plain;
+    if (existing !== undefined) return existing;
+    const base = glassThemeInkWebStyle(textColors);
+    if (!backed) {
+        const plain = base as unknown as ViewStyle;
+        entry.plain = plain;
+        return plain;
+    }
+    const merged: Record<string, string> = { ...base };
+    const faintMix = `color-mix(in srgb, ${textColors.primary} ${GLASS_BACKED_FAINT_INK_SHARE * 100}%, transparent)`;
+    for (let i = 0; i < GLASS_QUIET_INK_WEB_TOKENS.length; i += 1) {
+        merged[GLASS_QUIET_INK_WEB_TOKENS[i]!] = faintMix;
+    }
+    const result = merged as unknown as ViewStyle;
+    entry.backed = result;
+    return result;
+}
 
 const WEB_CORNER_RADII = ['borderRadius', 'borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomLeftRadius', 'borderBottomRightRadius'] as const;
 

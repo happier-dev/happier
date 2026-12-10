@@ -178,24 +178,71 @@ export function readLiveMachineInventoryRows<T extends MachineWithId>(params: Li
     return rows;
 }
 
+const inventoryKeysCache = new WeakMap<ProfileScopeResolver, WeakMap<object, Map<string, readonly string[]>>>();
+
 /** The same ordered Home keys drive inventory reads and their subscription signatures. */
 export function resolveServerScopedMachineInventoryKeys(params: Readonly<{
     serverId: string;
     serverIdAliases?: readonly string[];
     machineListByServerId: Readonly<Record<string, unknown>>;
 }>, resolveScopeId: ProfileScopeResolver = captureServerProfileScopeResolver()): readonly string[] {
-    const requestedServerIds = [params.serverId, ...(params.serverIdAliases ?? [])]
-        .map((serverId) => String(serverId ?? '').trim())
-        .filter((serverId, index, ids) => serverId.length > 0 && ids.indexOf(serverId) === index);
+    const aliases = params.serverIdAliases;
+    const rawServerId = String(params.serverId ?? '');
+    const cacheKey = !aliases || aliases.length === 0
+        ? rawServerId
+        : `${rawServerId}\0${aliases.join('\0')}`;
+    let byMap = inventoryKeysCache.get(resolveScopeId);
+    let byKey = byMap?.get(params.machineListByServerId);
+    const cached = byKey?.get(cacheKey);
+    if (cached !== undefined) return cached;
+
+    const requestedExact = new Set<string>();
+    const requestedCanonical = new Set<string>();
+    const addRequested = (raw: unknown) => {
+        const trimmed = String(raw ?? '').trim();
+        if (trimmed.length === 0 || requestedExact.has(trimmed)) return;
+        requestedExact.add(trimmed);
+        const resolved = resolveScopeId(trimmed);
+        if (resolved) requestedCanonical.add(resolved);
+    };
+    addRequested(params.serverId);
+    if (aliases) {
+        for (let i = 0; i < aliases.length; i += 1) addRequested(aliases[i]);
+    }
     // Scoped inventories can be keyed by either the portable Home identity or
     // this device's profile id. Resolve that correspondence once for every reader.
     const canonicalServerId = resolveScopeId(params.serverId);
-    return [...new Set([
-        canonicalServerId,
-        ...[...requestedServerIds, ...Object.keys(params.machineListByServerId)].sort().filter((key) => requestedServerIds.some((serverId) => (
-            key === serverId || areServerProfileIdentifiersEquivalent(key, serverId, resolveScopeId)
-        ))),
-    ])].filter(Boolean);
+    const matched: string[] = [];
+    for (const serverId of requestedExact) {
+        matched.push(serverId);
+    }
+    for (const key in params.machineListByServerId) {
+        if (!Object.hasOwn(params.machineListByServerId, key) || requestedExact.has(key)) continue;
+        if (requestedCanonical.size > 0) {
+            const keyCanonical = resolveScopeId(key);
+            if (keyCanonical && requestedCanonical.has(keyCanonical)) {
+                matched.push(key);
+            }
+        }
+    }
+    if (matched.length > 1) matched.sort();
+    const result: string[] = [];
+    if (canonicalServerId) result.push(canonicalServerId);
+    for (let i = 0; i < matched.length; i += 1) {
+        const key = matched[i]!;
+        if (key && key !== canonicalServerId) result.push(key);
+    }
+    const frozen = Object.freeze(result);
+    if (!byMap) {
+        byMap = new WeakMap();
+        inventoryKeysCache.set(resolveScopeId, byMap);
+    }
+    if (!byKey) {
+        byKey = new Map();
+        byMap.set(params.machineListByServerId, byKey);
+    }
+    byKey.set(cacheKey, frozen);
+    return frozen;
 }
 
 type MachineInventoryStatus = 'idle' | 'loading' | 'signedOut' | 'error' | undefined;

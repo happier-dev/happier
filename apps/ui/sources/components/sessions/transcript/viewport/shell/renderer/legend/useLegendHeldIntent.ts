@@ -6,7 +6,7 @@ import { queryExactWebTranscriptDataTestId } from '@/components/sessions/transcr
 import { resolveWebTranscriptJumpTargetScrollTop } from '@/components/sessions/transcript/viewport/jump/transcriptJumpPlacement';
 import type { WebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
 import type { TranscriptExplicitJumpOperationId } from '@/components/sessions/transcript/viewport/jump/transcriptJumpTargetTypes';
-import type { WebTranscriptScrollMetrics } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
+import { withWebTranscriptScrollMetricsScope, type WebTranscriptScrollMetrics } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
 import { recordTranscriptHeldIntentLifecycle } from '@/components/sessions/transcript/viewport/driver/transcriptViewportWriteDiagnostics';
 import { useCommittedTranscriptRef } from '@/components/sessions/transcript/viewport/lifecycle/host/useCommittedTranscriptRef';
 
@@ -1151,17 +1151,26 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
                 );
                 return;
             }
-            if (
-                verifyLanding()
-                && intent.kind === 'end'
-                && pendingInitialPresentationSettlementRef.current === null
-            ) {
+            let settledInFrame = false;
+            const runSettleChecks = () => {
+                if (
+                    verifyLanding()
+                    && intent.kind === 'end'
+                    && pendingInitialPresentationSettlementRef.current === null
+                ) {
+                    settledInFrame = true;
+                    return;
+                }
+                tryAcknowledgeInitialPresentationSettlement();
+            };
+            if (isWebFrame) withWebTranscriptScrollMetricsScope(runSettleChecks);
+            else runSettleChecks();
+            if (settledInFrame) {
                 // Stop only the poll. The held intent and provenance deadline remain live;
                 // later committed geometry requests verification through this same owner.
                 finishHeldIntentSettle('settled');
                 return;
             }
-            tryAcknowledgeInitialPresentationSettlement();
             const requestAnimationFrame = globalThis.requestAnimationFrame;
             if (typeof requestAnimationFrame !== 'function') {
                 finishHeldIntentSettle('unavailable');

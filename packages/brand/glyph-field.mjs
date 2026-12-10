@@ -129,6 +129,41 @@ function createField(width, height, step, palette, seed, theme, dpr) {
     return { width, height, step, palette, seed, theme, frame, phase: NaN, quiet: null, strength: NaN, planet: '', active: false };
 }
 
+function sameQuietZones(left, right) {
+    if (left === right) return true;
+    if (!left || !right || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) {
+        const a = left[i], b = right[i];
+        if (a === b) continue;
+        if (
+            a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height
+            || a.level !== b.level || a.feather !== b.feather
+        ) return false;
+    }
+    return true;
+}
+
+// Grow-only scratch buffers for sampleField mask computation (bit-exact IEEE-754 parity).
+let maskColCap = 0;
+let maskColX = new Float64Array(0);
+let maskColX08 = new Float64Array(0);
+let maskColU1 = new Float64Array(0);
+let maskColU2 = new Float64Array(0);
+let maskColB1Idx = new Int32Array(0);
+let maskColB2Idx = new Int32Array(0);
+let band1UniqueI = new Int32Array(0);
+let band2UniqueI = new Int32Array(0);
+let band1Hashes = new Float64Array(0);
+let band2Hashes = new Float64Array(0);
+let quietScratchCap = 0;
+let quietX0 = new Float64Array(0);
+let quietX1 = new Float64Array(0);
+let quietY0 = new Float64Array(0);
+let quietY1 = new Float64Array(0);
+let quietLevel = new Float64Array(0);
+let quietInvFeather = new Float64Array(0);
+let quietRowDy = new Float64Array(0);
+
 export function createGlyphFieldSampler() {
     let field;
     return (layer, time, width, height, dpr, theme, palette) => {
@@ -145,7 +180,7 @@ export function createGlyphFieldSampler() {
         const active = layer.mode === 'animated' && (
             stirs.some(stamp => time >= stamp.at && time - stamp.at < glyphFieldTrailLifeS)
             || ripples.some(ripple => time >= ripple.at && time - ripple.at < rippleLifeS));
-        if (!active && !field.active && phase === field.phase && quiet === field.quiet && strength === field.strength && planetKey === field.planet) return field.frame;
+        if (!active && !field.active && phase === field.phase && sameQuietZones(quiet, field.quiet) && strength === field.strength && planetKey === field.planet) return field.frame;
         field.active = active;
         field.phase = phase;
         field.quiet = quiet;
@@ -170,6 +205,64 @@ export function createGlyphFieldSampler() {
         const pcy = hasPlanet ? planet.cy : 0;
         const pR = hasPlanet ? planet.R : 1;
         const quietLen = quiet.length;
+        if (quietLen > quietScratchCap) {
+            quietScratchCap = quietLen;
+            quietX0 = new Float64Array(quietLen);
+            quietX1 = new Float64Array(quietLen);
+            quietY0 = new Float64Array(quietLen);
+            quietY1 = new Float64Array(quietLen);
+            quietLevel = new Float64Array(quietLen);
+            quietInvFeather = new Float64Array(quietLen);
+            quietRowDy = new Float64Array(quietLen);
+        }
+        for (let q = 0; q < quietLen; q++) {
+            const zone = quiet[q];
+            quietX0[q] = zone.x;
+            quietX1[q] = zone.x + zone.width;
+            quietY0[q] = zone.y;
+            quietY1[q] = zone.y + zone.height;
+            quietLevel[q] = zone.level ?? 0.28;
+            quietInvFeather[q] = zone.feather ?? 150;
+        }
+        // Precompute per-column X coordinates, noise cube indices, and smooth weights once per frame.
+        if (maskW > maskColCap) {
+            maskColCap = maskW;
+            maskColX = new Float64Array(maskW);
+            maskColX08 = new Float64Array(maskW);
+            maskColU1 = new Float64Array(maskW);
+            maskColU2 = new Float64Array(maskW);
+            maskColB1Idx = new Int32Array(maskW);
+            maskColB2Idx = new Int32Array(maskW);
+            band1UniqueI = new Int32Array(maskW);
+            band2UniqueI = new Int32Array(maskW);
+            band1Hashes = new Float64Array(maskW * 8);
+            band2Hashes = new Float64Array(maskW * 8);
+        }
+        let b1Count = 0;
+        let b2Count = 0;
+        let prevInitI1 = NaN;
+        let prevInitI2 = NaN;
+        for (let i = 0; i < maskW; i++) {
+            const x = (i + 0.5) * cell;
+            maskColX[i] = x;
+            maskColX08[i] = x * 0.8;
+            const x1 = x / 190 + phaseX1;
+            const i1 = Math.floor(x1);
+            maskColU1[i] = smooth(x1 - i1);
+            if (i1 !== prevInitI1) {
+                prevInitI1 = i1;
+                band1UniqueI[b1Count++] = i1;
+            }
+            maskColB1Idx[i] = (b1Count - 1) << 3;
+            const x2 = x / 70 - phaseX2;
+            const i2 = Math.floor(x2);
+            maskColU2[i] = smooth(x2 - i2);
+            if (i2 !== prevInitI2) {
+                prevInitI2 = i2;
+                band2UniqueI[b2Count++] = i2;
+            }
+            maskColB2Idx[i] = (b2Count - 1) << 3;
+        }
         // Hoist active stir/ripple decay constants once per frame when active.
         let activeStirs = null;
         let activeRipples = null;
@@ -193,60 +286,79 @@ export function createGlyphFieldSampler() {
                 }
             }
         }
+        // Consecutive mask rows (~12 rows for scale 150, ~4 rows for scale 52) share the exact same
+        // integer j1/j2 noise cube band; caching the band's 8-corner hashes cuts hash() calls ~10x
+        // while keeping 100% bit-exact IEEE-754 arithmetic.
+        let cachedJ1 = NaN;
+        let cachedJ2 = NaN;
         for (let j = 0; j < maskH; j++) {
             const y = (j + 0.5) * cell;
             const y1 = y / 150 - phaseY1;
             const j1 = Math.floor(y1), v1 = smooth(y1 - j1);
+            if (j1 !== cachedJ1) {
+                cachedJ1 = j1;
+                for (let b = 0; b < b1Count; b++) {
+                    const i1 = band1UniqueI[b];
+                    const off = b << 3;
+                    band1Hashes[off] = hash(i1, j1, k1);
+                    band1Hashes[off + 1] = hash(i1 + 1, j1, k1);
+                    band1Hashes[off + 2] = hash(i1, j1 + 1, k1);
+                    band1Hashes[off + 3] = hash(i1 + 1, j1 + 1, k1);
+                    band1Hashes[off + 4] = hash(i1, j1, k1 + 1);
+                    band1Hashes[off + 5] = hash(i1 + 1, j1, k1 + 1);
+                    band1Hashes[off + 6] = hash(i1, j1 + 1, k1 + 1);
+                    band1Hashes[off + 7] = hash(i1 + 1, j1 + 1, k1 + 1);
+                }
+            }
             const y2 = y / 52;
             const j2 = Math.floor(y2), v2 = smooth(y2 - j2);
+            if (j2 !== cachedJ2) {
+                cachedJ2 = j2;
+                for (let b = 0; b < b2Count; b++) {
+                    const i2 = band2UniqueI[b];
+                    const off = b << 3;
+                    band2Hashes[off] = hash(i2, j2, k2);
+                    band2Hashes[off + 1] = hash(i2 + 1, j2, k2);
+                    band2Hashes[off + 2] = hash(i2, j2 + 1, k2);
+                    band2Hashes[off + 3] = hash(i2 + 1, j2 + 1, k2);
+                    band2Hashes[off + 4] = hash(i2, j2, k2 + 1);
+                    band2Hashes[off + 5] = hash(i2 + 1, j2, k2 + 1);
+                    band2Hashes[off + 6] = hash(i2, j2 + 1, k2 + 1);
+                    band2Hashes[off + 7] = hash(i2 + 1, j2 + 1, k2 + 1);
+                }
+            }
             const y06 = y * 0.6;
             const pdy = hasPlanet ? y - pcy : 0;
+            const pdy2 = pdy * pdy;
             const rowOff = j * maskW;
-            // Consecutive mask columns (~16 cols for scale 190, ~6 cols for scale 70) share the exact same integer noise cube;
-            // caching the 8 corner hashes per cube avoids ~90% of hash calls with 100% bit-exact IEEE-754 arithmetic.
-            let prevI1 = NaN;
-            let a000 = 0, a100 = 0, a010 = 0, a110 = 0, a001 = 0, a101 = 0, a011 = 0, a111 = 0;
-            let prevI2 = NaN;
-            let b000 = 0, b100 = 0, b010 = 0, b110 = 0, b001 = 0, b101 = 0, b011 = 0, b111 = 0;
+            for (let q = 0; q < quietLen; q++) {
+                const dy0 = quietY0[q] - y;
+                const dy1 = y - quietY1[q];
+                quietRowDy[q] = dy0 > 0 ? dy0 : dy1 > 0 ? dy1 : 0;
+            }
             for (let i = 0; i < maskW; i++) {
-                const x = (i + 0.5) * cell;
-                const x1 = x / 190 + phaseX1;
-                const i1 = Math.floor(x1);
-                const u1 = smooth(x1 - i1);
-                if (i1 !== prevI1) {
-                    prevI1 = i1;
-                    a000 = hash(i1, j1, k1); a100 = hash(i1 + 1, j1, k1);
-                    a010 = hash(i1, j1 + 1, k1); a110 = hash(i1 + 1, j1 + 1, k1);
-                    a001 = hash(i1, j1, k1 + 1); a101 = hash(i1 + 1, j1, k1 + 1);
-                    a011 = hash(i1, j1 + 1, k1 + 1); a111 = hash(i1 + 1, j1 + 1, k1 + 1);
-                }
+                const x = maskColX[i];
+                const u1 = maskColU1[i];
+                const o1 = maskColB1Idx[i];
                 const n1 = mix(
-                    mix(mix(a000, a100, u1), mix(a010, a110, u1), v1),
-                    mix(mix(a001, a101, u1), mix(a011, a111, u1), v1),
+                    mix(mix(band1Hashes[o1], band1Hashes[o1 + 1], u1), mix(band1Hashes[o1 + 2], band1Hashes[o1 + 3], u1), v1),
+                    mix(mix(band1Hashes[o1 + 4], band1Hashes[o1 + 5], u1), mix(band1Hashes[o1 + 6], band1Hashes[o1 + 7], u1), v1),
                     w1,
                 );
-                const x2 = x / 70 - phaseX2;
-                const i2 = Math.floor(x2);
-                const u2 = smooth(x2 - i2);
-                if (i2 !== prevI2) {
-                    prevI2 = i2;
-                    b000 = hash(i2, j2, k2); b100 = hash(i2 + 1, j2, k2);
-                    b010 = hash(i2, j2 + 1, k2); b110 = hash(i2 + 1, j2 + 1, k2);
-                    b001 = hash(i2, j2, k2 + 1); b101 = hash(i2 + 1, j2, k2 + 1);
-                    b011 = hash(i2, j2 + 1, k2 + 1); b111 = hash(i2 + 1, j2 + 1, k2 + 1);
-                }
+                const u2 = maskColU2[i];
+                const o2 = maskColB2Idx[i];
                 const n2 = mix(
-                    mix(mix(b000, b100, u2), mix(b010, b110, u2), v2),
-                    mix(mix(b001, b101, u2), mix(b011, b111, u2), v2),
+                    mix(mix(band2Hashes[o2], band2Hashes[o2 + 1], u2), mix(band2Hashes[o2 + 2], band2Hashes[o2 + 3], u2), v2),
+                    mix(mix(band2Hashes[o2 + 4], band2Hashes[o2 + 5], u2), mix(band2Hashes[o2 + 6], band2Hashes[o2 + 7], u2), v2),
                     w2,
                 );
                 const noise = 0.68 * n1 + 0.32 * n2;
-                const band = 0.5 + 0.5 * Math.sin((x * 0.8 + y06) / 70 - phaseBand + noise * 5);
+                const band = 0.5 + 0.5 * Math.sin((maskColX08[i] + y06) / 70 - phaseBand + noise * 5);
                 const patch = smooth((noise + 0.1 * (band - 0.5) - 0.36) / 0.36);
                 // The planet's halo is already dots on its own lattice: the field gives way, so the two grids never beat.
                 let near = 0, beside = 1;
                 if (hasPlanet) {
-                    const dx = x - pcx, d = Math.hypot(dx, pdy) || 1, q = d / pR;
+                    const dx = x - pcx, d = Math.sqrt(dx * dx + pdy2) || 1, q = d / pR;
                     beside = smooth((q - 0.97) / 0.19);
                     if (q < 5) {
                         const altitude = q > 1 ? q - 1 : 0;
@@ -259,26 +371,30 @@ export function createGlyphFieldSampler() {
                     let trail = 0, ring = 0;
                     if (activeStirs !== null) {
                         for (let s = 0; s < activeStirs.length; s += 3) {
-                            trail += (1 - smooth(Math.hypot(x - activeStirs[s], y - activeStirs[s + 1]) / trailRadius)) * activeStirs[s + 2];
+                            const sdx = x - activeStirs[s], sdy = y - activeStirs[s + 1];
+                            trail += (1 - smooth(Math.sqrt(sdx * sdx + sdy * sdy) / trailRadius)) * activeStirs[s + 2];
                         }
                     }
                     if (activeRipples !== null) {
                         for (let r = 0; r < activeRipples.length; r += 4) {
-                            const distance = Math.abs(Math.hypot(x - activeRipples[r], y - activeRipples[r + 1]) - activeRipples[r + 2]);
+                            const rdx = x - activeRipples[r], rdy = y - activeRipples[r + 1];
+                            const distance = Math.abs(Math.sqrt(rdx * rdx + rdy * rdy) - activeRipples[r + 2]);
                             ring += (1 - smooth(distance / rippleBand)) * activeRipples[r + 3];
                         }
                     }
                     alpha += maxAlpha * (trail < 0.6 ? trail : 0.6) * (0.8 + 1.2 * patch) * 0.85 + (ring < 1 ? ring : 1) * (0.5 + 0.5 * patch);
                 }
                 let dip = 1;
-                for (let q = 0; q < quietLen; q++) {
-                    const zone = quiet[q];
-                    const dx = Math.max(zone.x - x, 0, x - zone.x - zone.width);
-                    const dy = Math.max(zone.y - y, 0, y - zone.y - zone.height);
-                    // Copy sits on a calm column whose edge falls off softly, never a visible box (lab dip, ~150 px).
-                    const feather = zone.feather ?? 150;
-                    const nextDip = mix(zone.level ?? 0.28, 1, smooth(Math.hypot(dx, dy) / feather));
-                    if (nextDip < dip) dip = nextDip;
+                if (quietLen > 0) {
+                    for (let q = 0; q < quietLen; q++) {
+                        const dx0 = quietX0[q] - x;
+                        const dx1 = x - quietX1[q];
+                        const dx = dx0 > 0 ? dx0 : dx1 > 0 ? dx1 : 0;
+                        const dy = quietRowDy[q];
+                        const dist = dx === 0 ? dy : dy === 0 ? dx : Math.sqrt(dx * dx + dy * dy);
+                        const nextDip = mix(quietLevel[q], 1, smooth(dist / quietInvFeather[q]));
+                        if (nextDip < dip) dip = nextDip;
+                    }
                 }
                 maskRgba[(rowOff + i) * 4 + 3] = Math.round(255 * clamp(alpha * beside * strength * dip));
             }

@@ -4,7 +4,11 @@ import { StyleSheet, type StyleProp, type TextStyle } from 'react-native';
 export function readSurfaceStyleProperty<K extends keyof TextStyle>(style: unknown, key: K): TextStyle[K] | undefined {
     if (!style) return undefined;
     if (Array.isArray(style)) {
-        return style.reduce<TextStyle[K] | undefined>((value, entry: unknown) => readSurfaceStyleProperty(entry, key) ?? value, undefined);
+        for (let i = style.length - 1; i >= 0; i -= 1) {
+            const found = readSurfaceStyleProperty(style[i], key);
+            if (found !== undefined) return found;
+        }
+        return undefined;
     }
     // RNW's flatten enumerates even a single object; Unistyles exposes its
     // values as non-enumerable properties. Read that object before flattening.

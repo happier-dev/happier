@@ -232,13 +232,16 @@ export function createPluginUiReactNativeRuntimeProjectionReconciler(
         }
     };
 
+    let reconciledOnce = false;
     const reconcile = (release?: (artifact: RetainedArtifact) => boolean): void => {
+        let changed = !reconciledOnce || release !== undefined;
         const changedSlots = new Set<RetentionSlot>();
         // Currentness callbacks can change before their producers publish a new snapshot.
         // Recheck them, but visit artifacts only when a source's active declarations change.
         for (const [sourceId, source] of sources) {
             const active = source.snapshot && isCurrentSnapshot(source.snapshot) ? source.artifacts : EMPTY_ARTIFACTS;
             if (source.active === active) continue;
+            changed = true;
             for (const key of source.active.byCacheKey.keys()) {
                 if (active.byCacheKey.has(key)) continue;
                 const current = activeByCacheKey.get(key)!;
@@ -282,8 +285,11 @@ export function createPluginUiReactNativeRuntimeProjectionReconciler(
         }
         for (const [lifetime, { slots }] of retiringLifetimes) {
             if (isCurrentLifetime(lifetime)) continue;
+            changed = true;
             for (const slot of slots) setRetained(slot, null);
         }
+        if (!changed) return;
+        reconciledOnce = true;
 
         // Evaluated namespaces follow mounted scopes. Bytes and compiled programs
         // also stay warm for retained Artifacts.

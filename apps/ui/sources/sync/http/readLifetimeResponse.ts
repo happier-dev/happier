@@ -14,16 +14,9 @@ export function createReadLifetimeResponse(source: Response, body: ResponseBody)
 export function createTrackedReadLifetimeResponse(
     source: Response,
     createSource: (markUsed: () => void) => UnderlyingDefaultSource<ResponseBodyChunk>,
+    readAllBytes?: () => Promise<Uint8Array<ArrayBuffer>>,
 ): Response {
-    const state: BodyState = {
-        used: false,
-        stream: null as unknown as ResponseBody,
-    };
-    const markUsed = () => {
-        state.used = true;
-    };
-    state.stream = new ReadableStream<ResponseBodyChunk>(createSource(markUsed), { highWaterMark: 0 });
-    return new ReadLifetimeResponse(source, state);
+    return new ReadLifetimeResponse(source, { createSource, readAllBytes: readAllBytes ?? null });
 }
 
 /**
@@ -177,6 +170,11 @@ class BufferedReadLifetimeResponse implements Response {
     }
 }
 
+type LazyBodyConfig = Readonly<{
+    createSource: (markUsed: () => void) => UnderlyingDefaultSource<ResponseBodyChunk>;
+    readAllBytes: (() => Promise<Uint8Array<ArrayBuffer>>) | null;
+}>;
+
 class ReadLifetimeResponse implements Response {
     readonly headers: Headers;
     readonly ok: boolean;
@@ -185,9 +183,11 @@ class ReadLifetimeResponse implements Response {
     readonly statusText: string;
     readonly type: ResponseType;
     readonly url: string;
-    private state: BodyState;
+    private state: BodyState | null;
+    private used = false;
+    private readonly lazy: LazyBodyConfig | null;
 
-    constructor(source: Response, bodyOrState: ResponseBody | BodyState) {
+    constructor(source: Response, bodyOrState: ResponseBody | BodyState | LazyBodyConfig) {
         this.headers = new Headers(source.headers);
         this.ok = source.ok;
         this.redirected = source.redirected;
@@ -195,20 +195,59 @@ class ReadLifetimeResponse implements Response {
         this.statusText = source.statusText;
         this.type = source.type;
         this.url = source.url;
-        this.state = 'stream' in bodyOrState && 'used' in bodyOrState ? bodyOrState : trackBody(bodyOrState);
+        if ('createSource' in bodyOrState) {
+            this.state = null;
+            this.lazy = bodyOrState;
+        } else {
+            this.state = 'stream' in bodyOrState && 'used' in bodyOrState ? bodyOrState : trackBody(bodyOrState);
+            this.lazy = null;
+        }
     }
 
-    get body(): ResponseBody { return this.state.stream; }
-    get bodyUsed(): boolean { return this.state.used; }
+    private ensureState(): BodyState {
+        if (this.state === null) {
+            const state: BodyState = {
+                used: this.used,
+                stream: null as unknown as ResponseBody,
+            };
+            const markUsed = () => {
+                state.used = true;
+                this.used = true;
+            };
+            state.stream = new ReadableStream<ResponseBodyChunk>(this.lazy!.createSource(markUsed), { highWaterMark: 0 });
+            this.state = state;
+        }
+        return this.state;
+    }
+
+    get body(): ResponseBody { return this.ensureState().stream; }
+    get bodyUsed(): boolean { return this.state !== null ? this.state.used : this.used; }
 
     clone(): Response {
-        if (this.bodyUsed || this.body.locked) throw new TypeError('Response body is already used');
-        const [original, cloned] = this.body.tee();
+        if (this.bodyUsed || this.state?.stream.locked) throw new TypeError('Response body is already used');
+        const state = this.ensureState();
+        const [original, cloned] = state.stream.tee();
         this.state = trackBody(original);
         return createReadLifetimeResponse(this, cloned);
     }
 
+    private async readDirectBytes(): Promise<Uint8Array<ArrayBuffer> | null> {
+        if (this.state !== null || this.lazy === null || this.lazy.readAllBytes === null) {
+            return null;
+        }
+        if (this.used) throw new TypeError('Response body is already used');
+        this.used = true;
+        return await this.lazy.readAllBytes();
+    }
+
     async arrayBuffer(): Promise<ArrayBuffer> {
+        const direct = await this.readDirectBytes();
+        if (direct !== null) {
+            if (direct.byteOffset === 0 && direct.byteLength === direct.buffer.byteLength) {
+                return direct.buffer;
+            }
+            return direct.buffer.slice(direct.byteOffset, direct.byteOffset + direct.byteLength);
+        }
         if (this.bodyUsed || this.body.locked) throw new TypeError('Response body is already used');
         const reader = this.body.getReader();
         const chunks: Uint8Array[] = [];
@@ -239,8 +278,18 @@ class ReadLifetimeResponse implements Response {
         return bytes.buffer;
     }
 
-    async bytes(): Promise<Uint8Array<ArrayBuffer>> { return new Uint8Array(await this.arrayBuffer()); }
-    async text(): Promise<string> { return sharedTextDecoder.decode(await this.arrayBuffer()); }
+    async bytes(): Promise<Uint8Array<ArrayBuffer>> {
+        const direct = await this.readDirectBytes();
+        if (direct !== null) return direct;
+        return new Uint8Array(await this.arrayBuffer());
+    }
+
+    async text(): Promise<string> {
+        const direct = await this.readDirectBytes();
+        if (direct !== null) return sharedTextDecoder.decode(direct);
+        return sharedTextDecoder.decode(await this.arrayBuffer());
+    }
+
     async json(): Promise<unknown> { return JSON.parse(await this.text()); }
     async blob(): Promise<Blob> {
         return new Response(await this.arrayBuffer(), { headers: this.headers }).blob();

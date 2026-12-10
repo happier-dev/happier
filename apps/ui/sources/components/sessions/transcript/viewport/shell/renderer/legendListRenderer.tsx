@@ -26,6 +26,7 @@ import {
     resolveWebTranscriptScrollElement,
     resolveWebTranscriptScrollMetrics,
     withScopedWebTranscriptScrollMetrics,
+    withWebTranscriptScrollElementOnly,
     withWebTranscriptScrollMetricsScope,
     type WebTranscriptScrollMetrics,
 } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
@@ -934,6 +935,7 @@ function LegendListTranscriptRendererInner<TItem>(
         const visualBottomSlotHost = visualBottomSlotHostRef.current as unknown as Element | null;
         if (!identityHost && !visualBottomSlotHost) return undefined;
         const observer = new ResizeObserverCtor((entries) => {
+            withWebTranscriptScrollMetricsScope(() => {
             let identityHidden = false;
             for (const entry of entries) {
                 if (entry.target === identityHost) {
@@ -948,6 +950,7 @@ function LegendListTranscriptRendererInner<TItem>(
             if (!identityHidden && lastViewportHeightRef.current !== 0) {
                 emitRendererAtEndState();
             }
+            });
         });
         if (identityHost) observer.observe(identityHost);
         if (visualBottomSlotHost) observer.observe(visualBottomSlotHost);
@@ -959,6 +962,7 @@ function LegendListTranscriptRendererInner<TItem>(
         cancelWebSettledOffsetReport();
         const cause = pendingViewportCauseRef.current;
         const webMetrics = isWebFrame ? readWebScrollMetrics() : null;
+        withScopedWebTranscriptScrollMetrics(isWebFrame ? webMetrics : null, () => {
         const state = readRendererAtEndObservation(isWebFrame ? webMetrics : undefined)?.state ?? null;
         const webScroll = webMetrics?.scrollTop;
         const nextScrollOffset = isWebFrame && typeof webScroll === 'number' && Number.isFinite(webScroll)
@@ -1168,30 +1172,29 @@ function LegendListTranscriptRendererInner<TItem>(
             // start and never latches. Mirrors the jump-to-bottom replacement (scrollToEnd).
             latchHeldEndIntent();
         }
-        withScopedWebTranscriptScrollMetrics(isWebFrame && !didRequestSettle ? webMetrics : null, () => {
-            emitRendererAtEndState({
-                offsetMoved,
-                pendingCause: cause,
-                webMetrics: isWebFrame && !didRequestSettle ? webMetrics : undefined,
-                webMovementFact,
-            });
-            tryAcknowledgeInitialPresentationSettlement();
-            // Web capture checks the physical row against the viewport; coalesce detached scroll
-            // ticks to scroll-idle settlement (and capture synchronously on unmount/drag-end) so
-            // active scrolling never forces synchronous getBoundingClientRect layout reflows.
-            if (isWebFrame && props.viewportRetention) {
-                if (heldScrollIntentRef.current?.kind === 'end') {
-                    cancelWebRetainedViewportCapture();
-                    captureRetainedViewportRef.current();
-                } else {
-                    scheduleWebRetainedViewportCapture();
-                }
-            }
-            if (webMovementFact) {
-                props.onScroll?.(event, webMovementFact);
+        emitRendererAtEndState({
+            offsetMoved,
+            pendingCause: cause,
+            webMetrics: isWebFrame && !didRequestSettle ? webMetrics : undefined,
+            webMovementFact,
+        });
+        tryAcknowledgeInitialPresentationSettlement();
+        // Web capture checks the physical row against the viewport; coalesce detached scroll
+        // ticks to scroll-idle settlement (and capture synchronously on unmount/drag-end) so
+        // active scrolling never forces synchronous getBoundingClientRect layout reflows.
+        if (isWebFrame && props.viewportRetention) {
+            if (heldScrollIntentRef.current?.kind === 'end') {
+                cancelWebRetainedViewportCapture();
+                captureRetainedViewportRef.current();
             } else {
-                props.onScroll?.(event);
+                scheduleWebRetainedViewportCapture();
             }
+        }
+        if (webMovementFact) {
+            props.onScroll?.(event, webMovementFact);
+        } else {
+            props.onScroll?.(event);
+        }
         });
         // Apply the DOM style write AFTER all synchronous scroll observers read geometry so
         // downstream handlers never hit a Read -> Write -> Read forced layout thrash.
@@ -1445,7 +1448,7 @@ function LegendListTranscriptRendererInner<TItem>(
             return;
         }
         const state = legendListRef.current?.getState();
-        const metrics = readWebScrollMetrics();
+        const metrics = withWebTranscriptScrollElementOnly(readWebScrollMetrics);
         if (!state || !metrics || !Number.isFinite(state.start)) return;
         const viewport = metrics.element.getBoundingClientRect();
         if (viewport.height <= 0) return;

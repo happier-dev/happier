@@ -493,8 +493,9 @@ export function paintCachedWebStill(
     if (!target) return false;
     cache.entries.delete(frameKey);
     cache.entries.set(frameKey, cached);
-    target.clearRect(0, 0, width, height);
+    target.globalCompositeOperation = 'copy';
     target.drawImage(cached.canvas, 0, 0);
+    target.globalCompositeOperation = 'source-over';
     return true;
 }
 
@@ -516,8 +517,9 @@ export function paintWebStill(canvas: HTMLCanvasElement, frame: GlyphFrame, atla
         cache.entries.delete(cacheKey);
         cache.entries.set(cacheKey, cached);
         bindStillSceneKey(cache, cacheKey, cached, sceneKey);
-        target.clearRect(0, 0, width, height);
+        target.globalCompositeOperation = 'copy';
         target.drawImage(cached.canvas, 0, 0);
+        target.globalCompositeOperation = 'source-over';
         return;
     }
     const canvases = createGlyphRasterCanvases(doc);

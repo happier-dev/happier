@@ -1,11 +1,15 @@
 import type {Message} from '../messages/messageTypes.js';
 
-// Fixed-depth hash trie behind the existing enumerable Record interface. A
-// revision copies seven small branches, never the transcript or old snapshots.
-// Hash collisions retain exact string keys in the leaf; no row can be lost.
-type Node = {children?: ReadonlyMap<number, Node>; rows?: ReadonlyMap<string, Message>};
+// Compressed 32-way hash array mapped trie behind the existing enumerable Record interface.
+// Point lookups traverse 1-2 indexed array slots instead of 7 fixed-depth Maps; point updates
+// path-copy only the 1-3 affected 32-slot branches, never the transcript or old snapshots.
+// 32-bit hash collisions retain exact string keys in a leaf collision node; no row can be lost.
+type LeafNode = {readonly kind: 0; readonly hash: number; readonly key: string; readonly value: Message};
+type CollisionNode = {readonly kind: 1; readonly hash: number; readonly rows: ReadonlyMap<string, Message>};
+type BranchNode = {readonly kind: 2; readonly children: readonly (TrieNode | undefined)[]};
+type TrieNode = LeafNode | CollisionNode | BranchNode;
 type Key = {value: string; previous: Key | null};
-type Snapshot = {root: Node; keys: Key | null};
+type Snapshot = {root: TrieNode | undefined; keys: Key | null};
 const snapshots = new WeakMap<object, Snapshot>();
 
 function hash(key: string): number {
@@ -14,28 +18,77 @@ function hash(key: string): number {
     return value >>> 0;
 }
 
-function read(root: Node, key: string): Message | undefined {
+function read(root: TrieNode | undefined, key: string): Message | undefined {
+    if (root === undefined) return undefined;
+    if (root.kind === 0) return root.key === key ? root.value : undefined;
     const code = hash(key);
-    let node: Node | undefined = root;
-    for (let shift = 0; shift < 32 && node; shift += 5) node = node.children?.get((code >>> shift) & 31);
-    return node?.rows?.get(key);
+    let node: TrieNode | undefined = root;
+    let shift = 0;
+    while (node !== undefined) {
+        if (node.kind === 2) {
+            node = node.children[(code >>> shift) & 31];
+            shift += 5;
+        } else if (node.kind === 0) {
+            return node.hash === code && node.key === key ? node.value : undefined;
+        } else {
+            return node.hash === code ? node.rows.get(key) : undefined;
+        }
+    }
+    return undefined;
 }
 
-function write(root: Node, key: string, value: Message): Node {
-    const code = hash(key);
-    const path: Array<{node: Node; slot: number}> = [];
-    let node = root;
-    for (let shift = 0; shift < 32; shift += 5) {
+function splitNodes(
+    existing: LeafNode | CollisionNode,
+    code: number,
+    shift: number,
+    key: string,
+    value: Message,
+): BranchNode {
+    const existingSlot = (existing.hash >>> shift) & 31;
+    const nextSlot = (code >>> shift) & 31;
+    const children = new Array<TrieNode | undefined>(32);
+    if (existingSlot === nextSlot) {
+        children[existingSlot] = splitNodes(existing, code, shift + 5, key, value);
+    } else {
+        children[existingSlot] = existing;
+        children[nextSlot] = {kind: 0, hash: code, key, value};
+    }
+    return {kind: 2, children};
+}
+
+function writeNode(
+    node: TrieNode | undefined,
+    code: number,
+    shift: number,
+    key: string,
+    value: Message,
+): TrieNode {
+    if (node === undefined) return {kind: 0, hash: code, key, value};
+    if (node.kind === 2) {
         const slot = (code >>> shift) & 31;
-        path.push({node, slot});
-        node = node.children?.get(slot) ?? {};
+        const previousChild = node.children[slot];
+        const nextChild = writeNode(previousChild, code, shift + 5, key, value);
+        if (nextChild === previousChild) return node;
+        const nextChildren = node.children.slice();
+        nextChildren[slot] = nextChild;
+        return {kind: 2, children: nextChildren};
     }
-    let next: Node = {rows: new Map(node.rows).set(key, value)};
-    for (let index = path.length - 1; index >= 0; index--) {
-        const {node: parent, slot} = path[index]!;
-        next = {children: new Map(parent.children).set(slot, next)};
+    if (node.kind === 0) {
+        if (node.hash === code) {
+            if (node.key === key) return node.value === value ? node : {kind: 0, hash: code, key, value};
+            return {kind: 1, hash: code, rows: new Map<string, Message>([[node.key, node.value], [key, value]])};
+        }
+        return splitNodes(node, code, shift, key, value);
     }
-    return next;
+    if (node.hash === code) {
+        if (node.rows.get(key) === value) return node;
+        return {kind: 1, hash: code, rows: new Map(node.rows).set(key, value)};
+    }
+    return splitNodes(node, code, shift, key, value);
+}
+
+function write(root: TrieNode | undefined, key: string, value: Message): TrieNode {
+    return writeNode(root, hash(key), 0, key, value);
 }
 
 function record(snapshot: Snapshot): Record<string, Message> {
@@ -73,7 +126,7 @@ export function patchMessageRecord(previous: Record<string, Message>, changed: r
     if (!changed.some(message => previous[message.id] !== message)) return previous;
     let snapshot = snapshots.get(previous);
     if (!snapshot) {
-        snapshot = {root: {}, keys: null};
+        snapshot = {root: undefined, keys: null};
         for (const key of Object.keys(previous)) {
             snapshot.root = write(snapshot.root, key, previous[key]!);
             snapshot.keys = {value: key, previous: snapshot.keys};

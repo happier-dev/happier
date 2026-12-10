@@ -62,15 +62,15 @@ describe('W75-WEB-A16 Flames (#1, #4, #5, #8-store, #9) — Cost Contracts', () 
     expect(streamConstructs).toBe(0);
     expect(headerConstructs).toBeLessThanOrEqual(2); // 1 for buffered + 1 for clone
 
-    // 2) Streaming consumer (consumeResponse provided): only 1 ReadableStream (no trackBody double-wrap)!
+    // 2) Bounded consumer (consumeResponse calling .json()): 0 ReadableStreams!
     streamConstructs = 0;
-    const streamed = await withServerReadLifetime(
+    const bounded = await withServerReadLifetime(
       undefined,
       async (_init, consume) => consume(raw2),
       async (response) => response.json(),
     );
-    expect(streamed).toEqual({ ok: true, count: 42 });
-    expect(streamConstructs).toBe(1);
+    expect(bounded).toEqual({ ok: true, count: 42 });
+    expect(streamConstructs).toBe(0);
   });
 
   it('F4: publishInstalledPluginChanges short-circuits 0-change / no-op publishes with 0 Object.freeze calls and freezes once on real change', () => {

@@ -370,8 +370,37 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
             const evaluate = (state: StorageState): T | StorageState => {
                 const currentSelect = owner!.select;
                 const currentScope = owner!.scope;
-                if (hasSnapshot && state === lastState && currentSelect === lastSelect && currentScope === lastReadScope) {
-                    return lastValue;
+                if (hasSnapshot && currentSelect === lastSelect && currentScope === lastReadScope) {
+                    if (state === lastState) {
+                        return lastValue;
+                    }
+                    if (lastState !== undefined) {
+                        if (
+                            lastTrackedMode === 3
+                            && lastSingleKey !== NO_TRACKED_KEY
+                            && (state as unknown as Record<PropertyKey, unknown>)[lastSingleKey]
+                                === (lastState as unknown as Record<PropertyKey, unknown>)[lastSingleKey]
+                        ) {
+                            lastState = state;
+                            return lastValue;
+                        }
+                        if (lastTrackedMode === 4 && lastMultiKeys !== null) {
+                            const nextRecord = state as unknown as Record<PropertyKey, unknown>;
+                            const prevRecord = lastState as unknown as Record<PropertyKey, unknown>;
+                            let allTrackedUnchanged = true;
+                            for (let i = 0; i < lastMultiKeys.length; i += 1) {
+                                const trackedKey = lastMultiKeys[i]!;
+                                if (nextRecord[trackedKey] !== prevRecord[trackedKey]) {
+                                    allTrackedUnchanged = false;
+                                    break;
+                                }
+                            }
+                            if (allTrackedUnchanged) {
+                                lastState = state;
+                                return lastValue;
+                            }
+                        }
+                    }
                 }
                 const nextValue = read(state, currentSelect, currentScope);
                 const currentEqual = owner!.equal;

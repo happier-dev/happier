@@ -1393,14 +1393,19 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                         const alpha = Math.round(255 * clamp(base * keep));
                         if (alpha > 0) {
                             const rIdx = ramp++;
-                            rampAt[rIdx * 2] = Math.round(px);
-                            rampAt[rIdx * 2 + 1] = Math.round(py);
+                            if (IS_LITTLE_ENDIAN) {
+                                rampAt32[rIdx] = ((Math.round(px) & 0xffff) | ((Math.round(py) & 0xffff) << 16)) >>> 0;
+                                rampRgba32[rIdx] = ((ink[0] & 255) | ((ink[1] & 255) << 8) | ((ink[2] & 255) << 16) | ((alpha & 255) << 24)) >>> 0;
+                            } else {
+                                rampAt[rIdx * 2] = Math.round(px);
+                                rampAt[rIdx * 2 + 1] = Math.round(py);
+                                const r4 = rIdx * 4;
+                                rampRgba[r4] = ink[0];
+                                rampRgba[r4 + 1] = ink[1];
+                                rampRgba[r4 + 2] = ink[2];
+                                rampRgba[r4 + 3] = alpha;
+                            }
                             rampGlyph[rIdx] = glyphRampFirstTile + level - 1;
-                            const r4 = rIdx * 4;
-                            rampRgba[r4] = ink[0];
-                            rampRgba[r4 + 1] = ink[1];
-                            rampRgba[r4 + 2] = ink[2];
-                            rampRgba[r4 + 3] = alpha;
                             glyphPos[glyphCount] = rIdx;
                             glyphCi[glyphCount] = i;
                             glyphCj[glyphCount] = j;

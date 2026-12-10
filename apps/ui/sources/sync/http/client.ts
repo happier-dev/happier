@@ -265,15 +265,37 @@ export async function withServerReadLifetime<T = Response>(
         controller.abort(upstream?.reason);
     };
     const timeoutMs = readServerReadInactivityTimeoutMs();
+    const timerResetIntervalMs = Math.max(1, timeoutMs >>> 1);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let reader: ReadableStreamDefaultReader<ResponseBodyChunk> | undefined;
-    const resetInactivity = () => {
+    let lastProgressAt = 0;
+    let lastTimerArmedAt = 0;
+    const armInactivity = (delayMs: number, now: number) => {
         clearTimeout(timer);
+        lastTimerArmedAt = now;
         timer = setTimeout(() => {
+            const currentNow = Date.now();
+            const elapsed = currentNow - lastProgressAt;
+            if (elapsed < timeoutMs && !controller.signal.aborted) {
+                armInactivity(timeoutMs - elapsed, currentNow);
+                return;
+            }
             log.log(`[serverFetch] recovery read inactivity timeout (${timeoutMs}ms)`);
             cancellation.reason = new ServerFetchReadTimeoutError();
             controller.abort(cancellation.reason);
-        }, timeoutMs);
+        }, delayMs);
+    };
+    const resetInactivity = () => {
+        const now = Date.now();
+        lastProgressAt = now;
+        armInactivity(timeoutMs, now);
+    };
+    const noteChunkProgress = () => {
+        const now = Date.now();
+        lastProgressAt = now;
+        if (now - lastTimerArmedAt >= timerResetIntervalMs) {
+            armInactivity(timeoutMs, now);
+        }
     };
     const cancelled = new Promise<never>((_resolve, reject) => {
         controller.signal.addEventListener('abort', () => {
@@ -304,19 +326,14 @@ export async function withServerReadLifetime<T = Response>(
             if (typeof response.body?.getReader === 'function') {
                 reader = response.body.getReader();
                 const bodyReader = reader;
-                if (!consumeResponse) {
+                const readAllBodyBytes = async (): Promise<Uint8Array<ArrayBuffer>> => {
                     const chunks: ResponseBodyChunk[] = [];
                     let totalLength = 0;
+                    resetInactivity();
                     try {
                         while (true) {
-                            resetInactivity();
-                            let chunk: ReadableStreamReadResult<ResponseBodyChunk>;
-                            try {
-                                chunk = await bodyReader.read();
-                                while (!chunk.done && chunk.value.byteLength === 0) chunk = await bodyReader.read();
-                            } finally {
-                                clearTimeout(timer);
-                            }
+                            let chunk = await bodyReader.read();
+                            while (!chunk.done && chunk.value.byteLength === 0) chunk = await bodyReader.read();
                             if (chunk.done) {
                                 reachedEof = true;
                                 break;
@@ -324,49 +341,58 @@ export async function withServerReadLifetime<T = Response>(
                             receivedBytes += chunk.value.byteLength;
                             totalLength += chunk.value.byteLength;
                             chunks.push(chunk.value);
+                            noteChunkProgress();
                         }
                     } catch (error) {
                         reportReadTermination('transport-read-throw', error);
                         throw error;
+                    } finally {
+                        clearTimeout(timer);
+                        timer = undefined;
                     }
-                    if (controller.signal.aborted) return await cancelled;
-                    let bytes: Uint8Array<ArrayBuffer>;
-                    if (chunks.length === 0) {
-                        bytes = new Uint8Array(0);
-                    } else if (chunks.length === 1) {
+                    if (chunks.length === 0) return new Uint8Array(0);
+                    if (chunks.length === 1) {
                         const only = chunks[0]!;
-                        bytes = only.buffer instanceof ArrayBuffer
+                        return only.buffer instanceof ArrayBuffer
                             ? (only as Uint8Array<ArrayBuffer>)
                             : new Uint8Array(only);
-                    } else {
-                        bytes = new Uint8Array(totalLength);
-                        let offset = 0;
-                        for (let i = 0; i < chunks.length; i += 1) {
-                            const part = chunks[i]!;
-                            bytes.set(part, offset);
-                            offset += part.byteLength;
-                        }
                     }
+                    const bytes = new Uint8Array(totalLength);
+                    let offset = 0;
+                    for (let i = 0; i < chunks.length; i += 1) {
+                        const part = chunks[i]!;
+                        bytes.set(part, offset);
+                        offset += part.byteLength;
+                    }
+                    return bytes;
+                };
+                if (!consumeResponse) {
+                    const bytes = await readAllBodyBytes();
+                    if (controller.signal.aborted) return await cancelled;
                     return createBufferedReadLifetimeResponse(response, bytes);
                 }
-                const ownedResponse = createTrackedReadLifetimeResponse(response, markUsed => ({
-                    async pull(body) {
-                        markUsed();
-                        resetInactivity();
-                        try {
-                            let chunk = await bodyReader.read();
-                            while (!chunk.done && chunk.value.byteLength === 0) chunk = await bodyReader.read();
-                            if (chunk.done) { reachedEof = true; body.close(); }
-                            else { receivedBytes += chunk.value.byteLength; body.enqueue(chunk.value); }
-                        } catch (error) { reportReadTermination('transport-read-throw', error); body.error(error); }
-                        finally { clearTimeout(timer); }
-                    },
-                    cancel: reason => {
-                        markUsed();
-                        if (!reachedEof) reportReadTermination('consumer-cancel-before-eof', reason);
-                        return bodyReader.cancel(reason);
-                    },
-                }));
+                const ownedResponse = createTrackedReadLifetimeResponse(
+                    response,
+                    markUsed => ({
+                        async pull(body) {
+                            markUsed();
+                            resetInactivity();
+                            try {
+                                let chunk = await bodyReader.read();
+                                while (!chunk.done && chunk.value.byteLength === 0) chunk = await bodyReader.read();
+                                if (chunk.done) { reachedEof = true; body.close(); }
+                                else { receivedBytes += chunk.value.byteLength; body.enqueue(chunk.value); }
+                            } catch (error) { reportReadTermination('transport-read-throw', error); body.error(error); }
+                            finally { clearTimeout(timer); timer = undefined; }
+                        },
+                        cancel: reason => {
+                            markUsed();
+                            if (!reachedEof) reportReadTermination('consumer-cancel-before-eof', reason);
+                            return bodyReader.cancel(reason);
+                        },
+                    }),
+                    readAllBodyBytes,
+                );
                 const result = await consumeResponse(ownedResponse);
                 if (controller.signal.aborted) return await cancelled;
                 return result;
