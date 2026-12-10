@@ -4,6 +4,8 @@ import { useStorage, useActiveServerAccountScope, useSession, useSetting } from 
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { sync } from '@/sync/sync';
 import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
 import { resolveVoiceProviderIdForBindingScope } from '@/voice/settings/resolveVoiceProviderId';
 import { getVoiceAdapterRegistry, resolveVoiceAdapterContextChannel } from '@/voice/session/voiceAdapterRegistry';
@@ -11,6 +13,8 @@ import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 
 import { resolveAccountVoiceFollowReadiness, type AccountVoiceFollowReadiness } from './accountVoiceFollowReadiness';
+
+const EMPTY_VOICE_FOLLOW_KEYS: readonly string[] = Object.freeze([]);
 
 export function useAccountVoiceFollowReadiness(input: Readonly<{
     sessionId: string;
@@ -38,9 +42,25 @@ export function useAccountVoiceFollowReadiness(input: Readonly<{
     const contextScope = adapterId
         ? resolveVoiceAdapterContextChannel(adapterId, voiceSettings)?.hostAuthoredContext ?? null
         : null;
+    const activeServerId = activeScope?.serverId ?? getActiveServerSnapshot().serverId;
+    const machineScope = React.useMemo(() => {
+        if (!executionMachineId) {
+            return {
+                machines: EMPTY_VOICE_FOLLOW_KEYS,
+                machineListByServerId: EMPTY_VOICE_FOLLOW_KEYS,
+                machineListStatusByServerId: EMPTY_VOICE_FOLLOW_KEYS,
+            };
+        }
+        const homeKeys = activeServerId ? resolveSessionListHomeSubscriptionKeys(activeServerId) : EMPTY_VOICE_FOLLOW_KEYS;
+        return {
+            machines: [executionMachineId],
+            machineListByServerId: homeKeys,
+            machineListStatusByServerId: homeKeys,
+        };
+    }, [activeServerId, executionMachineId]);
     const machine = useStorage((state) => executionMachineId
         ? resolveMachineForActiveServerFromState(state, executionMachineId)
-        : null);
+        : null, machineScope);
     const scopeCurrent = activeScope !== null
         && areServerProfileIdentifiersEquivalent(activeScope.serverId, input.serverId);
     if (!session) return 'waiting_for_runtime';

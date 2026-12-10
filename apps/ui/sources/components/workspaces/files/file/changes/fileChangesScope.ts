@@ -21,6 +21,11 @@ export function readFileChangesScope(value: unknown): FileChangesScope | null {
     return parsed.success ? parsed.data : null;
 }
 
+function areFileChangesScopesEqual(left: FileChangesScope, right: FileChangesScope): boolean {
+    if (left.kind !== right.kind) return false;
+    return left.kind !== 'turn' || (right.kind === 'turn' && left.turnId === right.turnId);
+}
+
 /** One selection policy for UI scope, live-diff admission and captured evidence. */
 export function resolveFileChangesScope(input: Readonly<{
     storedScope?: unknown;
@@ -32,7 +37,7 @@ export function resolveFileChangesScope(input: Readonly<{
     const current = (input.readOnly ? null : readFileChangesScope(input.storedScope)) ?? fileChangesScopeOfComparison(input.initialChanges)
         ?? (input.sessionId ? { kind: 'session' as const } : { kind: 'workingTree' as const });
     const openingScope = fileChangesScopeOfComparison(input.initialChanges);
-    const selector = input.readOnly && input.initialChanges ? input.initialChanges : openingScope && JSON.stringify(openingScope) === JSON.stringify(current)
+    const selector = input.readOnly && input.initialChanges ? input.initialChanges : openingScope && areFileChangesScopesEqual(openingScope, current)
         ? input.initialChanges! : fileChangesComparisonOfScope(current);
     const turnId = current.kind === 'turn' ? current.turnId
         : openingScope?.kind === 'turn' ? openingScope.turnId : input.latestTurnId ?? null;

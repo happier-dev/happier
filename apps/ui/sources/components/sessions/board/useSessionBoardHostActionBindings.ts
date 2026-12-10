@@ -5,7 +5,6 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { t } from '@/text';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 
 import type { SessionBoardHostActionBinding } from './sessionBoardHostActions';
@@ -27,7 +26,10 @@ export function useSessionBoardHostActionBindings(input: Readonly<{
     enabled: boolean;
     execute?: Execute;
 }>): (itemId: string) => SessionBoardHostActionBinding {
-    const execute = React.useMemo(() => input.execute ?? createFrontDoorActionExecute(), [input.execute]);
+    const execute = React.useMemo<Execute>(() => input.execute ?? (async (actionId, actionInput, context) => {
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        return createFrontDoorActionExecute()(actionId, actionInput, context);
+    }), [input.execute]);
     const [pendingItemIds, setPendingItemIds] = React.useState<ReadonlySet<string>>(() => new Set());
     const latest = React.useRef(input);
     latest.current = input;

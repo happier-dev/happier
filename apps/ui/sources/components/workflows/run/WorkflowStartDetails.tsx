@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ScrollView, View, useWindowDimensions } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { BUILTIN_WORKFLOW_CATALOG_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
@@ -57,7 +58,7 @@ function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: Sta
         void loaded.then(selection => {
             if (controller.signal.aborted) return;
             setRead(current => ({ key: requestKey, failed: false,
-                selection: JSON.stringify(current?.selection) === JSON.stringify(selection) ? current!.selection : selection }));
+                selection: sameStrictJsonValue(current?.selection, selection, { omitUndefinedObjectMembers: true }) ? current!.selection : selection }));
         }).catch(error => {
             if (!controller.signal.aborted) setRead({ key: requestKey, selection: null, failed: true,
                 reason: resolveWorkflowProblemPresentation(error).message });

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { EnvironmentSecretBindingInputV1Schema, environmentSecretBindingIdentityV1, type DeploymentEnvironmentHeaderV1, type EnvironmentSecretBindingInputV1, type EnvironmentSecretBindingV1, type EnvironmentVariableBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { projectEnvironmentSecretBindingsV1, type EnvironmentSecretBindingProjectionV1 } from '@happier-dev/deployments';
 import { applyEnvironmentSecretBindingsPatchV1, defaultEnvironmentPlainVariablePhasesV1,
@@ -57,7 +58,7 @@ function literalFits(value: string): boolean {
 }
 function sameSource(a: VariableSource, b: VariableSource): boolean {
     if (a === b) return true;
-    return JSON.stringify(a) === JSON.stringify(b);
+    return sameStrictJsonValue(a, b, { omitUndefinedObjectMembers: true });
 }
 function phasesOf(phase: BulkPhase) {
     return phase === 'both' ? ['build', 'runtime'] as const : [phase];
@@ -160,7 +161,7 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
             else {
                 const replacement = changed.get(identity) ?? (remove.length === 1 && set.length === 1 ? set[0] : undefined);
                 if (replacement) {
-                    next.push(JSON.stringify(binding) === JSON.stringify(replacement) ? binding : replacement);
+                    next.push(sameStrictJsonValue(binding, replacement, { omitUndefinedObjectMembers: true }) ? binding : replacement);
                     changed.delete(environmentSecretBindingIdentityV1(replacement));
                 }
             }

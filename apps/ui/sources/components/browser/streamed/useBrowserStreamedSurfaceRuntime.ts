@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { randomUUID } from '@/platform/randomUUID';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -250,7 +251,7 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
                     // Latest-wins: a batch without interaction state leaves the last one standing.
                     const nextInteraction = batch.data.interactionState ?? current?.interaction ?? null;
                     const interaction = current?.interaction && nextInteraction
-                        && JSON.stringify(current.interaction) === JSON.stringify(nextInteraction) ? current.interaction : nextInteraction;
+                        && sameStrictJsonValue(current.interaction, nextInteraction, { omitUndefinedObjectMembers: true }) ? current.interaction : nextInteraction;
                     const editableTarget = resetTarget || !viewerInput?.controlling ? null : batch.data.editableTarget
                         ?? (viewerInput.controlEpoch === current?.viewerInput?.controlEpoch ? current?.editableTarget ?? null : null);
                     const sameViewport = current?.viewport?.width === viewport?.width && current?.viewport?.height === viewport?.height

@@ -1,4 +1,5 @@
 import { useMemo, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { View } from 'react-native';
 import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
 
@@ -696,11 +697,12 @@ function FormLocal(props: FormLocalProps): ReactElement {
   const spec = { inputHints: hints };
   // Defaults describe the opening draft. Later author replacements, including
   // clearing the form, stay authoritative rather than being seeded again.
-  const [opening, setOpening] = useState<{ source: string; value: Record<string, unknown> } | null>(() => ({
-    source: JSON.stringify(props.value),
+  const [opening, setOpening] = useState<{ source: Readonly<Record<string, unknown>>; value: Record<string, unknown> } | null>(() => ({
+    source: props.value,
     value: seedInputByFieldHints(spec, props.value),
   }));
-  const useOpening = opening !== null && opening.source === JSON.stringify(props.value);
+  const useOpening = opening !== null
+    && (opening.source === props.value || sameStrictJsonValue(opening.source, props.value, { omitUndefinedObjectMembers: true }));
   if (opening !== null && !useOpening) setOpening(null);
   const value = useOpening ? opening.value : props.value;
   const fields = resolveEffectiveActionInputFields(spec, value);

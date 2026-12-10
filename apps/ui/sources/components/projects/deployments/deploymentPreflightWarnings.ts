@@ -5,7 +5,6 @@ import { projectDeploymentConfigurePreflightV1, type DeploymentConfigureDraftV1 
 import { ProjectDefinitionInspectOutputSchema, type ProjectDefinitionWorkspace } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import type { MachineServicesListInputV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 export { projectDeploymentConfigurePreflightV1 } from '@happier-dev/protocol/deployments/deploymentPublishPreparationV1';
 
@@ -19,6 +18,9 @@ export async function readDeploymentPreparationFacts(lifetime: ServerAccountScop
     options.signal.throwIfAborted();
     if (!lifetime.isCurrent()) return stale();
     if (!input.workspace) return { ok: true as const, configurePreflight, repository: { status: 'notInspected' as const } };
+    const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    options.signal.throwIfAborted();
+    if (!lifetime.isCurrent()) return stale();
     const result = await createFrontDoorActionExecute()('projects.inspect', { workspace: input.workspace, read: { kind: 'applications' } },
         { surface: 'ui', serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId, signal: options.signal });
     options.signal.throwIfAborted();

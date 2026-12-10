@@ -3,6 +3,7 @@ import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 
 import { WEEKLY_STORAGE_REVIEW_PROMPT } from '@/components/automations/storage/weeklyStorageReviewTemplate';
 import type { HomeComposerSuggestionPlacement } from '@/components/hub/composer/suggestions/homeComposerSuggestions';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { t } from '@/text';
 
 export type MachineResourceSuggestionMachine = HomeComposerSuggestionPlacement & Readonly<{ serverId: string; name: string }>;
@@ -79,7 +80,7 @@ export function deriveMachineResourceSuggestions(
     // Compare the complete three-slot output, after priority and formatting. Raw facts can change
     // without changing a shown prompt; machine placement, language and fill intent still invalidate it.
     const retain = (next: readonly MachineResourceComposerSuggestion[]) =>
-        previous && JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
+        previous && sameStrictJsonValue(previous, next, { omitUndefinedObjectMembers: true }) ? previous : next;
     const machine = facts.machine;
     const placement: HomeComposerSuggestionPlacement | null = facts.online
         ? { serverId: machine.serverId, machineId: machine.machineId, directory: machine.directory }

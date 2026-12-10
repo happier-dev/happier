@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
 import type {
@@ -103,7 +104,7 @@ export function buildMcpHome(
     const identity = signIn?.state === 'connected' ? signIn.identity : null;
     const missingKeys = status?.kind === 'key' ? [...mcpServerMissingKeyNames(server, input.savedSecretCatalog)] : NO_KEYS;
     const previous = previousById.get(server.id);
-    if (previous?.server === server && JSON.stringify(previous.signIn) === JSON.stringify(signInFact)
+    if (previous?.server === server && sameStrictJsonValue(previous.signIn, signInFact, { omitUndefinedObjectMembers: true })
       && previous.missingKeys.join('\n') === missingKeys.join('\n') && previous.bindings === row.bindings && previous.title === row.title && previous.brandMark === row.brandMark
       && previous.off === off && previous.identity === identity && previous.status?.kind === status?.kind
       && previous.status?.detail === status?.detail && previous.status?.machineName === status?.machineName) return previous;

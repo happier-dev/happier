@@ -10,6 +10,7 @@ import type { PluginUiInlineSurfacePlacementProjection } from '@/sync/domains/pl
 import { selectPluginInlineSurfacePlacementsForRole } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { useStorage } from '@/sync/domains/state/storage';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { getMachineDisplayName, isMachineOnline } from '@/utils/sessions/machineUtils';
 
 function record(value: unknown): Readonly<Record<string, unknown>> {
@@ -47,7 +48,15 @@ function AgentSettingsInlineSurfaceContent(props: AgentSettingsInlineSurfacesPro
     const { currentness } = props;
     const { serverId } = useActiveServerSnapshot();
     useOfflineMachineDaemonStateDemand(serverId);
-    const machines = useStorage(state => resolveVisibleMachinesForActiveServerFromState(state));
+    const machineListScope = React.useMemo(() => {
+        const homeKeys = resolveSessionListHomeSubscriptionKeys(serverId);
+        return {
+            machineListByServerId: homeKeys,
+            machineListStatusByServerId: homeKeys,
+            machines: true as const,
+        };
+    }, [serverId]);
+    const machines = useStorage(state => resolveVisibleMachinesForActiveServerFromState(state), machineListScope);
     const presenceNowMs = useMachinePresenceNowMs(machines);
     const machineFacts = React.useMemo(() => machines.map(machine => {
         const state = record(machine.daemonState);

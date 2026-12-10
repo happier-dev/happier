@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { getActionSpec, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
+import type { PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
+import { ActionOptionsResolveResultSchema } from '@happier-dev/protocol/actions/specs/catalog';
 
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { mcpAddSuggestionRows, type McpAddSuggestionRow } from './mcpAddModalConfig';
@@ -21,7 +22,7 @@ export function useMcpAddSuggestions(execution: ReturnType<typeof useMountedActi
             if (controller.signal.aborted || !isCurrent()) return;
             if (!result.ok) throw new Error(result.errorCode ?? result.error);
             // The exact Action owns its response schema and the static option projection.
-            const resolved = getActionSpec('action.options.resolve').outputSchema!.parse(result.result) as PublicActionResultById['action.options.resolve'];
+            const resolved = ActionOptionsResolveResultSchema.parse(result.result) as PublicActionResultById['action.options.resolve'];
             setState({ rows: mcpAddSuggestionRows(resolved.options), loading: false, error: null });
         }).catch((failure: unknown) => {
             if (!controller.signal.aborted && isCurrent()) setState(previous => ({ ...previous, loading: false,

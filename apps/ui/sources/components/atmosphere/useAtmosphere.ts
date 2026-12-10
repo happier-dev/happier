@@ -16,6 +16,10 @@ import { useStorage } from '@/sync/domains/state/storageStore';
 import { readProjectAtmosphere } from '@/sync/store/domains/projectAccountRows';
 import { useShallow } from 'zustand/react/shallow';
 import { readAtmosphereProject } from './atmosphereContext';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+
+const EMPTY_ATMOSPHERE_HOME_KEYS: readonly string[] = Object.freeze([]);
+const NON_SESSION_ATMOSPHERE_SCOPE = Object.freeze({ sessionListRowsByServerId: EMPTY_ATMOSPHERE_HOME_KEYS });
 
 export { resolveAtmosphere } from './resolveAtmosphere';
 export type { AtmosphereSurface, AtmosphereTarget, ResolvedAtmosphere } from './resolveAtmosphere';
@@ -24,7 +28,18 @@ export type { AtmosphereSurface, AtmosphereTarget, ResolvedAtmosphere } from './
 export function useAtmosphere(surface: AtmosphereTarget, enabled = true) {
     const pictures = useAtmospherePictureCatalog();
     const home = useSetting('homeAtmosphere');
-    const project = useStorage(useShallow(state => readAtmosphereProject(state, surface)));
+    const sessionServerId = typeof surface === 'object' && 'session' in surface ? surface.session.serverId : null;
+    const projectScope = React.useMemo(
+        () => (sessionServerId
+            ? {
+                sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(sessionServerId),
+                projectAccountRows: true as const,
+                profileScope: true as const,
+            }
+            : NON_SESSION_ATMOSPHERE_SCOPE),
+        [sessionServerId],
+    );
+    const project = useStorage(useShallow(state => readAtmosphereProject(state, surface)), projectScope);
     const projectOverride = useProjectAtmosphere(project ?? undefined);
     // A cold Session has no accepted Home inheritance until its membership and override are known.
     const resolvedContext = enabled && project !== undefined;

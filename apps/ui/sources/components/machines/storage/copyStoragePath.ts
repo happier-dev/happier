@@ -1,5 +1,4 @@
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { writeClipboardStringFromUi } from '@/utils/ui/clipboard';
@@ -11,8 +10,10 @@ import { writeClipboardStringFromUi } from '@/utils/ui/clipboard';
  */
 export function copyStoragePath(path: string): void {
   fireAndForget(
-    writeClipboardStringFromUi(path, (actionId: 'clipboard.write', input) =>
-      createFrontDoorActionExecute()(actionId, input, { surface: 'ui' })).then((result) => {
+    writeClipboardStringFromUi(path, async (actionId: 'clipboard.write', input) => {
+      const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+      return createFrontDoorActionExecute()(actionId, input, { surface: 'ui' });
+    }).then((result) => {
       if (result.ok && typeof result.result === 'object' && result.result !== null
         && 'status' in result.result && result.result.status === 'copied')
         publishPresentationNotice({ key: 'machine-storage:path-copied', severity: 'info', message: t('common.copied') });

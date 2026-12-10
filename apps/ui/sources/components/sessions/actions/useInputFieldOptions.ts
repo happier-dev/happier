@@ -7,6 +7,7 @@ import { readInputFieldOptionsConstraint, readInputFieldOptionsSourceId } from '
 
 import { useStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { resolveMachineTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { HostedDeploymentTargetOptionsInput } from '@/sync/api/deployments/deploymentActions';
@@ -26,6 +27,14 @@ export type InputFieldOptionsRequest = InputFieldOptionsContext & Readonly<{
     field: Pick<ActionInputFieldHint, 'path' | 'optionsSourceId' | 'options' | 'inputType' | 'connectedAccountOptions' | 'optionsDraftDependencies' | 'allowCustomValue'>;
 }>;
 const NO_REQUESTS: readonly InputFieldOptionsRequest[] = Object.freeze([]);
+const EMPTY_SCOPE_KEYS: readonly string[] = Object.freeze([]);
+const EMPTY_SESSION_MACHINES_SCOPE = Object.freeze({
+    sessions: EMPTY_SCOPE_KEYS,
+    sessionListRowsByServerId: EMPTY_SCOPE_KEYS,
+    machineListByServerId: EMPTY_SCOPE_KEYS,
+    machineListStatusByServerId: EMPTY_SCOPE_KEYS,
+    machines: EMPTY_SCOPE_KEYS,
+});
 const NO_READS: readonly InputOptionsRead[] = Object.freeze([]);
 
 let nextObjectIdentityId = 1;
@@ -130,12 +139,33 @@ export function useInputFieldOptions(params: Readonly<{
             optionsRequest: { optionsSourceId: inputTypeOptionsSourceId(request.field.inputType) },
             accountLifetime: params.accountLifetime,
         }) : null);
+    const sessionMachinesScope = React.useMemo(() => {
+        const sessionIds = new Set<string>();
+        const homeKeys = new Set<string>();
+        for (const request of requests) {
+            const selected = request.consumer?.kind === 'widget' ? request.consumer.selectedSession : undefined;
+            const sessionId = params.sessionId === undefined ? selected?.sessionId : params.sessionId;
+            const serverId = selected?.serverId ?? optionServerId;
+            if (!sessionId || !serverId) continue;
+            sessionIds.add(sessionId);
+            for (const key of resolveSessionListHomeSubscriptionKeys(serverId)) homeKeys.add(key);
+        }
+        if (sessionIds.size === 0) return EMPTY_SESSION_MACHINES_SCOPE;
+        const resolvedHomeKeys = [...homeKeys];
+        return {
+            sessions: [...sessionIds],
+            sessionListRowsByServerId: resolvedHomeKeys,
+            machineListByServerId: resolvedHomeKeys,
+            machineListStatusByServerId: resolvedHomeKeys,
+            machines: true as const,
+        };
+    }, [optionServerId, params.sessionId, requests]);
     const sessionMachines = useStorage(useShallow(state => requests.map(request => {
         const selected = request.consumer?.kind === 'widget' ? request.consumer.selectedSession : undefined;
         const sessionId = params.sessionId === undefined ? selected?.sessionId : params.sessionId;
         const serverId = selected?.serverId ?? optionServerId;
         return sessionId && serverId ? resolveMachineTargetForSessionFromState(state, { sessionId, serverId })?.machineId ?? null : undefined;
-    })));
+    })), sessionMachinesScope);
     const producerRoutes = requests.length === 0 ? NO_REQUESTS as unknown as readonly never[] : requests.map((request, index) => {
         if (params.hostedDeploymentTarget || params.machineId || !request.field.inputType || !('pluginId' in request.field.inputType)) return null;
         if (sessionMachines[index] !== undefined) return sessionMachines[index]

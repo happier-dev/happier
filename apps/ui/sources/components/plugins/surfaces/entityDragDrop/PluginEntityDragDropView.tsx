@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { I18nManager, Platform, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import type { DragSourceProps, DropTargetProps } from '@happier-dev/plugin-ui';
@@ -160,7 +161,7 @@ export function PluginEntityDragSourceView(props: DragSourceProps & Readonly<{ b
         } else if (intent === 'previous' || intent === 'next') {
             const current = runtime.getDestinations(sourceId);
             const index = selected ? current.findIndex(option => option.targetId === selected.targetId
-                && JSON.stringify(option.destination) === JSON.stringify(selected.destination)) : -1;
+                && sameStrictJsonValue(option.destination, selected.destination, { omitUndefinedObjectMembers: true })) : -1;
             const destination = current[Math.max(0, Math.min(current.length - 1, index + (intent === 'previous' ? -1 : 1)))];
             if (destination) { setSelected(destination); keyboardCarry.current?.choose(destination.targetId, destination.destination); }
         }

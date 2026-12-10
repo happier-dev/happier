@@ -1,5 +1,5 @@
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { PROMPT_LIBRARY_ACTION_SPECS, PromptDocUpdateInputSchema } from '@happier-dev/protocol/actions/specs/prompts';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { readPromptDocInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 
@@ -10,6 +10,14 @@ export type PromptDocInstructionWriteFacts = Readonly<{
     /** Latest executed receipt for this exact document, used to refresh its display once after settlement. */
     acceptedRevision?: InstructionsDocument['revision'];
 }>;
+
+let cachedPromptDocUpdateOutputSchema: (typeof PROMPT_LIBRARY_ACTION_SPECS)[number]['outputSchema'] | undefined;
+function readPromptDocUpdateOutputSchema() {
+    if (cachedPromptDocUpdateOutputSchema === undefined) {
+        cachedPromptDocUpdateOutputSchema = PROMPT_LIBRARY_ACTION_SPECS.find(spec => spec.id === 'prompt_doc.update')?.outputSchema;
+    }
+    return cachedPromptDocUpdateOutputSchema;
+}
 
 /** Read existing accepted receipts, never infer authorship or approval from document timestamps. */
 export function readPromptDocInstructionWriteFacts(document: InstructionsDocument, approvals: readonly ApprovalRequest[]): PromptDocInstructionWriteFacts {
@@ -22,7 +30,7 @@ export function readPromptDocInstructionWriteFacts(document: InstructionsDocumen
         if (!edit || edit.artifactId !== document.artifactId || !request.createdBy.sessionId) continue;
         if (!latest || request.createdAtMs > latest.createdAtMs) latest = request;
         if (request.status !== 'executed' || request.execution?.ok !== true) continue;
-        const receipt = getActionSpec('prompt_doc.update').outputSchema?.safeParse(request.execution.result);
+        const receipt = readPromptDocUpdateOutputSchema()?.safeParse(request.execution.result);
         if (!receipt?.success) continue;
         const accepted = receipt.data as Readonly<{ artifactId: string; revision?: InstructionsDocument['revision'] }>;
         if (accepted.artifactId !== document.artifactId) continue;
@@ -60,7 +68,7 @@ export type PromptDocUpdateApproval = Readonly<{
 /** The edit reviewed by the existing diff surface, through the Action's input schema. */
 export function readPromptDocUpdateApproval(approval: ApprovalRequest): PromptDocUpdateApproval | null {
     if (approval.actionId !== 'prompt_doc.update') return null;
-    const parsed = getActionSpec('prompt_doc.update').inputSchema.safeParse(approval.actionArgs);
+    const parsed = PromptDocUpdateInputSchema.safeParse(approval.actionArgs);
     if (!parsed.success) return null;
     const input = parsed.data as Readonly<{ artifactId: string; title: string; markdown: string;
         expectedRevision?: Readonly<{ headerVersion: number; bodyVersion: number }> }>;

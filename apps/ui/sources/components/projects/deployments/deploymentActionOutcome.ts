@@ -8,7 +8,7 @@ import type { DeploymentEnvironmentDestinationV1, DeploymentEnvironmentTabV1 } f
 import type { DeploymentPreviewEnrollmentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { HappyError } from '@/utils/errors/errors';
 
-import { readActionApprovalRequestCreatedError } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { readActionApprovalRequestCreatedError } from '@/sync/ops/actions/actionResult';
 
 /** The exact target of an existing recovery surface. */
 export type DeploymentRecoveryTarget = Readonly<{ machineId?: string; deploymentId?: string; openProject?: OpenProjectInputV1; statefulService?: string; section?: DeploymentEnvironmentDestinationV1['section']; storedDefinition?: boolean }>;

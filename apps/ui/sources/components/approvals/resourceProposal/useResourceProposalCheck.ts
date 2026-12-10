@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isHistoricalPublishApprovalRequestV2, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { PileApplyResultV1, TrashEntryV1 } from '@happier-dev/protocol/storage/storageV1';
 
@@ -389,9 +390,9 @@ export function useResourceProposalCheck(
               const after = facts.get(key);
               if (!before || !after || after.status !== 'present' || after.verdict !== 'keep') return false;
               return before.verdict === after.verdict
-                && JSON.stringify(before.expect) === JSON.stringify(after.expect)
-                && JSON.stringify(before.reason) === JSON.stringify(after.reason)
-                && JSON.stringify(before.loses) === JSON.stringify(after.loses)
+                && sameStrictJsonValue(before.expect, after.expect, { omitUndefinedObjectMembers: true })
+                && sameStrictJsonValue(before.reason, after.reason, { omitUndefinedObjectMembers: true })
+                && sameStrictJsonValue(before.loses, after.loses, { omitUndefinedObjectMembers: true })
                 && before.keptByGuard?.ref === after.keptByGuard?.ref
                 && before.keptByGuard?.label === after.keptByGuard?.label
                 && before.keptByGuard?.reason === after.keptByGuard?.reason;

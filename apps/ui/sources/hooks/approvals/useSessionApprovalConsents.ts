@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   readSessionApprovalConsentsArtifactV1,
   SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1,
@@ -26,6 +27,10 @@ const LOADING: SessionApprovalConsentsState = Object.freeze({
 const UNAVAILABLE: SessionApprovalConsentsState = Object.freeze({
   status: 'unavailable',
 });
+const EMPTY_CANDIDATE_IDS: readonly string[] = Object.freeze([]);
+const CONSENT_INDEX_SCOPE = Object.freeze({ artifactInventoryIndex: true as const });
+const EMPTY_CONSENT_ARTIFACT_SCOPE = Object.freeze({ artifactInventoryIndex: true as const, artifacts: EMPTY_CANDIDATE_IDS });
+
 const EMPTY: SessionApprovalConsentsState = Object.freeze({
   status: 'ready',
   rows: Object.freeze([]),
@@ -107,11 +112,23 @@ export function useSessionApprovalConsents(
       },
     );
   }, [key, profilesGeneration]);
+  const sessionIndexKey = sessionId ? JSON.stringify(['session', sessionId]) : null;
+  const candidateArtifactIds = useStorage(useShallow((state) => {
+    if (!sessionIndexKey) return EMPTY_CANDIDATE_IDS;
+    const ids = state.artifactInventoryIndex.get(sessionIndexKey);
+    return ids && ids.size > 0 ? Array.from(ids) : EMPTY_CANDIDATE_IDS;
+  }), CONSENT_INDEX_SCOPE);
+  const artifactScope = React.useMemo(
+    () => (candidateArtifactIds.length > 0
+      ? { artifactInventoryIndex: true as const, artifacts: candidateArtifactIds }
+      : EMPTY_CONSENT_ARTIFACT_SCOPE),
+    [candidateArtifactIds],
+  );
   const artifact = useStorage((state) =>
-    sessionId
+    sessionId && candidateArtifactIds.length > 0
       ? selectSessionApprovalConsentsArtifact(state, sessionId)
       : undefined,
-  );
+  artifactScope);
   useRetainArtifactBodies(artifact ? [artifact.id] : [], serverId);
   const needsBody = artifact !== undefined && artifact.body === undefined;
   React.useEffect(() => {

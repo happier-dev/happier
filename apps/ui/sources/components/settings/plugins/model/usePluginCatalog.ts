@@ -1,6 +1,7 @@
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { RegistryActionFailure } from '@/registries/registryActionFailure';
 import * as React from 'react';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { registryMarketplaceSourceV1, registryPluginSummaryV1, type RegistryItemV1, type RegistryItemPointerV1 } from '@happier-dev/protocol/registries';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -124,7 +125,7 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
     const refresh = primaryListing ? selected.refresh : browse.refresh;
     const request = React.useCallback((query: CatalogQuery) => {
         setPagingError(null);
-        if (requested?.accountKey === accountKey && JSON.stringify(requested.query) === JSON.stringify(query)) void refresh();
+        if (requested?.accountKey === accountKey && sameStrictJsonValue(requested.query, query, { omitUndefinedObjectMembers: true })) void refresh();
         else setRequested({ accountKey, query });
     }, [accountKey, requested, refresh]);
     const seededListing = params.selection !== undefined;

@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { z } from 'zod/mini';
 import {
     ProjectSourcesListOutputV1Schema, ProjectSourcesReadOutputV1Schema, ProjectSourcesCreateActionInputV1Schema,
@@ -97,10 +98,10 @@ function createIdentity(draft: ProjectSourceDraft) {
 function editedFields(draft: ProjectSourceDraft, basis: ProjectSourceDraft): ProjectSourcesUpdateInputV1['patch'] {
     return {
         ...(draft.name !== basis.name ? { name: draft.name } : {}),
-        ...(JSON.stringify(draft.repository) !== JSON.stringify(basis.repository) ? { repository: draft.repository ?? null } : {}),
+        ...(!sameStrictJsonValue(draft.repository, basis.repository, { omitUndefinedObjectMembers: true }) ? { repository: draft.repository ?? null } : {}),
         ...(draft.defaultRef !== basis.defaultRef ? { defaultRef: draft.defaultRef || null } : {}),
         ...(draft.subdir !== basis.subdir ? { subdir: draft.subdir || null } : {}),
-        ...(JSON.stringify(draft.audience) !== JSON.stringify(basis.audience) ? { audience: draft.audience ?? [] } : {}),
+        ...(!sameStrictJsonValue(draft.audience, basis.audience, { omitUndefinedObjectMembers: true }) ? { audience: draft.audience ?? [] } : {}),
     };
 }
 
@@ -323,15 +324,15 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                 return;
             }
             if (uncertainDraft) createRetryConfirmed = false;
-            const append = Boolean(cursor) && query === state.catalogQuery && JSON.stringify(audience) === JSON.stringify(state.catalogAudience);
-            if (listRequest && !listRequest.signal.aborted && !cursor && query === state.query && JSON.stringify(audience) === JSON.stringify(state.audience)) {
+            const append = Boolean(cursor) && query === state.catalogQuery && sameStrictJsonValue(audience, state.catalogAudience, { omitUndefinedObjectMembers: true });
+            if (listRequest && !listRequest.signal.aborted && !cursor && query === state.query && sameStrictJsonValue(audience, state.audience, { omitUndefinedObjectMembers: true })) {
                 await listSettlement;
                 return;
             }
             listRequest?.abort();
             const request = new AbortController();
             listRequest = request;
-            const changedFilter = query !== state.catalogQuery || JSON.stringify(audience) !== JSON.stringify(state.catalogAudience);
+            const changedFilter = query !== state.catalogQuery || !sameStrictJsonValue(audience, state.catalogAudience, { omitUndefinedObjectMembers: true });
             publish({ status: 'loading', query, audience, ...(uncertainDraft ? { uncertainCreate: true } : {}),
                 ...(!append && changedFilter ? { coverage: { complete: false, nextCursor: null } } : {}) });
             listSettlement = (async () => { try {

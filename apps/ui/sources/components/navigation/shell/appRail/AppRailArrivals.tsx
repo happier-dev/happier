@@ -23,6 +23,7 @@ import {
 } from '@/sync/domains/state/appRailArrivalsUiState';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { ICON_SIZE, Icon, type IconName } from '@/components/ui/icons/Icon';
 import { useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
@@ -155,6 +156,14 @@ const MachinesArrivalFact = React.memo(function MachinesArrivalFact(
   const [desktop] = React.useState(() => desktopHostKind() !== null);
   const thisMachineId = useThisComputerMachineId(undefined, desktop);
   const { scope } = props;
+  const machineListScope = React.useMemo(() => {
+    const homeKeys = resolveSessionListHomeSubscriptionKeys(scope.serverId);
+    return {
+      machineListByServerId: homeKeys,
+      machineListStatusByServerId: homeKeys,
+      machines: true as const,
+    };
+  }, [scope.serverId]);
   const hasOther = useStorage(
     React.useCallback(
       (
@@ -176,6 +185,7 @@ const MachinesArrivalFact = React.memo(function MachinesArrivalFact(
       },
       [desktop, scope, thisMachineId],
     ),
+    machineListScope,
   );
   useArriveWhen('app-rail-machines', hasOther, props.onArrive);
   return null;

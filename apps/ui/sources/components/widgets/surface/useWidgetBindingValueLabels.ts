@@ -13,10 +13,18 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { resolveExactServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 
 import { describeWidgetBindingPinValue, summarizeWidgetBindingReadings, type WidgetBindingLabelField, type WidgetBindingReading, type WidgetBindingValueLabel, type WidgetBindingValueLabels } from './widgetBindingValueLabel';
+
+const EMPTY_WIDGET_KEYS: readonly string[] = Object.freeze([]);
+const EMPTY_WIDGET_MACHINE_SCOPE = Object.freeze({
+    machines: EMPTY_WIDGET_KEYS,
+    machineListByServerId: EMPTY_WIDGET_KEYS,
+    machineListStatusByServerId: EMPTY_WIDGET_KEYS,
+});
 
 const sessionName = (source: SessionDisplayNameSource | null) => source ? getSessionName(source, source.serverId) : null;
 
@@ -59,6 +67,26 @@ export function useWidgetBindingValueLabels(
         scope: entry.workspace, workspaceRefs: readProjectWorkspaceRefs(state), fallbackPathLabel: entry.workspace.rootPath,
         legacyLabel: entry.workspace.label,
     }).displayTitle : null)));
+    const machineSubscriptionScope = React.useMemo(() => {
+        const machineIds = new Set<string>();
+        const homeKeys = new Set<string>();
+        const activeServerId = getActiveServerSnapshot().serverId;
+        for (const entry of entries) {
+            if (!entry.machine) continue;
+            if (entry.machine.machineId) machineIds.add(entry.machine.machineId);
+            const targetServerId = entry.machine.serverId ?? activeServerId;
+            if (targetServerId) {
+                for (const key of resolveSessionListHomeSubscriptionKeys(targetServerId)) homeKeys.add(key);
+            }
+        }
+        if (machineIds.size === 0 && homeKeys.size === 0) return EMPTY_WIDGET_MACHINE_SCOPE;
+        const resolvedHomeKeys = [...homeKeys];
+        return {
+            machines: [...machineIds],
+            machineListByServerId: resolvedHomeKeys,
+            machineListStatusByServerId: resolvedHomeKeys,
+        };
+    }, [entries]);
     const machineNames = useStorage(useShallow(state => entries.map(entry => {
         if (!entry.machine) return null;
         const machine = resolveExactServerScopedMachine({ ...entry.machine,
@@ -67,7 +95,7 @@ export function useWidgetBindingValueLabels(
         // The Home's list disambiguates near-identical names; the frame says the same name as that list.
         const inventory = state.machineListByServerId?.[entry.machine.serverId ?? getActiveServerSnapshot().serverId ?? ''] ?? undefined;
         return machine ? getMachineDisplayName(machine, inventory) : null;
-    })));
+    })), machineSubscriptionScope);
     return React.useMemo(() => {
         let sessionIndex = 0;
         const labels: Record<string, WidgetBindingValueLabel> = Object.create(null);

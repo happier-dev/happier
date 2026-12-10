@@ -9,6 +9,7 @@ import { useStorage } from '@/sync/domains/state/storage';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useIsMachineListSettled } from '@/sync/store/hooks';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { getLocalServiceInventoryState, subscribeLocalServiceInventoryStore } from '@/sync/domains/local/services/inventory/sharedStore';
 import { selectLocalServiceInventoryPresentationRows } from '@/sync/domains/local/services/inventory/store';
 import { getLocalServiceLauncherState, subscribeLocalServiceLauncherStore,
@@ -40,12 +41,23 @@ export function useAppLocalServicesGlance(inputServerId: string): AppLocalServic
     const serverId = resolveMachineDaemonReadServerId(inputServerId);
     const presented = useLayoutPresentationActive();
     const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
-    const machineIds = useStorage(useShallow(state => resolveVisibleMachinesForActiveServerFromState(state, { serverId }).map(machine => machine.id)));
+    const machineListScope = React.useMemo(() => {
+        const homeKeys = resolveSessionListHomeSubscriptionKeys(serverId);
+        return {
+            machineListByServerId: homeKeys,
+            machineListStatusByServerId: homeKeys,
+            machines: true as const,
+        };
+    }, [serverId]);
+    const machineIds = useStorage(useShallow(state => resolveVisibleMachinesForActiveServerFromState(state, { serverId }).map(machine => machine.id)), machineListScope);
     const settled = useIsMachineListSettled(serverId);
     const presence = useMachinePresenceSummaries(serverId, machineIds);
-    const onlineIdsKey = JSON.stringify(machineIds.filter((_id, index) => presence[index]?.reachability === 'reachable'));
+    const onlineIds = machineIds.filter((_id, index) => presence[index]?.reachability === 'reachable');
+    const onlineIdsKey = onlineIds.join('\u0000');
+    const onlineIdsRef = React.useRef(onlineIds);
+    onlineIdsRef.current = onlineIds;
     const keys = React.useMemo<readonly LocalServiceLauncherStoreKeyInput[]>(() => binding
-        ? (JSON.parse(onlineIdsKey) as string[]).map(machineId => ({ machineId, serverId, scope: 'machine',
+        ? onlineIdsRef.current.map(machineId => ({ machineId, serverId, scope: 'machine',
             accountId: binding.accountId, credentialKey: binding.credentialKey })) : [], [binding, onlineIdsKey, serverId]);
     const project = React.useCallback((feeds: readonly MachineFeed[]): AppLocalServicesGlanceState => {
         const rows: AppLocalServicesGlanceState['rows'][number][] = [];

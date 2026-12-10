@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ReviewFindingsV1 } from '@happier-dev/protocol/messages/structured/reviewFindingsV1';
@@ -60,7 +61,7 @@ export function useReviewGroupSiblings(params: Readonly<{
     const publish = React.useCallback((update: (siblings: readonly ReviewGroupSibling[]) => readonly ReviewGroupSibling[]) => {
         setSnapshot((current) => {
             const next = update(current.key === key ? current.siblings : NO_SIBLINGS);
-            return current.key === key && JSON.stringify(current.siblings) === JSON.stringify(next) ? current : { key, siblings: next };
+            return current.key === key && sameStrictJsonValue(current.siblings, next, { omitUndefinedObjectMembers: true }) ? current : { key, siblings: next };
         });
     }, [key]);
 

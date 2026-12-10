@@ -83,6 +83,10 @@ function UsageDayPeakOnly(props: UsageDayInAgentsProps & Readonly<{ model: Usage
   </UsageChartColumn>;
 }
 
+function dayLaneAgentKey(id: string | null): string {
+  return id === null ? 'null' : `a:${id}`;
+}
+
 function UsageDayInAgentsDrawn(props: UsageDayInAgentsProps & Readonly<{ model: UsageDayModel }>) {
   const [width, onLayout] = useUsageChartWidth(props.width);
   const agents = new Map(props.agents.map((agent) => [agent.id, agent]));
@@ -91,7 +95,7 @@ function UsageDayInAgentsDrawn(props: UsageDayInAgentsProps & Readonly<{ model: 
   const lanes = props.model.lanes.filter((lane) => lane.agentTimeMs > 0 || lane.spans.length > 0);
   const name = (id: string | null) => agent(id)?.shortName ?? agent(id)?.name ?? id ?? props.labels.unknownAgent;
   const keyItems = [
-    ...lanes.map((lane) => ({ id: JSON.stringify(lane.agentId), label: name(lane.agentId), value: props.style === 'dial' ? props.labels.duration(lane.agentTimeMs) : undefined,
+    ...lanes.map((lane) => ({ id: dayLaneAgentKey(lane.agentId), label: name(lane.agentId), value: props.style === 'dial' ? props.labels.duration(lane.agentTimeMs) : undefined,
       swatch: { kind: 'dot' as const, color: agent(lane.agentId)?.color ?? ink.neutral } })),
     { id: 'waiting', label: props.labels.waiting, value: String(props.model.waitCount), swatch: { kind: 'hatch' as const, color: ink.text } },
   ];
@@ -177,7 +181,7 @@ function DayLanes(props: DayDrawProps & Readonly<{ phone: boolean }>) {
       {!phone ? svgText.draw({ x: width, y: top + curveHeight + 2, anchor: 'end', text: props.labels.agentTime }, 'agent-time') : null}
       {props.lanes.map((lane, index) => {
         const y = firstLaneY + index * lanePitch;
-        return <G key={JSON.stringify(lane.agentId)}>
+        return <G key={dayLaneAgentKey(lane.agentId)}>
           {/* The gutter cuts a long name with "…" (USAGE-ACCEPT 1122 #38: "Custom ACP /" was clipped); Values keep it whole. */}
           {svgText.draw({ x: 0, y: phone ? y - 4 : y + laneHeight - 3, text: phone ? props.name(lane.agentId)
             : usageChartFitText(props.name(lane.agentId), label - 6, svgText.styles.body.fontSize), tone: 'secondary', size: 'body' })}
@@ -339,7 +343,7 @@ function DayDial(props: DayDrawProps) {
           <Circle cx={center} cy={center} r={inner} fill={props.paint.paper} stroke={ink.grid} strokeWidth={1} />
           {props.lanes.map((lane, index) => {
             const radius = trackStart + index * (trackWidth + 1.6);
-            return <G key={JSON.stringify(lane.agentId)}>
+            return <G key={dayLaneAgentKey(lane.agentId)}>
               <Circle cx={center} cy={center} r={r1(radius)} fill="none" stroke={ink.grid} strokeWidth={trackWidth} />
               {laneArcs[index]!.map(({ d }, segment) => <Path key={segment} d={d} fill="none" stroke={colour(lane.agentId)} strokeWidth={trackWidth} />)}
             </G>;

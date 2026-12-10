@@ -3,7 +3,6 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import type { StartPairingForHomeResult, StartedHomePairing, HomePairingFailureCause } from '@/auth/pairing/startPairingForHome';
 import type { PairingCallTarget, PairingStatus } from '@/sync/api/account/apiPairingAuth';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 type StartPairingResult = { ok: true } | { ok: false; status: number; reason?: 'invalid_invite' | 'update_required' };
 type CancelPairingResult = { ok: true } | { ok: false; status: number };
@@ -107,6 +106,8 @@ export function usePairingSession(params: Readonly<{
             let completing = false;
             const delivered: { current: StartPairingForHomeResult | null } = { current: null };
             const serverId = targetProfileId ?? getActiveServerSnapshot().serverId;
+            const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+            if (!isCurrent()) return { ok: false, status: 409 };
             const execute = createFrontDoorActionExecute(undefined, { homePairingDelivery: {
                 isCurrent, onResult: (result) => { delivered.current = result; },
                 onStatus: (status) => { if (isCurrent()) setStatus(status); },

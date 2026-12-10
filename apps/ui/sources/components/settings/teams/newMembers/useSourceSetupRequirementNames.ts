@@ -3,7 +3,6 @@ import { SourceSetupRequirementsV1Schema } from '@happier-dev/protocol/projects/
 import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import type { ProjectSourceListItemV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 export type SourceSetupRequirementRead =
@@ -62,24 +61,31 @@ export function useSourceSetupRequirementNames(
       known.current.set(source.id, { revision: source.revision, read });
       setEntries(new Map(known.current));
     };
-    const execute = createFrontDoorActionExecute(undefined, {
-      listedProjectSourceRequirements: {
-        scope: { serverId, accountId },
-        rows: new Map(due.map(source => [source.id, source])),
-      },
-    });
     for (const source of due) {
       known.current.set(source.id, { revision: source.revision, read: LOADING });
-      void execute(PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, { serverId, sourceId: source.id }, {
-        surface: 'ui', serverId, expectedAccountId: accountId, signal: request.signal,
-      }).then(outcome => {
-        const parsed = outcome.ok ? SourceSetupRequirementsV1Schema.safeParse(outcome.result) : null;
-        settle(source, parsed?.success ? {
-          status: 'ready', names: parsed.data.kind === 'published' ? parsed.data.names : [],
-        } : FAILED);
-      }, () => settle(source, FAILED));
     }
     setEntries(new Map(known.current));
+    void import('@/sync/ops/actions/frontDoorRuntimeActionExecutor').then(({ createFrontDoorActionExecute }) => {
+      if (request.signal.aborted) return;
+      const execute = createFrontDoorActionExecute(undefined, {
+        listedProjectSourceRequirements: {
+          scope: { serverId, accountId },
+          rows: new Map(due.map(source => [source.id, source])),
+        },
+      });
+      for (const source of due) {
+        void execute(PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, { serverId, sourceId: source.id }, {
+          surface: 'ui', serverId, expectedAccountId: accountId, signal: request.signal,
+        }).then(outcome => {
+          const parsed = outcome.ok ? SourceSetupRequirementsV1Schema.safeParse(outcome.result) : null;
+          settle(source, parsed?.success ? {
+            status: 'ready', names: parsed.data.kind === 'published' ? parsed.data.names : [],
+          } : FAILED);
+        }, () => settle(source, FAILED));
+      }
+    }, () => {
+      for (const source of due) settle(source, FAILED);
+    });
   }, [enabled, serverId, accountId, sources, attempt]);
 
   const retry = React.useCallback(() => {

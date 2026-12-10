@@ -3,9 +3,7 @@ import { ProjectReadinessReadResultV1Schema, type ProjectReadinessReadInputV1,
   type ProjectReadinessReadResultV1 } from '@happier-dev/protocol/projects/readinessV1';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-
-const execute = createFrontDoorActionExecute();
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 type Read = Readonly<{ input: ProjectReadinessReadInputV1; lifetime: ServerAccountScopeLifetime;
   result: ProjectReadinessReadResultV1 | null; pending: boolean; failureCode: string | null }>;
 
@@ -31,7 +29,9 @@ export function useProjectReadiness(lifetime: ServerAccountScopeLifetime | null,
     setRead(previous => ({ input, lifetime, pending: true, failureCode: null,
       result: previous?.input === input && previous.lifetime === lifetime ? previous.result : null }));
     try {
-      const outcome = await execute('projects.readiness.read', input, { surface: 'ui',
+      const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+      if (operation.signal.aborted || !lifetime.isCurrent()) return;
+      const outcome = await createFrontDoorActionExecute()('projects.readiness.read', input, { surface: 'ui',
         serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId, signal: operation.signal });
       requireActionSuccess(outcome, 'projects.readiness.read');
       const result = ProjectReadinessReadResultV1Schema.parse(outcome.result);

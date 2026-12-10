@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { BUILTIN_WORKFLOW_CATALOG_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
@@ -136,7 +137,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         const draft = main && text.trim() ? { [main.name]: text } : {};
         const dismissed = runNow.reviewedSetup();
         const retained = dismissed?.retainedDraft === text
-            && (options?.reuseInputs || JSON.stringify(dismissed.source) === JSON.stringify(entry.source)) ? dismissed : null;
+            && (options?.reuseInputs || sameStrictJsonValue(dismissed.source, entry.source, { omitUndefinedObjectMembers: true })) ? dismissed : null;
         const next = { entry, lifetime, values: retained?.values ?? draft, rawTextValues: retained?.rawTextValues ?? draft,
             roleOverrides: retained?.roleOverrides, visibleTeamId: retained?.visibleTeamId, project: params.project,
             subject: params.subject, origin: params.origin, originSession: options?.originSession ?? params.originSession, onComplete: params.onComplete,

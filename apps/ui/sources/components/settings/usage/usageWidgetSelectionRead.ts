@@ -2,7 +2,6 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { ConnectedServicePoolSelectionGetResponseV1Schema, type ConnectedServicePoolSelectionGetRequestV1,
     type ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 
 export type UsageWidgetSelectionReadResult = Readonly<{
@@ -24,6 +23,9 @@ export async function readUsageWidgetSelection(input: Readonly<{
     const retirement = input.lifetime.onRetire(() => retirementController.abort());
     const cancellation = mergeAbortSignals([retirementController.signal, input.signal]);
     try {
+        if (!input.lifetime.isCurrent()) return failure('action_account_scope_changed');
+        cancellation.signal.throwIfAborted();
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         if (!input.lifetime.isCurrent()) return failure('action_account_scope_changed');
         cancellation.signal.throwIfAborted();
         const result = await createFrontDoorActionExecute()('connectedServices.pools.selection.get', input.request, {

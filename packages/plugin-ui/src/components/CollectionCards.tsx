@@ -490,6 +490,20 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
 
   if (model.keys.length === 0 && props.empty !== undefined) return <View style={fillStyle}>{props.empty}</View>;
 
+  const eligibleKeySet = useMemo(() => (narrow ? new Set(props.eligibleKeys) : null), [narrow, props.eligibleKeys]);
+  const resolveNarrowTabStopKey = (section: HappierCollectionSection<Item>, columnKey: string): HappierCollectionKey | null => {
+    const anchor = model.viewport('board', columnKey).anchorRef.current;
+    let firstEligible: HappierCollectionKey | null = null;
+    for (let i = 0; i < section.items.length; i += 1) {
+      const key = model.keyOf(section.items[i]!);
+      if (key === props.tabStopKey) return props.tabStopKey;
+      if (eligibleKeySet?.has(key)) {
+        if (key === anchor) return key;
+        if (firstEligible === null) firstEligible = key;
+      }
+    }
+    return firstEligible;
+  };
   const columnFor = (section: HappierCollectionSection<Item>, index: number, style: HappierStyleProp, showHeader: boolean) => {
     const columnKey = columnKeys[index]!;
     return (
@@ -506,9 +520,7 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
         useRowActions={props.useRowActions}
         useRowItem={props.useRowItem}
         eligibleKeys={props.eligibleKeys}
-        tabStopKey={narrow && !section.items.some(item => model.keyOf(item) === props.tabStopKey)
-          ? section.items.map(model.keyOf).find(key => key === model.viewport('board', columnKey).anchorRef.current && props.eligibleKeys.includes(key))
-            ?? section.items.map(model.keyOf).find(key => props.eligibleKeys.includes(key)) ?? null : props.tabStopKey}
+        tabStopKey={narrow ? resolveNarrowTabStopKey(section, columnKey) : props.tabStopKey}
         onFocusedKeyChange={props.onFocusedKeyChange}
         style={style}
         showHeader={showHeader}

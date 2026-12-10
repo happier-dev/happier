@@ -7,10 +7,7 @@ import {
 } from '@/sync/api/plugins/webhooks/endpointActions';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
-import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resolvePluginEventAutomationObserverMaterialization } from './pluginEventAutomationObservationBinding';
-
-const executePluginWebhookEndpointAction = createFrontDoorUiActionExecutor();
 
 export type PluginEventAutomationWebhookEndpoint = Readonly<{
     webhookEndpointId: string;
@@ -151,9 +148,12 @@ export async function ensurePluginEventAutomationWebhookEndpoint(params: Readonl
     });
     if (!input.success) return { kind: 'unavailable' };
 
-    const execute = params.executeAction ?? executePluginWebhookEndpointAction;
     let result: PluginWebhookEndpointEnsureResultV1;
     try {
+        const execute = params.executeAction ?? (await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')).createFrontDoorUiActionExecutor();
+        if (aborted() || !params.accountLifetime.isCurrent()) {
+            return { kind: 'unavailable' };
+        }
         result = PluginWebhookEndpointEnsureResultV1Schema.parse(
             await execute('plugin.webhook.endpoint.ensure', input.data),
         );
@@ -199,9 +199,12 @@ export async function readPluginEventAutomationWebhookEndpoint(params: Readonly<
     });
     if (!input.success) return { kind: 'unavailable' };
 
-    const execute = params.executeAction ?? executePluginWebhookEndpointAction;
     let result: PluginWebhookEndpointReadResultV1;
     try {
+        const execute = params.executeAction ?? (await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')).createFrontDoorUiActionExecutor();
+        if (aborted() || !params.accountLifetime.isCurrent()) {
+            return { kind: 'unavailable' };
+        }
         result = PluginWebhookEndpointReadResultV1Schema.parse(
             await execute('plugin.webhook.endpoint.read', input.data),
         );
