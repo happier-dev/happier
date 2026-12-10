@@ -426,6 +426,20 @@ execution runtime. These paths do not advertise unsupported Connected Accounts.
 Account-backed turns, renewal and resume remain live validation work; native
 source inspection and dummy probes do not establish billing or entitlement.
 
+### Devin Cloud (0.3 development)
+
+Devin's REST v3 Agent contribution uses a separate Connected Account purpose
+from the native CLI. The credential runtime verifies the service-user
+organization through `GET /v3/self`. The admitted Session checks the organization
+on that same authorized bearer materialization before it contacts Devin. It
+keeps the submitted organization and repository on the retained Cloud descriptor
+and directs follow-up to the exact returned Devin Session ID.
+
+The paired Machine reads Devin's history and status on explicit Session refresh.
+The ordinary replay writer persists vendor event IDs, status, pull request
+links and cumulative ACUs with the Devin organization and Session as provenance.
+[Devin REST v3 OpenAPI](https://docs.devin.ai/v3-openapi.json)
+
 ### Vercel AI Gateway (0.3 development)
 
 The development Provider plugin in `packages/plugins/vercel-ai-gateway` declares

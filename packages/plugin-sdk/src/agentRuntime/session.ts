@@ -947,6 +947,20 @@ export interface AgentSessionRuntime extends Disposable {
     row: JsonValue;
     phase?: 'initial_replay';
   }>): Promise<void>;
+  /** Fetch catch-up history for this admitted Cloud Session on current user demand. */
+  readCloudTranscript?(input: Readonly<{
+    after: string | null;
+    signal: AbortSignal;
+  }>): Promise<
+    | Readonly<{
+        status: 'replay';
+        events: readonly Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' | 'tool-call' | 'tool-result' }>[];
+        nextCursor: string | null;
+        /** Exact active Host Turn outcome, published by the host after durable transcript replay. */
+        terminalTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' }>;
+      }>
+    | Readonly<{ status: 'unavailable' | 'unsupported'; diagnostic: PluginDiagnosticData }>
+  >;
   connectedServiceApplicationSettled?(request: Readonly<{
     serviceId: string;
     groupId: string;

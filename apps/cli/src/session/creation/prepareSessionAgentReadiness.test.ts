@@ -4,6 +4,17 @@ import { SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machi
 
 import { prepareSessionAgentReadiness } from './prepareSessionAgentReadiness';
 
+it('leaves qualification to the selected API-native Cloud credential owner before birth', async () => {
+  const nativeRefusal: ActionExecuteFailure = {
+    ok: false, errorCode: 'agent_cli_missing', error: 'Native executable unavailable', effectAttempted: false,
+  };
+  await expect(prepareSessionAgentReadiness({
+    machineId: 'plugin-machine', serverId: 'home', agentId: 'fixture.api-cloud/agent',
+    cloudCredentialPurpose: { consumer: { pluginId: 'fixture.api-cloud', localId: 'agent' }, purpose: 'cloud-launch' },
+    invoke: async () => nativeRefusal,
+  })).resolves.toBeNull();
+});
+
 it.each([true, false])('requires the contributed Agent executable before Session birth (installed: %s)', async installed => {
   const agentId = 'qa.w15-media/native-media';
   const result = await prepareSessionAgentReadiness({ machineId: 'plugin-machine', serverId: 'home', agentId,

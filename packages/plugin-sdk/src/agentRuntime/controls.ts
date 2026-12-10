@@ -4,6 +4,7 @@ import type { SessionGoalControlFailureV1 } from '../actions/dtos/pluginActionDt
 import type { SkillCatalogItemV1 } from '@happier-dev/protocol/runtime/catalog/skills';
 import type { SessionRollbackEffects, SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
 import type { AgentSessionConfigurationSnapshotV1 } from '@happier-dev/protocol/runtime';
+import type { QualifiedConnectedAccountPurposeV1 } from '../connectedAccounts.js';
 import type {
   AgentSessionExecutionRunRuntimeFactoryV1,
 } from './executionRun.js';
@@ -287,6 +288,8 @@ export function resolveProviderAttachStartingMode(
 
 export interface AgentSessionRuntimeFactory {
   readonly transcriptIdentity?: AgentTranscriptIdentityCodec;
+  /** An API-native Cloud launch uses this requester-bound purpose instead of native CLI qualification. */
+  readonly cloudCredentialPurpose?: QualifiedConnectedAccountPurposeV1;
   /** Resolve the Agent-owned runtime descriptor from the admitted Cloud selection. */
   readonly resolveRetainedSourceDescriptor?: (
     selection: NonNullable<AgentSessionConfigurationSnapshotV1['providerSessionResume']>,

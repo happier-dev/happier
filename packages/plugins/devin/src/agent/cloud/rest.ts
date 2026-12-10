@@ -1,0 +1,116 @@
+import { isRecord } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { HttpService } from '@happier-dev/plugin-sdk/http';
+
+export const DEVIN_REST_ORIGIN = 'https://api.devin.ai';
+
+function invalidResponse(): never {
+    throw new PluginError({ code: 'devin_rest_invalid_response', message: 'Devin returned an invalid session response.' });
+}
+
+function readHttpsUrl(value: unknown): string {
+    if (typeof value !== 'string' || !URL.canParse(value)) return invalidResponse();
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password) return invalidResponse();
+    return url.href;
+}
+
+function readSession(value: unknown, orgId: string, sessionId?: string) {
+    if (!isRecord(value) || typeof value.session_id !== 'string' || !value.session_id
+        || value.org_id !== orgId || (sessionId !== undefined && value.session_id !== sessionId)
+        || typeof value.status !== 'string'
+        || typeof value.acus_consumed !== 'number' || !Number.isFinite(value.acus_consumed)
+        || !Array.isArray(value.pull_requests)) return invalidResponse();
+
+    return {
+        sessionId: value.session_id,
+        url: readHttpsUrl(value.url),
+        updatedAt: typeof value.updated_at === 'number' && Number.isFinite(value.updated_at) ? value.updated_at : null,
+        status: value.status,
+        statusDetail: typeof value.status_detail === 'string' ? value.status_detail : null,
+        acusConsumed: value.acus_consumed,
+        pullRequests: value.pull_requests.map((pullRequest: unknown) => {
+            if (!isRecord(pullRequest)) return invalidResponse();
+            return {
+                url: readHttpsUrl(pullRequest.pr_url),
+                state: typeof pullRequest.pr_state === 'string' ? pullRequest.pr_state : null,
+            };
+        }),
+    };
+}
+
+function readMessagePage(value: unknown) {
+    if (!isRecord(value) || !Array.isArray(value.items)) return invalidResponse();
+    const nextCursor = typeof value.end_cursor === 'string' && value.end_cursor ? value.end_cursor : null;
+    if (value.has_next_page === true && !nextCursor) return invalidResponse();
+
+    return {
+        messages: value.items.map((row: unknown) => {
+            if (!isRecord(row) || typeof row.event_id !== 'string' || !row.event_id
+                || (row.source !== 'devin' && row.source !== 'user')
+                || typeof row.message !== 'string' || typeof row.created_at !== 'number'
+                || !Number.isFinite(row.created_at)) return invalidResponse();
+            return { eventId: row.event_id, source: row.source, text: row.message, createdAt: row.created_at };
+        }),
+        nextCursor,
+        hasMore: value.has_next_page === true,
+    };
+}
+
+/** The caller supplies the organization already selected by Connected Account admission. */
+export function createDevinRestSessionClient({ orgId, http, headers }: Readonly<{
+    orgId: string;
+    http: Pick<HttpService, 'request'>;
+    headers: Readonly<Record<string, string>>;
+}>) {
+    const sessions = `/v3/organizations/${encodeURIComponent(orgId)}/sessions`;
+    const retainedPath = (sessionId: string) => `${sessions}/${encodeURIComponent(sessionId)}`;
+
+    async function request(path: string, operation: Readonly<
+        { method: 'GET' } | { method: 'POST'; body: Readonly<Record<string, string | readonly string[]>> }
+    >, signal?: AbortSignal): Promise<unknown> {
+        const response = await http.request({
+            url: DEVIN_REST_ORIGIN + path,
+            method: operation.method,
+            redirect: 'error',
+            headers: {
+                ...headers,
+                Accept: 'application/json',
+                ...(operation.method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+            },
+            ...(operation.method === 'POST'
+                ? { body: new TextEncoder().encode(JSON.stringify(operation.body)) }
+                : {}),
+        }, { signal });
+        if (response.status < 200 || response.status >= 300) {
+            throw new PluginError({
+                code: response.status === 401 ? 'credential_unavailable'
+                    : response.status === 403 ? 'permission_denied' : 'devin_rest_request_rejected',
+                message: 'Devin returned an error for the session request.',
+                details: { status: response.status },
+            });
+        }
+        try {
+            return JSON.parse(new TextDecoder().decode(response.body));
+        } catch {
+            return invalidResponse();
+        }
+    }
+
+    return {
+        async start(input: Readonly<{ text: string; repo: string }>, signal?: AbortSignal) {
+            return readSession(await request(sessions, { method: 'POST', body: { prompt: input.text, repos: [input.repo] } }, signal), orgId);
+        },
+        async send(sessionId: string, text: string, signal?: AbortSignal) {
+            const response = await request(`${retainedPath(sessionId)}/messages`, { method: 'POST', body: { message: text } }, signal);
+            return readSession(response, orgId, sessionId);
+        },
+        async read(sessionId: string, signal?: AbortSignal) {
+            return readSession(await request(retainedPath(sessionId), { method: 'GET' }, signal), orgId, sessionId);
+        },
+        async readMessages(sessionId: string, after?: string, signal?: AbortSignal) {
+            const query = after ? '?' + new URLSearchParams({ after }) : '';
+            return readMessagePage(await request(`${retainedPath(sessionId)}/messages${query}`, { method: 'GET' }, signal));
+        },
+    };
+}

@@ -80,6 +80,7 @@ export type PluginRuntimeHookOperations = RuntimeTurnOperations & Readonly<{
     readExecutionRunRolePolicy?: SessionRuntimeControls['readExecutionRunRolePolicy'];
     controlNativeSubagent?: SessionRuntimeControls['controlNativeSubagent'];
     manageSessionHooks?: SessionRuntimeControls['manageSessionHooks'];
+    observeCloudTranscript?: SessionRuntimeControls['observeCloudTranscript'];
     refreshGoal?: SessionRuntimeControls['refreshGoal'];
     refreshSkills?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionRuntime['refreshSkills'];
     setGoal?: SessionRuntimeControls['setGoal'];

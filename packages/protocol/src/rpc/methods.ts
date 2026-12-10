@@ -649,6 +649,7 @@ export const SESSION_RPC_METHODS = {
   SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ACCEPTED_V1: 'session.pendingMessage.composerAdmission.accepted.v1',
   SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ABANDONED_V1: 'session.pendingMessage.composerAdmission.abandoned.v1',
   SESSION_WORK_STATE_GET: 'session.workState.get',
+  SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1: 'session.cloudTranscript.observe.v1',
   SESSION_GOAL_GET: 'session.goal.get',
   SESSION_GOAL_SET: 'session.goal.set',
   SESSION_GOAL_CLEAR: 'session.goal.clear',

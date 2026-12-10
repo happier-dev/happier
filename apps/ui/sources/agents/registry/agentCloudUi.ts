@@ -7,6 +7,7 @@ import type { SessionCredentialReadinessV1 } from '@happier-dev/protocol/session
 import type { CanonicalAgentId } from './registryCore';
 import { isBundledAgentId } from './registryCore';
 import { codexCloudUi } from './agentUiBehavior/codexCloudUi';
+import { devinCloudUi } from './agentUiBehavior/devinCloudUi';
 
 export type AgentCloudControllerProps = Readonly<{
     machineId: string | null;
@@ -48,6 +49,7 @@ export type AgentCloudUi = Readonly<{
 
 const bundledCloudUi: Readonly<Partial<Record<CanonicalAgentId, AgentCloudUi>>> = {
     codex: codexCloudUi,
+    devin: devinCloudUi,
 };
 
 export function resolveAgentCloudUi(agentId: string | null | undefined): AgentCloudUi | undefined {

@@ -5970,6 +5970,20 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "method": "session.cloudTranscript.observe.v1",
+    "ownerPacket": "PMS-5",
+    "rationale": "Only the admitted Session owner may request Cloud history and durable transcript publication.",
+    "routeClass": "server_required",
+    "rpcClassification": "internal_only",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "durable_session_write",
+    "sharedMachineAccess": "use",
+  },
+  {
     "actionSpecId": "session.checkpoint_code_rollback",
     "method": "session.checkpointCodeRollback",
     "ownerPacket": "PMS-5",

@@ -672,6 +672,8 @@ import { publishAcpSessionModeOverrideToMetadata as publishAcpSessionModeOverrid
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { ResolvedServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { isRpcMethodNotFoundResult, RPC_ERROR_CODES, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 import { MessageAckResponseSchema, type MessageAckResponse } from '@happier-dev/protocol/updates';
 import { resolveRuntimeFeatureDecisionOrThrow } from '@/sync/domains/features/featureDecisionInputs';
@@ -4180,13 +4182,18 @@ class Sync {
             this.ensureInitialSessionMessages(sessionId);
         };
 
-        onSessionVisible = (sessionId: string) => {
+        onSessionVisible = (sessionId: string, demand?: AbortSignal) => {
             if (this.embedSessionScope && (sessionId !== this.embedSessionScope.scope.sessionId || !this.embedSessionScope.isCurrent())) return;
             // Entering a Session presents its current state, not the state one frame behind.
             socketApplyFrame.flushNow();
             const session = storage.getState().sessions[sessionId];
             const address = normalizeSessionAddress(session?.serverId, sessionId);
             if (address) this.readSessionSystemRecordObservation(address)?.repository.refreshObserved({ session: address });
+            if (demand) {
+                fireAndForget(this.observeCloudSessionTranscript(sessionId, demand), {
+                    tag: 'Sync.onSessionVisible.cloudTranscript',
+                });
+            }
             // Opening a session grows the hydrated working set; bound it (coalesced sweep).
             this.sessionTranscriptRetention.scheduleSweep();
             const prevViewport = this.getSessionViewport(sessionId);
@@ -4260,6 +4267,31 @@ class Sync {
             });
         }
 
+        private observeCloudSessionTranscript = async (
+            sessionId: string,
+            demand: AbortSignal,
+        ): Promise<SessionCloudTranscriptObservationResultV1 | undefined> => {
+            if (this.embedSessionScope || demand.aborted) return;
+            const session = storage.getState().sessions[sessionId];
+            const address = normalizeSessionAddress(session?.serverId, sessionId);
+            if (!session || !address) return;
+            const descriptor = readRuntimeDescriptorV1FromMetadata(readSessionOwnerMetadataView(session));
+            if (descriptor?.agent.source !== 'cloud') return;
+            const unavailable = { status: 'unavailable', code: 'target_unavailable' } as const;
+            try {
+                const result = await this.withSessionRequestLifetime(demand, signal =>
+                    sessionRpcWithPreferredSessionScope<SessionCloudTranscriptObservationResultV1, Record<string, never>>({
+                        ...address,
+                        method: SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1,
+                        payload: {}, signal,
+                    }));
+                return result?.status === 'observed' || result?.status === 'unsupported' || result?.status === 'unavailable'
+                    ? result : unavailable;
+            } catch {
+                return unavailable;
+            }
+        };
+
         refreshSessionMessages = async (
             sessionId: string,
             options?: Readonly<{
@@ -4268,10 +4300,17 @@ class Sync {
                 scopeCurrentness?: () => boolean;
                 /** Start the shared retry cycle without waiting for an unbounded background retry. */
                 awaitQueue?: boolean;
+                /** Lifetime of a direct person-requested transcript refresh on the mounted view. */
+                cloudObservationDemand?: AbortSignal;
             }>,
         ): Promise<void> => {
             const normalized = String(sessionId ?? '').trim();
             if (!normalized) return;
+            if (options?.cloudObservationDemand) {
+                fireAndForget(this.observeCloudSessionTranscript(normalized, options.cloudObservationDemand), {
+                    tag: 'Sync.refreshSessionMessages.cloudTranscript',
+                });
+            }
             if (options?.authority) {
                 const authority = options.authority;
                 const cipherLifetime = captureEncryptionGenerationCurrentness(authority.context.encryption, authority.scope);

@@ -7230,6 +7230,21 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
   newSession: {
     managedProjectInPlace: ({ folder }: { folder: string }) => `在 ${folder} 中`,
     managedProjectControllerCopy: ({ machine }: { machine: string }) => `在 ${machine} 的副本中`,
+    devinCloud: {
+      inCloud: '在 Devin Cloud 中執行',
+      organization: '組織 ID',
+      repository: '存放庫',
+      environmentRequired: '輸入 Devin 組織 ID 和存放庫即可開始',
+      textOnly: "Devin Cloud 支援文字訊息。",
+      consequence: 'Devin 會在雲端處理此存放庫。重新整理工作階段即可查看更新。',
+      checking: '正在檢查 Devin Cloud 連線…',
+      connectKey: '連接 Devin Cloud 服務使用者金鑰',
+      ready: 'Devin Cloud 已就緒',
+      readinessUnknown: 'Devin Cloud 就緒狀態未知',
+      open: '在 Devin 中開啟',
+      waiting: '需要在 Devin 中輸入',
+      paused: '重新整理以查看 Devin 中的更新',
+    },
     remoteWorkspaceWhere: {
       title: '執行位置',
       livesIn: ({ project, workspace }: { project: string; workspace: string }) => `${project} 位於 ${workspace}`,

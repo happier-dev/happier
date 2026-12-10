@@ -217,6 +217,11 @@ export const SessionTranscriptObservationAckV1Schema = lazyZodSchema(() => z.uni
 export type SessionTranscriptObservationCapabilityAckV1 = z.infer<typeof SessionTranscriptObservationCapabilityAckV1Schema>;
 export type SessionTranscriptObservationAckV1 = z.infer<typeof SessionTranscriptObservationAckV1Schema>;
 
+/** Private response to current mounted Session demand. Transcript rows arrive through ordinary Session sync. */
+export type SessionCloudTranscriptObservationResultV1 =
+  | Readonly<{ status: 'observed' }>
+  | Readonly<{ status: 'unavailable' | 'unsupported'; code: string }>;
+
 export const SessionTranscriptObservationBatchInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   sessionId: NonBlankStringSchema,

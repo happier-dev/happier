@@ -21,12 +21,14 @@ describe('Devin activation', () => {
     await activation.dispose();
   });
 
-  it('leaves Sessions to the host declarative ACP owner instead of a plugin runtime', async () => {
+  it('attests the Cloud runtime leaf beside the host declarative ACP owner', async () => {
     const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     const registration = activation.registration('agents', 'devin');
-    expect(registration?.factory).toBeUndefined();
-    expect(registration?.sessionRunnerFactory).toBeUndefined();
-    expect(PLUGIN_MANIFEST.contributes.agents[0]?.runtime).toMatchObject({ kind: 'acp' });
+    expect(registration).toMatchObject({
+      factory: expect.any(Function),
+      sessionRunnerFactory: { module: './agent/cloud/runtime', export: 'createDevinCloudRuntime', runtimeApiVersion: 1 },
+    });
+    expect(PLUGIN_MANIFEST.contributes.agents[0]?.runtime).toMatchObject({ kind: 'acp', cloud: true });
     await activation.dispose();
   });
 

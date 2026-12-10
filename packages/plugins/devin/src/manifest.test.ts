@@ -10,7 +10,7 @@ describe('Devin plugin manifest', () => {
     expect(publicManifest.ok).toBe(true);
     expect(PLUGIN_MANIFEST).toMatchObject({
       id: 'happier.agent.devin',
-      entrypoints: { daemon: './.happier-plugin/daemon.js' },
+      entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
       hostAccess: {
         required: [{
           id: 'devin-oauth',
@@ -39,6 +39,7 @@ describe('Devin plugin manifest', () => {
           },
           runtime: {
             kind: 'acp',
+            cloud: true,
             transport: {
               kind: 'stdio',
               executable: { kind: 'systemTool', id: 'devin-cli' },

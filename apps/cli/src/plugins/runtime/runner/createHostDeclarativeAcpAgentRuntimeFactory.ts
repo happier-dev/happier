@@ -18,6 +18,7 @@ export function createHostDeclarativeAcpAgentRuntimeFactory(
         const resolveCloudDescriptor = cloudSessions.resolveRetainedSourceDescriptor.bind(cloudSessions);
         const sessions: NonNullable<typeof local.sessions> = {
             ...localSessions,
+            ...(cloudSessions.cloudCredentialPurpose ? { cloudCredentialPurpose: cloudSessions.cloudCredentialPurpose } : {}),
             resolveRetainedSourceDescriptor(selection) {
                 if (selection.source !== 'cloud') return null;
                 const descriptor = resolveCloudDescriptor(selection);

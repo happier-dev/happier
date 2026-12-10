@@ -668,11 +668,16 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
         isCurrent: params.isCurrent,
     });
     const terminal = runtimeSurfaces?.terminal;
-    const resolveRetainedSource = params.runtime.sessions?.resolveRetainedSourceDescriptor;
-    const retainedSourceBinding: Pick<BackendExecutionSurfaces, 'resolveRetainedSourceDescriptor'> = resolveRetainedSource
-        ? { resolveRetainedSourceDescriptor(selection) {
+    const sessions = params.runtime.sessions;
+    const retainedSourceBinding: Pick<BackendExecutionSurfaces, 'resolveRetainedSource'> = sessions?.resolveRetainedSourceDescriptor
+        ? { resolveRetainedSource(selection) {
             assertCurrentNativeAgentSurfaceGeneration(params);
-            return resolveRetainedSource(selection);
+            const descriptor = sessions.resolveRetainedSourceDescriptor?.(selection);
+            if (!descriptor) return null;
+            return { descriptor,
+                ...(descriptor.agent.source === 'cloud' && sessions.cloudCredentialPurpose
+                    ? { cloudCredentialPurpose: sessions.cloudCredentialPurpose } : {}),
+            };
         } }
         : {};
     const terminalSurfaceAvailable = Boolean(

@@ -96,6 +96,7 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ACCEPTED_V1]: 'submitAgentInput',
   [SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ABANDONED_V1]: 'submitAgentInput',
   [SESSION_RPC_METHODS.SESSION_WORK_STATE_GET]: { authority: 'readTranscript', actionId: 'session.work_state.get' },
+  [SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1]: 'sessionOwner',
   [SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE]: { authority: 'submitAgentInput', actionId: 'session.needs_you.raise' },
   [SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1]: { authority: 'submitAgentInput', actionId: 'session.user_action.answer', serverMintedContext: 'session.permission.respond' },
   [SESSION_RPC_METHODS.SESSION_GOAL_GET]: 'readTranscript',

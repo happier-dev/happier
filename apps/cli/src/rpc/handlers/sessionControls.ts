@@ -22,6 +22,7 @@ import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/proto
 import { NativeSubagentControlRequestV1Schema } from '@happier-dev/protocol/sessions/subagents';
 import { ManagedSessionHookRequestV1Schema } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 
 import type { Metadata } from '@/api/types';
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
@@ -91,6 +92,7 @@ export type SessionRuntimeControls = {
     cleanup(): void | Promise<void>;
   }> | null>;
   refreshGoal?: () => unknown;
+  observeCloudTranscript?: (signal?: AbortSignal) => Promise<SessionCloudTranscriptObservationResultV1>;
   setGoal?: (
     objective: string | undefined,
     options?: Readonly<{
@@ -431,6 +433,16 @@ export function registerSessionControlHandlers(
     const parsed = SessionWorkStateGetRequestV1Schema.safeParse(raw);
     if (!parsed.success) return invalidInput();
     return { workState: readWorkState(opts.getSessionMetadata) };
+  });
+
+  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1, async (raw: unknown, context) => {
+    if (!z.strictObject({}).safeParse(raw).success) return invalidInput();
+    const unavailable = { status: 'unavailable', code: 'target_unavailable' } as const;
+    if (!opts.sessionRuntimeControls?.observeCloudTranscript) {
+      const ready = await opts.waitForSessionRuntimeControls?.(context?.signal);
+      if (ready === false || context?.signal.aborted) return unavailable;
+    }
+    return await opts.sessionRuntimeControls?.observeCloudTranscript?.(context?.signal) ?? unavailable;
   });
 
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_GOAL_GET, async (raw: unknown, context) => {

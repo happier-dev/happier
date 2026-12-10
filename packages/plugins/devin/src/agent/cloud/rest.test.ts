@@ -1,0 +1,108 @@
+import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
+import { expect, it } from 'vitest';
+
+import { createDevinCloudRuntime } from './runtime.js';
+import { DEVIN_REST_PURPOSE } from './selection.js';
+
+it('continues the exact retained Devin session and reads its terminal result and history', async () => {
+    const sessionId = 'devin-retained';
+    const orgId = 'org-fixture';
+    const base = `/v3/organizations/${orgId}/sessions`;
+    const prUrl = 'https://github.com/fixture/project/pull/42';
+    const session = {
+        session_id: sessionId,
+        org_id: orgId,
+        url: 'https://app.devin.ai/sessions/devin-retained',
+        status: 'running',
+        tags: [],
+        created_at: 1700000000,
+        updated_at: 1700000010,
+        acus_consumed: 1.25,
+        pull_requests: [{ pr_url: prUrl, pr_state: 'open' }],
+    };
+    const calls: Array<Readonly<{ path: string; method: string; body: unknown }>> = [];
+    const http = createPluginHttpFixture({
+        async request(request) {
+            const url = new URL(request.url);
+            const path = url.pathname + url.search;
+            const body = request.body ? JSON.parse(new TextDecoder().decode(request.body)) : undefined;
+            calls.push({ path, method: request.method ?? 'GET', body });
+            expect(url.origin).toBe('https://api.devin.ai');
+            expect(request.redirect).toBe('error');
+            expect(request.headers).toHaveProperty('authorization', 'Bearer fixture');
+            let value: unknown;
+            if (request.method === 'POST' && path === base) {
+                value = { ...session, status: 'new' };
+            } else if (request.method === 'POST' && path === `${base}/${sessionId}/messages`) {
+                value = session;
+            } else if (request.method === 'GET' && path === `${base}/${sessionId}`) {
+                value = { ...session, status_detail: 'finished' };
+            } else if (request.method === 'GET' && path === `${base}/${sessionId}/messages?after=previous%2Bcursor`) {
+                value = {
+                    items: [{ event_id: 'event-2', source: 'devin', message: 'PR ready', created_at: 1700000010 }],
+                    end_cursor: 'next/cursor',
+                    has_next_page: false,
+                };
+            } else if (request.method === 'GET' && path === `${base}/${sessionId}/messages?after=next%2Fcursor`) {
+                value = { items: [], has_next_page: false };
+            } else {
+                throw new Error(`Unexpected request: ${request.method} ${path}`);
+            }
+            return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(value)) };
+        },
+    });
+
+    const signal = new AbortController().signal;
+    const runtime = await createDevinCloudRuntime({ plugin: { id: 'happier.agent.devin', version: '0.0.0' }, agent: { id: 'devin' }, signal });
+    const context = {
+        signal, session: { id: 'happier-session', services: {} },
+        services: { http, connectedAccounts: { async materialize() {
+            return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' }, facts: { organizationId: orgId } };
+        } } },
+    } as unknown as AgentSessionRuntimeContext;
+    const request = {
+        sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
+        runtimeDescriptorV1: { v: 1, agentId: 'devin', agent: { source: 'cloud', organizationId: orgId, repo: 'fixture/project' } },
+        connectedAccounts: [{ purpose: DEVIN_REST_PURPOSE, account: {
+            service: { pluginId: 'happier.agent.devin', localId: 'devin-cloud-account' }, accountId: 'fixture-service-user',
+        } }],
+    } as const;
+    const started = await runtime.sessions!.open({ ...request, kind: 'create' }, context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    started.watch(event => events.push(event));
+    await started.send({ inputIds: ['first'], input: { text: 'Start on this repository' }, delivery: { kind: 'newTurn', turnId: 'start' } });
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId: sessionId }));
+    await started.dispose();
+
+    const resumed = await runtime.sessions!.open({ ...request, kind: 'resume', providerSessionId: sessionId }, context);
+    resumed.watch(event => events.push(event));
+    await resumed.send({ inputIds: ['follow-up'], input: { text: 'Continue this session' }, delivery: { kind: 'newTurn', turnId: 'follow-up' } });
+    expect(calls).toHaveLength(2);
+    const page = await resumed.readCloudTranscript!({ after: 'previous+cursor', signal });
+    expect(page).toMatchObject({ status: 'replay', nextCursor: 'next/cursor', terminalTurn: {
+        kind: 'turn-complete', turnId: 'follow-up', sessionId: request.sessionId,
+    }, events: [
+        { messageId: 'event-2', text: 'PR ready' },
+        { text: expect.stringMatching(/finished[\s\S]*1\.25 ACUs[\s\S]*https:\/\/github\.com\/fixture\/project\/pull\/42/) },
+    ] });
+    expect(events).not.toContainEqual(expect.objectContaining({ kind: 'turn-complete' }));
+    if (page.status !== 'replay') throw new Error('Expected replay');
+    const refreshed = await resumed.readCloudTranscript!({ after: page.nextCursor, signal });
+    expect(refreshed).toMatchObject({ status: 'replay', nextCursor: 'next/cursor', events: [expect.objectContaining({
+        messageId: expect.stringMatching(/^devin-result:/), text: expect.stringContaining(`${orgId} / ${sessionId}`),
+    })] });
+    if (refreshed.status !== 'replay') throw new Error('Expected refreshed replay');
+    const refreshedResult = refreshed.events.find(event => event.kind === 'transcript-message-committed');
+    const firstResult = page.events.find(event => event.kind === 'transcript-message-committed' && event.messageId !== 'event-2');
+    if (firstResult?.kind !== 'transcript-message-committed') throw new Error('Expected status result');
+    expect(refreshedResult?.messageId).toBe(firstResult.messageId);
+    expect(calls).toEqual([
+        { path: base, method: 'POST', body: { prompt: 'Start on this repository', repos: ['fixture/project'] } },
+        { path: `${base}/${sessionId}/messages`, method: 'POST', body: { message: 'Continue this session' } },
+        { path: `${base}/${sessionId}`, method: 'GET', body: undefined },
+        { path: `${base}/${sessionId}/messages?after=previous%2Bcursor`, method: 'GET', body: undefined },
+        { path: `${base}/${sessionId}`, method: 'GET', body: undefined },
+        { path: `${base}/${sessionId}/messages?after=next%2Fcursor`, method: 'GET', body: undefined },
+    ]);
+});

@@ -46,6 +46,29 @@ unavailable result rather than silently dropping behavior.
 `dispose` is idempotent and releases only Agent-owned session resources. It
 does not delete host session state, queued input, or transcript state.
 
+## Cloud transcript observation (0.3 development)
+
+An API-native Cloud factory can declare its qualified Connected Account
+purpose as `sessions.cloudCredentialPurpose`. Use the same purpose as the
+Agent's Cloud placement contribution and the runtime's HTTP operations. The
+controller uses its ordinary Connected Account admission for the selected
+requester. Native Cloud launches continue to qualify the native Agent.
+
+An opened Cloud runtime can implement `readCloudTranscript({ after, signal })`
+for ordinary Session open and transcript refresh while the Runner still owns
+the Session. The method uses the exact admitted vendor Session and requester
+already supplied at open. Return committed messages or completed tool events
+with stable native IDs, plus the vendor resume cursor, or a typed unavailable
+or unsupported result. Use the same event identities in live output and in
+history, and honor the observer's cancellation signal. The host writes through
+the Session's normal transcript writer and advances the cursor after delivery.
+
+When the provider proves completion or failure for the active Host Turn, include
+`terminalTurn` with that exact Session and Turn identity. Keep the completion
+available on retry until the caller advances its replay cursor. The host
+settles the still-active Turn through the normal runtime event path after all
+replay entries are durable.
+
 ## Usage measurements (0.3 development)
 
 The SDK's `usage-observed` payload comes from the shared

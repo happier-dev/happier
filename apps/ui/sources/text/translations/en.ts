@@ -9208,6 +9208,21 @@ const enDeps = {
 const enNewSession = {
   managedProjectInPlace: ({ folder }: { folder: string }) => `In ${folder}`,
   managedProjectControllerCopy: ({ machine }: { machine: string }) => `On ${machine}, in a copy`,
+  devinCloud: {
+    inCloud: "In Devin Cloud",
+    organization: "Organization ID",
+    repository: "Repository",
+    environmentRequired: "Enter a Devin organization ID and repository to start",
+    textOnly: "Devin Cloud supports text messages.",
+    consequence: "Devin works on this repository in the cloud. Refresh the Session to check for updates.",
+    checking: "Checking the Devin Cloud connection…",
+    connectKey: "Connect a Devin Cloud service-user key",
+    ready: "Ready for Devin Cloud",
+    readinessUnknown: "Devin Cloud readiness is unknown",
+    open: "Open in Devin",
+    waiting: "Input needed in Devin",
+    paused: "Refresh to check for updates in Devin",
+  },
   cloudWhere: {
     onMachine: 'On a Machine',
     environment: 'Environment',

@@ -909,6 +909,8 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(SESSION_RPC_METHODS.SESSION_WORK_STATE_GET, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
+  serverRequired(SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1, 'durable_session_write',
+    'Only the admitted Session owner may request Cloud history and durable transcript publication.', 'use'),
   serverRequired(SESSION_RPC_METHODS.SESSION_CHECKPOINT_CODE_ROLLBACK, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(SESSION_RPC_METHODS.SESSION_CHECKPOINT, 'durable_session_write',

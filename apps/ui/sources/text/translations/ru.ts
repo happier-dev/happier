@@ -8352,6 +8352,21 @@ export const ru: TranslationStructure = {
   newSession: {
     managedProjectInPlace: ({ folder }: { folder: string }) => `В ${folder}`,
     managedProjectControllerCopy: ({ machine }: { machine: string }) => `На ${machine}, в копии`,
+    devinCloud: {
+      inCloud: "В Devin Cloud",
+      organization: "Идентификатор организации",
+      repository: "Репозиторий",
+      environmentRequired: "Чтобы начать, введите идентификатор организации и репозиторий Devin",
+      textOnly: "Devin Cloud поддерживает текстовые сообщения.",
+      consequence: "Devin работает с этим репозиторием в облаке. Обновите сеанс, чтобы увидеть изменения.",
+      checking: "Проверяем подключение к Devin Cloud…",
+      connectKey: "Подключите ключ служебного пользователя Devin Cloud",
+      ready: "Devin Cloud готов к работе",
+      readinessUnknown: "Готовность Devin Cloud неизвестна",
+      open: "Открыть в Devin",
+      waiting: "В Devin требуется ответ",
+      paused: "Обновите сеанс, чтобы увидеть изменения в Devin",
+    },
     remoteWorkspaceWhere: {
       title: 'Где выполняется',
       livesIn: ({ project, workspace }: { project: string; workspace: string }) => `${project} находится в ${workspace}`,

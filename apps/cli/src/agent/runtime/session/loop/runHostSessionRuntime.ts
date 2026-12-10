@@ -561,6 +561,7 @@ export type HostSessionRuntimeHookRuntime = SessionProviderInputOutcomePort & Re
   controlNativeSubagent?: SessionRuntimeControls['controlNativeSubagent'];
   manageSessionHooks?: SessionRuntimeControls['manageSessionHooks'];
   refreshGoal?: SessionRuntimeControls['refreshGoal'];
+  observeCloudTranscript?: SessionRuntimeControls['observeCloudTranscript'];
   refreshSkills?: AgentSessionRuntime['refreshSkills'];
   setGoal?: SessionRuntimeControls['setGoal'];
   clearGoal?: SessionRuntimeControls['clearGoal'];
@@ -4246,6 +4247,7 @@ async function runHostedSessionRuntime(
       ...(typeof nativeRuntime.manageSessionHooks === 'function'
         ? { manageSessionHooks: nativeRuntime.manageSessionHooks.bind(nativeRuntime) } : {}),
       ...(typeof nativeRuntime.refreshGoal === 'function' ? { refreshGoal: nativeRuntime.refreshGoal.bind(nativeRuntime) } : {}),
+      ...(nativeRuntime.observeCloudTranscript ? { observeCloudTranscript: nativeRuntime.observeCloudTranscript } : {}),
       ...(typeof nativeRuntime.setGoal === 'function' ? { setGoal: nativeRuntime.setGoal.bind(nativeRuntime) } : {}),
       ...(typeof nativeRuntime.clearGoal === 'function' ? { clearGoal: nativeRuntime.clearGoal.bind(nativeRuntime) } : {}),
       ...(typeof nativeRuntime.listVendorPlugins === 'function' ? { listVendorPlugins: nativeRuntime.listVendorPlugins.bind(nativeRuntime) } : {}),

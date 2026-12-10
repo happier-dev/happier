@@ -8914,6 +8914,21 @@ localTailscale: {
   newSession: {
     managedProjectInPlace: ({ folder }: { folder: string }) => `${folder} 内`,
     managedProjectControllerCopy: ({ machine }: { machine: string }) => `${machine} のコピー内`,
+    devinCloud: {
+      inCloud: "Devin Cloud で実行",
+      organization: "組織 ID",
+      repository: "リポジトリ",
+      environmentRequired: "開始するには Devin の組織 ID とリポジトリを入力してください",
+      textOnly: "Devin Cloud はテキストメッセージに対応しています。",
+      consequence: "Devin はこのリポジトリをクラウドで処理します。更新を確認するにはセッションを再読み込みしてください。",
+      checking: "Devin Cloud への接続を確認中…",
+      connectKey: "Devin Cloud のサービスユーザーキーを接続してください",
+      ready: "Devin Cloud を利用できます",
+      readinessUnknown: "Devin Cloud の準備状況は不明です",
+      open: "Devin で開く",
+      waiting: "Devin で入力が必要です",
+      paused: "再読み込みして Devin の更新を確認してください",
+    },
     remoteWorkspaceWhere: {
       title: '実行場所',
       livesIn: ({ project, workspace }: { project: string; workspace: string }) => `${project} は ${workspace} にあります`,

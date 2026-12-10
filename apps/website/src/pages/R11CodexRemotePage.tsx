@@ -33,8 +33,8 @@ const FAQ_ITEMS = [
         a: 'Connect multiple Codex subscriptions or OpenAI API keys you own, pick the profile at session start, and view quota snapshots in the auth picker. If you group accounts into a pool, automatic fallback stays bounded (at most once per turn and three times per session hour by default), and the same Codex credential can also be shared with OpenCode.',
     },
     {
-        q: 'Does Happier offer hosted cloud environments like Codex cloud?',
-        a: 'No. Every Happier session runs on a computer or server you own. If you want isolated cloud environments spun up from GitHub, Linear, or Slack without cloning a repository onto your own hardware, Codex cloud is built for that job.',
+        q: 'Can I start a Session in Codex Cloud from Happier?',
+        a: 'In Happier 0.3 development, you can start and continue a Session in a saved Codex Cloud environment. OpenAI runs the work. Your paired Machine uses your eligible Codex sign-in to send messages and relay live output.',
     },
     {
         q: 'How is my Codex session protected in transit and at rest?',

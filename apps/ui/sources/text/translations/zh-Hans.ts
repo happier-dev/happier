@@ -8317,6 +8317,21 @@ export const zhHans: TranslationStructure = {
   newSession: {
     managedProjectInPlace: ({ folder }: { folder: string }) => `在 ${folder} 中`,
     managedProjectControllerCopy: ({ machine }: { machine: string }) => `在 ${machine} 的副本中`,
+    devinCloud: {
+      inCloud: "在 Devin Cloud 中运行",
+      organization: "组织 ID",
+      repository: "代码库",
+      environmentRequired: "输入 Devin 组织 ID 和代码库即可开始",
+      textOnly: "Devin Cloud 支持文本消息。",
+      consequence: "Devin 会在云端处理此代码库。刷新会话即可查看更新。",
+      checking: "正在检查 Devin Cloud 连接…",
+      connectKey: "连接 Devin Cloud 服务用户密钥",
+      ready: "Devin Cloud 已就绪",
+      readinessUnknown: "Devin Cloud 就绪状态未知",
+      open: "在 Devin 中打开",
+      waiting: "需要在 Devin 中输入",
+      paused: "刷新以查看 Devin 中的更新",
+    },
     remoteWorkspaceWhere: {
       title: '运行位置',
       livesIn: ({ project, workspace }: { project: string; workspace: string }) => `${project} 位于 ${workspace}`,

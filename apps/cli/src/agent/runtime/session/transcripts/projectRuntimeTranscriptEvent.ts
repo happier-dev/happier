@@ -165,15 +165,26 @@ type SessionTranscriptProjection = {
   commits: Map<string, CommittedNativeTranscript>;
   tail: Promise<void>;
   stream?: Readonly<{ provider: ACPProvider; bridge: RuntimeMessageDeltaBridge }>;
+  sessionScopedToolIds?: true;
 };
 const transcriptProjections = new WeakMap<RuntimeTranscriptProjectionSession, SessionTranscriptProjection>();
 
-function bindSessionTranscriptProjection<T extends RuntimeTranscriptProjectionParams>(params: T) {
-  let state = transcriptProjections.get(params.session);
+function getSessionTranscriptProjection(session: RuntimeTranscriptProjectionSession) {
+  let state = transcriptProjections.get(session);
   if (!state) {
     state = { commits: new Map(), tail: Promise.resolve() };
-    transcriptProjections.set(params.session, state);
+    transcriptProjections.set(session, state);
   }
+  return state;
+}
+
+/** Cloud history knows vendor tool IDs but has no authority to name a foreground host Turn. */
+export function useSessionScopedRuntimeToolIds(session: RuntimeTranscriptProjectionSession): void {
+  getSessionTranscriptProjection(session).sessionScopedToolIds = true;
+}
+
+function bindSessionTranscriptProjection<T extends RuntimeTranscriptProjectionParams>(params: T) {
+  const state = getSessionTranscriptProjection(params.session);
   if (params.provider && params.runtimeMessageDeltaBridge) {
     state.stream = { provider: params.provider, bridge: params.runtimeMessageDeltaBridge };
   }
@@ -253,10 +264,10 @@ function buildRuntimeToolLocalId(event: Readonly<{
   turnId?: string;
   sidechainId?: string;
   toolCallId: string;
-}>, kind: 'tool-call' | 'tool-result'): string {
+}>, kind: 'tool-call' | 'tool-result', session?: RuntimeTranscriptProjectionSession): string {
   const identity = createAcpToolIdentity({
     sessionId: event.sessionId,
-    turnId: event.turnId ?? null,
+    turnId: session && transcriptProjections.get(session)?.sessionScopedToolIds ? null : event.turnId ?? null,
     sidechainId: event.sidechainId ?? null,
     toolCallId: event.toolCallId,
   });
@@ -726,6 +737,7 @@ export function projectRuntimeTranscriptEvent(params: Readonly<{
   admission?: CommittedTranscriptAdmission;
   /** Native replay identity, carried by the host follow adapter without filtering source evidence. */
   sourceReplayLocalId?: string;
+  replayCloudTranscript?: true;
   normalizedToolTurnChangeTracker?: NormalizedToolTurnChangeTracker;
   /** Foreground checkpoint finalization joins native evidence before publishing the single card. */
   publishTurnChangeSet?: (publication: RuntimeTurnChangeSetPublication) => Promise<void>;
@@ -763,19 +775,20 @@ async function projectRuntimeTranscriptEventNow(
     return { projected: false, reason: 'session_mismatch' };
   }
   const replayLocalId = params.sourceReplayLocalId;
-  if (!replayLocalId || event.kind !== 'tool-call' && event.kind !== 'tool-result') {
+  if ((!replayLocalId && !params.replayCloudTranscript)
+    || event.kind !== 'tool-call' && event.kind !== 'tool-result') {
     return projectRuntimeTranscriptEventContent(params, cancellationMarker);
   }
   const committedLocalIds = getSessionCommittedTranscriptLocalIds(params.session);
   assertRequiredTranscriptAdmission(params.admission, event.kind);
   // Text/user facts use their native message ID and the receipt owner below.
   // Tools also accept the native identity retained by historical import.
-  if (committedLocalIds.has(replayLocalId)
-    || committedLocalIds.has(buildRuntimeToolLocalId(event, event.kind))) {
+  const localId = buildRuntimeToolLocalId(event, event.kind, params.session);
+  if ((replayLocalId && committedLocalIds.has(replayLocalId)) || committedLocalIds.has(localId)) {
     return { projected: true, kind: event.kind };
   }
   const result = await projectRuntimeTranscriptEventContent(params, cancellationMarker);
-  if (result.projected) committedLocalIds.add(replayLocalId);
+  if (result.projected) committedLocalIds.add(replayLocalId ?? localId);
   return result;
 }
 
@@ -940,7 +953,7 @@ async function projectRuntimeTranscriptEventContent(
     if (!snapshot) {
       return { projected: false, reason: 'unsupported_event' };
     }
-    const localId = buildRuntimeToolLocalId(event, 'tool-call');
+    const localId = buildRuntimeToolLocalId(event, 'tool-call', params.session);
     const rawOutcome = await params.session.sendAgentMessageEphemeral(
       params.provider,
       {
@@ -977,8 +990,8 @@ async function projectRuntimeTranscriptEventContent(
     if (!params.provider) {
       return { projected: false, reason: 'unsupported_event' };
     }
-    const localId = buildRuntimeToolLocalId(event, 'tool-call');
-    await commitRequiredRuntimeTranscriptMessage({
+    const localId = buildRuntimeToolLocalId(event, 'tool-call', params.session);
+    const receipt = await commitRequiredRuntimeTranscriptMessage({
       session: params.session,
       provider: params.provider,
       localId,
@@ -997,6 +1010,9 @@ async function projectRuntimeTranscriptEventContent(
       ...(holderReplay ? { holderReplay } : {}),
       ...(params.admission === undefined ? {} : { admission: params.admission }),
     });
+    if (receipt.delivered && transcriptProjections.get(params.session)?.sessionScopedToolIds) {
+      getSessionCommittedTranscriptLocalIds(params.session).add(localId);
+    }
     if (!sessionScopedTranscript && isRecord(event.input)) {
       params.normalizedToolTurnChangeTracker?.observeToolCall({
         callId: event.toolCallId,
@@ -1021,9 +1037,9 @@ async function projectRuntimeTranscriptEventContent(
       });
       assertStreamedTranscriptFlushDurability(summaries, event.kind);
     }
-    const localId = buildRuntimeToolLocalId(event, 'tool-result');
+    const localId = buildRuntimeToolLocalId(event, 'tool-result', params.session);
     const createdAt = params.toolResultCreatedAtMs ?? event.emittedAtMs;
-    await commitRequiredRuntimeTranscriptMessage({
+    const receipt = await commitRequiredRuntimeTranscriptMessage({
       session: params.session,
       provider: params.provider,
       localId,
@@ -1044,6 +1060,9 @@ async function projectRuntimeTranscriptEventContent(
       ...(holderReplay ? { holderReplay } : {}),
       ...(params.admission === undefined ? {} : { admission: params.admission }),
     });
+    if (receipt.delivered && transcriptProjections.get(params.session)?.sessionScopedToolIds) {
+      getSessionCommittedTranscriptLocalIds(params.session).add(localId);
+    }
     if (!sessionScopedTranscript) params.normalizedToolTurnChangeTracker?.observeToolResult({
       callId: event.toolCallId,
       isError: event.isError === true,

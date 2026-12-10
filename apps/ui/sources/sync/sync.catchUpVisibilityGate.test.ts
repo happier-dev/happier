@@ -20,7 +20,10 @@ vi.mock('react-native', async () => {
 
 const requestMock = vi.hoisted(() => vi.fn());
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { MetadataSchema } from '@happier-dev/session-core/state';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { getPersistenceStorage } from './domains/state/persistenceStorage';
@@ -30,11 +33,15 @@ installDisconnectedServerSocketBoundary();
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let webLocks: ReturnType<typeof installWebLockManagerMock>;
 
-async function restoreTestHome(serverUrl = 'https://transcript-tests.example'): Promise<void> {
+async function restoreTestHome(
+    serverUrl = 'https://transcript-tests.example',
+    configureSocket?: Parameters<typeof restoreServerAccountForTest>[0]['configureSocket'],
+): Promise<void> {
     await account?.dispose();
     account = await restoreServerAccountForTest({
         serverUrl,
         accountId: 'transcript-account',
+        configureSocket,
         request: async (url, init) => {
             const requestUrl = new URL(String(url));
             const path = requestUrl.pathname + requestUrl.search;
@@ -219,6 +226,43 @@ describe('sync catch-up visibility gate', () => {
             await sync.refreshSessionMessages(SESSION_ID);
             expect(messagesRequestPaths().length).toBeGreaterThanOrEqual(1);
         } finally {
+            markSessionSurfaceHidden(SESSION_ID);
+        }
+    });
+
+    it('sends Cloud visibility and explicit transcript refresh to the exact Session owner', async () => {
+        const method = `${SESSION_ID}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`;
+        const observations: SocketRpcRequestPayload[] = [];
+        await restoreTestHome('https://cloud-observation.example', socket => {
+            configureConnectedServerSocketBoundary(socket);
+            const emitWithAck = socket.emitWithAck.bind(socket);
+            socket.emitWithAck = async (event, request: SocketRpcRequestPayload) => {
+                if (event === SOCKET_RPC_EVENTS.CALL && request.method === method) {
+                    observations.push(request);
+                    return { ok: true, result: { status: 'observed' } };
+                }
+                return await emitWithAck(event, request);
+            };
+        });
+        const { sync } = await seedLargeGapLoadedSession();
+        const session = storage.getState().sessions[SESSION_ID];
+        if (!account || !session) throw new Error('Expected the mounted Session and its Home');
+        storage.getState().applySessions([{
+            ...session,
+            serverId: account.serverId,
+            metadata: MetadataSchema.parse({ runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { source: 'cloud' } } }),
+        }]);
+        const demand = new AbortController();
+        markSessionSurfaceVisible(SESSION_ID);
+        try {
+            sync.onSessionVisible(SESSION_ID, demand.signal);
+            await vi.waitFor(() => expect(observations).toHaveLength(1));
+            await sync.refreshSessionMessages(SESSION_ID, { awaitQueue: false, cloudObservationDemand: demand.signal });
+            await vi.waitFor(() => expect(observations).toHaveLength(2));
+            await sync.refreshSessionMessages(SESSION_ID, { awaitQueue: false });
+            expect(observations).toHaveLength(2);
+        } finally {
+            demand.abort();
             markSessionSurfaceHidden(SESSION_ID);
         }
     });

@@ -230,7 +230,7 @@ describe('useSessionSurfaceActivation', () => {
 
     it('re-registers and reactivates a still-mounted visible session after a server-scope reset', async () => {
         const { useSessionSurfaceActivation } = await import('./useSessionSurfaceActivation');
-        const onSessionVisible = vi.fn();
+        const onSessionVisible = vi.fn((_sessionId: string, _demand?: AbortSignal) => {});
         const hook = await renderHook(() => useSessionSurfaceActivation({
             sessionId: 'session-1',
             serverId: 'server-a',
@@ -254,9 +254,13 @@ describe('useSessionSurfaceActivation', () => {
             visibleSessionIds: ['session-1'],
         });
         expect(onSessionVisible).toHaveBeenCalledTimes(2);
-        expect(onSessionVisible).toHaveBeenLastCalledWith('session-1');
+        expect(onSessionVisible).toHaveBeenLastCalledWith('session-1', expect.any(AbortSignal));
+        expect(onSessionVisible.mock.calls[0]?.[1]?.aborted).toBe(true);
+        const currentDemand = onSessionVisible.mock.calls[1]?.[1];
+        expect(currentDemand?.aborted).toBe(false);
 
         await hook.unmount();
+        expect(currentDemand?.aborted).toBe(true);
     });
 
     it('does not reactivate a retained session when navigation explicitly clears visibility for a non-session route', async () => {

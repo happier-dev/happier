@@ -4,6 +4,7 @@ import { MachinesAgentsListOutputSchema, buildMachineAgentInventoryKey, resolveM
 import type { SessionAgentUpdateNoticeV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadResponseSchema, type AgentInstallJobConsent } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
 import { REQUESTER_DEFINITION_CATALOG_WITHHELD_REASON } from '@/session/actions/cliActionDeps/machineInventory';
 
 type SpawnArgs = Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0];
@@ -17,6 +18,7 @@ export async function prepareSessionAgentReadiness(input: Readonly<{
   definitionId?: string;
   requestId?: string;
   consent?: AgentInstallJobConsent;
+  cloudCredentialPurpose?: QualifiedConnectedAccountPurposeV1;
   invoke: SpawnArgs['invokeAgentReadinessAction'];
   signal?: AbortSignal;
 }>): Promise<Readonly<{ result: ReadinessResult }> | Readonly<{ agentUpdate: SessionAgentUpdateNoticeV1 }> | null> {
@@ -24,6 +26,8 @@ export async function prepareSessionAgentReadiness(input: Readonly<{
     code: 'agent_cli_not_ready', agentId: input.agentId, retryable: false } });
   const cancelled = (): Readonly<{ result: ReadinessResult }> => ({ result: { type: 'error', code: 'cancelled', retryable: true } });
   if (input.signal?.aborted) return cancelled();
+  // The selected API runtime requires its admitted requester-bound purpose at open.
+  if (input.cloudCredentialPurpose) return null;
   if (!input.invoke) return refusal();
   const children = SESSION_AGENT_READINESS_CHILDREN_V1;
   const selection = { machineId: input.machineId, agentId: input.agentId,

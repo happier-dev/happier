@@ -1053,15 +1053,15 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const { backendTarget } = resolvedAgentTarget;
       const { permissionMode, modelSelection, connectedServices } = defaults;
       configurationSnapshot = launchRoute.configuration;
-      const selectedRuntimeDescriptor = cloudSelection ? await (async () => {
+      const selectedRuntimeSource = cloudSelection ? await (async () => {
         const { resolveBackendEngineAdapterResolution } = await import('@/agent/runtime/registry/engineRegistry');
         const resolution = await resolveBackendEngineAdapterResolution(undefined, { agentTarget });
-        return resolution?.executionSurfaces.resolveRetainedSourceDescriptor?.(cloudSelection);
+        return resolution?.executionSurfaces.resolveRetainedSource?.(cloudSelection);
       })() : undefined;
-      if (cloudSelection && !selectedRuntimeDescriptor) {
+      if (cloudSelection && !selectedRuntimeSource) {
         return { type: 'error', code: 'invalid_input', retryable: false };
       }
-      const runtimeDescriptorV1 = selectedRuntimeDescriptor ?? birthContext?.runtimeDescriptorV1;
+      const runtimeDescriptorV1 = selectedRuntimeSource?.descriptor ?? birthContext?.runtimeDescriptorV1;
       const retainsConfiguration = sourceContext !== undefined || retainedProviderId !== undefined;
       const selectedApprovalProfileId = retainsConfiguration ? approvalProfileId : defaults.approvalProfileId;
       const selectedApprovalProfileTeamOrGroupDerived = defaults.approvalProfileTeamOrGroupDerived;
@@ -1185,6 +1185,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       }
       const agentReadiness = await prepareSessionAgentReadiness({
         machineId: executionTarget.machineId, serverId: executionTarget.serverId, agentId: resolvedAgentTarget.agentId,
+        ...(selectedRuntimeSource?.cloudCredentialPurpose ? { cloudCredentialPurpose: selectedRuntimeSource.cloudCredentialPurpose } : {}),
         ...(agentTarget.definitionId === undefined ? {} : { definitionId: agentTarget.definitionId }),
         ...(input.agentInstallConsent === undefined ? {} : { consent: input.agentInstallConsent }),
         ...(normalizedActionRequestId ? { requestId: normalizedActionRequestId } : {}),

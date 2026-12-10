@@ -275,6 +275,7 @@ import { createHostTerminalTranscriptFollowService } from '@/agent/runtime/sessi
 import {
     projectRuntimeTranscriptEvent,
 } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
+import { createCloudTranscriptObservation } from '@/agent/runtime/session/transcripts/cloudTranscriptObservation';
 import { consumeRuntimeTranscriptSourceFact } from '@/agent/runtime/session/transcripts/consumeRuntimeTranscriptSourceFact';
 import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
@@ -1603,6 +1604,8 @@ export function createNativeAgentUsageAccountingWitnessResolver(input: {
 }
 
 type NativeAgentSessionDirectFacets = Readonly<{
+    cloudTranscriptProjection?: Omit<Parameters<typeof createCloudTranscriptObservation>[0],
+        'lifetime' | 'readCloudTranscript' | 'observeTerminalTurn'>;
     readExecutionRunRolePolicy?: SessionRuntimeControls['readExecutionRunRolePolicy'];
     scmCommandRunner?: ScmCommandRunner;
     scmCheckpointPhaseRunner?: RepositoryCheckpointPhaseRunner;
@@ -3675,8 +3678,21 @@ export function createNativeAgentSessionOperations(
             return await session.controlNativeSubagent!(request, options);
         }
         : undefined;
+    const observeCloudTranscript: PluginRuntimeHookOperations['observeCloudTranscript'] =
+        !directFacets?.cloudTranscriptProjection ? undefined
+            : session.readCloudTranscript ? createCloudTranscriptObservation({
+                ...directFacets.cloudTranscriptProjection,
+                lifetime: directFacets.context.signal,
+                readCloudTranscript: session.readCloudTranscript.bind(session),
+                observeTerminalTurn: (event) => {
+                    if (!activeControlUnavailable() && invariant.read().activeTurnId === event.turnId) {
+                        observeNativeEvent(event);
+                    }
+                },
+            }) : async () => ({ status: 'unsupported', code: 'unsupported_operation' });
     const operations: PluginRuntimeHookOperations = Object.freeze({
         ...directHostControls,
+        ...(observeCloudTranscript ? { observeCloudTranscript } : {}),
         ...(manageSessionHooks ? { manageSessionHooks } : {}),
         ...(controlNativeSubagent ? { controlNativeSubagent } : {}),
         ...(session.runtimeAuth ? { runtimeAuth: session.runtimeAuth } : {}),
@@ -6526,6 +6542,14 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         ? { usageLimitRecovery: sessions.usageLimitRecovery }
                         : {}),
                     context,
+                    ...(openRequest.runtimeDescriptorV1?.agent.source === 'cloud' ? {
+                        cloudTranscriptProjection: {
+                            session: hostRuntimeParams.session, provider: identity.agentId,
+                            ...(fetchCommittedTranscriptLocalIdBaseline ? {
+                                loadCommittedLocalIds: fetchCommittedTranscriptLocalIdBaseline.bind(hostRuntimeParams.session),
+                            } : {}),
+                        },
+                    } : {}),
                     cwd: agentCwd,
                     getWorkspaceWrites: hostRuntimeParams.getWorkspaceWrites,
                     resolveMcpToolPolicy: hostRuntimeParams.resolveMcpToolPolicy,

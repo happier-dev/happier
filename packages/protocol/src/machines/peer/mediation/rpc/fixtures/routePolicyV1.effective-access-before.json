@@ -416,6 +416,7 @@
   ["session.usageLimit.checkNow","use"],
   ["session.review.startInline","use"],
   ["session.workState.get","use"],
+  ["session.cloudTranscript.observe.v1","use"],
   ["session.checkpointCodeRollback","use"],
   ["session.checkpoint","use"],
   ["session.restore","use"],

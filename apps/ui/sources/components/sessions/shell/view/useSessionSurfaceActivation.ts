@@ -20,7 +20,7 @@ import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } 
 export type UseSessionSurfaceActivationInput = Readonly<{
     sessionId: string;
     serverId?: string | null;
-    onSessionVisible?: (sessionId: string) => void;
+    onSessionVisible?: (sessionId: string, demand?: AbortSignal) => void;
     surfaceFocused: boolean;
     /**
      * Whether this mounted surface is still part of the user-reachable surface set.
@@ -56,8 +56,10 @@ export function useSessionSurfaceActivation(
             return;
         }
         markSessionSurfaceVisible(normalizedSessionId, input.serverId);
-        input.onSessionVisible?.(normalizedSessionId);
+        const demand = input.onSessionVisible ? new AbortController() : null;
+        input.onSessionVisible?.(normalizedSessionId, demand?.signal);
         return () => {
+            demand?.abort();
             markSessionSurfaceHidden(normalizedSessionId, input.serverId);
         };
     }, [

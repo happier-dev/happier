@@ -177,6 +177,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         currentOperations.prepareTerminalPresentation !== undefined;
     const hasTerminalExecutionObserver = currentOperations.observeTerminalExecution !== undefined;
     const hasRefreshSkills = currentOperations.refreshSkills !== undefined;
+    const hasCloudTranscriptObservation = currentOperations.observeCloudTranscript !== undefined;
     let runtimeClosed = false;
     let runtimeBindingEpoch = 0;
     let stableRuntimeOperations: PluginRuntimeHookOperations | null = null;
@@ -659,6 +660,14 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         },
         readSessionStartupInstructions: () => currentOperations.readSessionStartupInstructions?.() ?? null,
         readSessionStartupInstructionsSupport: () => currentOperations.readSessionStartupInstructionsSupport?.(),
+        ...(hasCloudTranscriptObservation ? {
+            async observeCloudTranscript(signal?: AbortSignal) {
+                if (!runtimeClosed && !signal?.aborted && currentOperations.observeCloudTranscript) {
+                    return currentOperations.observeCloudTranscript(signal);
+                }
+                return { status: 'unavailable' as const, code: 'target_unavailable' };
+            },
+        } : {}),
         ...(hasRefreshSkills ? {
             async refreshSkills(request: Parameters<NonNullable<PluginRuntimeHookOperations['refreshSkills']>>[0],
                 options?: Parameters<NonNullable<PluginRuntimeHookOperations['refreshSkills']>>[1]) {

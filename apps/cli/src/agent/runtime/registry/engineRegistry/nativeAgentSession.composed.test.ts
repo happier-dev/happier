@@ -3701,6 +3701,56 @@ describe('native Agent session host adapter', () => {
         }
     });
 
+    it('observes history through the admitted Cloud runtime and its replacement', async () => {
+        const agentId = 'acme-cloud-observer';
+        const { agent, backend } = createExternalContributionFixtures(agentId);
+        const runtimeDescriptorV1 = { v: 1, agentId, agent: { source: 'cloud' } } as const;
+        const directory = '/tmp/acme-cloud-observer';
+        const binding = buildPluginSessionBindingInput({ credentials, directory, startedBy: 'terminal' });
+        const read = vi.fn(async () => ({
+            status: 'unavailable' as const,
+            diagnostic: { code: 'vendor_history_not_entitled', severity: 'error' as const },
+        }));
+        const replacementRead = vi.fn(async () => ({
+            status: 'unavailable' as const,
+            diagnostic: { code: 'vendor_history_absent', severity: 'error' as const },
+        }));
+        const plan = await createNativeAgentRuntimeSessionPlan({
+            runtime: { sessions: { async open(request) {
+                expect(request.runtimeDescriptorV1).toEqual(runtimeDescriptorV1);
+                return {
+                    send: async () => ({ status: 'admitted' }),
+                    watch: () => ({ dispose() {} }),
+                    dispose() {},
+                    readCloudTranscript: request.kind === 'resume' ? replacementRead : read,
+                };
+            } } },
+            lease: createLease(agentId), agent, backend,
+            sessionInput: { ...binding, bootstrap: { ...binding.bootstrap, runtimeDescriptorV1 } },
+            createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+        });
+        if (!plan.config.createSessionRuntime) throw new Error('expected runtime factory');
+        const created = await plan.config.createSessionRuntime({
+            directory, metadata: { runtimeDescriptorV1 }, machineId: 'machine-1',
+            session: createNativeSessionClientTestPort('cloud-observer'),
+            transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+            getPermissionMode: () => 'default', setThinking() {}, memoryRecallGuidanceEnabled: false,
+        } as never);
+        try {
+            const observe = created.nativeRuntime?.observeCloudTranscript;
+            if (!observe) throw new Error('Cloud observation did not reach the bound host runtime');
+            await expect(observe()).resolves.toEqual({ status: 'unavailable', code: 'vendor_history_not_entitled' });
+            await created.operations.resetOrDisposeRuntime('runtime_recovery', {
+                kind: 'resume', providerSessionId: 'exact-provider-session', importHistory: false,
+            });
+            await expect(observe()).resolves.toEqual({ status: 'unavailable', code: 'vendor_history_absent' });
+            expect(read).toHaveBeenCalledOnce();
+            expect(replacementRead).toHaveBeenCalledOnce();
+        } finally {
+            await created.operations.resetOrDisposeRuntime('runtime_recovery');
+        }
+    });
+
     it('orders remote source observations after durable output and retires their runtime binding', async () => {
         const agentId = 'acme-remote-source';
         const base = createExternalContributionFixtures(agentId);

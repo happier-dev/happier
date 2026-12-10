@@ -209,6 +209,17 @@ describe('MachineRpcRoutePolicyV1', () => {
     }
   });
 
+  it('keeps Cloud transcript observation on the authenticated Session owner route', async () => {
+    const { resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
+    const method = SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1;
+    expect(resolveSocketRpcSessionAuthorization(method)).toMatchObject({
+      authority: 'sessionOwner', routeToSessionOwnerDaemon: true,
+    });
+    expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({
+      routeClass: 'server_required', serverRequiredReason: 'durable_session_write', rpcClassification: 'internal_only',
+    });
+  });
+
   it('preserves declared methods and effective access through declaration consolidation', async () => {
     const { MACHINE_RPC_ROUTE_POLICIES, resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
     // Captured from the public table before removing access overlays, including

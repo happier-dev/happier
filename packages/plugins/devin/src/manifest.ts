@@ -4,6 +4,10 @@ import { devinNativeConnectedAccountRuntime } from './connectedAccounts/nativeRu
 import { DEVIN_PERSONAL_ACCESS_TOKEN_KEY, DEVIN_PERSONAL_ACCESS_TOKEN_MODE } from './connectedAccounts/runtime.js';
 import { DEVIN_CONNECTED_ACCOUNT_LAUNCH, DEVIN_NATIVE_PURPOSE } from './agent/connectedAccount.js';
 import { devinAccountAuthentication } from './connectedAccounts/account.js';
+import { devinCloudAccountAuthentication, devinCloudAccountRuntime } from './connectedAccounts/cloudAccount.js';
+import { createDevinCloudRuntime } from './agent/cloud/runtime.js';
+import { DEVIN_CLOUD_ACCOUNT, DEVIN_CLOUD_PLUGIN, DEVIN_REST_PURPOSE } from './agent/cloud/selection.js';
+import { DEVIN_REST_ORIGIN } from './agent/cloud/rest.js';
 
 import { detectDevinCliAuthStatus } from './agent/auth/status.js';
 import { DEVIN_ACP_RUNTIME_DECLARATION } from './agent/acp/runtimeDeclaration.js';
@@ -22,7 +26,7 @@ const {
 const DEVIN_SECRET_CREDENTIAL_KEYS = ['sessionToken', 'seatToken', DEVIN_PERSONAL_ACCESS_TOKEN_KEY] as const;
 
 export const DEVIN_PLUGIN = definePlugin({
-  id: 'happier.agent.devin',
+  id: DEVIN_CLOUD_PLUGIN,
   version: '0.0.0',
   displayName: 'Devin',
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
@@ -30,8 +34,8 @@ export const DEVIN_PLUGIN = definePlugin({
     required: [{
       id: 'devin-oauth',
       capability: 'network',
-      reason: 'Exchange a Devin browser authorization code and read optional account identity.',
-      scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://api.devin.ai' }], methods: ['GET', 'POST'] },
+      reason: 'Authenticate Devin accounts and operate Sessions through the Devin Cloud API.',
+      scope: { targets: [{ kind: 'fixedOrigin', origin: DEVIN_REST_ORIGIN }], methods: ['GET', 'POST'] },
     }, {
       id: 'devin-process',
       capability: 'process',
@@ -49,6 +53,28 @@ export const DEVIN_PLUGIN = definePlugin({
     optional: [],
   },
   connectedAccountDescriptors: {
+    [DEVIN_CLOUD_ACCOUNT]: {
+      declaration: {
+        title: 'Devin Cloud',
+        ui: { iconResourceId: 'agent-mark' },
+        authentication: {
+          account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
+          defaultModeId: 'token',
+          modes: [{
+            id: 'token', kind: 'manual', title: 'Organization service-user key',
+            outcomeReconciliation: 'none', browserReachability: 'unreachable', secretCredentialKeys: ['token'],
+            setup: {
+              url: 'https://docs.devin.ai/api-reference/authentication',
+              checklist: ['Create a service-user API key for the organization where Devin should work.'],
+              createKeyTitle: 'Read Devin API authentication instructions',
+            },
+            fields: [{ id: 'token', title: 'Service-user API key', secret: true, schema: { type: 'string', minLength: 1 } }],
+          }],
+        },
+      },
+      runtime: devinCloudAccountRuntime,
+      accountRuntime: devinCloudAccountAuthentication,
+    },
     'devin-account': {
       declaration: {
         title: 'Devin',
@@ -105,7 +131,7 @@ export const DEVIN_PLUGIN = definePlugin({
           key: 'profiles.aiBackend.devinSubtitleExperimental',
           fallback: 'Devin CLI (experimental)',
         },
-        runtime: DEVIN_ACP_RUNTIME_DECLARATION,
+        runtime: { ...DEVIN_ACP_RUNTIME_DECLARATION, cloud: true },
         cli: {
           displayName: 'Devin CLI',
           executable: {
@@ -129,7 +155,10 @@ export const DEVIN_PLUGIN = definePlugin({
         sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',
         connectedAccounts: [{ purpose: DEVIN_NATIVE_PURPOSE, service: 'devin-account',
-          materializationKinds: ['files'], credentialKinds: ['oauth', 'token'], required: false }],
+          materializationKinds: ['files'], credentialKinds: ['oauth', 'token'], required: false }, {
+          purpose: DEVIN_REST_PURPOSE, service: DEVIN_CLOUD_ACCOUNT,
+          materializationKinds: ['httpHeaders'], credentialKinds: ['token'], required: false,
+        }],
         catalog: {
           agentCliSystemTool: { toolId: DEVIN_ACP_COMMAND.toolId },
           acpRegistryIds: [...AGENT_DEFINITION.acpRegistryIds],
@@ -163,7 +192,14 @@ export const DEVIN_PLUGIN = definePlugin({
           },
         },
       },
-      connectedAccountLaunch: DEVIN_CONNECTED_ACCOUNT_LAUNCH,
+      factory: createDevinCloudRuntime,
+      sessionRunnerFactory: { module: './agent/cloud/runtime', export: 'createDevinCloudRuntime', runtimeApiVersion: 1 },
+      connectedAccountLaunch: {
+        ...DEVIN_CONNECTED_ACCOUNT_LAUNCH,
+        requestAuthUses: [{
+          purpose: DEVIN_REST_PURPOSE, materialization: { kind: 'httpHeaders', origin: DEVIN_REST_ORIGIN, headerNames: ['authorization'] },
+        }],
+      },
       externalSessions: devinExternalSessionsContribution,
       cliAuth: {
         detectAuthStatus: async ({ runDeclaredSystemToolCommand }) =>

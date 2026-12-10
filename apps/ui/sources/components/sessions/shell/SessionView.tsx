@@ -795,15 +795,20 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
     const homeName = homeProfile ? homeLabel || null : null;
     const presented = issue ? presentTranscriptLoadIssue(issue, { retainedTranscriptVisible, machineName, homeName, agentName }) : null;
     const retryable = presented?.retryable ?? false;
+    const refreshDemand = React.useRef<AbortController | null>(null);
+    React.useEffect(() => () => refreshDemand.current?.abort(), [sessionId, serverId]);
     const handleRetry = React.useCallback(async () => {
         if (!retryable || retryInFlightRef.current) return;
         retryInFlightRef.current = true;
         setRetrying(true);
+        refreshDemand.current?.abort();
+        const demand = new AbortController();
+        refreshDemand.current = demand;
         try {
             // The shared message queue owns retry/backoff and may continue recovering in the
             // background. The banner action only needs to enqueue a fresh attempt; waiting for
             // an unbounded queue would make the Retry control look stuck again.
-            await sync.refreshSessionMessages(sessionId, { awaitQueue: false });
+            await sync.refreshSessionMessages(sessionId, { awaitQueue: false, cloudObservationDemand: demand.signal });
         } catch {
             // Sync records the typed failure at the transcript-loading owner. Keep the
             // banner mounted with that current outcome instead of creating a second error path.

@@ -39,6 +39,29 @@ function createRegistrar(): { handlers: Map<string, RpcHandler>; registrar: RpcH
 }
 
 describe('registerSessionHandlers session controls', () => {
+  it('observes through the same transitioning Session controls and settles a lost custody wait', async () => {
+    const { handlers, registrar } = createRegistrar();
+    const register = await loadRegisterSessionHandlers();
+    const { applySessionRuntimeControls } = await import('@/api/session/sessionRuntimeControls');
+    type Controls = Parameters<typeof applySessionRuntimeControls>[0];
+    const controls: Controls = {};
+    const demand = new AbortController();
+    const observed = { status: 'unavailable', code: 'vendor_history_not_entitled' } as const;
+    const wait = vi.fn(async () => {
+      if (demand.signal.aborted) return false;
+      applySessionRuntimeControls(controls, { observeCloudTranscript: async () => observed });
+      return true;
+    });
+    register(registrar, '/tmp', { sessionRuntimeControls: controls, waitForSessionRuntimeControls: wait });
+    const handler = handlers.get(SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1);
+    if (!handler) throw new Error('Session observation is not registered');
+    await expect(handler({}, { signal: demand.signal })).resolves.toEqual(observed);
+    expect(wait).toHaveBeenCalledOnce();
+    applySessionRuntimeControls(controls, null);
+    demand.abort();
+    await expect(handler({}, { signal: demand.signal })).resolves.toEqual({ status: 'unavailable', code: 'target_unavailable' });
+  });
+
   it.each(['get', 'set', 'clear'] as const)('retains content-free native Goal error details through %s RPC', async operation => {
     const { registerSessionControlHandlers } = await import('./sessionControls');
     const { handlers, registrar } = createRegistrar();
