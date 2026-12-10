@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+    createDeferred,
+    renderHook,
     renderSettingsView,
     standardCleanup,
 } from '@/dev/testkit';
@@ -31,10 +33,16 @@ vi.mock('@/modal', async () => {
 });
 const account = createProviderSettingsAccountHarness();
 await loadSyncSingletonForTests();
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { storage } = await import('@/sync/domains/state/storage');
+const { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+const { Modal } = await import('@/modal');
+const { TRANSCRIPT_SETTINGS } = await import('./transcriptSettings');
+await import('./TranscriptSettingsView');
 
 beforeEach(async () => {
-    await account.restore({ settings: { transcriptStreamingCoalesceEnabled: true, transcriptStreamingCoalesceWindowMs: 16 } });
+    await account.restore({ machines: [], settings: { transcriptStreamingCoalesceEnabled: true, transcriptStreamingCoalesceWindowMs: 16, transcriptShowToolCalls: true } });
 });
 afterEach(async () => {
     standardCleanup();
@@ -44,7 +52,15 @@ afterEach(async () => {
 describe('Transcript advanced settings (performance)', () => {
     async function renderView() {
         const mod = await import('./TranscriptRenderingAdvancedSettingsView');
-        return renderSettingsView(React.createElement(mod.default));
+        const serverId = storage.getState().settingsScope!.serverId;
+        const owner = await renderHook(() => useServerCredentialAccountScopeBinding(serverId));
+        await vi.waitFor(() => expect(owner.getCurrent().binding).not.toBeNull());
+        function AccountScope({ children }: React.PropsWithChildren) {
+            return <ServerCredentialAccountScopeBindingProvider serverId={serverId} state={owner.getCurrent()}>
+                {children}
+            </ServerCredentialAccountScopeBindingProvider>;
+        }
+        return renderSettingsView(React.createElement(mod.default), { wrapper: AccountScope });
     }
 
     it('toggles streaming coalescing enabled', async () => {
@@ -57,6 +73,61 @@ describe('Transcript advanced settings (performance)', () => {
         });
 
         await vi.waitFor(() => expect(storage.getState().settings.transcriptStreamingCoalesceEnabled).toBe(false));
+    });
+
+    it.each([
+        { page: 'advanced', load: () => import('./TranscriptRenderingAdvancedSettingsView'),
+            key: 'transcriptStreamingCoalesceEnabled' as const, title: 'settingsSession.transcript.advanced.coalesceEnabledTitle' },
+        { page: 'transcript', load: () => import('./TranscriptSettingsView'),
+            key: 'transcriptShowToolCalls' as const, title: TRANSCRIPT_SETTINGS.settings.showToolCalls.titleKey },
+    ])('shows why the $page toggle cannot apply until its credential binding resolves, then saves once', async ({ load, key, title }) => {
+        await resolveServerCredentialAccountScope(storage.getState().settingsScope!.serverId);
+        const credentialsReady = createDeferred<void>();
+        const credentialReadEntered = createDeferred<void>();
+        const browserStorage = globalThis.window?.localStorage ?? globalThis.localStorage;
+        const readItem = browserStorage.getItem.bind(browserStorage);
+        const read = vi.spyOn(browserStorage, 'getItem').mockImplementation(key => {
+            // Hold all credential readers on the real locked re-read path.
+            if (key.startsWith('auth_credentials')) return null;
+            return readItem(key);
+        });
+        const requestLock = navigator.locks.request.bind(navigator.locks);
+        const lock = vi.spyOn(navigator.locks, 'request').mockImplementation(async (...args) => {
+            credentialReadEntered.resolve();
+            await credentialsReady.promise;
+            return Reflect.apply(requestLock, navigator.locks, args);
+        });
+        try {
+            const mod = await load();
+            const screen = await renderSettingsView(React.createElement(mod.default));
+            await act(async () => { await credentialReadEntered.promise; });
+            vi.mocked(Modal.alert).mockClear();
+            await act(async () => {
+                screen.pressRowByTitle(title);
+            });
+            expect(storage.getState().settings[key]).toBe(true);
+            expect(account.home.requests.filter(request => request.path === '/v2/account/settings' && request.method === 'POST')).toHaveLength(0);
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'settings.writeContextChanged'));
+            expect(Modal.alert).toHaveBeenCalledTimes(1);
+            await act(async () => {
+                read.mockRestore();
+                credentialsReady.resolve();
+                lock.mockRestore();
+                await resolveServerCredentialAccountScope(storage.getState().settingsScope!.serverId);
+            });
+            await act(async () => {
+                screen.pressRowByTitle(title);
+            });
+            await vi.waitFor(() => expect(storage.getState().settings[key]).toBe(false));
+            expect(account.home.requests.filter(request => request.path === '/v2/account/settings' && request.method === 'POST')).toHaveLength(1);
+        } finally {
+            await act(async () => {
+                credentialsReady.resolve();
+                read.mockRestore();
+                lock.mockRestore();
+                await resolveServerCredentialAccountScope(storage.getState().settingsScope!.serverId);
+            });
+        }
     });
 
     it('omits the obsolete renderer menu without reading a writable renderer setting', async () => {

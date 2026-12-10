@@ -2598,14 +2598,16 @@ export function useSettingMutable<K extends WritableSettingsKey>(
         result[name] = next;
         return result;
       };
-      if (typeof value === 'function') {
-        applySettings(current => {
+      const change = typeof value === 'function'
+        ? (current: Settings) => {
           const next = value(current[name]);
           return next === null ? null : delta(next);
-        });
-      } else {
-        applySettings(delta(value));
-      }
+        }
+        : delta(value);
+      fireAndForget(applySettings(change).catch(async (failure: unknown) => {
+        const { presentSettingWriteFailure } = await import('@/components/settings/shell/writeFailure');
+        presentSettingWriteFailure(failure);
+      }), { tag: 'settings.presentWriteFailure' });
     },
     [applySettings, name]
   );
