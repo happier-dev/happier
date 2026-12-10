@@ -42,9 +42,9 @@ vi.mock('node:module', async (importOriginal) => {
  * slot per loop binding, so loop closures share it. Evaluate the artifact under exactly those semantics.
  */
 function evaluateWithHermesBindingSemantics(bytes: Uint8Array, hostModules: Readonly<Record<string, unknown>>) {
-    const source = transformSync(new TextDecoder().decode(bytes), { configFile: false, babelrc: false, sourceType: 'script', plugins: [{
+    const source = transformSync(new TextDecoder().decode(bytes), { configFile: false, babelrc: false, sourceType: 'script', plugins: [() => ({
         visitor: { VariableDeclaration(path: { node: { kind: string } }) { path.node.kind = 'var'; } },
-    }] })!.code!;
+    })] })!.code!;
     const module = { exports: {} as Record<string, () => unknown> };
     new Function('module', 'exports', 'require', source)(module, module.exports, (specifier: string) => hostModules[specifier]);
     return module.exports;
@@ -103,9 +103,9 @@ describe('compileUniversalPluginUiCommonJs', () => {
         const asyncFunctions: string[] = [];
         transformSync(new TextDecoder().decode(compiled.bytes), {
             configFile: false, babelrc: false, sourceType: 'script',
-            plugins: [{ visitor: { Function(path: { node: { type: string; async: boolean } }) {
+            plugins: [() => ({ visitor: { Function(path: { node: { type: string; async: boolean } }) {
                 if (path.node.async) asyncFunctions.push(path.node.type);
-            } } }],
+            } } })],
         });
         expect(asyncFunctions).toEqual([]);
         const { read, rejected } = evaluateWithHermesBindingSemantics(compiled.bytes, {});
@@ -135,10 +135,12 @@ describe('compileUniversalPluginUiCommonJs', () => {
             artifactId: 'hermes-classes', requestedExports: ['read'] });
         // Hermes's Function evaluator rejects small class bodies and miscompiles
         // large ones. Check the emitted grammar, then the same bytes' semantics.
+        const source = new TextDecoder().decode(compiled.bytes);
+        expect(source).not.toContain('@babel/runtime');
         const classes: string[] = [];
-        transformSync(new TextDecoder().decode(compiled.bytes), {
+        transformSync(source, {
             configFile: false, babelrc: false, sourceType: 'script',
-            plugins: [{ visitor: { Class(path: { node: { type: string } }) { classes.push(path.node.type); } } }],
+            plugins: [() => ({ visitor: { Class(path: { node: { type: string } }) { classes.push(path.node.type); } } })],
         });
         expect(classes).toEqual([]);
         const { read } = evaluateWithHermesBindingSemantics(compiled.bytes, {});

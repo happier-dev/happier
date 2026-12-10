@@ -1,10 +1,8 @@
-/// <reference path="./babelPluginTransformBlockScoping.d.ts" />
-/// <reference path="./babelPluginTransformClasses.d.ts" />
 import { readFile, readdir } from 'node:fs/promises';
 import { builtinModules } from 'node:module';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-import { transformAsync, types as babelTypes, type PluginObj } from '@babel/core';
+import { transformAsync, types as babelTypes, type PluginObject } from '@babel/core';
 import transformBlockScoping from '@babel/plugin-transform-block-scoping';
 import transformClasses from '@babel/plugin-transform-classes';
 import { build, version as esbuildVersion, type Metafile, type Plugin } from 'esbuild';
@@ -181,7 +179,7 @@ function compilerPolicyPlugin(artifactId: string, resolveSourceImport?: (specifi
 // esbuild escapes non-ASCII names as `\u` sequences; Babel reprints them raw.
 // Property positions can carry the name as an escaped string instead.
 // Kept license comments are inert text, so their non-ASCII is written as escapes.
-function keepAsciiOutput(): PluginObj {
+function keepAsciiOutput(): PluginObject {
     return { pre(file) {
         for (const comment of file.ast.comments ?? []) {
             comment.value = comment.value.replace(/[^\x00-\x7f]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
@@ -193,8 +191,11 @@ function keepAsciiOutput(): PluginObj {
             && parent.key === path.node && !parent.computed) {
             path.replaceWith(babelTypes.stringLiteral(path.node.name));
         } else if (babelTypes.isMemberExpression(parent) && parent.property === path.node && !parent.computed) {
-            parent.computed = true;
-            path.replaceWith(babelTypes.stringLiteral(path.node.name));
+            path.parentPath.replaceWith({
+                ...parent,
+                computed: true,
+                property: babelTypes.stringLiteral(path.node.name),
+            });
         }
     } } };
 }

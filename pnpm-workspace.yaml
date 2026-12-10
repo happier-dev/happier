@@ -72,6 +72,7 @@ overrides:
   "@anthropic-ai/claude-agent-sdk@0.3.337>@anthropic-ai/claude-agent-sdk-linux-x64-musl": "-"
   "@anthropic-ai/claude-agent-sdk@0.3.337>@anthropic-ai/claude-agent-sdk-win32-arm64": "-"
   "@anthropic-ai/claude-agent-sdk@0.3.337>@anthropic-ai/claude-agent-sdk-win32-x64": "-"
+  "react-native-worklets@0.13.0>@babel/core:peer": 7.29.17
   "@earendil-works/pi-coding-agent@0.81.0>@earendil-works/pi-agent-core": 0.81.0
   "@more-tech/react-native-libsodium": 1.5.6
   "@react-navigation/core": 7.25.1

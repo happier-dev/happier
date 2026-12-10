@@ -593,7 +593,6 @@
     "typecheck:finite": "pnpm --silent run typecheck:tests:prepared"
   },
   "devDependencies": {
-    "@types/babel__core": "^7.20.5",
     "@types/react": "~19.3.0",
     "react": "19.3.0",
     "react-native": "0.88.2",
@@ -611,9 +610,9 @@
     "@happier-dev/release-runtime"
   ],
   "dependencies": {
-    "@babel/core": "^7.25.2",
-    "@babel/plugin-transform-block-scoping": "^7.28.6",
-    "@babel/plugin-transform-classes": "^7.28.6",
+    "@babel/core": "8.1.5",
+    "@babel/plugin-transform-block-scoping": "8.1.5",
+    "@babel/plugin-transform-classes": "8.1.5",
     "@happier-dev/agents": "0.0.0",
     "@happier-dev/brand": "0.0.0",
     "@happier-dev/cli-common": "0.0.0",

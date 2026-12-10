@@ -25,6 +25,7 @@
     "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
+    "@babel/core": "7.29.0",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/mdx": "^2.0.14",
     "@types/node": "^25.0.10",
