@@ -777,7 +777,10 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     id: 'session.spawn_new', executionPlacement: 'machine', originalExecution: { accountRoot: 'allowed', terminalRoot: 'host', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     requesterAccountContentDemandForInput: input => {
       const parsed = SessionSpawnNewInputSchema.parse(input);
-      return Boolean(parsed.machineSetupPlanInput) || sessionProjectFilesConsumeRequesterAccountContentV1(parsed);
+      // In-place placement resolves the requester's accepted Project Workspace.
+      return parsed.sessionPlacement?.kind === 'in_place'
+        || Boolean(parsed.machineSetupPlanInput)
+        || sessionProjectFilesConsumeRequesterAccountContentV1(parsed);
     },
     projectObservationInput: projectSessionSpawnNewObservationInput,
     approvalPresentation: { summary: () => null, teamCredentialSources: selectTeamCredentialSourcesForApproval,

@@ -14,6 +14,7 @@ import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessi
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ActionDefinitionV1Schema } from './actionDefinitionV1.js';
 import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from './actionSettings.js';
+import { doesExternalActionConsumeRequesterAccountContentV1, PUBLIC_ACTION_INPUT_SCHEMAS } from './actionSpecs.js';
 import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
@@ -1062,6 +1063,41 @@ describe('session.spawn_new canonical execution', () => {
         expect(sessionSpawnNew).not.toHaveBeenCalled();
       }
     });
+
+  it.each(['explicit', 'admitted'] as const)(
+    'demands requester Account content for an in-place Workspace with an %s API target', targetSource => {
+      const { externalActionTarget, externalActionExecutionAuthorization } = createExternalSpawnApprovalContext('controller-workspace-content');
+      const serverId = externalActionExecutionAuthorization.binding.serverIdentityId;
+      const machineId = externalActionTarget.machineId;
+      const input = {
+        ...apiSpawnInput,
+        ...(targetSource === 'explicit' ? { executionTarget: { serverId, machineId } } : {}),
+        directory: { kind: 'path', path: '/workspace/project' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        sessionPlacement: {
+          kind: 'in_place',
+          agent: 'controller',
+          workspace: {
+            v: 2, kind: 'managed', serverId, workspaceId: '8188df43-cb6e-438a-86fe-b9b98b9be901',
+            managedId: 'managed-1', controller: { machineId, installationId: 'installation-1' },
+            rootPath: '/workspace/project',
+          },
+        },
+      } as const;
+      expect(PUBLIC_ACTION_INPUT_SCHEMAS['session.spawn_new'].safeParse(input)).toMatchObject({ success: true });
+      expect(doesExternalActionConsumeRequesterAccountContentV1({
+        actionId: 'session.spawn_new',
+        target: externalActionTarget,
+        input,
+      })).toBe(true);
+    });
+
+  it('does not demand requester Account content for an ordinary API spawn with an admitted target', () => {
+    const { externalActionTarget } = createExternalSpawnApprovalContext('ordinary-spawn-content');
+    expect(doesExternalActionConsumeRequesterAccountContentV1({
+      actionId: 'session.spawn_new', target: externalActionTarget, input: apiSpawnInput,
+    })).toBe(false);
+  });
 
   it('rejects deterministic user Session identity without host-stamped present-user authority', async () => {
     const sessionSpawnNew = vi.fn();
