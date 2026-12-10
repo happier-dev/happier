@@ -5,6 +5,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -38,13 +39,15 @@ afterEach(async () => {
 });
 
 let nextHome = 0;
-async function mount() {
+async function mount(actionsSettingsV1?: ReturnType<typeof ActionsSettingsV1Schema.parse>) {
     // Each synthetic backend starts at revision 4. Give it a fresh Home rather than
     // rolling an already observed Account's catalog back after a previous test saved revision 5.
     const serverId = await harness.addHome({ name: 'Prompt Home', serverUrl: `https://prompt-save-${++nextHome}.test`, accountId: 'prompt-owner' });
     const catalog = createPromptLibraryCatalogBoundary({ revision: 4, settingsVersion: 1 });
     harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
-    harness.answer(serverId, 'GET /v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
+    harness.answer(serverId, 'GET /v2/account/settings', { body: {
+        content: { t: 'plain', v: actionsSettingsV1 ? { actionsSettingsV1 } : {} }, version: 1,
+    } });
     for (const path of [PROMPT_LIBRARY_ROWS_ROUTE_V1, ...PromptLibraryCatalogKeyV1Schema.options.map(key => `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${key}`)]) {
         harness.answer(serverId, path, { select: async input => {
             const response = await catalog.handle(path, input === null ? undefined
@@ -69,26 +72,24 @@ async function mount() {
 
 describe('Save a committed message through the prompt library and Account writer', () => {
     it('keeps Save behind prompt_doc.create admission rather than bypassing the Action with a direct Artifact write', async () => {
-        const { screen, serverId, saved, catalog } = await mount();
         const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1,
             actions: { 'prompt_doc.create': { disabledSurfaces: ['ui'] } } });
-        act(() => storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1 } }));
+        const { screen, serverId, saved, catalog } = await mount(actionsSettingsV1);
         await screen.pressByTestIdAsync('save-message-prompt-save');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('actionConfirmations.turnedOffUnnamedMessage'));
         expect(saved).toEqual([]);
         expect(harness.artifacts(serverId).list()).toEqual([]);
         expect(catalog.read('invocations').value).toMatchObject({ entries: [] });
-        expect(screen.getTextContent()).toContain('actionConfirmations.turnedOffUnnamedMessage');
     });
 
     it('keeps the saved document and presents the shortcut Action refusal', async () => {
-        const { screen, serverId, saved } = await mount();
         const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1,
             actions: { 'prompts.invocation.create': { disabledSurfaces: ['ui'] } } });
-        act(() => storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1 } }));
+        const { screen, serverId, saved } = await mount(actionsSettingsV1);
         await screen.pressByTestIdAsync('save-message-prompt-shortcut-toggle');
         await act(async () => screen.changeTextByTestId('save-message-prompt-shortcut', 'release-notes'));
         await screen.pressByTestIdAsync('save-message-prompt-save');
-        expect(saved).toHaveLength(1);
+        await waitForHomeGovernance(() => expect(saved).toHaveLength(1));
         expect(harness.artifacts(serverId).list()).toHaveLength(1);
         const { Modal } = await import('@/modal');
         expect(Modal.alert).toHaveBeenCalledWith('committedMessageActions.savedOpen',
@@ -99,27 +100,39 @@ describe('Save a committed message through the prompt library and Account writer
         const { screen, serverId, saved, catalog } = await mount();
         await screen.pressByTestIdAsync('save-message-prompt-shortcut-toggle');
         await act(async () => screen.changeTextByTestId('save-message-prompt-shortcut', 'release-notes'));
-        let release!: () => void;
-        const pending = new Promise<void>((resolve) => { release = resolve; });
-        harness.answer(serverId, '/v1/account/encryption', { body: { mode: 'plain', updatedAt: 0 }, respondAfter: pending });
-        const name = screen.findByTestId('save-message-prompt-name')!;
-        const shortcut = screen.findByTestId('save-message-prompt-shortcut')!;
-        const saves: Promise<void>[] = [];
-        await act(async () => {
-            saves.push(name.props.onSubmitEditing(), shortcut.props.onSubmitEditing());
-        });
+        const writeStarted = createDeferred<void>();
+        const releaseWrite = createDeferred<void>();
+        harness.answer(serverId, 'POST /v1/artifacts', { select: async (_input, { init }) => {
+            writeStarted.resolve();
+            await releaseWrite.promise;
+            const response = await harness.artifacts(serverId).handle('/v1/artifacts', init);
+            if (!response) throw new Error('Expected the Artifact create boundary');
+            return { status: response.status, body: await response.json() };
+        } });
+        const submitName = screen.findByTestId('save-message-prompt-name')!.props.onSubmitEditing;
+        const submitShortcut = screen.findByTestId('save-message-prompt-shortcut')!.props.onSubmitEditing;
         const button = screen.findByTestId('save-message-prompt-save')!;
-        const disabledWhilePending = button.props.disabled;
-        await act(async () => { saves.push((button.props.action ?? button.props.onPress)()); });
-        expect(harness.artifacts(serverId).list()).toHaveLength(0);
-        await act(async () => { release(); await Promise.all(saves); });
+        const pressSave = button.props.action ?? button.props.onPress;
+        const saves: Promise<void>[] = [];
+        try {
+            await act(async () => {
+                saves.push(submitName());
+                await Promise.race([writeStarted.promise, saves[0]!.then(() => { throw new Error('Save settled before the Artifact write'); })]);
+            });
+            expect(screen.findHostByTestId('save-message-prompt-save')?.props.accessibilityState)
+                .toMatchObject({ busy: true, disabled: true });
+            await act(async () => { saves.push(submitShortcut(), pressSave()); });
+            expect(harness.requestsFor('/v1/artifacts').filter(request => request.method === 'POST')).toHaveLength(1);
+            expect(harness.artifacts(serverId).list()).toHaveLength(0);
+        } finally {
+            await act(async () => { releaseWrite.resolve(); await Promise.all(saves); });
+        }
         expect(saved).toHaveLength(1);
         expect(harness.artifacts(serverId).list()).toHaveLength(1);
         expect(catalog.read('invocations').value).toMatchObject({ entries: [expect.objectContaining({ token: '/release-notes' })] });
         expect(catalog.requests.filter(request => request.key === 'invocations')).toEqual([{ key: 'invocations', expectedRevision: 4 }]);
         expect(harness.requestsFor('/v2/account/settings').filter(request => request.input !== null)).toEqual([]);
         expect(storage.getState().settingsVersion).toBe(1);
-        expect(disabledWhilePending).toBe(true);
     });
 
     it('does not write on open or Cancel', async () => {
