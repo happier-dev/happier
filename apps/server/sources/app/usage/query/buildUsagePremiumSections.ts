@@ -33,11 +33,11 @@ type UsageActivity = NonNullable<UsageAnalyticsQueryResponse["activity"]>;
 const MINUTES_TO_MILLISECONDS = 60_000;
 
 function getLocalBucketKey(
-    value: Date,
+    timestampMs: number,
     granularity: "hour" | "day" | "month",
     timeZoneOffsetMinutes: number,
 ): string {
-    const { bucketStartMs } = resolveBucketBounds(granularity, value.getTime(), timeZoneOffsetMinutes);
+    const { bucketStartMs } = resolveBucketBounds(granularity, timestampMs, timeZoneOffsetMinutes);
     const localBucketStart = new Date(bucketStartMs + timeZoneOffsetMinutes * MINUTES_TO_MILLISECONDS);
     if (granularity === "month") {
         return localBucketStart.toISOString().slice(0, 7);
@@ -138,7 +138,8 @@ export function buildUsageInsights(
     let cacheSavingsUsd = 0;
 
     for (const row of rows) {
-        const dateKey = getLocalBucketKey(row.observedAt, "day", timeZoneOffsetMinutes);
+        const observedAtMs = row.observedAt.getTime();
+        const dateKey = getLocalBucketKey(observedAtMs, "day", timeZoneOffsetMinutes);
         activeDays.add(dateKey);
         if (row.sessionId) {
             sessions.add(row.sessionId);
@@ -148,10 +149,10 @@ export function buildUsageInsights(
         if (modelId) {
             models.set(modelId, addUsageMeasurements(models.get(modelId) ?? null, total));
         }
-        const monthKey = getLocalBucketKey(row.observedAt, "month", timeZoneOffsetMinutes);
+        const monthKey = getLocalBucketKey(observedAtMs, "month", timeZoneOffsetMinutes);
         months.set(monthKey, addUsageMeasurements(months.get(monthKey) ?? null, total));
         days.set(dateKey, addUsageMeasurements(days.get(dateKey) ?? null, total));
-        const hourKey = getLocalBucketKey(row.observedAt, "hour", timeZoneOffsetMinutes);
+        const hourKey = getLocalBucketKey(observedAtMs, "hour", timeZoneOffsetMinutes);
         hours.set(hourKey, addUsageMeasurements(hours.get(hourKey) ?? null, total));
         cacheSavingsUsd += row.cost.breakdown?.cacheSavingsUsd ?? 0;
     }
