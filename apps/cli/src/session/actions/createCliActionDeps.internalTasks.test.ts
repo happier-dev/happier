@@ -496,9 +496,10 @@ it('opens predecessor E2EE records and retains their encryption and bare Session
   const context = { surface: 'agent', authority: 'account_automation', bypassApprovals: true } as const;
   expect(await executor.execute('tasks.internal.list', {}, context)).toMatchObject({ ok: true, result: { status: 'ok', scope,
     todos: [{ id: 'old', title: 'Encrypted predecessor', state: 'unstarted' }] } });
+  expect(version).toBe(1);
   expect(await executor.execute('tasks.internal.edit', { scope, taskId: 'old', fields: { notes: 'Private task note' } }, context))
     .toMatchObject({ ok: true, result: { status: 'applied' } });
-  expect(version).toBe(3);
+  expect(version).toBe(2);
   expect(decryptResult(machineKey, 'dataKey', decodeBase64(encoded))).toMatchObject({ status: 'authenticated', value: {
     notes: 'Private task note', linkedSessions: { 'bare-session': { title: 'Old Session', linkedAt: 1 } },
   } });
