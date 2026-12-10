@@ -17025,6 +17025,20 @@ These labels are outside the setup selection, effective declarations and consent
 digest. Older accepted details without labels remain readable. No additional
 Team fetch or reconstructed publisher/time history is implied by these fields.
 
+## Cloud Machine Account default (unreleased 0.3)
+
+Apply `20261210110200_cloud_machine_default_access_full` through the canonical
+migration command on PostgreSQL, SQLite and MySQL. The migration changes the
+Account column default to Full and converts the earlier development default
+from Restricted to Full. Released 0.2 Server v0.2.28 (`8b2df2ce7f9`) has
+neither this column nor a writer. The first GET/PUT owner (`583c5f90422`)
+exists on unreleased 0.3. Development and QA choices stored before this
+migration are included in the conversion.
+
+The existing GET/PUT contract continues to store the current Account choice.
+That choice affects eligible newly enrolled cloud Machines. Existing Machine
+access classes and Team grants are unchanged.
+
 ## Migration history
 
 Migration source has a stricter authoring boundary than ordinary internal code:

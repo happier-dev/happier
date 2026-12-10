@@ -24,7 +24,7 @@ describe("Account default Access for eligible cloud Machines", () => {
         await harness?.close();
     });
 
-    it("defaults to Restricted and lets only an unbound app sign-in change the Account preference", async () => {
+    it("defaults to Full and lets only an unbound app sign-in change the Account preference", async () => {
         const account = await db.account.create({ data: {} });
         const other = await db.account.create({ data: {} });
         const owner = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
@@ -38,14 +38,16 @@ describe("Account default Access for eligible cloud Machines", () => {
 
         const initial = await get(owner);
         expect(initial.statusCode, initial.body).toBe(200);
-        expect(initial.json()).toEqual({ cloudMachineDefaultAccess: "restricted" });
+        expect(initial.json()).toEqual({ cloudMachineDefaultAccess: "full" });
         expect((await get(terminal)).statusCode).toBe(403);
-        expect((await put(terminal, "full")).statusCode).toBe(403);
+        expect((await put(terminal, "restricted")).statusCode).toBe(403);
         expect((await put(owner, "unknown")).statusCode).toBe(400);
-        const changed = await put(owner, "full");
+        const changed = await put(owner, "restricted");
         expect(changed.statusCode, changed.body).toBe(200);
-        expect(changed.json()).toEqual({ cloudMachineDefaultAccess: "full" });
+        expect(changed.json()).toEqual({ cloudMachineDefaultAccess: "restricted" });
+        expect((await get(owner)).json()).toEqual({ cloudMachineDefaultAccess: "restricted" });
+        expect((await put(owner, "full")).json()).toEqual({ cloudMachineDefaultAccess: "full" });
         expect((await get(owner)).json()).toEqual({ cloudMachineDefaultAccess: "full" });
-        expect((await get(otherOwner)).json()).toEqual({ cloudMachineDefaultAccess: "restricted" });
+        expect((await get(otherOwner)).json()).toEqual({ cloudMachineDefaultAccess: "full" });
     });
 });

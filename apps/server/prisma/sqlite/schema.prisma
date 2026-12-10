@@ -109,7 +109,7 @@ model Account {
     remoteAlertPolicy Json?
     /// Default drive reach inherited by Machines without an override.
     machineDriveReach Json?
-    cloudMachineDefaultAccess String @default("restricted")
+    cloudMachineDefaultAccess String @default("full")
     tokenEpoch      Int         @default(0)
     legacySignInsRevoked Boolean @default(false)
     terminalPresentUserPolicy String @default("allowed")

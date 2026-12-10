@@ -555,6 +555,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             wakeOnAcceptedMessage: false,
         } });
         const prepare = () => inTx(tx => readRestrictedControllerEnrollmentInTx(tx, row, requestId, controller));
+        await expect(prepare()).resolves.toEqual({ kind: 'full' });
+        await db.account.update({ where: { id: account.accountId }, data: { cloudMachineDefaultAccess: 'restricted' } });
         await db.machine.update({ where: { id: controller.machineId }, data: { kind: 'ephemeral_session_runner' } });
         await expect(prepare()).rejects.toMatchObject({ code: 'no_trusted_machine_online' });
         await db.machine.update({ where: { id: controller.machineId }, data: { kind: 'persistent' } });
