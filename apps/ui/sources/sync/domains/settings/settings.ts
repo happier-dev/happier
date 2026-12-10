@@ -262,8 +262,11 @@ export const settingsDefaults: Settings = createLazySettingsDefaults();
  * Apply the remaining Settings-owned runtime projections after Protocol and
  * Voice have preserved their persisted raw carriers for writeback.
  */
-export function projectRuntimeAccountSettings<T extends object>(settings: T): T & CurrentSessionAuthoringSelectionsRuntimeProjection {
-    return attachCurrentSessionAuthoringSelectionsRuntimeProjection(settings);
+export function projectRuntimeAccountSettings<T extends object>(
+    settings: T,
+    previous?: Settings,
+): T & CurrentSessionAuthoringSelectionsRuntimeProjection {
+    return attachCurrentSessionAuthoringSelectionsRuntimeProjection(settings, previous);
 }
 
 function asSettingsRecord(value: unknown): Record<string, unknown> {

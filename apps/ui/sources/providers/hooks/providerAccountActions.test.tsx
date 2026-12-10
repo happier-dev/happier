@@ -4,7 +4,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAgentStaticModels } from '@happier-dev/agents';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -17,10 +17,10 @@ import {
 import { createProviderSettingsAccountHarness, createProviderConnectionsDescribeFixture } from '@/dev/testkit/harness/providerSettingsHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
@@ -50,6 +50,11 @@ providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, req
 const account = createProviderSettingsAccountHarness();
 const accountConnectionId = ProviderConnectionIdSchema.parse('pc_account');
 await loadSyncSingletonForTests();
+
+// Warm the real Action and in-place review graphs before measuring interaction.
+const restoreActionExecutorLoader = await (await import('@/dev/testkit/harness/actionHomesHttpHarness')).installRealActionExecutorModuleLoader();
+await import('@/components/approvals/ActionConfirmationReview');
+afterAll(restoreActionExecutorLoader);
 // Warm the real screen graphs during collection, outside the behavior-test budget.
 const [{ ProviderConnectionDetailScreen }, { AgentModelsScreen }] = await Promise.all([
     import('@/components/settings/providers/ProviderConnectionDetailScreen'),
@@ -89,27 +94,27 @@ describe('Account Provider UI actions without a machine', () => {
 
     it('writes favorites through the Account Action and restores them after restart with a saved device Home view', async () => {
         const opaque = { v: 99, futureWriterField: 'keep' };
-        const { serverId, accountId } = await account.restore({ catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, machines: [],
-            settings: { favoriteModelSelectionsV1: [opaque] } });
-        // Stateful HTTP CAS is the genuine boundary. The stock Provider harness only reads Settings.
+        // Keep the wire Settings row across the fixture's Account switches.
         const { AccountSettingsV2UpdateRequestSchema } = await import('@happier-dev/protocol/account/settings/accountSettingsApiV2');
         let persisted: Record<string, unknown> = { favoriteModelSelectionsV1: [opaque] };
         let version = 1;
-        const readSettings = {
-            select: () => ({ body: { version, content: { t: 'plain', v: persisted } } }),
-        };
-        account.home.answer(serverId, '/v2/account/settings', readSettings);
-        const writeSettings: Parameters<typeof account.home.answer>[2] = { select: input => {
+        const settingsAnswer: Parameters<typeof account.home.answer>[2] = { select: (input, call) => {
+            const content = { t: 'plain', v: persisted };
+            if (call.init?.method !== 'POST') return { body: { version, content } };
             const request = AccountSettingsV2UpdateRequestSchema.parse(input);
             if (request.expectedVersion !== version) return { status: 409, body: {
-                success: false, error: 'version-mismatch', currentVersion: version, currentContent: { t: 'plain', v: persisted },
+                success: false, error: 'version-mismatch', currentVersion: version, currentContent: content,
             } };
             if (request.content?.t !== 'plain') throw new Error('Expected a keyless Plain Account favorite write');
             persisted = request.content.v;
             version += 1;
             return { body: { success: true, version } };
         } };
-        account.home.answer(serverId, 'POST /v2/account/settings', writeSettings);
+        const httpAnswers = {
+            '/v2/account/settings': settingsAnswer,
+            '/v1/account/encryption/currentness': { select: () => ({ body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: version }) }) },
+        };
+        const { serverId, accountId } = await account.restore({ machines: [], httpAnswers });
         const { useAccountSettingsScope, useApplyFavoriteModelSelectionReplacementIntent } = await import('@/sync/store/settingsWriters');
         const { useCurrentFavoriteModelSelectionsV1Mutable } = await import('@/sync/store/hooks');
         const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
@@ -138,13 +143,13 @@ describe('Account Provider UI actions without a machine', () => {
             selection: { ref: { providerConnectionId: accountConnectionId, modelId: 'gpt-6.2-sol' } },
             reasoningEffort: 'high',
         });
-        await act(async () => { hook.getCurrent().favorites[1](favorites); });
+        await act(async () => { await hook.getCurrent().writer({ base: [], proposed: favorites }); });
+        expect(persisted.favoriteModelSelectionsV1).toEqual([opaque, selection]);
         await waitForHomeGovernance(() => expect(hook.getCurrent().favorites[0]).toEqual(favorites));
         const { storage } = await import('@/sync/domains/state/storage');
         expect(storage.getState().settings.currentFavoriteModelSelectionsV1).toEqual([selection]);
         const { readRetainedFavoriteModelSelectionsV1 } = await import('@/sync/domains/settings/sessionAuthoringSelectionPersistence');
         expect(readRetainedFavoriteModelSelectionsV1(storage.getState().settings)).toEqual([opaque, selection]);
-        expect(persisted.favoriteModelSelectionsV1).toEqual([opaque, selection]);
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         expect(await createDefaultActionExecutor().execute('models.favorite.set', { selection, favorite: true },
             { serverId, expectedAccountId: accountId, surface: 'ui' }))
@@ -161,10 +166,9 @@ describe('Account Provider UI actions without a machine', () => {
         expect(restarted.getState().settings.currentFavoriteModelSelectionsV1).toEqual([selection]);
         await restarted.getState().activateSettingsScope({ serverId, accountId });
         expect(restarted.getState().settings.currentFavoriteModelSelectionsV1).toEqual([selection]);
-        await account.restore({ accountId: 'other-account', machines: [] });
+        await act(async () => { await account.restore({ accountId: 'other-account', machines: [] }); });
         await waitForHomeGovernance(() => expect(hook.getCurrent().favorites[0]).toEqual([]));
-        await account.restore({ accountId, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, machines: [],
-            httpAnswers: { '/v2/account/settings': readSettings, 'POST /v2/account/settings': writeSettings } });
+        await act(async () => { await account.restore({ accountId, machines: [], httpAnswers }); });
         await waitForHomeGovernance(() => expect(hook.getCurrent().favorites[0]).toEqual([selection]));
         // Removal uses the same admitted favorite Action and preserves forward-version entries.
         await act(async () => { await hook.getCurrent().writer({ base: [selection], proposed: [] }); });
@@ -212,7 +216,7 @@ describe('Account Provider UI actions without a machine', () => {
         expect(custom.getTextContent()).not.toContain('true');
         expect(machineRpcWithServerScope).not.toHaveBeenCalled();
     });
-    it('retains the dirty author while reviewing approval and settles rejected writes without replay', async () => {
+    it('keeps the author in place during Ask and preserves the draft when the person cancels', async () => {
         const { serverId } = await account.restore({ catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, machines: [],
             settings: { actionsSettingsV1: { v: 1, actions: {
                 'providers.connections.create_custom': { approvalRequiredSurfaces: ['ui'] },
@@ -245,30 +249,34 @@ describe('Account Provider UI actions without a machine', () => {
         const dirty = { current: true };
         const requestDecision = vi.fn(async () => 'keepEditing' as const);
         setActiveUnsavedChangesGuard({ isDirtyRef: dirty, requestDecision, tag: 'Provider.authoring.approval' });
-        let pending: ReturnType<ReturnType<typeof useProviderConnectionMutation>['run']> | undefined;
-        await act(async () => { pending = hook.getCurrent().mutation.run({ action: 'createCustom', connectionId: 'pc_approval',
-            template: customTemplate(), savedSecretId: null, enable: false, manualModels: [] }); });
-        await waitForHomeGovernance(() => expect(account.home.artifacts(serverId).list()).toHaveLength(1));
-        await waitForHomeGovernance(() => expect(hook.getCurrent().mutation.pendingApproval).not.toBeNull());
-        expect(requestDecision).not.toHaveBeenCalled();
-        await waitForHomeGovernance(() => {
+        const { Modal } = await import('@/modal');
+        let decide!: (approved: boolean) => void;
+        const confirm = vi.spyOn(Modal, 'confirm')
+            .mockImplementationOnce(() => new Promise<boolean>(resolve => { decide = resolve; }));
+        let pending!: ReturnType<ReturnType<typeof useProviderConnectionMutation>['run']>;
+        try {
+            await act(async () => { pending = hook.getCurrent().mutation.run({ action: 'createCustom', connectionId: 'pc_approval',
+                template: customTemplate(), savedSecretId: null, enable: false, manualModels: [] }); });
+            await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledOnce());
+            expect(account.catalogMutations).toHaveLength(0);
+            expect(account.home.artifacts(serverId).list()).toHaveLength(0);
+            expect(hook.getCurrent().mutation.pendingApproval).toBeNull();
+            expect(hook.getCurrent().mutation.isPending('createCustom:pc_approval')).toBe(true);
+            expect(requestDecision).not.toHaveBeenCalled();
             const state = workspace!.state;
-            const active = state.tabs[state.groups[state.focusedGroupId]!.activeTabId]!;
-            expect(active.id).toBe(sourceTabId);
-        });
-        const state = workspace!.state;
-        expect(state.tabs[sourceTabId!]).toBeDefined();
-        expect(dirty.current).toBe(true);
-        expect(hook.getCurrent().mutation.isPending('createCustom:pc_approval')).toBe(true);
-        // The author can say what it waits for and reopen the same approval (P1#7).
-        const artifactId = hook.getCurrent().mutation.pendingApproval!.artifactId;
-        expect(hook.getCurrent().mutation.pendingApproval?.href)
-            .toContain(`/inbox/approvals/${encodeURIComponent(artifactId)}`);
-        await expect(decideApprovalAsInbox(serverId, artifactId, 'reject')).resolves.toMatchObject({ ok: true });
-        await act(async () => { await pending!; });
-        expect(hook.getCurrent().mutation.isPending('createCustom:pc_approval')).toBe(false);
-        expect(hook.getCurrent().mutation.pendingApproval).toBeNull();
-        expect(dirty.current).toBe(true);
+            expect(state.groups[state.focusedGroupId]!.activeTabId).toBe(sourceTabId);
+            expect(dirty.current).toBe(true);
+
+            await act(async () => { decide(false); await pending; });
+            expect(hook.getCurrent().mutation.isPending('createCustom:pc_approval')).toBe(false);
+            expect(hook.getCurrent().mutation.pendingApproval).toBeNull();
+            expect(account.catalogMutations).toHaveLength(0);
+            expect(account.home.artifacts(serverId).list()).toHaveLength(0);
+            expect(dirty.current).toBe(true);
+        } finally {
+            decide?.(false);
+            confirm.mockRestore();
+        }
     });
 
     it('keeps the Account connection readable when its selected-machine augmentation fails', async () => {
@@ -302,38 +310,14 @@ describe('Account Provider UI actions without a machine', () => {
         expect(screen.findByTestId('provider-connection-header')).not.toBeNull();
     });
 
-    it('initializes a fresh Account catalog before reading sources without another mounted observer', async () => {
-        let catalog: ReturnType<typeof ProviderConnectionsCatalogV1Schema.parse> | null = null;
-        const { serverId } = await account.restore({ machines: [] });
-        const [{ resetProviderCatalogEngineForTests }, { resetProviderCatalogSnapshotsForTests }] = await Promise.all([
-            import('@/sync/engine/settings/providerCatalogEngine'), import('@/sync/store/settings/providerCatalogSnapshot'),
-        ]);
-        resetProviderCatalogEngineForTests();
-        resetProviderCatalogSnapshotsForTests();
-        account.home.answer(serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
-            select: () => ({ body: catalog
-                ? { status: 'present', revision: 1, content: { t: 'plain', v: catalog } }
-                : { status: 'absent' } }),
-        });
-        account.home.answer(serverId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
-            select: input => {
-                const mutation = ProviderConnectionsRowMutationV1Schema.parse(input);
-                expect(mutation.expectedRevision).toBe('absent');
-                if (mutation.content?.t !== 'plain') throw new Error('Expected Plain Account initialization');
-                catalog = mutation.content.v;
-                return { body: { status: 'updated', revision: 1, cursor: 1 } };
-            },
-        });
+    it('reads a fresh empty Account catalog without creating a row or mounting another observer', async () => {
+        const { serverId } = await account.restore({ catalog: null, machines: [] });
         const { useProviderConnections } = await import('./useProviderConnections');
         const hook = await renderHook(() => useProviderConnections({ enabled: true, machineId: null, serverId }));
-        await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
-        expect(hook.getCurrent().error).toBeNull();
-        expect(hook.getCurrent().data?.connections).toEqual([]);
-        expect(catalog).not.toBeNull();
-        const [{ getProviderCatalogSnapshot }, { getActiveServerAccountScope }] = await Promise.all([
-            import('@/sync/store/settings/providerCatalogSnapshot'), import('@/sync/domains/scope/activeServerAccountScope'),
-        ]);
-        expect(getProviderCatalogSnapshot(getActiveServerAccountScope())).toMatchObject({ status: 'ready', revision: 1 });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().data?.connections).toEqual([]));
+        expect(hook.getCurrent()).toMatchObject({ loading: false, error: null });
+        expect(account.readCatalogRow()).toEqual({ revision: null, content: null });
+        expect(account.catalogMutations).toEqual([]);
         expect(machineRpcWithServerScope).not.toHaveBeenCalled();
     });
 

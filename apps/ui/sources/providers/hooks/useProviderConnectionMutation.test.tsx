@@ -1,6 +1,6 @@
 import { act } from 'react-test-renderer';
 import * as React from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { DaemonProviderConnectionMutationResponseV1Schema, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsCatalogV1Schema, ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -13,10 +13,17 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
 
-// Only Socket transport is substituted; Account HTTP/CAS and scoped Machine routing stay real.
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+
+// The harness substitutes Socket and HTTP transport; Account CAS and scoped Machine routing stay real.
 const providerHarness = createProviderSettingsHarness();
 installProviderSettingsRpcBoundary(providerHarness);
 const account = createProviderSettingsAccountHarness();
+
+// Warm the real Action and in-place review graphs before measuring interaction.
+const restoreActionExecutorLoader = await (await import('@/dev/testkit/harness/actionHomesHttpHarness')).installRealActionExecutorModuleLoader();
+await import('@/components/approvals/ActionConfirmationReview');
+afterAll(restoreActionExecutorLoader);
 let serverId = '';
 let otherServerId = '';
 const { useProviderConnectionMutation } = await import('./useProviderConnectionMutation');
@@ -146,15 +153,25 @@ describe('useProviderConnectionMutation', () => {
         });
         await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
         const beta = 'http://100.64.35.88:44557/beta';
+        const { Modal } = await import('@/modal');
+        let decide!: (approved: boolean) => void;
+        const confirm = approvalRequired ? vi.spyOn(Modal, 'confirm')
+            .mockImplementationOnce(() => new Promise<boolean>(resolve => { decide = resolve; })) : null;
         let saving!: Promise<boolean>;
-        await act(async () => { saving = hook.getCurrent().patch({ endpointTemplateId, scope: 'account', baseUrl: beta }); });
-        if (approvalRequired) {
-            const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
-            await waitForHomeGovernance(() => expect(account.home.artifacts(serverId).list()).toHaveLength(1));
-            expect(await decideApprovalAsInbox(serverId, account.home.artifacts(serverId).list()[0]!.id, 'approve'))
-                .toMatchObject({ ok: true, result: { status: 'executed' } });
+        try {
+            await act(async () => { saving = hook.getCurrent().patch({ endpointTemplateId, scope: 'account', baseUrl: beta }); });
+            if (confirm) {
+                await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledOnce());
+                expect(account.catalogMutations).toHaveLength(0);
+                expect(account.home.artifacts(serverId).list()).toHaveLength(0);
+                decide(true);
+            }
+            await act(async () => { expect(await saving).toBe(true); });
+            expect(account.home.artifacts(serverId).list()).toHaveLength(0);
+        } finally {
+            decide?.(false);
+            confirm?.mockRestore();
         }
-        await act(async () => { expect(await saving).toBe(true); });
         expect(persistedCatalog().connections.find(row => row.id === 'pc_a')).toMatchObject({ revision: 2,
             endpointOverrides: [{ endpointTemplateId, baseUrl: beta }] });
         expect(await hook.getCurrent().describe({ serverId, connectionId: 'pc_a' })).toMatchObject({

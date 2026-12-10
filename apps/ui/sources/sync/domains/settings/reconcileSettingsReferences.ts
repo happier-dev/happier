@@ -56,6 +56,10 @@ export function reconcileSettingsReferences(previous: Settings | null | undefine
 
     if (changedKeys.length === 0) return previous;
 
-    const projected = projectRuntimeAccountSettings(reconciled) as Settings;
+    const projected = projectRuntimeAccountSettings(reconciled, previous) as Settings;
+    // Enumerable Settings keys cover persistence. Publish changes to the runtime-only view as well.
+    if (projected.currentFavoriteModelSelectionsV1 !== previous.currentFavoriteModelSelectionsV1) {
+        changedKeys.push('currentFavoriteModelSelectionsV1');
+    }
     return markChangedStorageKeys(projected, previous, changedKeys);
 }

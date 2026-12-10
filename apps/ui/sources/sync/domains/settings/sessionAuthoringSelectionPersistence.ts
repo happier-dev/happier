@@ -1,4 +1,5 @@
 import type { AccountSettingsDefaults } from '@happier-dev/protocol/account/settings/accountSettings';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { mergeCurrentFavoriteModelSelectionsIntoRaw } from '@happier-dev/protocol/providers/modelFavoritesV1';
 import { RememberedEngineSelectionsByScopeV1Schema as RetainedRememberedEngineSelectionsByScopeV1Schema, type RememberedEngineSelectionsByScopeV1 as RetainedRememberedEngineSelectionsByScopeV1 } from '@happier-dev/protocol/account/authoringMemory';
 
@@ -55,12 +56,18 @@ function readCurrentFavoriteModelSelections(
  */
 export function attachCurrentSessionAuthoringSelectionsRuntimeProjection<T extends object>(
     value: T,
+    previous?: object & CurrentSessionAuthoringSelectionsRuntimeProjection,
 ): T & CurrentSessionAuthoringSelectionsRuntimeProjection {
+    const retained = readRetainedFavoriteModelSelectionsV1(value);
+    const previousFavorites = previous?.currentFavoriteModelSelectionsV1;
+    const favorites = previous && previousFavorites && readRetainedFavoriteModelSelectionsV1(previous) === retained
+        ? previousFavorites
+        : retainDeep(previousFavorites, readCurrentFavoriteModelSelections(retained));
     Object.defineProperties(value, {
         currentFavoriteModelSelectionsV1: {
             configurable: false,
             enumerable: false,
-            value: readCurrentFavoriteModelSelections(readRetainedFavoriteModelSelectionsV1(value)),
+            value: favorites,
             writable: false,
         },
     });
