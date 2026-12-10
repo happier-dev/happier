@@ -159,6 +159,9 @@
 .sw__ids em { font-family: var(--sans); }
 .sw__feed { display: flex; flex-direction: column; justify-content: flex-end; height: clamp(372px, 30vw, 440px); padding: 0 18px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 36px); mask-image: linear-gradient(to bottom, transparent 0, #000 36px); }
 .sw__items { display: grid; gap: 9px; padding-block: 14px; }
+/* The transcript starts at the top like a real session; the auto margin gives way once it overflows, and the
+   feed's flex-end then keeps the newest turn in view. The feed keeps its fixed height, so nothing moves. */
+.sw__items { margin-bottom: auto; }
 .sw__items > * { margin: 0; transition: opacity .34s var(--ease-out), transform .44s var(--ease-out); }
 .sw__items > .is-new { opacity: 0; transform: translateY(8px); }
 .sw__you { justify-self: end; max-width: 82%; padding: 8px 13px; border-radius: 14px 14px 4px 14px; font-size: 14px; line-height: 1.45; color: var(--fg); background: var(--fill-2); }

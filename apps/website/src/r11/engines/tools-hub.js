@@ -1,6 +1,6 @@
 // MCP servers & Skills, set up once: what you add in Happier on the left, the Happier hub in the middle, the agents on your
-// laptop, VPS and sandbox on the right, on dotted wires. Shared by /features/agents (#tools-skills) and /features/plugins
-// (#configure-once), so both pages render this one component. Usage in a custom section:
+// laptop, VPS and sandbox on the right, on dotted wires. Drawn on /features/plugins
+// (#configure-once); /features/agents links there. Usage in a custom section:
 //   html: toolsHubHTML(), mount: mountToolsHub
 // The dotted-wire stage (`wireStage`) also carries /features/agents #providers-hub; that markup links TOOLS_HUB_CSS too.
 // The markup links its own stylesheet (/r11/styles/components/tools-hub.css).

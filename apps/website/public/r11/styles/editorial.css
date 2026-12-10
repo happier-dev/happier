@@ -530,30 +530,6 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
 /* Ghosts come first in the cell's order, so the container's baseline stays on a real line while the live child is empty. */
 .ed-ghost { order: -1; visibility: hidden; pointer-events: none; animation: none !important; }
 .ed-ghost__art { display: inline-block; flex: none; vertical-align: middle; }
-/* Dotted marks and icons are painted on the client at their data-size (engines/marks-r11.js, doticon.js set that size
-   inline). Until then the server HTML holds the same size, so nothing grows when the page's script arrives. */
-canvas[data-size="11"]:is([data-mark], [data-dot-icon]):not([style]) { width: 11px; height: 11px; }
-canvas[data-size="12"]:is([data-mark], [data-dot-icon]):not([style]) { width: 12px; height: 12px; }
-canvas[data-size="13"]:is([data-mark], [data-dot-icon]):not([style]) { width: 13px; height: 13px; }
-canvas[data-size="14"]:is([data-mark], [data-dot-icon]):not([style]) { width: 14px; height: 14px; }
-canvas[data-size="15"]:is([data-mark], [data-dot-icon]):not([style]) { width: 15px; height: 15px; }
-canvas[data-size="16"]:is([data-mark], [data-dot-icon]):not([style]) { width: 16px; height: 16px; }
-canvas[data-size="17"]:is([data-mark], [data-dot-icon]):not([style]) { width: 17px; height: 17px; }
-canvas[data-size="18"]:is([data-mark], [data-dot-icon]):not([style]) { width: 18px; height: 18px; }
-canvas[data-size="20"]:is([data-mark], [data-dot-icon]):not([style]) { width: 20px; height: 20px; }
-canvas[data-size="22"]:is([data-mark], [data-dot-icon]):not([style]) { width: 22px; height: 22px; }
-canvas[data-size="24"]:is([data-mark], [data-dot-icon]):not([style]) { width: 24px; height: 24px; }
-canvas[data-size="26"]:is([data-mark], [data-dot-icon]):not([style]) { width: 26px; height: 26px; }
-canvas[data-size="28"]:is([data-mark], [data-dot-icon]):not([style]) { width: 28px; height: 28px; }
-canvas[data-size="30"]:is([data-mark], [data-dot-icon]):not([style]) { width: 30px; height: 30px; }
-canvas[data-size="32"]:is([data-mark], [data-dot-icon]):not([style]) { width: 32px; height: 32px; }
-canvas[data-size="34"]:is([data-mark], [data-dot-icon]):not([style]) { width: 34px; height: 34px; }
-canvas[data-size="36"]:is([data-mark], [data-dot-icon]):not([style]) { width: 36px; height: 36px; }
-canvas[data-size="40"]:is([data-mark], [data-dot-icon]):not([style]) { width: 40px; height: 40px; }
-canvas[data-size="44"]:is([data-mark], [data-dot-icon]):not([style]) { width: 44px; height: 44px; }
-canvas[data-size="48"]:is([data-mark], [data-dot-icon]):not([style]) { width: 48px; height: 48px; }
-canvas[data-size="56"]:is([data-mark], [data-dot-icon]):not([style]) { width: 56px; height: 56px; }
-canvas[data-size="58"]:is([data-mark], [data-dot-icon]):not([style]) { width: 58px; height: 58px; }
 .ed-loop__html { width: min(100%, 560px); max-height: 100%; overflow: hidden; }
 .ed-loop__stage { display: grid; grid-template-columns: minmax(0, 1fr); margin-top: 28px; }
 .ed-loop--pic .ed-loop__stage { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); column-gap: var(--gap); row-gap: 28px; align-items: center; }
@@ -632,17 +608,31 @@ canvas[data-size="58"]:is([data-mark], [data-dot-icon]):not([style]) { width: 58
   .only-wide { display: none !important; }
   .only-narrow { display: block !important; }
   .ed span.only-narrow { display: inline !important; }
-  .ed-hero { padding-top: 100px; }
-  .ed-hero h1 { font-size: clamp(36px, 10.2vw, 46px); }
+  .ed-hero { padding-top: 84px; }
+  .ed-hero h1 { font-size: clamp(32px, 8.8vw, 42px); }
+  .ed-hero__words--center .ed-hero__lede { margin-top: 16px; }
   /* !important: pages set --bn-cols inline (use cases, vs pages); on a phone the pillars always stack. */
   .ed-bn, .ed-bn:has(> :nth-child(4)) { --bn-cols: 1 !important; --bn-gut: 0px; --bn-row: 28px; --bn-pad: 24px; }
   .ed-crumb { margin-bottom: 16px !important; font-size: 14px; }
   .ed-acts { gap: 14px 18px; margin-top: 22px; }
-  .ed-hero__fig { margin-top: 36px; }
-  .ed-hero__plate { padding: 16px; border-radius: var(--r-3); }
-  .ed-hero__desk { width: 100%; }
-  /* Desktop and phone together (phone.css .dpair): the window runs off the right edge and the phone stands in front of it. */
-  .ed-hero__plate.dpair { display: block; padding: 0; }
+  /* Phone hero: one screen. The words, then one band of the product that ends above the fold: the header is at least a
+     screen tall and the figure takes what the words leave (never less than --hero-band). The band's plate is a size
+     container: a capture fits it whole at its phone crop (`--hmar` from editorialRenderer heroFigureHTML, else the crop's
+     own shape), while a page stage and a window-and-phone pair show their top and fade into the plate at its foot. */
+  .ed-hero:has(.ed-hero__fig) { display: flex; flex-direction: column; min-height: 100svh; padding-bottom: 16px; }
+  .ed-hero:has(.ed-hero__fig) > .wrap { flex: 1 1 auto; display: flex; flex-direction: column; }
+  .ed-hero__fig { flex: 1 1 0; display: flex; flex-direction: column; margin-top: 24px; }
+  .ed-hero__fig > .ed-cap { margin-top: 12px; }
+  .ed-hero__plate { flex: 1 1 0; min-height: var(--hero-band, 224px); container-type: size; padding: 16px; border-radius: var(--r-3); }
+  .ed-hero__desk { width: min(100%, 100cqh * var(--hmar, var(--har, 1.6))); }
+  .ed-hero__plate:has(> .ed-hero__stage) { align-items: flex-start; }
+  /* Desktop and phone together (phone.css .dpair): the window runs off the right edge and the phone stands in front of it,
+     high enough in the band that its screen reads. */
+  .ed-hero__plate.dpair { display: block; padding: 0; container-type: size; --pair-drop: 0.1; }
+  .ed-hero__plate.dpair::after, .ed-hero__plate:has(> .ed-hero__stage)::after {
+    content: ""; position: absolute; inset: auto 0 0; z-index: 3; height: 56px; pointer-events: none;
+    background: linear-gradient(to bottom, transparent, var(--bg-1));
+  }
   /* A phone capture without its device: the screen's own rounded corners and a window's shadow. */
   .ed-hero__phone--screen .ed-shot { --cap-r: 22px; box-shadow: var(--shadow-window); }
   .ed-sec { padding-top: 72px; }

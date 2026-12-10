@@ -1023,7 +1023,7 @@ function mountShowcase(sec) {
    Two ways one session takes on more than a single turn, each a small illustration of its transcript: a one-off
    multi-stage Workflow the agent drafts and runs live (the full journey plays at /features/workflows#in-session), and Code
    Mode, where the agent writes one script that chains MCP tools and Happier Actions inside one Script card
-   (/features/plugins#code-mode, /features/agents#code-mode). Truth: workflow.run.start (origin Session, ordinary start
+   (/features/plugins#code-mode). Truth: workflow.run.start (origin Session, ordinary start
    approval) and the built-in Workflows skill; Code Mode's Script card nests every inner call, and each call keeps its own
    approval setting. The figures match the plugins page's example task. */
 const BJ_STATE = { done: 'Done', run: 'Running', idle: 'Queued' };
@@ -1073,7 +1073,7 @@ const biggerHTML = () => `<div class="sbj" data-sbj>
     </div>
     <h3>Code Mode: chain every tool in one script</h3>
     <p>Instead of a dozen tool turns, Claude or Codex writes one short script that calls your MCP servers and Happier Actions, filters on your machine and returns only the answer. Each inner call keeps its own approval, all inside one Script card.</p>
-    <p class="sbj__links"><a href="/features/agents#code-mode">Code Mode for your agents<span aria-hidden="true"> →</span></a><a href="/features/plugins#code-mode">Smart MCP &amp; Code Mode<span aria-hidden="true"> →</span></a></p>
+    <p class="sbj__links"><a href="/features/plugins#code-mode">Smart MCP &amp; Code Mode<span aria-hidden="true"> →</span></a></p>
   </article>
 </div>`;
 

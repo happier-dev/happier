@@ -148,17 +148,9 @@ html { scroll-behavior: smooth; scroll-padding-top: 88px; }
 
 /* One setup */
 .once { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 40px; align-items: stretch; }
-/* First paint on a phone: an unpainted canvas is 300 x 150 px, and a row of dot icons or marks pushed the page to 920 px
-   before why.js painted them. Hold each at the size its painter gives it (doticon.js, marks-r11.js: data-size, 32 by
-   default); the painter's inline size replaces this. */
+/* An unpainted dot icon or mark without a data-size holds the 32 px its painter defaults to (why.js); sized ones are held by
+   lab.css. */
 canvas[data-dot-icon]:not([style]), canvas[data-mark]:not([style]) { width: 32px; height: 32px; }
-canvas[data-size="16"]:is([data-dot-icon], [data-mark]):not([style]) { width: 16px; height: 16px; }
-canvas[data-size="20"]:is([data-dot-icon], [data-mark]):not([style]) { width: 20px; height: 20px; }
-canvas[data-size="22"]:is([data-dot-icon], [data-mark]):not([style]) { width: 22px; height: 22px; }
-canvas[data-size="32"]:is([data-dot-icon], [data-mark]):not([style]) { width: 32px; height: 32px; }
-canvas[data-size="36"]:is([data-dot-icon], [data-mark]):not([style]) { width: 36px; height: 36px; }
-canvas[data-size="44"]:is([data-dot-icon], [data-mark]):not([style]) { width: 44px; height: 44px; }
-canvas[data-size="48"]:is([data-dot-icon], [data-mark]):not([style]) { width: 48px; height: 48px; }
 .net { position: relative; display: flex; flex-direction: column; justify-content: space-between; min-height: 420px; padding-block: 12px; }
 .net__lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .net__acct { position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; }

@@ -174,7 +174,9 @@ code, kbd, .mono { font-family: var(--mono); font-size: 0.9em; letter-spacing: 0
 .nav__bar::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: 1px; pointer-events: none; opacity: 0; transition: opacity .4s;
   background: radial-gradient(100% 160% at 0 0, var(--rim-hi) 0%, var(--rim-mid) 22%, transparent 35%);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
-.nav--float .nav__bar { width: min(100%, 1056px); background-color: var(--glass-fill-strong); border-color: var(--edge); border-top-color: var(--edge-top); border-bottom-color: var(--edge-bottom);
+/* The floating pill sits over running headings, so it takes the menu's fill: text passing under it stays a soft shape, never a
+   second line of reading behind the logo. */
+.nav--float .nav__bar { width: min(100%, 1056px); background-color: var(--glass-fill-menu); border-color: var(--edge); border-top-color: var(--edge-top); border-bottom-color: var(--edge-bottom);
   box-shadow: var(--shadow-float); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); }
 .nav--float .nav__bar::after { opacity: 1; }
 .nav__brand { display: flex; align-items: center; gap: 8px; margin-right: auto; height: 100%; flex: none; }
@@ -350,3 +352,29 @@ html.sheet-lock { overflow: hidden; }
 
 /* ── Store and changelog keep their round 3 markup: <html data-shape="solid"> maps it onto this shell. ─────── */
 :root[data-shape="solid"] .btn { height: 44px; }
+
+/* Dotted marks and icons are painted on the client at their data-size (doticon.js, marks-r11.js set that size inline). An
+   unpainted canvas is 300 x 150 px, so until the painter runs every page holds the size it will give, and nothing grows
+   when the page's script arrives. One rule for every page (the editorial pages, /why, /plans, home). */
+canvas[data-size="11"]:is([data-mark], [data-dot-icon]):not([style]) { width: 11px; height: 11px; }
+canvas[data-size="12"]:is([data-mark], [data-dot-icon]):not([style]) { width: 12px; height: 12px; }
+canvas[data-size="13"]:is([data-mark], [data-dot-icon]):not([style]) { width: 13px; height: 13px; }
+canvas[data-size="14"]:is([data-mark], [data-dot-icon]):not([style]) { width: 14px; height: 14px; }
+canvas[data-size="15"]:is([data-mark], [data-dot-icon]):not([style]) { width: 15px; height: 15px; }
+canvas[data-size="16"]:is([data-mark], [data-dot-icon]):not([style]) { width: 16px; height: 16px; }
+canvas[data-size="17"]:is([data-mark], [data-dot-icon]):not([style]) { width: 17px; height: 17px; }
+canvas[data-size="18"]:is([data-mark], [data-dot-icon]):not([style]) { width: 18px; height: 18px; }
+canvas[data-size="20"]:is([data-mark], [data-dot-icon]):not([style]) { width: 20px; height: 20px; }
+canvas[data-size="22"]:is([data-mark], [data-dot-icon]):not([style]) { width: 22px; height: 22px; }
+canvas[data-size="24"]:is([data-mark], [data-dot-icon]):not([style]) { width: 24px; height: 24px; }
+canvas[data-size="26"]:is([data-mark], [data-dot-icon]):not([style]) { width: 26px; height: 26px; }
+canvas[data-size="28"]:is([data-mark], [data-dot-icon]):not([style]) { width: 28px; height: 28px; }
+canvas[data-size="30"]:is([data-mark], [data-dot-icon]):not([style]) { width: 30px; height: 30px; }
+canvas[data-size="32"]:is([data-mark], [data-dot-icon]):not([style]) { width: 32px; height: 32px; }
+canvas[data-size="34"]:is([data-mark], [data-dot-icon]):not([style]) { width: 34px; height: 34px; }
+canvas[data-size="36"]:is([data-mark], [data-dot-icon]):not([style]) { width: 36px; height: 36px; }
+canvas[data-size="40"]:is([data-mark], [data-dot-icon]):not([style]) { width: 40px; height: 40px; }
+canvas[data-size="44"]:is([data-mark], [data-dot-icon]):not([style]) { width: 44px; height: 44px; }
+canvas[data-size="48"]:is([data-mark], [data-dot-icon]):not([style]) { width: 48px; height: 48px; }
+canvas[data-size="56"]:is([data-mark], [data-dot-icon]):not([style]) { width: 56px; height: 56px; }
+canvas[data-size="58"]:is([data-mark], [data-dot-icon]):not([style]) { width: 58px; height: 58px; }

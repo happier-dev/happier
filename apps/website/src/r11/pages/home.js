@@ -14,8 +14,7 @@ import { armStepMorphs } from '../engines/stepmorph.js';
 import { armStepRail } from '../engines/step-rail.js';
 import * as DL_SRC from '../engines/downloads.js';
 import { FEATURES as FEATURE_PAGES, featureHref } from '../engines/features-index.js';
-import { NAMED_AGENTS } from '../agentRoster';
-import { ALPHA_MODE, ZERO_TWO } from '../engines/alpha-shim.js';
+import { ALPHA_MODE, alphaCtaHTML } from '../engines/alpha-shim.js';
 import { screenOf, deviceHTML, deviceAr, cropStyle } from '../engines/phone.js';
 
 // ── Captures: the one place every real app image on this page is chosen. ───────────────────────────────────────────
@@ -644,7 +643,7 @@ const iconCanvas = (id, size = 24) => `<canvas data-mark="${id}" data-size="${si
 // download count stays out: it counts 0.2, and the proof row right under the hero already carries it. After launch the
 // visitor's own download leads again.
 function ctaHTML(place) {
-  if (ALPHA_MODE) return `<div class="dla"><div class="dla__row"><div class="dlb dlb--lead"><button type="button" class="dlb__go" data-open-waitlist="home-${place}"><span>Join 0.3 Alpha</span></button></div></div><a class="dla__web" href="${ZERO_TWO.href}" target="_blank" rel="noopener">${ZERO_TWO.ask} ${ZERO_TWO.go} ${ARROW}</a></div>`;
+  if (ALPHA_MODE) return alphaCtaHTML(place);
   const lead = !handheld;
   const target = DESKTOP_PLATFORMS.find((p) => p.id === desktopTarget());
   const desktopLabel = OS_NAME[platform] ? `Download for ${OS_NAME[platform]}` : 'Download the desktop app';
@@ -752,10 +751,6 @@ const DL = [
   ['monitor', 'Web', 'cloud.happier.dev', WEB_APP_URL], ['term', 'CLI', 'macOS and Linux', '#get-started'], ['term', 'CLI', 'Windows', '#get-started'],
 ];
 if ($('#dlGrid')) $('#dlGrid').innerHTML = DL.map(([ic, t, s, h]) => `<a href="${h}"${h.startsWith('http') ? ' target="_blank" rel="noopener"' : ''}>${ic === 'term' ? '<canvas data-dot-icon="terminal" data-size="34" aria-hidden="true"></canvas>' : iconCanvas(ic, 34)}<b>${t}</b><small>${s}</small></a>`).join('');
-// The short version's Agents row: every bundled Agent (agentRoster.ts), each drawn from the shared mark set.
-if ($('#specAgents')) import('../engines/marks-r11.js').then(({ MARKS }) => {
-  $('#specAgents').innerHTML = NAMED_AGENTS.map((a) => { const m = MARKS[a.mark]; return `<li>${m?.markup ? `<svg width="14" height="14" viewBox="${m.viewBox}" fill="currentColor" aria-hidden="true">${m.markup}</svg>` : ''}${a.name}</li>`; }).join('');
-});
 paintIcons(); paintMarkIcons();
 
 // ── Chapters for the diagram: advance only while on screen; Pause holds it ──────────────────────────────────────────

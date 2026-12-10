@@ -4,7 +4,7 @@ import { InstallCommand } from '../components/InstallCommand';
 import { Island } from '../islands';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
-import { shot } from '../r11/editorialRenderer';
+import { heroFigureHTML } from '../r11/editorialRenderer';
 
 /** The hero capture's live session list (Working and Sessions in the sidebar), in home.hero's 2880 x 1800 pixels. */
 const HERO_PHONE_CROP = [444, 768, 576, 576];
@@ -57,7 +57,13 @@ export function R11AgentDetailPage({ agent }: { agent: AgentRecord }) {
     const cmd = `happier ${agent.id}`;
     // The desktop shows the whole Home window; a phone shows its live session list (Working and Sessions), which stays
     // readable at 390px where the whole window would not.
-    const hero = shot({ real: 'home.hero', mcrop: HERO_PHONE_CROP, alt: `${agent.name} running inside Happier on desktop` }, { eager: true });
+    const heroFig = heroFigureHTML(
+        {
+            desk: { real: 'home.hero', mcrop: HERO_PHONE_CROP, alt: `${agent.name} running inside Happier on desktop` },
+            cap: `Run ${agent.name} (${agent.vendor}) on your own machine and follow the live session from desktop, browser, or phone.`,
+        },
+        { palette: 'daybreak' },
+    );
 
     return (
         <R11Layout activeSlug="agents" mood="warm">
@@ -92,22 +98,7 @@ export function R11AgentDetailPage({ agent }: { agent: AgentRecord }) {
                             </div>
                         </div>
 
-                        <figure className="ed-hero__fig">
-                            <div className="ed-plate ed-hero__plate" data-palette="daybreak" data-disc="0.5,0.12,1.1">
-                                <canvas className="art" aria-hidden="true" />
-                                <div
-                                    className="ed-hero__desk"
-                                    style={{ '--har': hero.ar.toFixed(4) } as React.CSSProperties}
-                                    dangerouslySetInnerHTML={{ __html: hero.html }}
-                                />
-                            </div>
-                            <figcaption className="ed-cap">
-                                <span>
-                                    Run {agent.name} ({agent.vendor}) on your own machine and follow the live session
-                                    from desktop, browser, or phone.
-                                </span>
-                            </figcaption>
-                        </figure>
+                        <div style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: heroFig }} />
                     </div>
                 </header>
 
