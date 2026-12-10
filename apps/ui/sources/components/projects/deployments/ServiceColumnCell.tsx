@@ -60,7 +60,7 @@ export function ServiceColumnCell(props: Readonly<{ column: DeploymentEnvironmen
   const text = scalar === null || scalar === undefined ? '—' : typeof scalar === 'number'
     ? formatServiceNumber(scalar, locale, 'exact') : Array.isArray(scalar) ? scalar.join(', ') : String(scalar);
   const label = serviceFieldReadout(props.column, value, locale, Date.now());
-  const points = React.useMemo(() => (value?.trend ?? []).map(interval => ({
+  const points = React.useMemo(() => value?.trend?.map(interval => ({
     id: String(interval.at), x: interval.at, y: interval.value,
   })), [value?.trend]);
   return <Tooltip label={label} accessibilityLabel={label}>
@@ -68,7 +68,7 @@ export function ServiceColumnCell(props: Readonly<{ column: DeploymentEnvironmen
     <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
       style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8,
         justifyContent: props.column.align === 'end' ? 'flex-end' : 'flex-start' }}>
-      <ServiceTrendChart seriesId={props.column.key} label={props.column.title} color={theme.colors.text.secondary} points={points} />
+      {points && <ServiceTrendChart seriesId={props.column.key} label={props.column.title} color={theme.colors.text.secondary} points={points} />}
       <Text style={{ ...Typography.variant('meta'), color: theme.colors.text.secondary, ...Typography.tabular() }}
         numberOfLines={1}>{text}</Text>
     </View>

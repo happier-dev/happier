@@ -292,8 +292,9 @@ independent of wide column choices. Each added fact supplies its full scalar
 for the accessible label. A list anatomy with focusable facts sets
 `bylineHasControls` so Collection places those controls beside the row’s
 primary press target. The custom byline passes pointer events to the row
-except over the controls themselves. The host sends `includeTrend: false`
-when only byline consumers are mounted. Telemetry publishes p95 and error rate with
+except over the controls themselves. The host requests trend history only when
+a mounted column reads the top-level value. Keyed facts and bylines request
+scalars. Telemetry publishes p95 and error rate with
 their coverage in the same read as Requests.
 Open issues come from one Account-scoped batch across the mounted Environments.
 The Telemetry Resource reads the existing own and admitted Team-shared Collection

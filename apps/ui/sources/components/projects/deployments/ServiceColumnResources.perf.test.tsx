@@ -28,7 +28,6 @@ describe('ServiceColumnResources performance (D3)', () => {
         const snapshot = {
             value: { contentType: 'application/json', bytes: payload },
             freshness: 'fresh' as const,
-            error: null,
         };
         vi.spyOn(contextualStore, 'PluginContextualResourceState').mockImplementation((props: any) =>
             props.children(snapshot, { refresh: async () => {} }),

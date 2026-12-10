@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { PluginServiceListFieldResourceResultV1Schema, type AdmittedPluginListFilterFieldV1 } from '@happier-dev/plugin-sdk/ui';
+import { isPluginUiResourceReadAuthorityLost } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginMountedResourceDemand } from '@/components/plugins/surfaces/pluginMountedResourceDemand';
 import { PluginContextualResourceState, PluginContextualResourceStoreProvider, type PluginContextualResourceBinding } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
@@ -26,9 +27,10 @@ const DemandContext = React.createContext<Owner | null>(null);
 export function useServiceColumnValue(input: Readonly<{ environmentId: string; collectorMachineId: string | null;
   pluginId: string; field: AdmittedPluginListFilterFieldV1; includeTrend?: boolean }>): ServiceColumnValue | null {
   const owner = React.useContext(DemandContext);
-  const includeTrend = input.includeTrend ?? true;
   const source = input.field.declaration.source;
   const resource = 'resource' in source ? readPluginSurfaceResourceReference(input.pluginId, source.resource) : null;
+  // Only the Resource's top-level value has a series. A keyed fact always consumes a scalar.
+  const includeTrend = 'resource' in source && source.fact === undefined && input.includeTrend !== false;
   const key = JSON.stringify([input.field.id, input.collectorMachineId, input.environmentId, includeTrend]);
   const resourceKey = resource ? JSON.stringify(resource) : null;
   React.useEffect(() => {
@@ -125,6 +127,11 @@ export function ServiceColumnResourceBatch(props: Readonly<{ owner: Owner; deman
 function ServiceColumnResourcePublication(props: Readonly<{ owner: Owner; demands: readonly ServiceColumnDemand[];
   resource: Resource; snapshot: PluginUiResourceSnapshot | null; refresh: () => Promise<unknown> }>) {
   const content = props.snapshot?.value;
+  const authorityLost = props.snapshot !== null && isPluginUiResourceReadAuthorityLost(props.snapshot);
+  React.useLayoutEffect(() => {
+    if (!authorityLost) return;
+    for (const demand of props.demands) props.owner.publish(demand.key, null);
+  }, [authorityLost, props.owner, props.demands]);
   const rows = React.useMemo(() => {
     if (!content) return null;
     let input: unknown;

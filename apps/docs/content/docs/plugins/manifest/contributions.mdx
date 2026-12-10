@@ -43,8 +43,8 @@ set `source: { resource: 'request-counts', fact: 'error-rate' }`. Each named
 fact has its own `value` and optional `provenance` in the row's `facts` map.
 A missing key displays as unknown. To show a field on the row's second line,
 set `byline: true`. A field uses the same value in the byline and the column.
-The host sends `includeTrend: false` when only byline facts are mounted for
-that Resource.
+The host sends `includeTrend: false` unless a mounted column on that Resource
+reads the top-level `value`. Keyed facts and bylines request scalars.
 On the folded Services row, the host adds up to two declared facts after the
 deployment details. Wide column preferences don't change which facts appear there.
 For a Requests column on Services, add a field like this to `ui.listExtensions`

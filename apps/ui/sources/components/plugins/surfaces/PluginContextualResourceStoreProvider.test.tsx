@@ -152,7 +152,9 @@ it.each([
         await act(async () => { screen.findHostByTestId(latency)!.props.onPressOut(); });
         expect(screen.findByTestId(`${latency}-tooltip`)).toBeNull();
         const request = { entity: 'service', serverId: scope.serverId, environmentIds: ['env-phone'] };
-        await vi.waitFor(() => expect(requests).toEqual([...(wideColumn ? [request] : []), { ...request, includeTrend: false }]));
+        await vi.waitFor(() => expect(requests).toEqual(wideColumn && !keyed
+            ? [request, { ...request, includeTrend: false }]
+            : [{ ...request, includeTrend: false }]));
     } finally { await screen.unmount(); unpublish(); await harness.dispose(); }
 });
 
@@ -218,7 +220,7 @@ it.each([true, false])('publishes the selected collector’s Services snapshot w
     const resource = { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: DATABASE_CAPTURE_RESOURCE_REF_V1.contributionId };
     const fieldId = includeTrend ? 'requests' : 'http-p95';
     const admitted = admitPluginListFilterFieldV1({ pluginId: resource.pluginId, factKeys: new Set(), field: {
-        id: fieldId, title: fieldId, source: { resource: resource.localId },
+        id: fieldId, title: fieldId, source: { resource: resource.localId, ...(includeTrend ? {} : { fact: fieldId }) },
         value: { kind: 'number', unit: includeTrend ? '{request}' : 'ms' },
         ...(includeTrend ? {} : { byline: true }),
     } });
@@ -467,6 +469,23 @@ it('batches mounted Services subjects once at the real Resource boundary and pre
         finally { replacementLease.dispose(); }
         expect(machineResourceRpc.read.mock.calls.length).toBeGreaterThan(beforeEmpty);
         await vi.waitFor(() => expect(owner.read('busy')?.value).toBeNull());
+
+        const replacementEntry = acquirePluginContextualResourceStore(replacement)!;
+        try {
+            const entry = replacementEntry.store.getEntry(demands[0]!.resource);
+            const reread = async () => { await act(async () => { await entry.refresh(); }); };
+            machineResourceRpc.read.mockResolvedValue({ ...empty, result: { ...empty.result, resource: demands[0]!.resource,
+                kind: 'asset', digest: resourceResponse('d').result.digest,
+                bytesBase64: Buffer.from(JSON.stringify({ items: [{ environmentId: 'busy', value: 11 }] })).toString('base64') } });
+            await reread();
+            expect(owner.read('busy')?.value).toBe(11);
+            machineResourceRpc.read.mockResolvedValue({ supported: true,
+                result: { ok: false, reason: 'unavailable', code: 'plugin_resource_session_access_unavailable' } });
+            await reread();
+            expect(entry.getSnapshot().error?.code).toBe('plugin_resource_session_access_unavailable');
+            expect(entry.getSnapshot().value).toBeUndefined();
+            expect(owner.read('busy')).toBeNull();
+        } finally { replacementEntry.dispose(); }
         await screen.unmount();
         releases.forEach(release => release());
         await vi.waitFor(() => expect(machineResourceRpc.close).toHaveBeenCalledTimes(2));
