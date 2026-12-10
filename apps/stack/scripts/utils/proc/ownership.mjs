@@ -382,33 +382,11 @@ export async function getPidStartTime(pid) {
 }
 
 export async function listPidsWithEnvNeedle(needle) {
-  const n = String(needle ?? '').trim();
-  if (!n) return [];
-  if (process.platform === 'win32') return [];
-  const viaProc = await listLinuxProcPidsWithEnvNeedles([n]);
-  if (Array.isArray(viaProc)) return viaProc;
-  try {
-    // Include environment variables (eww) so we can match on HAPPIER_STACK_ENV_FILE=/.../env safely.
-    const out = await runCapture('ps', ['eww', '-ax', '-o', 'pid=,command=']);
-    return parsePsPidCommandOutputForNeedles(out, [n]);
-  } catch {
-    return [];
-  }
+  return listPidsWithEnvNeedles([needle]);
 }
 
 export async function listPidsWithEnvNeedles(needles) {
-  const ns = normalizeNeedles(needles);
-  if (ns.length === 0) return [];
-  if (process.platform === 'win32') return [];
-  const viaProc = await listLinuxProcPidsWithEnvNeedles(ns);
-  if (Array.isArray(viaProc)) return viaProc;
-  try {
-    // Include environment variables (eww) so we can match on HAPPIER_STACK_ENV_FILE=/.../env safely.
-    const out = await runCapture('ps', ['eww', '-ax', '-o', 'pid=,command=']);
-    return parsePsPidCommandOutputForNeedles(out, ns);
-  } catch {
-    return [];
-  }
+  return listPidsWithEnvNeedlesAndEnvBindingNames(needles, []);
 }
 
 export async function listPidsWithEnvNeedlesAndEnvBindingNames(needles, bindingNames) {
@@ -416,8 +394,10 @@ export async function listPidsWithEnvNeedlesAndEnvBindingNames(needles, bindingN
   const names = normalizeNeedles(bindingNames);
   if (ns.length === 0 && names.length === 0) return [];
   if (process.platform === 'win32') return [];
-  const viaProc = await listLinuxProcPidsWithEnvNeedlesAndEnvBindingNames(ns, names);
-  if (Array.isArray(viaProc)) return viaProc;
+  if (process.platform === 'linux') {
+    const scanned = await scanLinuxProcEnvQueries([compileQueryMatcher(ns, names)]);
+    if (scanned !== null) return scanned[0];
+  }
   try {
     // Include environment variables (eww) so we can match on exact env bindings safely.
     const out = await runCapture('ps', ['eww', '-ax', '-o', 'pid=,command=']);

@@ -1,11 +1,17 @@
+// @happier-test-preparation source
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import fsPromises, { mkdtemp, rm } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { spawnDetachedInlineNodeTestProcess } from '../../testkit/core/spawn_test_process.mjs';
+import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
+import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import {
+  listPidsWithEnvNeedle,
   listPidsWithEnvNeedles,
   listPidsWithEnvNeedlesAndEnvBindingNames,
   listPsPidsForEnvQueries,
@@ -112,6 +118,63 @@ test('parsePsPidCommandOutputForNeedlesAndEnvBindingNames requires binding names
     ],
     ['npm_lifecycle_event']
   ), [401, 403]);
+});
+
+test('public ownership queries on Linux use /proc and fall back to ps when /proc is unavailable', {
+  skip: process.platform !== 'linux',
+}, async (t) => {
+  const stack = 'HAPPIER_STACK_STACK=ownership-fixture';
+  const kind = 'HAPPIER_STACK_PROCESS_KIND=daemon';
+  const bindings = [
+    [stack, kind, 'npm_lifecycle_event=dev:light'],
+    [stack, kind],
+    [stack, 'HAPPIER_STACK_PROCESS_KIND=infra'],
+    [stack + '-other', kind, 'npm_lifecycle_event=dev:light'],
+  ];
+  const fixture = await createTempFixture(t);
+  const { binDir } = writeFakeBin({
+    root: fixture.root,
+    name: 'ps',
+    content: `#!/bin/sh
+[ "$*" = "eww -ax -o pid=,command=" ] || exit 1
+printf '%s\\n' ${bindings.map((env, index) => `'${201 + index} cmd ${env.join(' ')}'`).join(' ')}
+`,
+  });
+  withPatchedProcessEnv(t, { PATH: binDir });
+
+  const cases = [
+    [listPidsWithEnvNeedle, [stack], [0, 1, 2]],
+    [listPidsWithEnvNeedles, [[stack, kind]], [0, 1]],
+    [listPidsWithEnvNeedlesAndEnvBindingNames, [[stack, kind], ['npm_lifecycle_event']], [0]],
+  ];
+  const { readdir, readFile } = fsPromises;
+  for (const procAvailable of [true, false]) {
+    await t.test(procAvailable ? '/proc results' : 'ps fallback results', async (source) => {
+      const readProcDirectory = source.mock.method(fsPromises, 'readdir', async (path, options) => {
+        if (path !== '/proc') return readdir(path, options);
+        if (!procAvailable) throw Object.assign(new Error('/proc unavailable'), { code: 'ENOENT' });
+        return bindings.map((_, index) => ({ name: String(101 + index), isDirectory: () => true }));
+      });
+      const readProcFile = source.mock.method(fsPromises, 'readFile', async (path, options) => {
+        const index = Number(/^\/proc\/(\d+)\/environ$/.exec(path)?.[1]) - 101;
+        if (!bindings[index]) return readFile(path, options);
+        return bindings[index].join('\0');
+      });
+      syncBuiltinESMExports();
+      try {
+        for (const [query, args, matchedIndices] of cases) {
+          await source.test(query.name, async () => {
+            const firstPid = procAvailable ? 101 : 201;
+            assert.deepEqual(await query(...args), matchedIndices.map((index) => firstPid + index));
+          });
+        }
+      } finally {
+        readProcFile.mock.restore();
+        readProcDirectory.mock.restore();
+        syncBuiltinESMExports();
+      }
+    });
+  }
 });
 
 test('listPidsWithEnvNeedles finds real stack-owned infra processes', async (t) => {
