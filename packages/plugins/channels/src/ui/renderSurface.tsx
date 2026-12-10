@@ -15190,4 +15190,4 @@ export function ChannelsSurface(context: RenderContext): React.ReactElement {
   );
 }
 
-export const renderSurface = defineUiSurface(ChannelsSurface);
+export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(ChannelsSurface);
