@@ -316,11 +316,13 @@ describe('external-session materialize start intent', () => {
       targetStorageMode: 'external-linked',
     } as const;
     const signal = new AbortController().signal;
+    const accountAdmission = { credentials: { token: 'requesting-account-fixture', encryption: null } };
 
     await executor.startPluginMaterialize({
       sessionId: 'session-1',
       durableIdempotencyKey: 'plugin-operation:v1:materialize:derived',
       authorIntent,
+      accountAdmission,
       signal,
     });
 
@@ -331,7 +333,7 @@ describe('external-session materialize start intent', () => {
           idempotencyKey: 'plugin-operation:v1:materialize:derived',
         },
       },
-      { signal, authorIntent, onAdmitted: expect.any(Function) },
+      { signal, authorIntent, accountAdmission, onAdmitted: expect.any(Function) },
     );
   });
 

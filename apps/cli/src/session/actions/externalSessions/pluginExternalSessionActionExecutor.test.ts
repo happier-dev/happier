@@ -6,6 +6,7 @@ import axios from 'axios';
 
 import {
   ExternalSessionOperationRecordV1Schema,
+  projectExternalSessionOperationProgressV1,
   resolveExternalSessionOperationTimelineV1,
   type ExternalSessionOperationRecordV1,
 } from '@happier-dev/protocol';
@@ -14,10 +15,12 @@ import type { StoredCredentials } from '@/persistence';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { deriveExternalSessionPluginOperationDurableKey } from '@/session/external/pluginOperationDurableKey';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { authenticateOwnedExternalSessionRecord } from '@/api/session/external/takeover/loadLinkedExternalSession';
 
 const mocks = vi.hoisted(() => ({
   fetchSessionById: vi.fn(),
   callMachineRpc: vi.fn(),
+  readStoredCredentials: vi.fn(),
 }));
 
 // Only HTTP/RPC and persisted-credential boundaries are replaced; metadata and durable
@@ -30,12 +33,14 @@ vi.mock('@/session/transport/rpc/machineRpc', () => ({
 }));
 vi.mock('@/persistence', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/persistence')>(),
-  readStoredCredentials: async () => credentials,
+  readStoredCredentials: mocks.readStoredCredentials,
 }));
 
 import { executePluginExternalSessionAction } from './pluginExternalSessionActionExecutor';
+import { createExternalSessionMaterializeStartActionExecutor } from './materializeStartAction';
 import {
   acknowledgeExternalSessionOperationProgressProjection,
+  captureExternalSessionOperationAccountAdmission,
   compactExternalSessionOperationRecordToTerminalReceipt,
   writeExternalSessionOperationRecord,
 } from './operationRecordStore';
@@ -84,6 +89,7 @@ afterEach(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.readStoredCredentials.mockResolvedValue(credentials);
   mocks.fetchSessionById.mockResolvedValue(sessionRecord());
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     if (new URL(url).pathname !== '/v1/account/encryption/currentness'
@@ -511,6 +517,45 @@ describe('plugin External Session action executor', () => {
     });
 
     expect(materializeStart).not.toHaveBeenCalled();
+  });
+
+  it('starts Materialize for the requesting Account when the installed Account differs', async () => {
+    const activeServerDir = await createOperationRoot();
+    const otherCredentials = {
+      ...credentials,
+      token: `fixture.${Buffer.from(JSON.stringify({ sub: 'other-account' })).toString('base64url')}.`,
+    };
+    mocks.readStoredCredentials.mockResolvedValue(otherCredentials);
+    mocks.fetchSessionById.mockImplementation(async ({ token }) =>
+      token === credentials.token ? sessionRecord() : null);
+    const record = terminalOperationRecord({ operationId: 'operation-requester' });
+    const admittedOperation = { sessionId: record.request.sessionId, operationId: record.operationId, revision: record.revision };
+    const source = record.request.source;
+    const { startPluginMaterialize } = createExternalSessionMaterializeStartActionExecutor({
+      resolveAdmission: async () => ({ kind: 'new_operation', operationId: admittedOperation.operationId }),
+      async describeSession(intent, admission) {
+        const account = admission ?? await captureExternalSessionOperationAccountAdmission(activeServerDir);
+        if (!account || !(await authenticateOwnedExternalSessionRecord({
+          credentials: account.credentials, sessionId: intent.sessionId,
+        })).ok) throw new Error('Requester cannot open this source');
+        return { request: { ...intent, source }, ...(account.accountScope ? { accountScope: account.accountScope } : {}) };
+      },
+      async startSemanticRequest(_input, context) {
+        if (context?.accountScope?.accountSubject !== 'vitest') throw new Error('Wrong Account partition');
+        return { ok: true, progress: projectExternalSessionOperationProgressV1(record) };
+      },
+    });
+    const args = {
+      actionId: 'sessions.external.materialize.start',
+      input: materializeInput('requester-key'),
+      pluginId: 'author.example',
+    } as const;
+    const options = { materializeStart: startPluginMaterialize, activeServerDir };
+
+    await expect(executePluginExternalSessionAction({ ...args, credentials }, options))
+      .resolves.toEqual({ ok: true, result: { ok: true, operation: admittedOperation } });
+    await expect(executePluginExternalSessionAction({ ...args, credentials: otherCredentials }, options))
+      .resolves.toMatchObject({ ok: false });
   });
 
   it('replays the durable operation before parsing the mutable current link', async () => {

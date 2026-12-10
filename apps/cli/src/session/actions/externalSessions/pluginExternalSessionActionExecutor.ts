@@ -1,6 +1,6 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult, ActionExecutorDeps } from '@happier-dev/protocol/actions';
-import { ExternalSessionMaterializeActionInputV1Schema, ExternalSessionOperationActionResponseV1Schema, ExternalSessionOperationStatusInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+import { ExternalSessionMaterializeActionInputV1Schema, ExternalSessionOperationStatusInputV1Schema, projectExternalSessionMaterializeActionResultV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import type { ExternalSessionOperationAuthorIntentV1 } from '@happier-dev/protocol';
 
 import {
@@ -14,7 +14,7 @@ import { configuration } from '@/configuration';
 import {
   readExternalSessionOperationStoredEntry,
   projectExternalSessionTerminalReceiptStatus,
-  resolveExternalSessionOperationAccountScope,
+  captureExternalSessionOperationAccountAdmission,
   resolveExternalSessionPluginOperationPreflightAdmission,
 } from './operationRecordStore';
 import {
@@ -125,10 +125,11 @@ export async function executePluginExternalSessionAction(args: Readonly<
     }
     const activeServerDir = options.activeServerDir
       ?? configuration.activeServerDir;
-    const accountScope = resolveExternalSessionOperationAccountScope(
+    const accountAdmission = await captureExternalSessionOperationAccountAdmission(
       activeServerDir,
-      args.credentials.token,
+      args.credentials,
     );
+    const { accountScope } = accountAdmission;
     if (!accountScope) {
       return {
         ok: true,
@@ -216,12 +217,14 @@ export async function executePluginExternalSessionAction(args: Readonly<
       sessionId: parsed.data.request.sessionId,
       durableIdempotencyKey,
       authorIntent,
+      accountAdmission,
       ...(args.signal ? { signal: args.signal } : {}),
     });
-    const response = ExternalSessionOperationActionResponseV1Schema.safeParse(result);
-    return response.success
-      ? { ok: true, result: response.data }
-      : { ok: false, errorCode: 'external_session_action_failed', error: 'external_session_action_failed' };
+    try {
+      return { ok: true, result: projectExternalSessionMaterializeActionResultV1(result, sessionId) };
+    } catch {
+      return { ok: false, errorCode: 'external_session_action_failed', error: 'external_session_action_failed' };
+    }
   }
 
   const linked = await loadPersistedLinkedExternalSession({

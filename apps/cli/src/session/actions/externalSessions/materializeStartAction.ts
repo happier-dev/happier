@@ -51,6 +51,7 @@ export type ExternalSessionPluginMaterializeStart = (
       ExternalSessionOperationAuthorIntentV1,
       { kind: 'materialize' }
     >;
+    accountAdmission: ExternalSessionMaterializeAccountAdmission;
     signal?: AbortSignal;
   }>,
 ) => Promise<ExternalSessionOperationActionResponseV1>;
@@ -260,6 +261,7 @@ export function createExternalSessionMaterializeStartActionExecutor(
         },
       }, {
         authorIntent: input.authorIntent,
+        accountAdmission: input.accountAdmission,
         ...(input.signal ? { signal: input.signal } : {}),
       });
     },
