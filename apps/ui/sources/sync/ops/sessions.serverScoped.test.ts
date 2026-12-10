@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { SessionModelSelectionV1Schema} from '@happier-dev/protocol/providers/selection/v1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -14,6 +15,8 @@ import nacl from 'tweetnacl';
 // Admit the network boundary before loading runtime consumers. Module transformation
 // belongs to collection, outside the fixture hooks' runtime-operation budget.
 const boundary = await installSessionOpsNetworkBoundary();
+const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+await loadSyncSingletonForTests();
 const storage = (await import('@/sync/domains/state/storage')).storage;
 const fixtures = await import('@/dev/testkit/fixtures/sessionFixtures');
 const machineFixtures = await import('@/dev/testkit/fixtures/machineFixtures');
@@ -59,6 +62,7 @@ describe('session resume and fork routing through the Home and Account boundary'
         setMachine('machine-1');
         respondHttp = async (input, init) => {
             const path = new URL(String(input)).pathname;
+            if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
             if (path === '/v1/machines') return Response.json([...censusMachineIds].map((id) => machineFixtures.createPlainMachineRowFixture({ id, accountId: home.accountId })));
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') return machineFixtures.createMachineReadBatchResponseFixture(init.body,
                 id => censusMachineIds.has(id) ? machineFixtures.createPlainMachineRowFixture({ id, accountId: home.accountId }) : null);
@@ -95,6 +99,7 @@ describe('session resume and fork routing through the Home and Account boundary'
             return null;
         };
         boundary.setHttpResponder(createSessionReadBatchFetchBoundary(respondHttp));
+        await installSettingsPreparation();
         boundary.respond(RPC_METHODS.SPAWN_HAPPY_SESSION, { type: 'success', sessionId: 'session-1' });
         boundary.respond(RPC_METHODS.SESSION_FORK, { ok: true, childSessionId: 'sess-child' });
         vi.stubEnv('EXPO_PUBLIC_HAPPIER_SPAWN_SESSION_RPC_TIMEOUT_MS', '');
@@ -529,7 +534,6 @@ describe('session resume and fork routing through the Home and Account boundary'
     });
 
     it('includes the Settings server acknowledged version in the resume request', async () => {
-        await installSettingsPreparation();
         await expect(ops.resumeSession(resumeOptions())).resolves.toMatchObject({ type: 'success' });
         expect(storage.getState().settingsVersion).toBe(23);
         expect(boundary.httpRequests).toContainEqual(expect.objectContaining({ url: home.serverUrl + '/v2/account/settings' }));
@@ -537,7 +541,6 @@ describe('session resume and fork routing through the Home and Account boundary'
     });
 
     it('does not issue resume when the Settings Account changes during its real HTTP refresh', async () => {
-        await installSettingsPreparation();
         retireSettingsAfterRead = true;
         await expect(ops.resumeSession(resumeOptions())).resolves.toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.ACCOUNT_SCOPE_CHANGED });
         expect(storage.getState().settingsScope?.accountId).toBe('replacement-account');
@@ -634,6 +637,7 @@ describe('session resume and fork routing through the Home and Account boundary'
         expect(resumeRequests()).toEqual([expect.objectContaining({ serverUrl: home.serverUrl, token: home.token, targetId: 'machine-1',
             method: RPC_METHODS.SPAWN_HAPPY_SESSION, payload: { type: 'resume-session', sessionId: 'session-1', directory: '/tmp',
                 backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' }, runtimeDescriptorV1,
+                accountSettingsVersionHint: 23,
                 executionAuthorization: { provenance: 'user_request', requestId: expect.any(String) } } })]);
     });
 

@@ -1,13 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProjectContextUpdateInputV1Schema } from '@happier-dev/protocol/projects/projectContextV1';
-import { ProjectAccountRowMutationRequestV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema,
+  ProjectAccountRowReadResponseV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { storage } from '@/sync/domains/state/storage';
 import { removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
-import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { captureLazyActionAccountContext } from './actionAccountContext';
 import { createUiProjectContextAction } from './projectContextAction';
 
@@ -20,7 +22,31 @@ afterEach(async () => { if (foreignHomeId) await removeServerProfile(foreignHome
 
 describe('UI private Project context Action transport', () => {
   it('uses current Artifact reads and exact row CAS, preserves neighbors, and acknowledges repeat attaches without another write', async () => {
-    const home = await createPlainArtifactHomeFixture('https://project-context.test');
+    let row: ProjectAccountRowV1 | undefined;
+    let writes = 0;
+    const foreignRequests: string[] = [];
+    // Compose only the persisted Project rows; the Home fixture retains the real
+    // Account/currentness and Artifact wire producers beneath the Action.
+    const home = await createPlainArtifactHomeFixture('https://project-context.test', {
+      handleRequest: async (path, init) => {
+        if (!row) return null;
+        if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
+          expect(ProjectAccountRowReadRequestV1Schema.parse(JSON.parse(String(init?.body))).key).toEqual(row.key);
+          return Response.json(ProjectAccountRowReadResponseV1Schema.parse({ status: 'present', row }));
+        }
+        if (path.endsWith('/project-rows/list')) return Response.json({ status: 'listed', coverage: 'complete', rows: [row] });
+        if (path.endsWith('/project-rows/mutate')) {
+          const request = ProjectAccountRowMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+          const mutation = request.mutations[0]!;
+          if (mutation.expectedRevision !== row.revision) return Response.json({ status: 'conflict', key: row.key, revision: row.revision });
+          writes++;
+          row = { key: row.key, revision: row.revision + 1, content: mutation.content };
+          return Response.json({ status: 'updated', rows: [row], cursor: writes });
+        }
+        return null;
+      },
+      handleExternalRequest: async url => { foreignRequests.push(url); throw new Error('Wrong Home'); },
+    });
     fixture = home;
     const foreignHome = await upsertServerProfile({ serverUrl: 'https://foreign-project-context.test', name: 'Foreign Context Home' });
     foreignHomeId = foreignHome.id;
@@ -29,32 +55,14 @@ describe('UI private Project context Action transport', () => {
       body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: 'Current instructions', createdAtMs: 0, updatedAtMs: 0 }) }),
       dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
     }) });
-    const key = { kind: 'project-organization' as const, serverId: home.home.id, projectKey: 'anchor' };
     const retained = PromptStackEntryV1Schema.parse({ id: 'retained', ref: { kind: 'doc', artifactId: 'other' }, placement: 'provider_asset' });
-    let row: ProjectAccountRowV1 = { key, revision: 4, content: { t: 'plain', v: { key, value: { hidden: true, pinned: true, promptStack: [retained] } } } };
-    let writes = 0;
-    const foreignRequests: string[] = [];
-    // Only HTTP/persisted rows are represented here; real Account opening, Artifact codecs,
-    // context admission, CAS semantics and projection all execute below this boundary.
-    setRuntimeFetch(async (input, init) => {
-      const url = new URL(String(input));
-      if (url.origin !== new URL('https://project-context.test').origin) { foreignRequests.push(String(url)); throw new Error('Wrong Home'); }
-      if (url.pathname === '/health' || url.pathname === '/v1/features' || url.pathname === '/v1/auth/ping') return new Response('{}');
-      if (url.pathname === '/v1/account/encryption') return new Response(JSON.stringify({ mode: 'plain', updatedAt: 0 }));
-      if (url.pathname.endsWith('/project-rows/list')) return new Response(JSON.stringify({ status: 'listed', coverage: 'complete', rows: [row] }));
-      if (url.pathname.endsWith('/project-rows/mutate')) {
-        const request = ProjectAccountRowMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
-        const mutation = request.mutations[0]!;
-        if (mutation.expectedRevision !== row.revision) return new Response(JSON.stringify({ status: 'conflict', key, revision: row.revision }));
-        writes++;
-        row = { key, revision: row.revision + 1, content: mutation.content };
-        return new Response(JSON.stringify({ status: 'updated', rows: [row], cursor: writes }));
-      }
-      return await home.boundary.handle(`${url.pathname}${url.search}`, init) ?? new Response('{}', { status: 404 });
-    });
     const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
     await setServerProfileIdentityForUrl('https://project-context.test', 'srv_project-context-owner');
     const account = await captureLazyActionAccountContext(home.home.id);
+    const key = { kind: 'project-organization' as const, serverId: home.home.id, projectKey: 'anchor' };
+    row = createPlainProjectAccountRowListFixture({ organizations: [{ key, revision: 4,
+      value: { hidden: true, pinned: true, promptStack: [retained] } }] }).rows.find(candidate => candidate.key.kind === 'project-organization');
+    if (!row) throw new Error('Expected the canonical Project organization row');
     storage.getState().activateProjectAccountRowsScope({ serverId: account.serverId, accountId: account.accountId });
     try {
       const action = createUiProjectContextAction(account);

@@ -45,8 +45,9 @@ describe('mounted machine request lifetime', () => {
             });
             const controller = new AbortController();
             const options = { serverId: fixture.home.id, signal: controller.signal };
-            let retire = () => {};
-            let current = true;
+            const { captureLazyActionAccountContext } = await import('./actions/actionAccountContext');
+            const account = kind === 'switch_retire' ? await captureLazyActionAccountContext(fixture.home.id) : null;
+            let credentialWrite: Awaited<ReturnType<typeof import('@/auth/storage/tokenStorage').TokenStorage.setCredentialsForServerUrlWithRollback>> = null;
             const run = () => {
                 switch (kind) {
                     case 'permission': return sessions.sessionRespondToPermission('s1', { id: 'p1', approved: false }, options);
@@ -54,8 +55,7 @@ describe('mounted machine request lifetime', () => {
                         codeMode: 'conversation_and_code_without_stash', backupMode: 'happier_checkpoint_only', expectedStartRef: 'a', expectedFinalRef: 'b' }, ...options });
                     case 'switch': return sessions.sessionSwitch('s1', 'remote', options);
                     case 'switch_retire': return sessions.sessionSwitch('s1', 'remote', { serverId: fixture.home.id,
-                        accountLifetime: { scope: { serverId: fixture.home.id, accountId: 'alice' }, isCurrent: () => current,
-                            onRetire(cancel) { retire = () => { current = false; cancel(); }; return { dispose() {} }; } } });
+                        accountLifetime: account!.accountLifetime });
                     case 'usage': return import('./sessionUsageLimitRecovery').then(({ sessionUsageLimitCheckNow }) => sessionUsageLimitCheckNow('s1', options));
                     case 'bash': return sessions.sessionBash('s1', { command: 'pwd' }, options);
                     case 'log': return sessions.sessionReadLogTail('s1', options);
@@ -65,11 +65,18 @@ describe('mounted machine request lifetime', () => {
             const pending = run().catch(() => {}).finally(() => { settled = true; });
             try {
                 await vi.waitFor(() => expect(fixture.requests).toHaveLength(1));
-                if (kind === 'switch_retire') retire();
+                if (kind === 'switch_retire') {
+                    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+                    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+                    credentialWrite = await TokenStorage.setCredentialsForServerUrlWithRollback(fixture.home.serverUrl,
+                        { serverId: account!.serverId }, { token: createAccountTokenForTests('replacement-account', { currentAccount: true }) });
+                    expect(credentialWrite).not.toBeNull();
+                    expect(account!.accountLifetime.isCurrent()).toBe(false);
+                }
                 else controller.abort();
                 await vi.waitFor(() => expect(settled).toBe(true));
                 expect(fixture.emissions.some(event => event.event === 'rpc-cancel')).toBe(true);
-            } finally { reply.resolve(); await pending; }
+            } finally { reply.resolve(); await pending; account?.dispose(); await credentialWrite?.rollback(); }
         },
     );
 });

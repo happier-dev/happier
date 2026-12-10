@@ -550,7 +550,7 @@ describe('pendingQueueV2 optimistic thinking', () => {
         const serverRawRecord = {
             role: 'user' as const,
             content: { type: 'text' as const, text: 'canonical server content' },
-            meta: { canonical: true },
+            meta: { displayText: 'canonical server display' },
         };
         storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode: 'plain' } })]);
         let postStarted!: () => void;
