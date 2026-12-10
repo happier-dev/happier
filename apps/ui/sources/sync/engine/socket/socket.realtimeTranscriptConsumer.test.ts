@@ -176,14 +176,15 @@ describe('socket realtime explicit transcript consumers', () => {
 
   it('materializes hidden durable messages while an explicit transcript consumer is mounted', async () => {
     const hiddenSessionId = 'hidden-detail-producer';
-    storage.getState().applySessions([buildSession(hiddenSessionId)]);
-    unregisterConsumer = registerSessionRealtimeTranscriptConsumer(hiddenSessionId);
+    const sourceServerId = 'socket-home';
+    storage.getState().applySessions([buildSession(hiddenSessionId, { serverId: sourceServerId })]);
+    unregisterConsumer = registerSessionRealtimeTranscriptConsumer(hiddenSessionId, sourceServerId);
 
     const applyMessages = vi.fn();
     const markSessionTranscriptDeferred = vi.fn();
 
     await handleUpdateContainer({
-      ...buildBaseParams({ applyMessages, markSessionTranscriptDeferred }),
+      ...buildBaseParams({ applyMessages, markSessionTranscriptDeferred, sourceServerId }),
       updateData: buildPlainNewMessageUpdate(hiddenSessionId),
     });
 

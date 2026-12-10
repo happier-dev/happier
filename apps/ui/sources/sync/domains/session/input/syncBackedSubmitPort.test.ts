@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { storage } from '@/sync/domains/state/storageStore';
 import { recordMachineRequestFailed, recordMachineRequestSucceeded, clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 
 const updatePendingRequestedAction = vi.hoisted(() => vi.fn(async () => undefined));
 const isSessionTargetRemoteToActiveServer = vi.hoisted(() => vi.fn(() => true));
@@ -30,6 +31,7 @@ describe('createSyncBackedSubmitPort', () => {
         const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const machine = createMachineFixture({ id: 'machine-submit', active: true, activeAt: Date.now() });
         try {
+            publishMachineActivityForTest([machine]);
             storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [scope.serverId]: [machine] } });
             recordMachineRequestFailed({ ...scope, machineId: machine.id });
             const port = createSyncBackedSubmitPort();
