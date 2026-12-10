@@ -60,7 +60,7 @@ const { ModalProvider } = await import('@/modal');
 const { WebAlertModal } = await import('@/modal/components/WebAlertModal');
 const { TriggerRunsOnRow } = await import('./TriggerRunsOnRow');
 
-const { AccountTriggersSection, NewAccountTriggerPopover, useAccountWorkflowEditor } = await import('./AccountTriggersSection');
+const { AccountTriggerEditorPopover, AccountTriggersSection, NewAccountTriggerPopover, useAccountWorkflowEditor } = await import('./AccountTriggersSection');
 const { useWorkflowLibraryView, workflowLibraryRowTitle } = await import('../library/useWorkflowLibraryView');
 const { formatTriggerSetSentence, formatTriggerSetSummary } = await import('./formatTriggerSummary');
 const { TriggerPopover } = await import('./TriggerPopover');
@@ -436,12 +436,12 @@ describe('Account Workflow Library and settings', () => {
         await act(async () => lifetimePage.resolve());
         await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-trigger-popover-toggle'),
             JSON.stringify({ writes: writes().length, text: screen.getTextContent() })).not.toBeNull());
-        expect(current.editor.popover?.props.set).toMatchObject({ automationId: set.automationId, revision: 7 });
+        expect(screen.findByType(AccountTriggerEditorPopover).props.open.set).toMatchObject({ automationId: set.automationId, revision: 7 });
         expect(exactReads()).toHaveLength(scope === 'account' ? 1 : 0);
         expect(Object.hasOwn(storage.getState().workflowTriggerSetIdsByQuery, '')).toBe(false);
-        await act(async () => current.editor.popover?.props.onHistory());
-        expect(current.editor.popover?.props.pushedPage.content.props.nextRunAt).toBe(123);
-        await act(async () => current.editor.popover?.props.pushedPage.onBack());
+        await act(async () => screen.findByType(TriggerPopover).props.onHistory?.());
+        expect(screen.findByType(TriggerPopover).props.pushedPage?.content.props.nextRunAt).toBe(123);
+        await act(async () => screen.findByType(TriggerPopover).props.pushedPage?.onBack());
         await screen.pressByTestIdAsync('workflows-column-trigger-popover-toggle');
         await waitForHomeGovernance(() => {
             expect(writes()).toHaveLength(1);
@@ -1163,7 +1163,9 @@ describe('Account Workflow Library and settings', () => {
         expect(listRequests()).toHaveLength(reads);
         await hook.rerender({ accountLifetime: physicalAccount });
         await waitForHomeGovernance(() => expect(hook.getCurrent().read.status).toBe('ready'));
-        expect(listRequests()).toHaveLength(reads + 1);
+        expect(listRequests()).toHaveLength(reads);
+        await act(async () => hook.getCurrent().read.retry());
+        await waitForHomeGovernance(() => expect(listRequests()).toHaveLength(reads + 1));
         await hook.unmount();
     });
     it('settles a selected Automations read when the resource Home is unknown', async () => {
@@ -1372,8 +1374,8 @@ describe('Account Workflow Library and settings', () => {
         home.answer(serverId, 'POST /v3/automations/query', { body: AutomationDefinitionListResponseSchema.parse({
             automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0,
         }) });
-        const target = kind === 'environment' ? { kind, environmentId, service: 'postgres', database: 'main' } as const
-            : { kind, environmentId, targetLinkId: managedData.id, databaseName: 'main' } as const;
+        const target = kind === 'environment' ? { kind, environmentId, service: 'postgres' } as const
+            : { kind, environmentId, targetLinkId: managedData.id } as const;
         const hook = await renderHook(() => useResourceAutomationsSection({
             subject: { kind: 'database', serverId, target }, machineId: project.machineId, accountLifetime: account.accountLifetime,
         }), { wrapper: ({ children }) => <PluginSurfaceFocusEligibilityProvider active>{children}</PluginSurfaceFocusEligibilityProvider> });

@@ -134,6 +134,33 @@ describe('InvalidateSync.invalidateAndAwait', () => {
         });
     });
 
+    it('settles a queued settleOnFirstAttempt waiter when an already-started cycle fails and enters retry backoff', async () => {
+        await withFakeTimers(async () => {
+            const error = new RetryableServerResponseError(503, 'temporarily unavailable');
+            const firstAttemptGate = createDeferred<void>();
+            const command = vi.fn()
+                .mockImplementationOnce(async () => {
+                    await firstAttemptGate.promise;
+                    throw error;
+                })
+                .mockResolvedValue(undefined);
+            const sync = new InvalidateSync(command, {
+                backoff: { minDelayMs: 1000, maxDelayMs: 1000, maxFailureCount: 'infinite' },
+            });
+            sync.invalidate();
+            expect(command).toHaveBeenCalledTimes(1);
+            let queuedError: unknown;
+            const queued = sync.invalidateAndAwait({ settleOnFirstAttempt: true }).catch(e => { queuedError = e; });
+            firstAttemptGate.resolve();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(queuedError).toBe(error);
+            await queued;
+            await vi.advanceTimersByTimeAsync(1000);
+            await sync.awaitQueue();
+            expect(command.mock.calls.length).toBeGreaterThanOrEqual(2);
+        });
+    });
+
     it('retries a transient Home response on its default policy', async () => {
         const command = vi.fn()
             .mockRejectedValueOnce(new RetryableServerResponseError(503, 'temporarily unavailable'))

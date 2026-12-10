@@ -287,6 +287,14 @@ export class InvalidateSync {
             else pending.notify(outcome);
         }
         this._cyclePendings = retained;
+        if (firstAttemptOnly && this._nextCyclePendings.length > 0) {
+            const retainedNext: InvalidateSyncCyclePending[] = [];
+            for (let pending of this._nextCyclePendings) {
+                if (!pending.settleOnFirstAttempt) retainedNext.push(pending);
+                else pending.notify(outcome);
+            }
+            this._nextCyclePendings = retainedNext;
+        }
     }
 
     private _promoteNextCyclePendings = () => {
