@@ -26,16 +26,27 @@ export function buildUsageSummaryCalendarPricing(value: UsageAgentCalendar, rows
     // A scoped report can cover estimates in another day/hour. Resolve its
     // query-wide admission before partitioning identical row objects by cell.
     const states = resolveUsagePricingPopulationStates(selected);
-    const hourlyAgents = new Map<string, UsageAnalyticsContribution[]>();
+    const agentsByHour = new Map<number, Map<string | null, UsageAnalyticsContribution[]>>();
+    const groups: { startMs: number; agentId: string | null; rows: UsageAnalyticsContribution[] }[] = [];
     const hourBoundsAt = createUsageFixedBucketResolver('hour', value.period.startMs, query.timeZoneOffsetMinutes);
     for (const row of selected) {
         const bounds = hourBoundsAt(row.observedAtMs);
-        const key = usageSummaryCalendarHourPricingKey(Math.max(value.period.startMs, bounds.bucketStartMs), row.agentId);
-        const group = hourlyAgents.get(key) ?? [];
+        const startMs = Math.max(value.period.startMs, bounds.bucketStartMs);
+        let agents = agentsByHour.get(startMs);
+        if (!agents) {
+            agents = new Map();
+            agentsByHour.set(startMs, agents);
+        }
+        let group = agents.get(row.agentId);
+        if (!group) {
+            group = [];
+            agents.set(row.agentId, group);
+            groups.push({ startMs, agentId: row.agentId, rows: group });
+        }
         group.push(row);
-        hourlyAgents.set(key, group);
     }
-    return { value, populations: Object.fromEntries([...hourlyAgents].map(([key, atomicRows]) => [key,
+    return { value, populations: Object.fromEntries(groups.map(({ startMs, agentId, rows: atomicRows }) => [
+        usageSummaryCalendarHourPricingKey(startMs, agentId),
         resolveUsageSummaryCalendarWholePopulation(wholePopulation, rows.length, atomicRows.length)
             ?? buildUsagePricingPopulation(atomicRows, states)])) };
 }

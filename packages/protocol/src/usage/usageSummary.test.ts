@@ -17,6 +17,7 @@ import * as usageCostFacts from './usageCostFacts.js';
 import { buildUsagePricedPartition, buildUsagePricingPopulation, mergeUsagePricingPopulations, priceUsagePricingPopulation, resolveUsagePricingPopulationStates } from './usagePricingPopulation.js';
 import { projectUsageAnalyticsResponseDemand } from './usageAnalyticsDemandProjection.js';
 import * as usageSummary from './usageSummary.js';
+import { buildUsageSummaryCalendarPricing, usageSummaryCalendarHourPricingKey } from './usageSummaryCalendarPricing.js';
 import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery } from './usageAnalyticsBatchDelivery.js';
 import { createUsagePricingReuseResolver } from './resolveUsagePageAggregation.js';
 
@@ -139,6 +140,26 @@ function priceCompact(compact: UsageAnalyticsQueryResponse,
     return projectUsageAccountingSnapshotPrices({ query: requested, status: 'available',
         value: compact }, overrides, bundledUsageModelPriceCatalog).priceProjection!.value;
 }
+
+describe('calendar pricing populations', () => {
+    it('serializes one pricing key per admitted hour and Agent', () => {
+        const period = { startMs: 0, endMs: 86_400_000 };
+        const rows = Array.from({ length: 512 }, (_, index) => contribution(index, { agentId: index % 2 ? 'agent-b' : 'agent-a' }));
+        const calendar = projectUsageAgentCalendar({ accounting: response(rows), period, timeZoneOffsetMinutes: 0, costMode: 'auto' });
+        const stringify = vi.spyOn(JSON, 'stringify');
+        const result = (() => {
+            try {
+                const value = buildUsageSummaryCalendarPricing(calendar, rows, query);
+                const keys = stringify.mock.calls.filter(([value]) => Array.isArray(value) && value[0] === 'hours');
+                return { value, serializedHours: keys.length };
+            } finally { stringify.mockRestore(); }
+        })();
+        expect(Object.keys(result.value.populations)).toEqual([
+            usageSummaryCalendarHourPricingKey(0, 'agent-a'), usageSummaryCalendarHourPricingKey(0, 'agent-b'),
+        ]);
+        expect(result.serializedHours, 'hour pricing key serializations').toBe(2);
+    });
+});
 
 describe('compact Usage summary', () => {
     it.each(['auto', 'reported', 'estimated', 'api_equivalent'] as const)(
