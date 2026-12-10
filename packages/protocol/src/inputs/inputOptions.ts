@@ -145,6 +145,7 @@ export function readReviewNarratorOptions(value: unknown) {
   return items.flatMap((item) => {
     const capability = ReviewEngineCapabilitiesSchema.safeParse(item.capabilities);
     const costConsent = ReviewEngineListItemSchema.shape.costConsent.safeParse(item.costConsent);
+    const readiness = ReviewEngineListItemSchema.shape.readiness.safeParse(item.readiness);
     const retentionPolicy = ExecutionRunRetentionPolicySchema.safeParse(item.retentionPolicy);
     const profileSourceCustody = PluginSourceCustodyV1Schema.safeParse(item.profileSourceCustody);
     return normalizeResolvedOptions([item]).map((option) => ({
@@ -153,6 +154,7 @@ export function readReviewNarratorOptions(value: unknown) {
       capabilities: capability.success ? capability.data : { structuredNarration: false },
       ...(costConsent.success && costConsent.data ? { costConsent: costConsent.data } : {}),
       ...(retentionPolicy.success ? { retentionPolicy: retentionPolicy.data } : {}),
+      ...(readiness.success && readiness.data ? { readiness: readiness.data } : {}),
       ...(typeof item.unavailableCode === 'string' ? { unavailableCode: item.unavailableCode } : {}),
       ...(typeof item.profileId === 'string' ? { profileId: item.profileId } : {}),
       ...(profileSourceCustody.success ? { profileSourceCustody: profileSourceCustody.data } : {}),
@@ -798,15 +800,23 @@ export async function resolveInputOptions(params: Readonly<{
     const result = await deps.reviewEnginesList({
       ...target.target,
       ...(typeof input.includeDisabled === 'boolean' ? { includeDisabled: input.includeDisabled } : {}),
-      scope: params.reviewScope(input),
+      ...(importing ? {} : { scope: params.reviewScope(input) }),
     });
     const failure = params.readFailure(result);
     if (failure) return failure;
     const options = normalizeResolvedOptions(result);
     if (importing) {
-      const decoders = new Set(readReviewNarratorOptions(result).filter(engine => engine.capabilities.savedReviewImport === true)
-        .map(engine => engine.value));
-      return { ok: true, result: options.filter(option => decoders.has(tryNormalizeExecutionBackendOptionValue(option.value) ?? option.value)) };
+      const decoders = new Map(readReviewNarratorOptions(result)
+        .filter(engine => engine.capabilities.savedReviewImport === true)
+        .map(engine => [engine.value, engine] as const));
+      return { ok: true, result: options.flatMap(option => {
+        const decoder = decoders.get(tryNormalizeExecutionBackendOptionValue(option.value) ?? option.value);
+        if (!decoder) return [];
+        // The inventory reports native launch readiness. Saved import only needs the decoder.
+        if (!decoder.readiness || decoder.unavailableCode !== decoder.readiness) return [option];
+        const { disabled: _nativeStartDisabled, ...available } = option;
+        return [available];
+      }) };
     }
     if (input.fieldPath === 'narrator.engineId') {
       const engines = readReviewNarratorOptions(result);

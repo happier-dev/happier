@@ -140,15 +140,23 @@ it('opens an ordinary requester-owned Review round for the imported result', asy
 
 it('offers the Reviewer choice from the selected Machine, only for engines that can import a saved result', async () => {
   const inventory = vi.fn<NonNullable<ActionExecutorDeps['reviewEnginesList']>>(async () => ({ items: [
-    { value: 'deepsec', label: 'DeepSec', enabled: true, capabilities: { structuredNarration: false, savedReviewImport: true } },
-    { value: 'codex', label: 'Codex', enabled: true, capabilities: { structuredNarration: true } },
+    { value: 'deepsec', label: 'DeepSec', enabled: false, readiness: 'notInstalled', unavailableCode: 'notInstalled',
+      capabilities: { structuredNarration: false, savedReviewImport: true } },
+    { value: 'roborev', label: 'RoboRev', enabled: false, readiness: 'notInstalled', unavailableCode: 'account_disabled',
+      capabilities: { structuredNarration: false, savedReviewImport: true } },
+    { value: 'coderabbit', label: 'CodeRabbit', enabled: true, capabilities: { structuredNarration: false } },
+    { value: 'clawpatch', label: 'Clawpatch', enabled: true, capabilities: { structuredNarration: false } },
   ] }));
   const executor = createActionExecutor({ reviewEnginesList: inventory });
   const resolved = await executor.execute('action.options.resolve', {
     actionId: REVIEW_IMPORT_ACTION_ID_V1, fieldPath: 'engineId', machine: selectedMachine,
   }, standaloneContext);
-  expect(resolved).toMatchObject({ ok: true, result: { options: [{ value: 'deepsec', label: 'DeepSec' }] } });
-  expect(inventory.mock.calls[0]?.[0]).toMatchObject({ sessionId: null, machineId: selectedMachine.machineId });
+  expect(resolved).toMatchObject({ ok: true });
+  expect(resolved.ok && readRecord(resolved.result).options).toEqual([
+    { value: 'deepsec', label: 'DeepSec' },
+    { value: 'roborev', label: 'RoboRev', disabled: true },
+  ]);
+  expect(inventory.mock.calls[0]?.[0]).toEqual({ sessionId: null, machineId: selectedMachine.machineId });
   // Without a Machine the choice waits on it instead of reporting a failed read.
   inventory.mockClear();
   expect(await executor.execute('action.options.resolve', { actionId: REVIEW_IMPORT_ACTION_ID_V1, fieldPath: 'engineId' },
