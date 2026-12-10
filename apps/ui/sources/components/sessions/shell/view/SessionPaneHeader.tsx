@@ -12,6 +12,8 @@ import { DetailsTabHeader, useDetailsTabHeaderActionsCompact, type DetailsTabHea
 import { SessionHeaderPullHost, SessionHeaderPullTarget } from '@/components/sessions/shell/SessionHeaderPull';
 import { SessionScreenTestIdView, useOptionalSessionScreenTestId } from '@/components/sessions/shell/sessionScreenTestIds';
 import { executeSessionLifecycleAction } from '@/components/sessions/actions/sessionActionExecution';
+import { promptToRenameSession } from '@/components/sessions/actions/promptToRenameSession';
+import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { SessionBotFaceMark } from '@/components/sessions/bots/SessionBotFaceMark';
@@ -67,10 +69,10 @@ export type SessionPaneHeaderProps = Readonly<{
     /** Phone: pulling the identity or title down opens All tabs. */
     onPullAllTabs?: () => void;
     /**
-     * Desktop: the title is the rename field (click it, or focus it and press Enter), written through the
-     * same `session.title.set` Action menu Rename uses. Absent where the title cannot be renamed.
+     * Rename in place on wide web layouts and open the rename dialog on compact web and native layouts.
+     * Absent where the person cannot rename this session.
      */
-    rename?: Readonly<{ sessionId: string; serverId: string | null }>;
+    rename?: Readonly<{ sessionId: string; serverId: string | null; presentation?: 'inline' | 'prompt' }>;
     /** A Bot whose face this person may change: its face opens the face chooser (`session.bot.face.set`). */
     editBotFace?: Readonly<{ sessionId: string; serverId: string | null; accountLifetime?: ServerAccountScopeLifetime | null }>;
 }>;
@@ -99,14 +101,19 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const identityMode = useSetting('sessionHeaderIdentityDisplay');
     const isConnected = props.isConnected ?? true;
+    const promptTarget = props.rename?.presentation === 'prompt' ? props.rename : null;
     const editing = useSessionTitleEditor(props.rename ?? null, props.title);
+    const [, beginRenamePrompt] = useHappyAction(React.useCallback(async () => {
+        if (promptTarget) await promptToRenameSession(promptTarget, props.title);
+    }, [promptTarget, props.title]));
+    const beginRename = promptTarget ? beginRenamePrompt : editing.canBegin ? editing.begin : undefined;
     const conversationColumnPx = useLayoutMaxWidth('conversation');
     // Begin and Cancel are the editor's mounted current-context commands (P1 operation table): each exists only
     // while it can act, so the other retires with the editor's state.
     const titleCommands = React.useMemo(() => editing.draft !== null
         ? [{ key: 'session.header.title.cancel', title: t('sessionInfo.cancelRenameSession'), invoke: editing.cancel }]
-        : editing.canBegin ? [{ key: 'session.header.title.begin', title: t('sessionInfo.renameSession'), invoke: editing.begin }] : [],
-    [editing.begin, editing.canBegin, editing.cancel, editing.draft]);
+        : beginRename ? [{ key: 'session.header.title.begin', title: t('sessionInfo.renameSession'), invoke: beginRename }] : [],
+    [beginRename, editing.cancel, editing.draft]);
     useCurrentUiContextLocalCommands(titleCommands);
     // Which identity leads the header is the person's call. `agentLogo` with no resolvable agent renders
     // nothing rather than silently falling back to the avatar.
@@ -148,7 +155,7 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
                 />
             ) : (
                 <SessionHeaderTitle title={props.title}
-                    onBeginRename={props.rename ? editing.begin : undefined}
+                    onBeginRename={beginRename}
                     triggerRef={editing.titleTriggerRef} lineageBelow={props.lineage != null}
                     onRowWidth={props.taskSession ? reportColumn : undefined} />
             )}

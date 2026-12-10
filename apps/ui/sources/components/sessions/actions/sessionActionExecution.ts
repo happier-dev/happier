@@ -316,6 +316,19 @@ function throwIfFailed(result: SessionActionOperationResult | void, fallbackMess
         failureCause: result.failureCause, effectAttempted: result.effectAttempted, requestId: result.requestId });
 }
 
+export async function executeSessionRenameAction(
+    target: Pick<SessionActionTarget, 'sessionId' | 'serverId'>,
+    draft: string | null | undefined,
+    context?: SessionActionExecutionContext,
+): Promise<void> {
+    const title = draft?.trim();
+    if (!title) return;
+    throwIfFailed(
+        await resolveRenameSession(context)(target.sessionId, title, { serverId: target.serverId }),
+        t('sessionInfo.failedToRenameSession'),
+    );
+}
+
 function throwUnsupportedSingleTargetAction(): never {
     throw new HappyError(t('errors.unknownError'), false);
 }
@@ -426,15 +439,8 @@ export async function executeSessionAction(params: Readonly<{
                 t('sessionInfo.failedToMarkSessionUnread'),
             );
             return;
-        case SESSION_ACTION_RENAME_ID: {
-            const title = params.input?.title?.trim();
-            if (!title) return;
-            throwIfFailed(
-                await resolveRenameSession(params.context)(params.target.sessionId, title, { serverId: params.target.serverId }),
-                t('sessionInfo.failedToRenameSession'),
-            );
-            return;
-        }
+        case SESSION_ACTION_RENAME_ID:
+            return await executeSessionRenameAction(params.target, params.input?.title, params.context);
         case SESSION_ACTION_MAKE_BOT_ID:
         case SESSION_ACTION_MAKE_REGULAR_ID: {
             const accepted = params.actionId === SESSION_ACTION_MAKE_BOT_ID ? { kind: 'bot' as const } : null;

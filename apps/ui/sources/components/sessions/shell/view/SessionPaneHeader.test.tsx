@@ -17,7 +17,13 @@ const platformState = vi.hoisted(() => ({
     os: 'ios' as 'ios' | 'web',
 }));
 
+const renamePrompt = vi.hoisted(() => vi.fn(async () => null));
+
 installTranscriptCommonModuleMocks({
+    modal: async () => {
+        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+        return createModalModuleMock({ spies: { prompt: renamePrompt } }).module;
+    },
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
@@ -473,7 +479,7 @@ describe('SessionPaneHeader', () => {
         const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
         const screen = await renderScreen(<HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
             <SessionPaneHeader title="Worker" subtitle="Home folder" lineage={React.createElement('Text', { testID: 'lineage' }, 'Lead')}
-                rename={{ sessionId: 'session-without-home', serverId: null }} />
+                rename={{ sessionId: 'session-without-home', serverId: null, presentation: 'prompt' }} />
         </HappierUiPlatformProvider>);
         // Owner 11-15: the origin belongs below the title with the folder label, never above it.
         const metadata = screen.findHostByTestId('session-header-metadata')!;
@@ -486,6 +492,21 @@ describe('SessionPaneHeader', () => {
         // The origin sits flush under the title, so the title takes none of that side; above it nothing competes.
         expect(slop.bottom).toBe(0);
         expect(slop.top).toBeGreaterThan(0);
+    });
+
+    it('opens the prefilled rename prompt when the phone title is tapped', async () => {
+        const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
+        const pullAllTabs = vi.fn();
+        const screen = await renderScreen(<HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
+            <SessionPaneHeader title="Work on the session" onPullAllTabs={pullAllTabs}
+                rename={{ sessionId: 'session-without-home', serverId: null, presentation: 'prompt' }} />
+        </HappierUiPlatformProvider>);
+        await screen.pressByTestIdAsync('session-header-title');
+        expect(renamePrompt).toHaveBeenCalledWith(expect.any(String), expect.any(String), expect.objectContaining({
+            defaultValue: 'Work on the session',
+        }));
+        expect(screen.findHostByTestId('session-header-title-input')).toBeNull();
+        expect(pullAllTabs).not.toHaveBeenCalled();
     });
 
     it('shows the title as plain text where it cannot be renamed', async () => {
