@@ -180,6 +180,57 @@ describe('isolation and admin-access Machine admission', () => {
     });
 });
 
+describe('Session folder preflight on the receiving Machine', () => {
+  it.each([
+    { target: 'machine', stamp: 'installed', expectedHomeCalls: 0 },
+    { target: 'machine', stamp: 'different-installation', expectedHomeCalls: 1 },
+    { target: 'different-machine', stamp: 'installed', expectedHomeCalls: 1 },
+    { target: 'machine', stamp: null, expectedHomeCalls: 1 },
+  ])('uses $expectedHomeCalls Home round trips for target $target with stamp $stamp', async ({ target, stamp, expectedHomeCalls }) => {
+    const method = RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
+    const signal = new AbortController().signal;
+    const context: RpcActionExecutorContext = {
+      surface: 'cli', authority: 'present_user', serverId: 'home',
+      ...(stamp ? {
+        machineAdmission: {
+          actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
+          installationId: stamp, role: 'manage', encryptionMode: 'plain',
+        },
+        verifyMachineAdmissionCurrent: async () => true,
+      } : {}),
+    };
+    const result = { ok: true, directory: '/workspace', directoryKind: 'path', directoryCreationRequired: false, checkout: null };
+    // Count the Home transport, while running the production local RPC manager.
+    const home = vi.spyOn(machineRpc, 'callExactMachineRpc').mockResolvedValue(result);
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {},
+      authorizeRequest: input => authorizeMachineRpcRequest(input, {
+        machineId: 'machine',
+        resolveInstallationId: () => 'installed',
+        resolveCustodianAccountId: async () => 'owner',
+        verifyMachineAdmission: async () => true,
+      }) });
+    rpc.registerHandler(method, (_, ingress) => {
+      expect(ingress?.machineAdmission).toEqual(context.machineAdmission);
+      expect(ingress?.signal).toBe(signal);
+      return result;
+    });
+    const transport = createCliMachineActionTransport({
+      credentials: { token: 'fixture', encryption: null, credentialProvenance: 'stored_session' },
+      serverId: 'home', serverIdentityId: 'home',
+      externalActionMachineInstallationId: 'installed',
+      machineActionDirectTargetTransport: {
+        machineId: 'machine', invoke: (name, request, options) => rpc.invokeLocal(name, request, options),
+      },
+    });
+    await expect(transport.callMachineAction({
+      machineId: target, method, exactMachine: true, effectActionId: 'session.spawn_new',
+      request: { directory: { kind: 'path', path: '/workspace' }, prepareAgentIsolationMember: true },
+      signal, context,
+    })).resolves.toEqual(result);
+    expect(home).toHaveBeenCalledTimes(expectedHomeCalls);
+  });
+});
+
 describe('an Account\'s own local automation of a requester-isolation method', () => {
   const daemonToken = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.sig`;
   const method = RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE;

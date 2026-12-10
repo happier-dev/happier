@@ -412,6 +412,17 @@ export function createCliMachineActionTransport(
     // the installed receiver still owns target/currentness and execution identity.
     const admittedLocalCommand = input.method === RPC_METHODS.BASH && input.effectActionId === 'machines.command.run'
       && input.context?.machineAdmission?.machineId === input.machineId;
+    // The local receiver still authorizes the directory preflight. Reuse the
+    // receiving Machine's admission only for the custodian's exact Start target.
+    const directoryAdmission = input.context?.machineAdmission;
+    const admittedLocalDirectoryPreflight = input.exactMachine === true
+      && input.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT
+      && input.effectActionId === 'session.spawn_new'
+      && (input.authority ?? input.context?.authority) === 'present_user'
+      && directoryAdmission?.machineId === input.machineId
+      && directoryAdmission.installationId === params.externalActionMachineInstallationId
+      && directoryAdmission.actorAccountId === directoryAdmission.custodianAccountId
+      && input.context?.verifyMachineAdmissionCurrent !== undefined;
     // A Run's Machine assignment is independent of the target Session. Enter
     // the ordinary Home Stop admission with the starter's credentials.
     const requiresWorkflowStopIngress = input.method === RPC_METHODS.STOP_SESSION
@@ -432,7 +443,8 @@ export function createCliMachineActionTransport(
         readAccountIdFromToken(params.credentials.token), input.serverId ?? input.context?.serverId ?? undefined);
     if (!requiresScmSessionIngress && !requiresWorkflowStopIngress && !requiresOwnAccountIngress
       && direct?.machineId === input.machineId && (!externalRequest || retainedLocalRequester || admittedLocalRequesterAction || admittedProcessRead || admittedLocalManaged || admittedLocalDiscovery || admittedLocalAction)
-      && (!authenticatedMachineIngressMethods.has(input.method) || admittedProcessRead || admittedLocalCommand || admittedLocalAction)) {
+      && (!authenticatedMachineIngressMethods.has(input.method) || admittedProcessRead || admittedLocalCommand
+        || admittedLocalDirectoryPreflight || admittedLocalAction)) {
       const localExecutionAuthorization = retainedLocalRequester
         ? retainedRequester?.authorization
         : input.context?.externalActionExecutionAuthorization;
