@@ -21,7 +21,8 @@ const requireUiDependency = createRequire(new URL('../ui/package.json', import.m
 const resolve = (...paths: string[]) => resolvePath(packageRoot, ...paths)
 
 const testEnv = dotenv.config({
-    path: resolve('.env.integration-test')
+    path: resolve('.env.integration-test'),
+    quiet: true,
 }).parsed
 
 const mergedTestEnv: NodeJS.ProcessEnv = {

@@ -4,7 +4,7 @@ import { parseDevFullArgs } from "./dev.fullArgs";
 
 const args = parseDevFullArgs(process.argv.slice(2), process.env);
 
-dotenv.config({ path: '.env.dev' });
+dotenv.config({ path: '.env.dev', quiet: true });
 process.env.PORT = String(args.port);
 
 if (args.killPort) {
