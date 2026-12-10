@@ -84,7 +84,7 @@ export async function bootDemoRuntime(url: URL, clock: DemoClock = {
     registerDemoBrowse(backend, story);
     registerDemoBoards(backend, story);
     registerDemoHome(backend);
-    registerDemoSettings(backend, scope, profile, features);
+    registerDemoSettings(backend, scope, profile, features, story.nowMs);
     registerDemoDeployments(backend, story);
     registerDemoTeams(backend, story);
     backend.registerAction('machines.pools.list', (input) => {

@@ -1,6 +1,8 @@
 import { SettingsDeclarationActionInputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/catalogSchemasV1';
 import type { AccountProfileResponse } from '@happier-dev/protocol/account/profile';
 import { readSettingsPageGate } from '@/components/settings/catalog/pageCatalog';
 import { resolveSettingsHost, settingsHosts } from '@/components/settings/catalog/settingDeclarations';
@@ -8,12 +10,51 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { createSettingsDeclarationAction } from '@/sync/ops/actions/settingsDeclarationAction';
 import { demoUnavailableError, demoUnavailableResult } from '@/sync/runtime/demoUnavailable';
+import { applyAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
+import { applyMcpServerCatalogSnapshot } from '@/sync/store/settings/mcpServerCatalogSnapshot';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { DemoBackend } from './demoBackend';
 import type { createDemoFeaturesResponse } from './demoFeatures';
 
 export function registerDemoSettings(backend: DemoBackend, scope: ServerAccountScope, profile: AccountProfileResponse,
-    features: ReturnType<typeof createDemoFeaturesResponse>) {
+    features: ReturnType<typeof createDemoFeaturesResponse>, now: number) {
+    applyAcpCatalogSnapshot(scope, {
+        status: 'ready',
+        revision: 1,
+        record: AcpCatalogRecordV1Schema.parse({
+            v: 1,
+            definitions: [{
+                id: 'northstar-review',
+                name: 'northstar-review',
+                title: 'Northstar Review',
+                description: 'Reviews changes to the Northstar Store.',
+                launch: { kind: 'command', command: 'northstar-review-acp', args: [] },
+                createdAt: now,
+                updatedAt: now,
+            }],
+        }),
+    }, true);
+    applyMcpServerCatalogSnapshot(scope, {
+        status: 'ready',
+        revision: 1,
+        authority: 'active',
+        diagnostics: [],
+        catalog: McpServerCatalogV1Schema.parse({
+            v: 1,
+            servers: [{
+                id: 'northstar-docs',
+                name: 'northstar-docs',
+                title: 'Northstar Docs',
+                description: 'Search the Release docs for Northstar Store.',
+                transport: 'http',
+                remote: { url: 'https://docs.northstar.example/mcp', headers: {} },
+                env: {},
+                createdAt: now,
+                updatedAt: now,
+            }],
+            bindings: [],
+        }),
+    }, true);
     backend.registerHttp('/v1/account/profile', (url, init, input) => {
         const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
         if (method.toUpperCase() !== 'GET') throw demoUnavailableError(url.pathname);

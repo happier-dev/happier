@@ -324,8 +324,21 @@ function rendersExpectedMissingRecord(route: string, params: Readonly<Record<str
     }
 }
 
-it.each(routes)('%s renders a story record or a deliberate refusal', async (file, load) => {
-    Object.assign(navigation, resolveRoute(file));
+it.each(routes)('%s renders a story record or a deliberate refusal', (file, load) => renderRoute(file, load));
+
+it.each([
+    { path: '/settings/agents/custom/northstar-review', title: 'Northstar Review', control: 'settings.acpCatalog.backendEditor.command' },
+    { path: '/settings/mcp/northstar-docs', title: 'Northstar Docs', control: 'mcp.server.editor.header' },
+])('$path renders its saved Demo configuration', async ({ path, title, control }) => {
+    const match = matchRoute(path);
+    if (!match) throw new Error(`Missing route for ${path}`);
+    const { file, load } = routeModules.get(match.routeKey)!;
+    await renderRoute(file, load, { pathname: path, params: match.params }, { title, control });
+});
+
+async function renderRoute(file: string, load: (typeof routes)[number][1],
+    location = resolveRoute(file), saved?: { title: string; control: string }): Promise<void> {
+    Object.assign(navigation, location);
     resetTestRouteParams();
     let route = { file, load };
     const node = document.createElement('div');
@@ -384,6 +397,11 @@ it.each(routes)('%s renders a story record or a deliberate refusal', async (file
                 const content = body?.textContent?.trim() ?? '';
                 expect(content).not.toMatch(forbidden);
                 expect(node.querySelector('[data-testid="workspace-account-restoring"], [data-testid="workspace-route-hydrating"]')).toBeNull();
+                if (saved) {
+                    expect(content, `Route body rendered: ${content || '<blank>'}`).toContain(saved.title);
+                    expect(body?.querySelector(`[data-testid="${saved.control}"]`)).toBeTruthy();
+                    return null;
+                }
                 expect(
                     storyCopy.some(name => content.includes(name))
                     || (content.includes('Not in the demo') && content.includes('Get Happier'))
@@ -412,4 +430,4 @@ it.each(routes)('%s renders a story record or a deliberate refusal', async (file
         node.remove();
         offsetWidth.mockRestore();
     }
-});
+}
