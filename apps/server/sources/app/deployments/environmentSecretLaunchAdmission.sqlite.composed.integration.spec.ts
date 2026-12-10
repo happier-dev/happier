@@ -1506,7 +1506,7 @@ describe('private installed Environment secret launch transport', () => {
         }, { authentication: 'real' });
     });
 
-    it('signs terminal person authority only for an unceiled current terminal with an exact database target', async () => {
+    it('signs and relays terminal person authority only for an unceiled current terminal with an exact database target', async () => {
         const f = await admittedTeamDelivery('plain', false, 'postgres');
         const row = await db.deploymentEnvironment.update({ where: { id: f.payload.environmentId },
             data: { dataEditorMode: 'managers', dataAgentAccess: 'read' } });
@@ -1527,6 +1527,8 @@ describe('private installed Environment secret launch transport', () => {
         if (!action || !listAction) throw new Error('Expected the canonical database Action identities');
         const statement = { action, input: { operation: 'statement.run', mode: 'read', target: databaseTarget,
             statement: { sql: 'SELECT 1', parameters: [] } } };
+        const write = { action, input: { operation: 'statement.run', mode: 'write', target: databaseTarget,
+            executionMode: 'transaction', statements: [{ sql: 'UPDATE selected SET value = 2', parameters: [] }] } };
         const list = { action: listAction, input: { scope: { kind: 'environment', environment } } };
         const terminal = await auth.createToken(f.owner.id, undefined, { signIn: { none: 'readiness' },
             kind: 'terminal', authority: 'account_automation' });
@@ -1537,13 +1539,18 @@ describe('private installed Environment secret launch transport', () => {
         expect(await auth.verifyTokenForRoute(legacyTerminal)).toMatchObject({
             userId: f.owner.id, authTokenKind: 'terminal', legacy: true });
 
-        const dispatch = vi.fn(async () => { throw new Error('Minting must not execute a database Action'); });
-        await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, { dispatch }), async app => {
-            const mint = (token: string, input: typeof statement | typeof list = statement,
-                ceiling?: 'present_user' | 'account_automation') => app.inject({
+        const forwarded: unknown[] = [];
+        const forwardRpc: ExternalActionForwardRpcCall = async request => {
+            forwarded.push(request.callParams);
+            return { ok: false, error: 'daemon_boundary', errorCode: 'daemon_boundary' };
+        };
+        await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({
+            io: { to: () => ({ emit: () => undefined }) } as unknown as Server, forwardRpc }) }), async app => {
+            const mint = (token: string, input: typeof statement | typeof write | typeof list = statement,
+                ceiling?: 'present_user' | 'account_automation', requestId = crypto.randomUUID()) => app.inject({
                 method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1),
                 headers: { authorization: `Bearer ${token}`, ...(ceiling ? { [AUTHORITY_CEILING_HEADER_V1]: ceiling } : {}) },
-                payload: { v: 1, machineId, envelope: { v: 1, requestId: crypto.randomUUID(), target, input } },
+                payload: { v: 1, machineId, envelope: { v: 1, requestId, target, input } },
             });
             const readSignedBinding = async (result: Awaited<ReturnType<typeof mint>>, scenario: string) => {
                 expect(result.statusCode, result.statusCode === 200 ? scenario : `${scenario} (${result.json().error})`).toBe(200);
@@ -1586,7 +1593,25 @@ describe('private installed Environment secret launch transport', () => {
             const legacy = await mint(legacyTerminal);
             expect(legacy.statusCode).toBe(403);
             expect(legacy.json()).toMatchObject({ error: 'credential_scope_denied' });
-            expect(dispatch).not.toHaveBeenCalled();
+            expect(forwarded).toHaveLength(0);
+
+            const requestId = crypto.randomUUID();
+            const mintedWrite = await mint(terminal, write, undefined, requestId);
+            expect(await readSignedBinding(mintedWrite, 'current terminal, reviewed write')).toMatchObject({
+                terminalDatabasePerson: true, deploymentDatabaseAccess: { summary: { canWrite: true } } });
+            const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(mintedWrite.json());
+            const envelope = { v: 1 as const, requestId, target, input: write };
+            const relay = (ceiling?: 'account_automation') => app.inject({ method: 'POST', url: `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}`,
+                headers: { authorization: `Bearer ${terminal}`, ...(ceiling ? { [AUTHORITY_CEILING_HEADER_V1]: ceiling } : {}) },
+                payload: { v: 1, machineId, envelope, executionAuthorization } });
+            const relayed = await relay();
+            expect(forwarded, relayed.body).toEqual([expect.objectContaining({ actionId: ACTION_INVOKE_ACTION_ID_V1, envelope,
+                principal: expect.objectContaining({ accountId: f.owner.id, authority: 'present_user' }), executionAuthorization })]);
+
+            const limited = await relay('account_automation');
+            expect(limited.statusCode, limited.body).toBe(409);
+            expect(limited.json()).toMatchObject({ error: 'invalid_request', code: 'source_changed', requestId });
+            expect(forwarded).toHaveLength(1);
         }, { authentication: 'real' });
     });
 
