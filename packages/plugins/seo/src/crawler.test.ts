@@ -100,14 +100,29 @@ it.each([429, 503])('honors an HTTP-date Retry-After from status %s', async (sta
     expect(attempts).toEqual([0, 2_000]);
 });
 
-it('counts documents and page reads against the explicit crawl request limit', async () => {
+it('reserves the page allowance for content pages while reading discovery documents', async () => {
     const sitemap = new TextEncoder().encode('<urlset><url><loc>/one</loc></url><url><loc>/two</loc></url></urlset>');
     const request = vi.fn<HttpService['request']>(async ({ url }) => url.endsWith('/sitemap.xml')
         ? { ...reply(url), body: sitemap } : reply(url, url.endsWith('.txt') ? 404 : 200));
-    const result = await crawlSite(site, { request }, new AbortController().signal, undefined, { minHostDelayMs: 0, maxPages: 4 });
+    const result = await crawlSite(site, { request }, new AbortController().signal, undefined, { minHostDelayMs: 0, maxPages: 1 });
     expect(result.pages.map(page => page.url)).toEqual([site.baseUrl + '/']);
     expect(result.truncated).toBe(true);
     expect(request).toHaveBeenCalledTimes(4);
+});
+
+it('reports a partial crawl when the homepage redirect reaches the page allowance', async () => {
+    const destination = 'https://www.example.com/';
+    const request = vi.fn<HttpService['request']>(async ({ url }) => url === 'https://example.com/'
+        ? reply(url, 301, { location: destination }) : reply(url, url.endsWith('.txt') ? 404 : 200));
+    const result = await crawlSite({ ...site, baseUrl: 'https://example.com/' }, { request },
+        new AbortController().signal, undefined, {
+            lookup: async () => [{ address: '93.184.216.34', family: 4 }], minHostDelayMs: 0, maxPages: 1,
+        });
+    expect(result).toMatchObject({ state: 'succeeded', truncated: true, pages: [
+        { url: 'https://example.com/', statusCode: 301 },
+    ] });
+    expect(result.pages).toHaveLength(1);
+    expect(request.mock.calls.map(([input]) => input.url)).not.toContain(destination);
 });
 
 it('follows navigation and redirects alongside sitemap entries without marking them as sitemap members', async () => {

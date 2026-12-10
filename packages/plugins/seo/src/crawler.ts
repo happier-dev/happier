@@ -52,8 +52,9 @@ export async function crawlSite(
     const lastScheduledAt = new Map<string, number>();
     const hostDelayMs = new Map<string, number>();
     const minHostDelayMs = options.minHostDelayMs ?? 150;
-    // Keep the default sitemap capacity available after discovery documents.
-    const requestLimit = options.maxPages ?? Math.max(MAX_SITEMAP_PAGES, site.noSitemapPageLimit) + MAX_SITEMAP_FILES + ROBOTS_REDIRECTS + 2;
+    // Discovery documents and robots redirects do not spend the content-page allowance.
+    const pageAllowance = options.maxPages ?? Math.max(MAX_SITEMAP_PAGES, site.noSitemapPageLimit);
+    const requestLimit = pageAllowance + MAX_SITEMAP_FILES + ROBOTS_REDIRECTS + 2;
     let requests = 0;
     let truncated = false;
     function hasRequest() {
@@ -185,6 +186,10 @@ export async function crawlSite(
         const sameSite = next.hostname.replace(/^www\./, '') === base.hostname.replace(/^www\./, '')
             && next.port === base.port && (next.protocol === base.protocol || next.protocol === 'https:');
         if (!sameSite || pages.has(next.href)) return failed('homepage_redirect_unresolved');
+        if (options.maxPages !== undefined && pages.size >= options.maxPages) {
+            truncated = true;
+            break;
+        }
         const changedOrigin = next.origin !== base.origin;
         base = next;
         if (changedOrigin) {
