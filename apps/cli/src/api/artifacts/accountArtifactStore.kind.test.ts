@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { ArtifactKindCoverageV1Schema } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ArtifactKindCoverageV1Schema, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { createAccountArtifactStore, encodeAccountArtifactListCursor } from './accountArtifactStore';
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
-vi.mock('axios', () => ({ default: { get, post, defaults: {} } }));
+vi.mock('@/api/client/credentialAxios', () => ({ default: { get, post } }));
 
 const skillHeader = { v: 1, kind: 'prompt_bundle.v2', bundleSchemaId: 'skills.skill_md_v1', title: 'Skill' };
 const skillBody = JSON.stringify({ v: 1, entries: [{ path: 'SKILL.md', contentKind: 'utf8',
@@ -28,6 +29,24 @@ function store(supported = true) {
 }
 describe('Account Artifact coarse kind transport', () => {
   beforeEach(() => { get.mockReset(); post.mockReset(); });
+
+  it('supplies the snapshot kind required by signed Digest publication without optional index hints', async () => {
+    const header = { kind: REPORT_SNAPSHOT_ARTIFACT_KIND_V1, v: 1, title: 'Board digest' };
+    const artifacts = createAccountArtifactStore({
+      accountContent: { accountId: 'owner', encryption: null },
+      getAccountEncryptionMode: async () => 'plain',
+    });
+    post.mockImplementation(async (_url: string, input: { id: string; kind?: string }) => {
+      if (input.kind !== deriveArtifactStoredKindV1(header)) return { status: 403, data: { error: 'action_forbidden' } };
+      return { status: 200, data: { id: input.id, success: true, headerVersion: 1, bodyVersion: 1 } };
+    });
+    const authorizationHeaders = vi.fn(async () => ({ 'x-happier-action-execution-authorization': 'signed-fixture' }));
+
+    await expect(artifacts.create({ header, body: 'snapshot', creationSource: 'reports.board.digest/request', authorizationHeaders }))
+      .resolves.toMatchObject({ artifactId: expect.any(String) });
+    expect(authorizationHeaders).toHaveBeenCalledWith({ method: 'POST', path: '/v1/artifacts',
+      body: expect.objectContaining({ kind: deriveArtifactStoredKindV1(header) }) });
+  });
 
   it('pages an admitted locked Team row without opening Account content material', async () => {
     const getAccountEncryptionMode = vi.fn(async () => 'e2ee' as const);
@@ -101,8 +120,8 @@ describe('Account Artifact coarse kind transport', () => {
 
   it('sends classification for create, update, binary upload and restore', async () => {
     const current = { ...row(artifactId, skillHeader, 1), body: encodePlainArtifactStoredContent({ body: skillBody }) };
-    get.mockImplementation(async (url: string) => ({ status: 200, data: new URL(url).pathname.endsWith('/revisions')
-      ? { revisions: [{ bodyVersion: 1, body: current.body, createdAt: 1, sizeBytes: 8 }], retentionCount: 10 }
+    get.mockImplementation(async (url: string) => ({ status: 200, data: new URL(url).pathname.endsWith('/revisions/1')
+      ? { bodyVersion: 1, body: current.body, createdAt: 1, sizeBytes: 8 }
       : current }));
     post.mockImplementation(async (_url: string, input: unknown) => {
       const wire = Buffer.isBuffer(input)
@@ -125,8 +144,8 @@ describe('Account Artifact coarse kind transport', () => {
 
   it('omits unsupported optional hints on normal create, update, binary upload and restore without refusing content', async () => {
     const current = { ...row(artifactId, skillHeader, 1), body: encodePlainArtifactStoredContent({ body: skillBody }) };
-    get.mockImplementation(async (url: string) => ({ status: 200, data: new URL(url).pathname.endsWith('/revisions')
-      ? { revisions: [{ bodyVersion: 1, body: current.body, createdAt: 1, sizeBytes: 8 }], retentionCount: 10 } : current }));
+    get.mockImplementation(async (url: string) => ({ status: 200, data: new URL(url).pathname.endsWith('/revisions/1')
+      ? { bodyVersion: 1, body: current.body, createdAt: 1, sizeBytes: 8 } : current }));
     post.mockImplementation(async (_url: string, input: unknown) => {
       const upload = Buffer.isBuffer(input);
       const wire = upload ? decodeArtifactUploadMetadataV1(input.subarray(0, input.indexOf(10))) : input;

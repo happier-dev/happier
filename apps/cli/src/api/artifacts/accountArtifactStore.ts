@@ -57,7 +57,8 @@ import { openResourceBinaryContent, sealResourceBinaryContent } from '@/api/encr
 import { isArtifactReadHeaderVersionAvailableV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { artifactHtmlBundleFromBodyV1, isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { listArtifactHeadersV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
-import { tryDeriveArtifactStoredKindV1, ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1,
+import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
+import { deriveArtifactStoredKindV1, tryDeriveArtifactStoredKindV1, ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1,
   writeArtifactKindBatchesV1, type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -1826,7 +1827,10 @@ export function createAccountArtifactStore(params: Readonly<{
       input.signal?.throwIfAborted();
       const nextHeader = withArtifactExcerptV1(prepareArtifactHeaderForBodyV1(input.header, content.body), content.body);
       const header = codec.encode(nextHeader);
-      const kind = await writeKind(nextHeader);
+      // The signed Digest Home purpose requires its snapshot kind even when query hints are unavailable.
+      const kind = input.authorizationHeaders && nextHeader.kind === REPORT_SNAPSHOT_ARTIFACT_KIND_V1
+        ? deriveArtifactStoredKindV1(nextHeader)
+        : await writeKind(nextHeader);
       const body = codec.encode({ body: content.body });
       const provenance = (await writeProvenance({ artifactId, header: nextHeader, bodyVersion: 1, savedBy: input.savedBy, source: input.source, signal: input.signal, authorizationHeaders: input.authorizationHeaders }, undefined, codec)).wire;
       // Host-owned admission is rechecked after preparation's last await and
