@@ -21,6 +21,8 @@ import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixt
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { storage } from '@/sync/domains/state/storage';
 import type { ActionConfirmationReviewInput } from '@/components/approvals/ActionConfirmationReview';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
@@ -313,7 +315,8 @@ describe('requester credential disclosure at the human Action front door', () =>
 
     // P03 14:32Z Option 1: one requester review with the disclosure; only the confirmed start relays.
     // The target is the effective one: named by the caller, or inherited from the origin Session.
-    it.each(['explicit target', 'origin Session'] as const)('relays a Workflow start on another person\'s Machine only after one requester review (%s)', async targetFrom => {
+    // GUARDS 16:09: the confirmed mint carries { runId, inputDigest, requesterDisclosure } from that same review; a declined review mints nothing.
+    it.each([['explicit target', 'confirm'], ['origin Session', 'confirm'], ['explicit target', 'decline']] as const)('relays a Workflow start on another person\'s Machine only after one requester review (%s, %s)', async (targetFrom, answer) => {
         const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow requester Home', serverUrl: 'https://workflow-confirmed.test',
             serverIdentityId: 'srv_workflow_confirmed', accountId: 'bob', currentAccount: true });
         const originSessionId = 'alice-machine-origin';
@@ -331,7 +334,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
         answerMachineAccessClass(serverId, machine);
         harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
-            machineId: 'alice-machine', custodian, access: machine.access,
+            machineId: 'alice-machine', custodian, access: { ...machine.access, effectiveAccessClass: 'full' },
             canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
         } });
         const mintPath = '/v1/actions/workflow.run.start/execution-authorization';
@@ -353,11 +356,11 @@ describe('requester credential disclosure at the human Action front door', () =>
         const prompts: Array<Readonly<{ preview: unknown; mintsBefore: number }>> = [];
         const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async ({ preview }) => {
             prompts.push({ preview, mintsBefore: harness.requestsFor(mintPath).length });
-            return true;
+            return answer === 'confirm';
         } });
         const definition = { version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
             input: { message: { kind: 'literal', value: 'Hello' } } }] };
-        await createFrontDoorActionExecute(executor)('workflow.run.start', {
+        const result = await createFrontDoorActionExecute(executor)('workflow.run.start', {
             runId: '44444444-4444-4444-8444-444444444444', source: { kind: 'inline', definition },
         }, { surface: 'ui', serverId, actionRequestId: 'confirmed-workflow-start',
             ...(targetFrom === 'origin Session' ? { defaultSessionId: originSessionId }
@@ -369,11 +372,54 @@ describe('requester credential disclosure at the human Action front door', () =>
             disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine',
         } } });
         const mints = harness.requestsFor(mintPath);
+        if (answer === 'decline') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+            expect(mints).toEqual([]);
+            return;
+        }
         expect(mints.length).toBeGreaterThanOrEqual(1);
+        const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(mints[0]!.input);
         // The confirmed relay goes to the reviewed Machine, with the Project the origin Session supplied.
-        expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(mints[0]!.input).envelope.target).toMatchObject({
+        expect(mint.envelope.target).toMatchObject({
             kind: 'machine', machineId: 'alice-machine',
             ...(targetFrom === 'origin Session' ? { project: { machineId: 'alice-machine', directory: '/host/repo' } } : {}) });
+        // The mint binds the exact relayed Run and the disclosure the person confirmed.
+        const relayedRun = WorkflowRunStartRequestV1Schema.parse('input' in mint.envelope ? mint.envelope.input : undefined);
+        expect(mint.workflowRequesterConfirmation).toEqual({ runId: '44444444-4444-4444-8444-444444444444',
+            inputDigest: computeActionInputApprovalDigestV1('workflow.run.start', relayedRun),
+            requesterDisclosure: { custodianAccountId: 'alice', effectiveAccessClass: 'full' } });
+    });
+
+    // GUARDS 16:04 / P03 16:04: the Home refuses a missing, replayed or stale requester confirmation before any effect.
+    // The person sees that typed cause; nothing is relayed and nothing starts.
+    it.each(['workflow_requester_confirmation_required', 'approval_stale'] as const)('shows the Home\'s %s refusal of a confirmed foreign Workflow start, and starts nothing', async code => {
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow refused Home', serverUrl: 'https://workflow-refused.test',
+            serverIdentityId: 'srv_workflow_refused', accountId: 'bob', currentAccount: true });
+        await harness.requireUiApproval(serverId, 'workflow.run.start');
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        const custodian = { accountId: 'alice', displayName: 'Alice' };
+        const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
+            installationId: 'alice-installation',
+            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
+        answerMachineAccessClass(serverId, machine);
+        harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
+            machineId: 'alice-machine', custodian, access: machine.access,
+            canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
+        } });
+        harness.answer(serverId, '/v1/actions/workflow.run.start/execution-authorization', { status: 409, body: { error: 'invalid_request', code } });
+        const prompts: unknown[] = [];
+        const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async ({ preview }) => { prompts.push(preview); return true; } });
+        const definition = { version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+            input: { message: { kind: 'literal', value: 'Hello' } } }] };
+        const result = await createFrontDoorActionExecute(executor)('workflow.run.start', {
+            runId: '55555555-5555-4555-8555-555555555555', source: { kind: 'inline', definition },
+        }, { surface: 'ui', serverId, actionRequestId: `refused-${code}`,
+            externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } });
+        expect(prompts).toHaveLength(1);
+        expect(result, JSON.stringify(result) + ' requests: ' + harness.requests.map(request => request.path).join(' ')).toMatchObject({ ok: false, errorCode: code });
+        expect(harness.requestsFor('/v1/actions/workflow.run.start')).toEqual([]);
+        expect(harness.artifacts(serverId).list()).toEqual([]);
     });
 
     // Neighbour of the shared-Machine case: no requester sign-in leaves for the person's own Machine,

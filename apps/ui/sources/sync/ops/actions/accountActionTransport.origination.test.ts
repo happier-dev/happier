@@ -28,7 +28,8 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
@@ -354,6 +355,28 @@ describe('private Account Action origination', () => {
             surface: 'plugin', authority: 'account_automation', actionCaller: mountedCaller, callerPermissionMode: 'read-only',
             callerInputConstraints: { models: null, permissionModes: ['read-only'] }, ...workspacePolicy } }))
             .toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
+    });
+    // GUARDS 16:27: the confirmed requester disclosure goes only on the mint; the strict private invocation keeps
+    // the rest of the confirmation, reviewDigest included, for the receiving owner's separate review.
+    it('sends a confirmed Workflow start\'s requester disclosure to the mint only, never inside the private invocation', async () => {
+        const { createUiAccountActionTransport } = await import('./accountActionTransport');
+        const account = await captureTransportAccount();
+        const input = { runId: '66666666-6666-4666-8666-666666666666', source: { kind: 'inline', definition: { version: 1, blocks: [] } } };
+        const requesterDisclosure = { custodianAccountId: 'alice', effectiveAccessClass: 'full' } as const;
+        const reviewDigest = 'r'.repeat(43);
+        const target = { kind: 'machine' as const, machineId: 'alice-machine' };
+        let sent: Parameters<Parameters<typeof createUiAccountActionTransport>[0]['transport']>[0] | undefined;
+        const execute = createUiAccountActionTransport({ account, resolveFallbackMachineId: () => 'alice-machine',
+            transport: async request => { sent = request; return { ok: true, result: {} }; } });
+        await execute({ actionId: 'workflow.run.start', input, context: { serverId: account.serverId, runtimeAccountId: account.accountId,
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'confirmed-start', externalActionTarget: target,
+            presentUserConfirmation: { actionId: 'workflow.run.start', inputDigest: computeActionInputApprovalDigestV1('workflow.run.start', input),
+                reviewDigest, requestId: 'confirmed-start', accountId: account.accountId, serverId: account.serverIdentityId!, target,
+                requesterDisclosure } } });
+        const invocation = ExternalActionRequesterInvocationV1Schema.parse(sent?.invocation);
+        expect(invocation.presentUserConfirmation).toMatchObject({ reviewDigest });
+        expect(invocation.presentUserConfirmation).not.toHaveProperty('requesterDisclosure');
+        expect(sent?.workflowRequesterDisclosure).toEqual(requesterDisclosure);
     });
     it.each(['session.message.send', 'action.spec.get'] as const)('settles a late %s receipt under the real Account policy', async actionId => {
         const { createUiAccountActionTransport } = await import('./accountActionTransport');

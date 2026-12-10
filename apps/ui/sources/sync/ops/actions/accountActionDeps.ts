@@ -160,6 +160,7 @@ export function createUiAccountAction(params: Readonly<{
         transport: params.transport ?? (async input => {
             const execution = await executeOriginalAccountMachineAction({ account: params.account, actionId: input.actionId,
                 machineId: input.machineId, machineTarget: input.target, requestId: input.requestId, input: input.payload, invocation: input.invocation,
+                ...(input.workflowRequesterDisclosure ? { workflowRequesterDisclosure: input.workflowRequesterDisclosure } : {}),
                 ...(input.signal ? { signal: input.signal } : {}) });
             return execution.ok ? execution.result : execution;
         }),

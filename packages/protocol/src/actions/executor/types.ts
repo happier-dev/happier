@@ -992,6 +992,8 @@ export type ActionExecutorContext = Readonly<{
     /** Canonical Home identity when available; local profile identity otherwise. */
     serverId?: string;
     target?: ExternalActionTargetV1 | null;
+    /** The requester disclosure this confirmation answered on another person's Machine, from the confirmed review itself. */
+    requesterDisclosure?: NonNullable<import('../externalActionApi.js').ExternalActionExecutionAuthorizationRequestV1['workflowRequesterConfirmation']>['requesterDisclosure'];
   }>;
 
   /**

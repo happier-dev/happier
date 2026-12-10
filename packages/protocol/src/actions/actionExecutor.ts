@@ -325,7 +325,7 @@ import { isMachineTerminalActionId, MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS } from
 import { MachineAddLocalStartInputSchema } from './specs/machineConnection.js';
 import { MachineManagedInstallationRespondInputSchema } from './specs/machineConnection.js';
 import { MachineAccessActionIdSchema, machineAccessGrantSetRequiresUiConfirmation } from './specs/machine/access.js';
-import { MachineAccessGrantSetInputV1Schema } from '../machines/machineAccessV1.js';
+import { MachineAccessClassV1Schema, MachineAccessGrantSetInputV1Schema } from '../machines/machineAccessV1.js';
 import { MachineWorkSummaryGetInputV1Schema } from '../machines/machineWorkSummaryV1.js';
 import { MachineVitalsActionIdSchema, MACHINE_VITALS_ACTION_INPUT_SCHEMAS } from './specs/machineVitals.js';
 import { LOCAL_HISTORY_ACTION } from './specs/localHistoryActionIdsV1.js';
@@ -815,6 +815,15 @@ function projectRequesterApprovalDecision(request: Pick<StoredApprovalRequestV2,
   const requester = request.requesterConfirmation && context.requesterApprovalDecision;
   return requester ? { authority: 'present_user' as const, decidingAccountId: requester.actor.accountId,
     ...(requester.decisionSource === 'voice' ? { decidedVia: 'voice' as const } : {}) } : undefined;
+}
+
+/** The requester disclosure the person just confirmed travels with the confirmation; nothing downstream recomputes it. */
+function readConfirmedRequesterDisclosureV1(preview: unknown) {
+  const disclosure = readRecord(readRecord(preview).requesterCredentialDisclosure);
+  const custodianAccountId = readNonEmptyString(readRecord(disclosure.custodian).accountId);
+  const effectiveAccessClass = MachineAccessClassV1Schema.safeParse(disclosure.effectiveAccessClass);
+  return custodianAccountId && effectiveAccessClass.success
+    ? { custodianAccountId, effectiveAccessClass: effectiveAccessClass.data } : undefined;
 }
 
 export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Readonly<{
@@ -4838,7 +4847,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             const executionInput = spec.approvalInputCustody === 'live_only' ? admittedInput : confirmationInput;
             const erasureReview = actionId === ACCOUNT_DELETE_ACTION_ID_V1
               ? AccountErasureReviewV1Schema.safeParse(readRecord(policyReview.preview).accountErasure) : null;
+            const requesterDisclosure = readConfirmedRequesterDisclosureV1(policyReview.preview);
             const executionContext = { ...confirmedContext,
+              ...(requesterDisclosure ? { presentUserConfirmation: { actionId, requesterDisclosure } } : {}),
               ...(erasureReview?.success && erasureReview.data.storeCancellations?.length ? {
                 presentUserConfirmation: { actionId, accountErasureStoreCancellationReviewed: true as const },
               } : {}),

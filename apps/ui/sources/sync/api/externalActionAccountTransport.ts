@@ -39,6 +39,7 @@ import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/
 import { openExternalActionResponseV2, projectExternalActionAccountMaterialV2, sealExternalActionRequestV2, type ExternalActionEncryptionBindingV2,
     type ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
@@ -420,6 +421,8 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
     deploymentReadCarrier?: Readonly<{ scope: DeploymentReadAdmissionV1; accountMode: 'plain' | 'e2ee'; buildLogInstallationId?: string }>;
     invocation?: ExternalActionRequesterInvocationV1;
     reviewedChild?: ReviewedActionChildHttpProofV1;
+    /** The requester disclosure the person confirmed for this foreign Workflow start; sent on the mint, never recomputed. */
+    workflowRequesterDisclosure?: NonNullable<ExternalActionExecutionAuthorizationRequestV1['workflowRequesterConfirmation']>['requesterDisclosure'];
     onTransportIssued?: () => void;
     onHostResourceFrame?: HostResourceFrameReceiver;
 }>;
@@ -584,8 +587,17 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let request: unknown = envelope;
     if (custody || telemetryRead || deploymentReadCarrier) {
         if (!receivingMachineId || !('authentication' in binding)) return failure('admission_unavailable');
+        // The confirmed disclosure binds the exact Run relayed here (GUARDS 16:09); the Home checks it against admission.
+        const confirmedRun = params.workflowRequesterDisclosure && binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+            ? WorkflowRunStartRequestV1Schema.safeParse(input) : undefined;
+        if (confirmedRun && !confirmedRun.success) return failure('invalid_parameters');
         const mintRequest = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1,
             machineId: receivingMachineId, envelope,
+            ...(confirmedRun?.success && params.workflowRequesterDisclosure ? { workflowRequesterConfirmation: {
+                runId: confirmedRun.data.runId,
+                inputDigest: computeActionInputApprovalDigestV1(WORKFLOW_RUN_START_ACTION_ID_V1, confirmedRun.data),
+                requesterDisclosure: params.workflowRequesterDisclosure,
+            } } : {}),
             ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
             ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}) });
         const mint = await account.request(bindExternalActionExecutionAuthorizationHttpPathV1(binding.actionId), {
@@ -993,6 +1005,8 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & Readonly<{
     managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
     machineServiceLogsGeneration?: Parameters<typeof sealExternalActionRequestV2>[0]['machineServiceLogsGeneration'];
     registryThemeContent?: Parameters<typeof sealExternalActionRequestV2>[0]['registryThemeContent'];
+    /** The requester disclosure the person confirmed for this foreign Workflow start; sent on the mint, never recomputed. */
+    workflowRequesterDisclosure?: NonNullable<ExternalActionExecutionAuthorizationRequestV1['workflowRequesterConfirmation']>['requesterDisclosure'];
     onTransportIssued?: () => void;
     onHostResourceFrame?: HostResourceFrameReceiver;
 }>;
@@ -1196,6 +1210,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(pluginInvocation ? { pluginInvocation } : {}),
         ...(params.invocation ? { invocation: params.invocation } : {}),
         ...(params.reviewedChild ? { reviewedChild: params.reviewedChild } : {}),
+        ...(params.workflowRequesterDisclosure ? { workflowRequesterDisclosure: params.workflowRequesterDisclosure } : {}),
         ...(params.resourceContinuation ? { resourceContinuation: params.resourceContinuation } : {}),
         ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}),
         ...(params.machineServiceLogsGeneration ? { machineServiceLogsGeneration: params.machineServiceLogsGeneration } : {}),

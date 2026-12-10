@@ -1966,10 +1966,12 @@ function deferActionPort<T>(create: () => T): () => T {
           const disclosures = [];
           for (const machineId of new Set(machineIds)) {
             const access = await machineAccessAction({ actionId: 'machines.access.grants.list',
-              input: { serverId: accountContext.serverId, machineId }, context, ...(context.signal ? { signal: context.signal } : {}) });
+              input: { serverId: accountContext.serverId, machineId, includeAccessClass: true }, context, ...(context.signal ? { signal: context.signal } : {}) });
             accountContext.assertCurrent();
             const disposition = resolveRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId, access });
-            if (disposition.kind === 'requester') disclosures.push(disposition.disclosure);
+            // The class the person reviews is the one their confirmation carries to the Home.
+            if (disposition.kind === 'requester') disclosures.push({ ...disposition.disclosure,
+              ...(disposition.accessClass ? { effectiveAccessClass: disposition.accessClass.effective } : {}) });
           }
           const disclosure = disclosures[0];
           if (!disclosure) return defaultPreview;

@@ -1,3 +1,4 @@
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionTargetUnavailable, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { type ActionExecutorContext, type ActionId } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -19,6 +20,8 @@ export type AccountActionTransport = (input: Readonly<{
     actionId: ActionId;
     requestId: string;
     invocation: ExternalActionRequesterInvocationV1;
+    /** The requester disclosure the person confirmed for this foreign Workflow start. */
+    workflowRequesterDisclosure?: NonNullable<NonNullable<ActionExecutorContext['presentUserConfirmation']>['requesterDisclosure']>;
     onTransportIssued?: () => void;
 }>) => Promise<unknown>;
 
@@ -30,6 +33,12 @@ export type UiAccountActionExecute = (args: Readonly<{
 }>) => Promise<unknown>;
 
 /** Shared Account-to-daemon relay; reachability does not create a resource target. */
+function withoutRequesterDisclosure(context: ActionExecutorContext): ActionExecutorContext {
+    if (!context.presentUserConfirmation) return context;
+    const { requesterDisclosure: _sentOnTheMint, ...presentUserConfirmation } = context.presentUserConfirmation;
+    return { ...context, presentUserConfirmation };
+}
+
 export function createUiAccountActionTransport(params: Readonly<{
     account: Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'assertCurrent' | 'assertResultCurrent'>
         & Partial<Pick<LazyActionAccountContext, 'serverIdentityId'>>;
@@ -56,7 +65,11 @@ export function createUiAccountActionTransport(params: Readonly<{
         if (typeof machineId === 'object' && machineId !== null) return machineId;
         if (!machineId) return actionTargetUnavailable('own_reachable_machine_absent');
         const relayTarget = target?.kind === 'machine' ? { ...target, machineId } : { kind: 'machine' as const, machineId };
-        const provenance = projectExternalActionRequesterInvocationV1({ ...args, account: params.account, target: relayTarget });
+        // The confirmed requester disclosure goes only on the mint (workflowRequesterConfirmation). The strict
+        // private invocation keeps the rest of the confirmation, reviewDigest included, for the receiving review.
+        const requesterDisclosure = args.context.presentUserConfirmation?.requesterDisclosure;
+        const provenance = projectExternalActionRequesterInvocationV1({ ...args, account: params.account, target: relayTarget,
+            ...(requesterDisclosure ? { context: withoutRequesterDisclosure(args.context) } : {}) });
         if (!provenance) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
         if (target && target.kind !== 'machine') return { ok: false, errorCode: 'target_not_local', error: 'target_not_local' };
         if (args.actionId === 'session.agent.transition' && (target?.kind !== 'machine' || !target.machineId.trim())) {
@@ -73,6 +86,7 @@ export function createUiAccountActionTransport(params: Readonly<{
             method: method ?? '',
             payload: args.input,
             actionId: args.actionId, requestId: args.context.actionRequestId ?? randomUUID(), invocation: provenance,
+            ...(args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && requesterDisclosure ? { workflowRequesterDisclosure: requesterDisclosure } : {}),
             ...(args.context.onTransportIssued ? { onTransportIssued: args.context.onTransportIssued } : {}),
             ...(signal ? { signal } : {}),
             // Admission may finish after connection/key hydration consumed the
