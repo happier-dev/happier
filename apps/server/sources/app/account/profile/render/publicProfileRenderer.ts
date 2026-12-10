@@ -77,18 +77,24 @@ export type ReportSnapshotBodyInput = Readonly<{ snapshot: ReportSnapshotV1; cha
 
 /** The server's RNW renderer owns report markup so mail never needs a browser or client renderer. */
 export function renderReportSnapshotBody(input: ReportSnapshotBodyInput): Readonly<{ markup: string; css: string; chartSvg?: string }> {
-    const charts = input.snapshot.widgets.flatMap(widget => widget.kind === 'snapshot'
-        ? readReportCharts(widget.preview.document.root) : []);
+    const charts: ReportChart[] = [];
+    const widgets = input.snapshot.widgets.map((widget, index) => createElement('section', {
+        key: `${widget.ref.instanceId}-${index}`, style: { borderTop: '1px solid #e6e3ea', padding: '16px 0' },
+    },
+    createElement('h2', { style: { margin: '0 0 12px', fontSize: 18 } }, widget.title),
+    widget.kind === 'failure'
+        ? createElement('p', { style: { margin: 0, color: '#8a2d25' } }, `Unavailable: ${widget.errorCode}`)
+        : createElement('div', null,
+            createElement('p', null, `Captured ${widget.preview.asOf}`),
+            widget.preview.provenance.map((source, sourceIndex) =>
+                createElement('p', { key: sourceIndex }, source.label)),
+            renderReportNode(widget.preview.document.root, charts))));
     const content = createElement('main', { style: { maxWidth: 720, margin: '0 auto', padding: 24, color: '#1c1b1f', backgroundColor: '#ffffff', fontFamily: 'Inter, Arial, sans-serif' } },
         createElement('header', { style: { marginBottom: 20 } },
             createElement('h1', { style: { margin: 0, fontSize: 24 } }, input.snapshot.board.name ?? input.snapshot.board.id),
             createElement('p', { style: { margin: '6px 0 0', color: '#5f5d64', fontSize: 13 } }, `Captured ${input.snapshot.asOf}`)),
         charts.length ? createElement('img', { src: `cid:${input.chartCid}`, alt: 'Frozen report charts', style: { display: 'block', width: '100%', height: 'auto', marginBottom: 20 } }) : null,
-        input.snapshot.widgets.map((widget, index) => createElement('section', { key: `${widget.ref.instanceId}-${index}`, style: { borderTop: '1px solid #e6e3ea', padding: '16px 0' } },
-            createElement('h2', { style: { margin: '0 0 12px', fontSize: 18 } }, widget.title),
-            widget.kind === 'failure'
-                ? createElement('p', { style: { margin: 0, color: '#8a2d25' } }, `Unavailable: ${widget.errorCode}`)
-                : renderReportNode(widget.preview.document.root))));
+        widgets);
     return {
         markup: renderToStaticMarkup(createElement(HappierUiEnvironmentProvider, {
             environment: { theme: createPublicProfileTheme('light'),
@@ -113,42 +119,55 @@ type ReportChart = Readonly<{
     }>[];
 }>;
 
-function readReportCharts(node: unknown): readonly ReportChart[] {
-    if (!node || typeof node !== 'object' || Array.isArray(node) || typeof (node as { kind?: unknown }).kind !== 'string') return [];
-    const record = node as Readonly<Record<string, unknown>> & { kind: string };
-    const nested = Array.isArray(record.children) ? record.children.flatMap(readReportCharts) : [];
-    if (!isPluginDeclarativeDataNodeV1(record) || record.kind !== 'chart' || record.data.kind !== 'value') return nested;
-    try {
-        const rows = readPluginDeclarativeDataRowsV1(record.data.value, record.rows);
-        const groups = new Map<string, { label: string; points: ReturnType<typeof createHappierSeriesCategoryPoint>[] }>();
-        for (const row of rows) {
-            const x = readPluginDeclarativeDataFieldV1(row, record.x);
-            const series = 'y' in record ? { id: 'value', label: resolvePluginLocalizedStringV2Text(record.label), value: readPluginDeclarativeDataFieldV1(row, record.y) }
-                : { id: String(readPluginDeclarativeDataFieldV1(row, record.series)), label: String(readPluginDeclarativeDataFieldV1(row, record.series)), value: readPluginDeclarativeDataFieldV1(row, record.value) };
-            if (typeof series.value !== 'number') continue;
-            const group = groups.get(series.id) ?? { label: series.label, points: [] };
-            group.points.push(createHappierSeriesCategoryPoint(x, series.value));
-            groups.set(series.id, group);
-        }
-        return [...nested, { label: resolvePluginLocalizedStringV2Text(record.label), style: record.style,
-            series: [...groups.entries()].map(([id, group]) => ({ id, ...group })) }];
-    } catch {
-        return nested;
-    }
-}
-
-function renderReportNode(node: unknown): ReturnType<typeof createElement> | null {
+function renderReportNode(node: unknown, charts: ReportChart[]): ReturnType<typeof createElement> | null {
     if (!node || typeof node !== 'object' || Array.isArray(node) || typeof (node as { kind?: unknown }).kind !== 'string') return null;
     const record = node as Readonly<Record<string, unknown>> & { kind: string };
     if (isPluginDeclarativeDataNodeV1(record)) {
         try {
-            if (record.kind === 'metric' && record.data.kind === 'value') {
+            if (record.data.kind !== 'value') return null;
+            if (record.kind === 'metric') {
+                const value = formatReportValue(readPluginDeclarativeDataFieldV1(record.data.value, record.value));
+                const unit = record.unit ? ` ${resolvePluginLocalizedStringV2Text(record.unit)}` : '';
+                const comparison = record.comparison && {
+                    label: resolvePluginLocalizedStringV2Text(record.comparison.label),
+                    value: formatReportValue(readPluginDeclarativeDataFieldV1(record.data.value, record.comparison.value)),
+                    meaning: record.comparison.meaning,
+                };
                 return createElement('p', { style: { margin: '8px 0', fontSize: 20, fontWeight: 600 } },
-                    `${resolvePluginLocalizedStringV2Text(record.label)}: ${formatReportValue(readPluginDeclarativeDataFieldV1(record.data.value, record.value))}`);
+                    `${resolvePluginLocalizedStringV2Text(record.label)}: ${value}${unit}`,
+                    comparison ? createElement('small', { style: { color: { good: '#006554', bad: '#8a2d25', neutral: '#5f5d64' }[comparison.meaning] } },
+                        ` · ${comparison.label}: ${comparison.value}`) : null);
             }
-            if ((record.kind === 'table' || record.kind === 'rows') && record.data.kind === 'value') {
-                const rows = readPluginDeclarativeDataRowsV1(record.data.value, record.rows);
+            const rows = readPluginDeclarativeDataRowsV1(record.data.value, record.rows);
+            if (record.kind === 'chart') {
+                const label = resolvePluginLocalizedStringV2Text(record.label);
+                const groups = new Map<string, { id: string; label: string; points: ReturnType<typeof createHappierSeriesCategoryPoint>[] }>();
+                const namedSeries = 'series' in record;
+                const partial = 'partial' in record ? record.partial : undefined;
+                for (const row of rows) {
+                    const coordinate = readPluginDeclarativeDataFieldV1(row, record.x);
+                    const value = readPluginDeclarativeDataFieldV1(row, namedSeries ? record.value : record.y);
+                    if (typeof value !== 'number') continue;
+                    const id = namedSeries ? String(readPluginDeclarativeDataFieldV1(row, record.series)) : 'value';
+                    const group = groups.get(id) ?? { id, label: namedSeries ? id : label, points: [] };
+                    const annotation = partial && readPluginDeclarativeDataFieldV1(row, partial.field) === true
+                        ? resolvePluginLocalizedStringV2Text(partial.label) : undefined;
+                    group.points.push({ ...createHappierSeriesCategoryPoint(coordinate, value), ...(annotation ? { annotation } : {}) });
+                    groups.set(id, group);
+                }
+                const series = [...groups.values()];
+                charts.push({ label, style: record.style, series });
+                return createElement('section', null, createElement('h3', null, label), series.map(entry =>
+                    createElement('div', { key: entry.id },
+                        namedSeries ? createElement('h4', null, entry.label) : null,
+                        createElement('ul', null, entry.points.map((point, index) => createElement('li', { key: index },
+                            `${point.x}: ${point.y === null ? '' : formatReportValue(point.y)}${point.annotation ? ` (${point.annotation})` : ''}`))))));
+            }
+            if (record.kind === 'table' || record.kind === 'rows') {
                 return createElement('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 14 } },
+                    record.label || record.incomplete ? createElement('caption', null,
+                        record.label ? resolvePluginLocalizedStringV2Text(record.label) : null,
+                        record.label && record.incomplete ? ' · ' : null, record.incomplete ? 'Incomplete results' : null) : null,
                     createElement('thead', null, createElement('tr', null, record.columns.map((column, index) => createElement('th', { key: index, style: { textAlign: 'left', borderBottom: '1px solid #ddd', padding: '5px 4px' } }, resolvePluginLocalizedStringV2Text(column.label))))),
                     createElement('tbody', null, rows.map((row, rowIndex) => createElement('tr', { key: rowIndex }, record.columns.map((column, columnIndex) =>
                         createElement('td', { key: columnIndex, style: { borderBottom: '1px solid #eee', padding: '5px 4px' } }, formatReportValue(readPluginDeclarativeDataFieldV1(row, column.field))))))));
@@ -159,7 +178,7 @@ function renderReportNode(node: unknown): ReturnType<typeof createElement> | nul
         return null;
     }
     if (record.kind === 'text' && typeof record.text === 'string') return createElement('p', { style: { margin: '8px 0' } }, record.text);
-    if (Array.isArray(record.children)) return createElement('div', null, record.children.map((child, index) => createElement('div', { key: index }, renderReportNode(child))));
+    if (Array.isArray(record.children)) return createElement('div', null, record.children.map((child, index) => createElement('div', { key: index }, renderReportNode(child, charts))));
     return null;
 }
 

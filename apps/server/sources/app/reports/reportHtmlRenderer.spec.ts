@@ -5,9 +5,15 @@ import { ReportSnapshotV1Schema } from '@happier-dev/protocol/reports/reportSnap
 
 const document = { version: 1 as const, root: {
     kind: 'stack', children: [
-        { kind: 'metric', label: 'Revenue', data: { kind: 'value', value: 4200 }, value: { path: [], type: 'number' } },
-        { kind: 'chart', label: 'Daily revenue', style: 'line', data: { kind: 'value', value: [{ day: 'Mon', total: 1200 }, { day: 'Tue', total: 4200 }] },
-            rows: [], x: { path: ['day'], type: 'string' }, y: { path: ['total'], type: 'number' } },
+        { kind: 'metric', label: 'Revenue', data: { kind: 'value', value: { total: 4200, delta: 3000 } },
+            value: { path: ['total'], type: 'number' }, unit: 'USD',
+            comparison: { label: 'Since last week', value: { path: ['delta'], type: 'number' }, meaning: 'good' } },
+        { kind: 'chart', label: 'Daily revenue', style: 'line',
+            data: { kind: 'value', value: [{ day: 'Mon', total: 1200, open: false }, { day: 'Tue', total: 4200, open: true }] },
+            rows: [], x: { path: ['day'], type: 'string' }, y: { path: ['total'], type: 'number' },
+            partial: { field: { path: ['open'], type: 'boolean' }, label: 'Still collecting' } },
+        { kind: 'table', label: 'Orders', data: { kind: 'value', value: [{ item: 'Widget' }] },
+            rows: [], columns: [{ label: 'Item', field: { path: ['item'], type: 'string' } }], incomplete: true },
     ],
 } };
 const preview = (() => {
@@ -66,7 +72,14 @@ describe('renderReportSnapshotHtml', () => {
         const rendered = await renderReportSnapshotHtml(ReportSnapshotV1Schema.parse(snapshot));
 
         expect(rendered.html).toContain('Revenue board');
-        expect(rendered.html).toContain('4,200');
+        expect(rendered.html).toContain('4,200 USD');
+        expect(rendered.html).toContain('Since last week');
+        expect(rendered.html).toContain('3,000');
+        expect(rendered.html).toContain('Sales API');
+        expect(rendered.html).toContain('Incomplete results');
+        expect(rendered.html).toContain('Daily revenue');
+        expect(rendered.html).toContain('Still collecting');
+        expect(rendered.html).toContain('Tue');
         expect(rendered.html).toContain('cid:board-report-chart.png');
         expect(rendered.attachments).toHaveLength(1);
         expect(rendered.attachments[0]).toMatchObject({ cid: 'board-report-chart.png', filename: 'board-report-chart.png', mime: 'image/png' });
