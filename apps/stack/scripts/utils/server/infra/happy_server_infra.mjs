@@ -410,6 +410,7 @@ export async function ensureHappyServerManagedInfra({
     composePath,
     projectName,
     infraDir,
+    secretFile,
     env: {
       DATABASE_URL: databaseUrl,
       REDIS_URL: redisUrl,
