@@ -39,13 +39,13 @@ type HostOptions = Readonly<{
 export function createHostTargetCatalogueClient(hostApi: PluginUiHostApi) {
   return {
     async targets(input: DatabaseTargetsListInputV1, signal?: AbortSignal): Promise<DatabaseTargetsListResultV1> {
-      const result = await hostApi.executeAction(
+      const result: unknown = await hostApi.executeAction(
         databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1),
         projectNativeJsonValueForTransport(input),
         { signal },
       );
-      // The SDK admitted the result against the declaration's result schema.
-      return result as unknown as DatabaseTargetsListResultV1;
+      // The daemon validates the declared result in packages/protocol/src/plugins/actions/invocation.ts:916.
+      return result as DatabaseTargetsListResultV1;
     },
   };
 }
@@ -169,13 +169,13 @@ export function createHostWorkbenchClient(
   }
   async function executeOperation(input: Parameters<WorkbenchClient['operation']>[0], signal: AbortSignal, subscriptionId?: string) {
     signal.throwIfAborted();
-    const result = await hostApi.executeAction(
+    const result: unknown = await hostApi.executeAction(
       databaseActionLocalIdV1(databaseOperationActions[input.operation].id),
       projectNativeJsonValueForTransport(withOneTimeConnection(subscriptionId === undefined ? input : { ...input, subscriptionId })),
       { signal },
     );
-    // The SDK admitted the result against DatabaseOperationResultV1ProtocolSchema.
-    return result as unknown as DatabaseOperationResultV1;
+    // The daemon validates the declared result in packages/protocol/src/plugins/actions/invocation.ts:916.
+    return result as DatabaseOperationResultV1;
   }
   async function waitForConnectionDemand(target: DatabaseTargetV1, signal?: AbortSignal) {
     signal?.throwIfAborted();
@@ -216,13 +216,13 @@ export function createHostWorkbenchClient(
       return executeOperation(input, signal, await readDemandSubscriptionId(input.target, signal));
     },
     async access(target, signal) {
-      const result = await hostApi.executeAction(
+      const result: unknown = await hostApi.executeAction(
         databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1),
         projectNativeJsonValueForTransport({ target }),
         { signal },
       );
-      // The SDK admitted the result against the declared access-result union.
-      return result as unknown as DatabaseAccessReadResultV1;
+      // The daemon validates the declared result in packages/protocol/src/plugins/actions/invocation.ts:916.
+      return result as DatabaseAccessReadResultV1;
     },
     subscribeOwnWrites(listener) {
       listeners.add(listener);

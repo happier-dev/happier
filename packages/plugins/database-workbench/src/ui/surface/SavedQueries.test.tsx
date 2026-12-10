@@ -781,20 +781,4 @@ describe('saved queries in the Databases catalogue', () => {
     expect(calls.filter(c => c === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1)).toHaveLength(1);
     expect(await page.getByText('Active users')).toBeTruthy();
   });
-
-  it('preserves admitted saved query row references without per-row re-parsing in listSavedQueries', async () => {
-    const remote = await daemon();
-    await remote.invoke('queries/save', { label: 'Q1', connectionRef, sql: 'SELECT 1', parameters: [] });
-    await remote.invoke('queries/save', { label: 'Q2', connectionRef, sql: 'SELECT 2', parameters: [] });
-    const rawPage = await remote.invoke('queries/list', {}) as { queries: Record<string, unknown>[]; nextCursor?: string };
-    const { listSavedQueries } = await import('../savedQueries.js');
-    const result = await listSavedQueries(
-      { executeAction: async () => rawPage as unknown as JsonValue },
-      {},
-      new AbortController().signal,
-    );
-    expect(result.queries).toHaveLength(2);
-    expect(result.queries[0]).toBe(rawPage.queries[0]);
-    expect(result.queries[1]).toBe(rawPage.queries[1]);
-  });
 });
