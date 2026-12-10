@@ -42,7 +42,7 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { Encryption } from '@/sync/encryption/encryption';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '../fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '../fixtures/machineFixtures';
 import type { HomeGovernanceHarness } from './homeGovernanceHarness';
 
 type MachineTarget = Extract<ExternalActionTargetV1, { kind: 'machine' }>;
@@ -112,7 +112,9 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
     accountId: string;
     custodian?: Readonly<{ accountId: string; displayName: string }>;
     sharedMachineRole?: MachineAccessRoleV1;
+    accessClass?: 'full' | 'restricted';
     machineId: string;
+    machine?: Parameters<typeof createMachineFixture>[0];
     sessionId?: string;
     installationId?: string;
     readWorkspaceSyncSource?: (machineId: string) => ReturnType<typeof createPlainMachineRowFixture> | undefined;
@@ -186,7 +188,10 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
 )>) {
     await sodium.ready;
     const installation = readFixtureInstallationKeyPair();
-    const projection = createMachineFixture({ id: params.machineId, activeAt: Date.now(),
+    const projection = createMachineFixture({ ...params.machine, id: params.machineId, activeAt: Date.now(),
+        metadata: createMachineMetadataFixture({ ...params.machine?.metadata,
+            installationPublicKey: encodeBase64(installation.publicKey, 'base64url') }),
+        ...(params.accessClass ? { accessClass: params.accessClass } : {}),
         installationId: params.installationId, installationPublicKey: encodeBase64(installation.publicKey, 'base64') });
     const codec = params.encryption ? await params.encryption.openEncryption(null) : null;
     const machine = {
@@ -203,6 +208,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
     const roots = new Map<string, ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>>();
     return {
         machine,
+        machineProjection: projection,
         installationPrivateKey: installation.privateKey,
         signApprovalInput: (input: Omit<Parameters<typeof signExternalActionApprovalInputV1>[0], 'privateKey'>) =>
             signExternalActionApprovalInputV1({ ...input, privateKey: installation.privateKey }),

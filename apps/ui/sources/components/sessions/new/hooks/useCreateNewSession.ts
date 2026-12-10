@@ -2410,65 +2410,16 @@ export function useCreateNewSession(params: Readonly<{
                     current.setIsCreating(false);
                     return;
                 }
-                if (!actionResult.ok) {
-                    if (isActionApprovalDeclinedErrorCode(actionResult.errorCode)
-                        || (observedCanonicalSettlement && actionResult.errorCode === 'action_cancelled')) {
-                        endLaunchAttemptWithoutSession();
-                        if (manualActionCustody) await completeManualSessionSpawnNewActionCustody(manualActionCustody);
-                        manualActionCustody = null;
-                        current.setIsCreating(false);
-                        return;
-                    }
-                    if (!observedCanonicalSettlement && adoptCanonicalActionOperationSettlement()) {
-                        if (mountedRef.current) {
-                            current.setIsCreating(false);
-                        }
-                        return;
-                    }
+                if (spawnFailure) {
+                    const requestId = (!actionResult.ok ? actionResult.requestId : undefined)
+                        ?? readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
+                        ?? launchAttempt.attemptId;
                     launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
                         phase: 'spawning',
-                        error: new Error(actionResult.error),
-                        retryable: false,
+                        error: new Error(spawnFailure.code),
+                        retryable: spawnFailure.retryable,
                     });
-                    endLaunchAttemptWithoutSession();
-                    // An older CLI returning method-unavailable remains a typed
-                    // Action failure; ordinary UI creation never falls back. A
-                    // presented Session already says it on its first message.
-                    if (!launcherLeftForDestination) {
-                        const failure = spawnFailure ? projectSessionSpawnNewRefusalFailureV1(spawnFailure) : actionResult;
-                        alertActionFailure({ reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details'),
-                            code: actionResult.errorCode, requestId: actionResult.requestId,
-                            failureCause: failure.failureCause, context: spawnFailureContext,
-                        }, launchDialogs.alert);
-                    }
-                    current.setIsCreating(false);
-                    return;
-                }
-                if (actionResult.result.type === 'pending') {
-                    launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
-                        phase: 'spawning',
-                        error: new Error('Session creation is pending.'),
-                        retryable: true,
-                    });
-                    submittedLaunch.attempt(launchAttempt);
-                    if (!launcherLeftForDestination) {
-                        launchDialogs.alert(
-                            t('common.error'),
-                            resolveSessionSpawnNewResultFailureMessage(actionResult.result,
-                                readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
-                                    ?? launchAttempt.attemptId),
-                        );
-                    }
-                    current.setIsCreating(false);
-                    return;
-                }
-                if (actionResult.result.type === 'error') {
-                    launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
-                        phase: 'spawning',
-                        error: new Error(actionResult.result.code),
-                        retryable: actionResult.result.retryable,
-                    });
-                    if (actionResult.result.retryable) {
+                    if (spawnFailure.retryable) {
                         submittedLaunch.attempt(launchAttempt);
                     } else {
                         endLaunchAttemptWithoutSession();
@@ -2476,18 +2427,18 @@ export function useCreateNewSession(params: Readonly<{
                             await completeManualSessionSpawnNewActionCustody(manualActionCustody);
                         }
                     }
-                    if ('terminalHostError' in actionResult.result && actionResult.result.terminalHostError?.kind === 'terminal_host_unavailable') {
+                    if ('terminalHostError' in spawnFailure && spawnFailure.terminalHostError?.kind === 'terminal_host_unavailable') {
                         launchDialogs.alert(
                             t('newSession.terminalHostUnavailableTitle'),
                             t('newSession.terminalHostUnavailableBody', {
-                                host: TERMINAL_HOST_DISPLAY_NAMES[actionResult.result.terminalHostError.host],
+                                host: TERMINAL_HOST_DISPLAY_NAMES[spawnFailure.terminalHostError.host],
                             }),
                         );
                         current.setIsCreating(false);
                         return;
                     }
                     const recoveryLifetime = captureActiveServerAccountScopeLifetime();
-                    if (!launchOutlivesSurfaceRef.current && current.presentConnectedAccountPoolFailure?.(actionResult.result, (serviceId, binding) => {
+                    if (!launchOutlivesSurfaceRef.current && current.presentConnectedAccountPoolFailure?.(spawnFailure, (serviceId, binding) => {
                         if (mountedRef.current && submittedLaunch.isSubmittedDraftShown()) return false;
                         // A committed Session can retire/renew the launcher before its Pool refusal arrives.
                         // Recover through the ordinary draft owner instead of writing the retired screen's state.
@@ -2513,21 +2464,20 @@ export function useCreateNewSession(params: Readonly<{
                         current.setIsCreating(false);
                         return;
                     }
-                    if (actionResult.result.code === 'spawn_failed' && actionResult.result.launchError?.profileRefusal) {
+                    if (spawnFailure.code === 'spawn_failed' && spawnFailure.launchError?.profileRefusal) {
                         const failureScopeKey = buildLaunchErrorScopeKey(current, resolvedTargetServerId, 'profile');
                         if (isLaunchScopeStillActive()
                             && failureScopeKey === buildLaunchErrorScopeKey(latestParamsRef.current, undefined, 'profile')) {
                             setLaunchFailure({ kind: 'profile', scopeKey: failureScopeKey,
-                                profileId: actionResult.result.launchError.profileRefusal.profileId,
-                                message: resolveSessionSpawnNewResultFailureMessage(actionResult.result,
-                                    readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
-                                        ?? launchAttempt.attemptId),
+                                profileId: spawnFailure.launchError.profileRefusal.profileId,
+                                message: resolveSessionSpawnNewResultFailureMessage(spawnFailure,
+                                    requestId),
                                 profile: selectedProfile });
                         }
                         current.setIsCreating(false);
                         return;
                     }
-                    if (actionResult.result.code === 'spawn_failed' && actionResult.result.providerError) {
+                    if (spawnFailure.code === 'spawn_failed' && spawnFailure.providerError) {
                         const failureScopeKey = buildLaunchErrorScopeKey(current, resolvedTargetServerId);
                         if (
                             isLaunchScopeStillActive()
@@ -2535,7 +2485,7 @@ export function useCreateNewSession(params: Readonly<{
                         ) {
                             setLaunchFailure({
                                 kind: 'provider',
-                                error: actionResult.result.providerError,
+                                error: spawnFailure.providerError,
                                 scopeKey: failureScopeKey,
                             });
                         }
@@ -2543,18 +2493,18 @@ export function useCreateNewSession(params: Readonly<{
                         return;
                     }
                     if (presentSessionCredentialReconnectFailure({
-                        errorCode: actionResult.result.code === 'spawn_failed' ? actionResult.result.launchError?.code : undefined,
-                        message: resolveSessionSpawnNewResultFailureMessage(actionResult.result),
+                        errorCode: spawnFailure.code === 'spawn_failed' ? spawnFailure.launchError?.code : undefined,
+                        message: resolveSessionSpawnNewResultFailureMessage(spawnFailure),
                     }, () => current.router.push('/(app)/settings/connected-services'), launchDialogs.alert)) {
                         current.setIsCreating(false);
                         return;
                     }
-                    const refusedAgentId = 'agentId' in actionResult.result ? actionResult.result.agentId : null;
+                    const refusedAgentId = 'agentId' in spawnFailure ? spawnFailure.agentId : null;
                     if (
                         refusedAgentId
                         && selectedMachineId
                         && presentMachineAgentStartRefusal({
-                            code: actionResult.result.code,
+                            code: spawnFailure.code,
                             agentTitle: resolveAgentCatalogProjection(refusedAgentId, { enabledAgentIds: [] }).title,
                             machineName: current.selectedMachine ? getMachineSentenceName(current.selectedMachine) : selectedMachineId,
                             setupOwnerName: current.selectedMachine?.access?.role === 'use'
@@ -2566,53 +2516,105 @@ export function useCreateNewSession(params: Readonly<{
                         current.setIsCreating(false);
                         return;
                     }
-                    if (!launcherLeftForDestination && !presentSessionSpawnNewAgentIsolationFailure(actionResult.result,
+                    if (!launcherLeftForDestination && !presentSessionSpawnNewAgentIsolationFailure(spawnFailure,
                         href => current.router.push(href), launchDialogs.alert,
-                        readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
-                            ?? launchAttempt.attemptId)) {
-                        const failure = projectSessionSpawnNewRefusalFailureV1(actionResult.result);
-                        alertActionFailure({ reason: resolveSessionSpawnNewResultFailureMessage(actionResult.result, undefined, 'details'),
+                        requestId)) {
+                        const failure = projectSessionSpawnNewRefusalFailureV1(spawnFailure);
+                        alertActionFailure({ reason: resolveSessionSpawnNewResultFailureMessage(spawnFailure, undefined, 'details'),
                             code: failure.errorCode, failureCause: failure.failureCause,
                             context: spawnFailureContext,
-                            requestId: readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
-                                ?? launchAttempt.attemptId,
+                            requestId,
                         }, launchDialogs.alert);
                     }
                     current.setIsCreating(false);
                     return;
                 }
 
-                createdSessionId = actionResult.result.sessionId;
-                if (current.continuationSourceSessionId) {
-                    fireAndForget(moveSessionApprovalConsentsOnContinue({ scope: executionAccountScope,
-                        fromSessionId: current.continuationSourceSessionId, toSessionId: createdSessionId }),
-                        { tag: 'newSession.continuation.sessionApprovalConsents' });
-                }
-                const agentUpdate = actionResult.result.agentUpdate ?? managedAgentUpdate;
-                if (agentUpdate) {
-                    presentMachineAgentUpdateNotice({
-                        status: agentUpdate.status,
-                        requestId: agentUpdate.requestId
-                            ?? readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
-                            ?? launchAttempt.attemptId,
-                        agentTitle: resolveAgentCatalogProjection(agentUpdate.agentId, { enabledAgentIds: [] }).title,
-                        machineName: current.selectedMachine ? getMachineSentenceName(current.selectedMachine) : selectedMachineId,
+                if (!actionResult.ok) {
+                    if (isActionApprovalDeclinedErrorCode(actionResult.errorCode)
+                        || (observedCanonicalSettlement && actionResult.errorCode === 'action_cancelled')) {
+                        endLaunchAttemptWithoutSession();
+                        if (manualActionCustody) await completeManualSessionSpawnNewActionCustody(manualActionCustody);
+                        manualActionCustody = null;
+                        current.setIsCreating(false);
+                        return;
+                    }
+                    if (!observedCanonicalSettlement && adoptCanonicalActionOperationSettlement()) {
+                        if (mountedRef.current) {
+                            current.setIsCreating(false);
+                        }
+                        return;
+                    }
+                    launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
+                        phase: 'spawning',
+                        error: new Error(actionResult.error),
+                        retryable: false,
                     });
+                    endLaunchAttemptWithoutSession();
+                    // An older CLI returning method-unavailable remains a typed
+                    // Action failure; ordinary UI creation never falls back. A
+                    // presented Session already says it on its first message.
+                    if (!launcherLeftForDestination) {
+                        alertActionFailure({ reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details'),
+                            code: actionResult.errorCode, requestId: actionResult.requestId,
+                            failureCause: actionResult.failureCause, context: spawnFailureContext,
+                        }, launchDialogs.alert);
+                    }
+                    current.setIsCreating(false);
+                    return;
                 }
-                initialInputLocalId = (
-                    actionResult.result.initialInput.status === 'accepted'
-                    || actionResult.result.initialInput.status === 'alreadyAccepted'
-                )
-                    ? actionResult.result.initialInput.localId
-                    : null;
-                initialInputWasNotAccepted = Boolean(spawnInput.initialInput) && initialInputLocalId === null;
-                initialInputFailure = actionResult.result.initialInput.status === 'rejected'
-                    || actionResult.result.initialInput.status === 'outcomeUnknown'
-                    ? actionResult.result.initialInput
-                    : null;
-                if (launchAttempt.createdSessionId !== createdSessionId) {
-                    launchAttempt = markNewSessionLaunchAttemptCreated(launchAttempt, { createdSessionId });
+                if (actionResult.result.type === 'pending') {
+                    launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
+                        phase: 'spawning',
+                        error: new Error('Session creation is pending.'),
+                        retryable: true,
+                    });
                     submittedLaunch.attempt(launchAttempt);
+                    if (!launcherLeftForDestination) {
+                        launchDialogs.alert(
+                            t('common.error'),
+                            resolveSessionSpawnNewResultFailureMessage(actionResult.result,
+                                readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
+                                    ?? launchAttempt.attemptId),
+                        );
+                    }
+                    current.setIsCreating(false);
+                    return;
+                }
+
+                if (actionResult.result.type === 'success') {
+                    createdSessionId = actionResult.result.sessionId;
+                    if (current.continuationSourceSessionId) {
+                        fireAndForget(moveSessionApprovalConsentsOnContinue({ scope: executionAccountScope,
+                            fromSessionId: current.continuationSourceSessionId, toSessionId: createdSessionId }),
+                            { tag: 'newSession.continuation.sessionApprovalConsents' });
+                    }
+                    const agentUpdate = actionResult.result.agentUpdate ?? managedAgentUpdate;
+                    if (agentUpdate) {
+                        presentMachineAgentUpdateNotice({
+                            status: agentUpdate.status,
+                            requestId: agentUpdate.requestId
+                                ?? readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
+                                ?? launchAttempt.attemptId,
+                            agentTitle: resolveAgentCatalogProjection(agentUpdate.agentId, { enabledAgentIds: [] }).title,
+                            machineName: current.selectedMachine ? getMachineSentenceName(current.selectedMachine) : selectedMachineId,
+                        });
+                    }
+                    initialInputLocalId = (
+                        actionResult.result.initialInput.status === 'accepted'
+                        || actionResult.result.initialInput.status === 'alreadyAccepted'
+                    )
+                        ? actionResult.result.initialInput.localId
+                        : null;
+                    initialInputWasNotAccepted = Boolean(spawnInput.initialInput) && initialInputLocalId === null;
+                    initialInputFailure = actionResult.result.initialInput.status === 'rejected'
+                        || actionResult.result.initialInput.status === 'outcomeUnknown'
+                        ? actionResult.result.initialInput
+                        : null;
+                    if (launchAttempt.createdSessionId !== createdSessionId) {
+                        launchAttempt = markNewSessionLaunchAttemptCreated(launchAttempt, { createdSessionId });
+                        submittedLaunch.attempt(launchAttempt);
+                    }
                 }
             }
 

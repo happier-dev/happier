@@ -9,6 +9,7 @@ import {
     type PersistedSpawnAttempt,
 } from '@/sync/domains/session/spawn/spawnAttemptNonceStore';
 import type { SessionSpawnNewActionResult } from './sessionSpawnNewAction';
+import { readSessionSpawnNewFailure } from './sessionSpawnFailurePresentation';
 
 /** Settle only this dispatch's proven no-effect custody; earlier submissions remain retry authority. */
 export async function settleManualSessionSpawnNewActionCustody(params: Readonly<{
@@ -35,14 +36,15 @@ export async function settleManualSessionSpawnNewActionCustody(params: Readonly<
         }) ?? submitted;
     }
     if (acquired.recoveryWriteFailed) return submitted;
+    const refusal = readSessionSpawnNewFailure(action);
     const noEffect = sourceAdmissionRetired || (
         !action.ok && (action.effectAttempted === false || action.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE)
     ) || (
-        action.ok && action.result.type === 'error' && action.result.retryable === false
+        refusal?.retryable === false
     );
     if (noEffect && !committed && submitted.createdSessionId === null && acquired.previousSubmissionState !== 'submitted') {
-        if (!sourceAdmissionRetired && action.ok && action.result.type === 'error' && !action.result.retryable) {
-            return await markSpawnAttemptRefused({ record: submitted, result: action.result }) ?? submitted;
+        if (!sourceAdmissionRetired && refusal && !refusal.retryable) {
+            return await markSpawnAttemptRefused({ record: submitted, result: refusal }) ?? submitted;
         }
         // A later refusal says nothing about a previous submission's effect.
         // The store also checks for a concurrently committed receipt under its lock.

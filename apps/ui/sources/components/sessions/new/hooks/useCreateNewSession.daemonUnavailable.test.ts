@@ -1,16 +1,15 @@
-import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import 'fake-indexeddb/auto';
 import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoringMemoryHttp';
 import React from 'react';
 import { createNewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvPresence';
-import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema, SessionSpawnNewInputV2Schema, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewInputV2} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewInputV2Schema, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewInputV2} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { type AccountEncryptionCurrentnessResponse} from '@happier-dev/protocol/account/encryptionMode';
-import { type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { projectSessionSpawnNewActionResultV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { createDeferred, createPlainAccountEncryptionCurrentnessFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -22,6 +21,7 @@ import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/m
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { createTextModuleMock } from '@/dev/testkit/mocks/text';
+import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -120,6 +120,7 @@ async function createHarness() {
   let serveMachineInventory = false;
   const additionalBoundary = {
     http: null as ((url: URL, init?: RequestInit) => Promise<Response | null>) | null,
+    accountHttp: null as ((url: URL, init?: RequestInit) => Promise<Response | null>) | null,
     rpc: null as ((method: string, input: unknown) => Promise<unknown | undefined>) | null,
   };
   const plainCurrentness = createPlainAccountEncryptionCurrentnessFixture();
@@ -148,9 +149,7 @@ async function createHarness() {
           return key;
         },
       }),
-    modal: async () => ({
-      Modal: { alert: modalAlertSpy, confirm: vi.fn(async () => false) },
-    }),
+    modal: async () => createModalModuleMock({ spies: { alert: modalAlertSpy } }).module,
   });
   vi.doUnmock('@/sync/domains/state/storage');
   vi.doUnmock('@/sync/domains/state/persistence');
@@ -205,6 +204,8 @@ async function createHarness() {
     const url = String(input instanceof Request ? input.url : input);
     const additional = await additionalBoundary.http?.(new URL(url), init);
     if (additional) return additional;
+    const account = await additionalBoundary.accountHttp?.(new URL(url), init);
+    if (account) return account;
     if (serveMachineInventory && new URL(url).pathname === '/v1/machines') return Response.json([machineRow]);
     if (url.endsWith('/v1/kv') && init?.method === 'POST') {
       const { mutations } = JSON.parse(String(init.body)) as { mutations: typeof todoKv.writes };
@@ -223,6 +224,11 @@ async function createHarness() {
     }
     const kvResponse = await todoKvHttp.handleFetch(input, init);
     if (kvResponse) return kvResponse;
+    // These retained-KV cases exercise the historical Home fallback added in
+    // 5569e99312f; only Fastify's unknown-route response selects that reader.
+    if (new URL(url).pathname.startsWith('/v1/tasks/')) return Response.json({
+      statusCode: 404, error: 'Not Found', message: `Route GET:${new URL(url).pathname} not found`,
+    }, { status: 404 });
     const bootstrap = createEmptyAccountBootstrapHttpResponse(new URL(url).pathname, init);
     if (bootstrap) return bootstrap;
     if (url.endsWith('/v1/account/encryption/currentness')) return Response.json(todoKv.currentness);
@@ -278,6 +284,7 @@ async function createHarness() {
       todoKv.conflictOnce = false;
       todoKv.writes = [];
       additionalBoundary.http = null;
+      additionalBoundary.accountHttp = null;
       additionalBoundary.rpc = null;
       modalAlertSpy.mockClear();
       machineRpcSpy.mockClear();
@@ -338,6 +345,7 @@ async function createHarness() {
     todoKv,
     machineRpcSpy,
     additionalBoundary,
+    setMachineInventoryRow(row: typeof machineRow) { machineRow = row; },
     async disposeAuth() { await authProjection?.unmount(); authProjection = null; },
     get storageState() { return storage.getState(); },
   };
@@ -346,6 +354,11 @@ async function createHarness() {
 // Load the real cold module graph during collection; setup's budget observes
 // Account/HTTP/draft hydration, not compilation of the Action executor graph.
 const harness = await createHarness();
+const daemonPreparationModules = await Promise.all([
+  import('../../../../../../cli/src/session/creation/prepareSessionSpawnInput'),
+  import('../../../../../../cli/src/session/creation/cliManagedSessionDefaultsContext'),
+  import('@/sync/ops/actions/agentInventoryActionDeps'),
+]);
 // Call-through observation only: keep the real Action owner and returned values.
 const spawnActionObservation = vi.spyOn(await import('@/sync/ops/actions/sessionSpawnNewAction'), 'executeSessionSpawnNewAction');
 const scopedTransportObservation = vi.spyOn(await import('@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport'), 'resolveServerScopedTransport');
@@ -370,12 +383,20 @@ async function setupTaskHarness(options: Readonly<{ httpsHome?: boolean; current
   // The real cold connection owner awaits its initial-sync budget. Frozen timers
   // cannot settle that budget when unrelated bootstrap endpoints are unavailable.
   vi.useRealTimers();
-  const result = await setupHarness(options.currentAccount, options.e2ee, options.originAtBirth);
+  if (options.httpsHome) {
+    await selectNewSessionTestHome();
+    const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+    const identified = await setServerProfileIdentityForUrl('https://server-a', 'srv_session_fixture');
+    if (!identified) throw new Error('The synthetic Home identity must precede credential restoration');
+  }
+  const result = await setupHarness(options.currentAccount ?? options.httpsHome, options.e2ee, options.originAtBirth);
   let homeConnectionDescriptor: import('@happier-dev/protocol/auth/accountDirectory').HomeConnectionDescriptorV1 | undefined;
   if (options.httpsHome) {
     const { HomeConnectionDescriptorV1Schema } = await import('@happier-dev/protocol/auth/accountDirectory');
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
-    const { adoptHomeProfile, getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+    const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+    const { adoptHomeProfileWithCredentials } = await import('@/sync/domains/server/adoptHomeProfile');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const profile = getServerProfileById(getActiveServerSnapshot().serverId);
     if (!profile) throw new Error('The synthetic Home must exist before descriptor adoption');
     homeConnectionDescriptor = HomeConnectionDescriptorV1Schema.parse({ v: 1,
@@ -383,7 +404,10 @@ async function setupTaskHarness(options: Readonly<{ httpsHome?: boolean; current
       revision: (profile.homeConnectionDescriptor?.revision ?? 0) + 1,
       endpoints: [{ kind: 'https', url: profile.serverUrl }],
     });
-    await adoptHomeProfile({ source: 'manual', descriptor: homeConnectionDescriptor });
+    const credentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId: profile.id });
+    if (!credentials) throw new Error('The synthetic Home must retain its Account credential before adoption');
+    await adoptHomeProfileWithCredentials({ source: 'manual', descriptor: homeConnectionDescriptor,
+      descriptorAuthority: 'current_connection_observation', credentials });
   }
   const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
   // reset() already initialized Sync. Apply descriptor adoption through the
@@ -403,7 +427,48 @@ async function setupTaskHarness(options: Readonly<{ httpsHome?: boolean; current
   } : {}) })], true, { sourceServerId: scope.serverId });
   // Accepted creation also hydrates the destination through the real request
   // owner. Keep its propagation/recovery timers running through completion.
-  return { ...result, scope, homeConnectionDescriptor, get storageState() { return storage.getState(); } };
+  const context = { ...result, scope, homeConnectionDescriptor, get storageState() { return storage.getState(); } };
+  if (options.httpsHome) await installSessionActionHttpBoundary(context);
+  return context;
+}
+
+async function installSessionActionHttpBoundary(
+  context: Awaited<ReturnType<typeof setupHarness>> & { scope: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope },
+  custodian?: Readonly<{ accountId: string; displayName: string }>,
+  executeAuthored?: (input: SessionSpawnNewActionAuthoringInputV2) => SessionSpawnNewResultV1,
+) {
+  const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+  const profile = getServerProfileById(context.scope.serverId);
+  if (!profile?.serverIdentityId) throw new Error('The synthetic Home must have its published identity');
+  const { createSessionCreationActionHttpBoundary } = await import('@/dev/testkit/harness/sessionCreationActionHttpBoundary');
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const account = await captureLazyActionAccountContext(context.scope.serverId);
+  onTestFinished(account.dispose);
+  const { accountMode } = await account.resolveAccountEncryption();
+  const [{ createPrepareSessionSpawnInput }, { readSessionCreationPoolAuthoring }, { listSpawnConnectedServicesForActions }] = daemonPreparationModules;
+  const boundary = await createSessionCreationActionHttpBoundary({
+    account, machineId: 'm1', machine: context.storageState.machineListByServerId[context.scope.serverId]?.find(machine => machine.id === 'm1'),
+    tokenEpoch: 0, ...(custodian ? { custodian } : {}),
+    prepareSessionSpawnNewInput: createPrepareSessionSpawnInput({ token: account.credentials.token, sessionId: '', mode: accountMode, ctx: null },
+      { serverId: profile.serverIdentityId, serverHttpBaseUrl: profile.serverUrl }, {
+        spawnConnectedServicesList: (input, executionContext) => listSpawnConnectedServicesForActions({ ...input, signal: executionContext?.signal }),
+      }),
+    sessionSpawnNew: async ({ admittedInput, context: executionContext }) => {
+      if (!admittedInput) throw new Error('Expected admitted Session creation input');
+      return executeAuthored
+        ? executeAuthored(readSessionCreationPoolAuthoring(executionContext?.sessionCreationDefaults)
+          ?? (await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2')).projectSessionSpawnNewActionInputV2(admittedInput))
+        : await context.sessionSpawnNewActionBoundarySpy(admittedInput);
+    },
+  });
+  context.additionalBoundary.accountHttp = (url, init) => boundary.handle(url, init);
+  context.setMachineInventoryRow(boundary.machine);
+  if (context.todoKv.currentness.mode === 'e2ee') {
+    const { sync } = await import('@/sync/sync');
+    await sync.refreshMachinesThrottled({ force: true });
+    socketRpcBoundary.cipher = sync.encryption?.getMachineEncryption('m1') ?? null;
+  }
+  return boundary;
 }
 
 /** Current Account launches use the installed HTTP Action carrier, not raw spawn RPC. */
@@ -416,19 +481,7 @@ async function setupCurrentAccountSessionActionHarness(
   const identified = await setServerProfileIdentityForUrl('https://server-a', 'srv_session_fixture');
   if (!identified) throw new Error('The synthetic Home identity must be established before Account restore');
   const context = await setupTaskHarness({ currentAccount: true });
-  const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
-  const profile = getServerProfileById(context.scope.serverId);
-  if (!profile?.serverIdentityId) throw new Error('The synthetic Home must have its published identity');
-  const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
-  const boundary = await createExternalActionAccountHttpBoundary({
-    serverUrl: profile.serverUrl, serverIdentityId: profile.serverIdentityId, accountId: context.scope.accountId,
-    machineId: 'm1', actionId: 'session.spawn_new', tokenEpoch: 0, ...(custodian ? { custodian } : {}),
-    execute: input => {
-      const authoring = SessionSpawnNewActionInputV2Schema.parse(input);
-      return executeAuthored ? executeAuthored(authoring) : context.sessionSpawnNewActionBoundarySpy(admitSessionSpawnNewActionInputV2(authoring));
-    },
-  });
-  context.additionalBoundary.http = (url, init) => boundary.handle(url, init);
+  const boundary = await installSessionActionHttpBoundary(context, custodian, executeAuthored);
   return { ...context, machineAccess: boundary.machine.access };
 }
 
@@ -509,13 +562,14 @@ async function setupApprovalAttachmentLaunch(askOnUi = true) {
   const { encodePlainMachineStoredContent } = await import('@happier-dev/protocol/machines/machineStoredContent');
   const { SessionPendingMessageComposerAdmissionPrepareRequestV1Schema, SessionPendingMessageComposerAdmissionPrepareResponseV1Schema } = await import('@happier-dev/protocol/sessions/userMessageRpc');
   const { writeNewSessionDraft, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-  const { writeNewSessionAttachmentDrafts, readNewSessionAttachmentDrafts } = await import('@/components/sessions/new/attachments/newSessionAttachmentDraftStore');
+  const { writeNewSessionAttachmentDrafts, readNewSessionAttachmentDrafts, newSessionAttachmentDraftKey } = await import('@/components/sessions/new/attachments/newSessionAttachmentDraftStore');
+  const { subscribeAttachmentDraftsForKey, flushAttachmentDraftsForKey } = await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
   const draftId = `approval-attachment-draft-${++approvalAttachmentCase}`;
   const flowId = `approval-attachment-flow-${context.scope.serverId}-${approvalAttachmentCase}`;
   const selectedPath = `/tmp/${draftId}`;
   const promptStore = createNewSessionPromptStore('Inspect the attached note');
   writeNewSessionDraft({ scope: context.scope, draftId, patch: { text: promptStore.getPrompt() }, materializationIntent: 'userEdit' });
-  writeNewSessionAttachmentDrafts(flowId, [{ id: 'note-file', source: { kind: 'memory', name: 'note.txt', mimeType: 'text/plain', bytes: new TextEncoder().encode('hello') }, status: 'pending' }]);
+  writeNewSessionAttachmentDrafts(flowId, [{ id: 'note-file', source: { kind: 'memory', name: 'note.txt', mimeType: 'text/plain', bytes: new TextEncoder().encode('hello') }, status: 'pending' }], context.scope);
   const features = createRootLayoutFeaturesResponse({ homeConnectionDescriptor: context.homeConnectionDescriptor,
     capabilities: { serverIdentity: { serverIdentityId: context.homeConnectionDescriptor!.homeServerIdentityId },
       session: { ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V4 } },
@@ -627,7 +681,7 @@ async function setupApprovalAttachmentLaunch(askOnUi = true) {
     const attachments = useNewSessionAttachmentsController({ flowId, isCreating, promptStore,
       selectedProfileId: null, selectedMachineId: 'm1', targetServerId: context.scope.serverId, selectedPath, composerDocument,
       handleCreateSession: opts => {
-        creator.handleCreateSession({ ...opts, onAfterCreatedSettled: value => {
+        return creator.handleCreateSession({ ...opts, onAfterCreatedSettled: value => {
           creationSettled = true;
           settlement(value);
           opts?.onAfterCreatedSettled?.(value);
@@ -661,7 +715,15 @@ async function setupApprovalAttachmentLaunch(askOnUi = true) {
     decide: (accepted: boolean) => decision.resolve(accepted),
     artifacts,
     draftSnapshot: () => getSessionDraftSnapshot(context.scope, { kind: 'newSession', draftId }),
-    fileDrafts: () => readNewSessionAttachmentDrafts(flowId),
+    fileDrafts: () => readNewSessionAttachmentDrafts(flowId, context.scope),
+    reopenFileDrafts: async () => {
+      const key = newSessionAttachmentDraftKey(flowId, context.scope);
+      const unsubscribe = subscribeAttachmentDraftsForKey(key, () => {});
+      try {
+        await flushAttachmentDraftsForKey(key);
+        return readNewSessionAttachmentDrafts(flowId, context.scope);
+      } finally { unsubscribe(); }
+    },
     get creationSettled() { return creationSettled; },
     waitForCreation: async () => {
       await vi.waitFor(() => expect(creationSettled, JSON.stringify({ phase, uploadedBytes: uploadedBytes.length,
@@ -698,17 +760,19 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     vi.clearAllMocks();
   });
 
-  it('retains the terminal creation refusal in deliberate Technical details', async () => {
+  it('retains the terminal creation explanation and its typed Technical details', async () => {
+    const launchMessage = 'The workspace could not be prepared';
     const context = await setupCurrentAccountSessionActionHarness(undefined, () => ({
       type: 'error', code: 'spawn_failed', retryable: false,
       launchError: { kind: 'launch_error', code: 'workspace_preparation_failed',
-        message: 'The workspace could not be prepared',
+        message: launchMessage,
         failureCause: { phase: 'client_start', failureReason: 'unknown' } },
     }));
     const params = createRetryParams(context.storageState.settings, { draftScope: context.scope,
       targetServerId: context.scope.serverId, allowedTargetServerIds: [context.scope.serverId], permissionMode: 'read-only' });
     const hook = await renderHook(() => context.useCreateNewSession(params));
     await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(launchMessage);
     const buttons = context.modalAlertSpy.mock.calls.at(-1)?.[2] as
       ReadonlyArray<{ text: string; onPress?: () => void }> | undefined;
     const technical = buttons?.find(button => button.text === 'approvals.technicalDetails');
@@ -935,7 +999,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     expect(launch.hook.getCurrent().attachments.attachmentsUploadsEnabled).toBe(true);
     expect(launch.hook.getCurrent().reconciliation.launchApproval.pending).toBeNull();
     if (askOnUi) {
-      expect(launch.confirm.mock.calls[0]?.[2]).toMatchObject({ confirmText: 'sessionGettingStarted.steps.createSession.copyLabel' });
+      const { Modal } = await import('@/modal');
+      expect(vi.mocked(Modal.show).mock.calls[0]?.[0].props).toMatchObject({ confirmLabel: 'sessionGettingStarted.steps.createSession.copyLabel' });
       expect(launch.hook.getCurrent().isCreating, 'Native consent retains the submitted launch').toBe(true);
       expect(launch.creationSettled).toBe(false);
       expect(launch.settlement).not.toHaveBeenCalled();
@@ -991,7 +1056,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     expect(launch.uploadedBytes).toEqual([]);
     expect(launch.submittedMessages).toEqual([]);
     expect(readDraftComposerText(launch.draftSnapshot())).toBe('Inspect the attached note');
-    expect(launch.fileDrafts()).toHaveLength(1);
+    expect(await launch.reopenFileDrafts()).toMatchObject([{ id: 'note-file', source: { kind: 'memory', bytes: new TextEncoder().encode('hello') } }]);
     expect(launch.router.replace).not.toHaveBeenCalled();
     expect(launch.sessionSpawnNewActionBoundarySpy).not.toHaveBeenCalled();
     expect(launch.artifacts.list()).toEqual([]);
@@ -1231,7 +1296,18 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       type: 'error', code: 'target_unavailable', retryable: false,
       failureCause: { phase: 'session.multi_provider_pool', errorClass: 'Error', errorCode: 'multi_provider_pool_unavailable', httpStatus: null },
     }));
-    const { useCreateNewSession, modalAlertSpy, storageState, scope } = await setupCurrentAccountSessionActionHarness(undefined, daemonAdmission);
+    const { useCreateNewSession, modalAlertSpy, storageState, scope, additionalBoundary } = await setupCurrentAccountSessionActionHarness(undefined, daemonAdmission);
+    const { MultiProviderPoolV1Schema } = await import('@happier-dev/protocol/connect/multiProviderPoolV1');
+    const settings = { ...storageState.settings, multiProviderPoolsV1: [MultiProviderPoolV1Schema.parse({
+      id: 'work', label: 'Work', models: [], legs: [
+        { group: { service: { pluginId: 'test.provider', localId: 'first' }, groupId: 'one' } },
+        { group: { service: { pluginId: 'test.provider', localId: 'second' }, groupId: 'two' } },
+      ],
+    })] };
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    storage.getState().applySettingsLocal(settings);
+    additionalBoundary.http = async url => url.pathname === '/v2/account/settings'
+      ? Response.json({ content: { t: 'plain', v: settings }, version: 1 }) : null;
     const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
     const clear = vi.fn();
     const hook = await renderHook(() => useCreateNewSession(createRetryParams(storageState.settings, {
@@ -1971,7 +2047,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const { WorkspaceRefV1WriteSchema } = await import('@happier-dev/protocol/workspaces/workspaceRefV1');
     const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
     const { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } = await import('@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1');
-    const { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
     const { ProjectDefinitionInspectOutputSchema } = await import('@happier-dev/protocol/actions/projectDefinitionActionFamily');
     const { SessionAuthoringOpenResultV1Schema } = await import('@happier-dev/protocol/plugins/ui');
     const { openProjectSetupAuthoring } = await import('@/components/projects/projectSetup/projectSetupAuthoring');
@@ -1993,30 +2068,26 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     let draftOrigin: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedOriginV1 | undefined;
     let displayConflicts = 0;
     let racedPublication = false;
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const projectAccount = await captureLazyActionAccountContext(context.scope.serverId);
+    onTestFinished(projectAccount.dispose);
+    const { encryption: projectEncryption } = await projectAccount.resolveAccountEncryption();
+    const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const projectBoundary = await createExternalActionAccountHttpBoundary({
+      serverUrl: context.homeConnectionDescriptor!.canonicalServerUrl,
+      serverIdentityId: context.homeConnectionDescriptor!.homeServerIdentityId, accountId: context.scope.accountId,
+      machineId: 'm1', machine: storage.getState().machineListByServerId[context.scope.serverId]?.find(machine => machine.id === 'm1'),
+      actionId: 'projects.inspect', tokenEpoch: 0,
+      ...(projectEncryption ? { encryption: projectEncryption } : {}),
+      requesterInvocation: 'optional',
+      execute: () => ProjectDefinitionInspectOutputSchema.parse({
+        definition: { basis: { kind: 'absent' }, document: null },
+        detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
+      }),
+    });
     context.additionalBoundary.http = async (url, init) => {
-      if (url.pathname === '/v1/actions/projects.inspect') {
-        const execution = { ok: true as const, result: ProjectDefinitionInspectOutputSchema.parse({
-          definition: { basis: { kind: 'absent' }, document: null },
-          detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
-        }) };
-        if (e2ee) {
-          const { ExternalActionRequestEnvelopeV2Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
-          const { openExternalActionRequestV2, prepareExternalActionResponseV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
-          const { Encryption } = await import('@/sync/encryption/encryption');
-          const request = ExternalActionRequestEnvelopeV2Schema.parse(JSON.parse(String(init?.body)));
-          if (!request.target) throw new Error('Expected a targeted projects.inspect request');
-          const writer = await Encryption.create(new Uint8Array(32).fill(17));
-          const material = { type: 'dataKey' as const, machineKey: writer.getContentPrivateKey() };
-          const binding = { serverIdentityId: context.homeConnectionDescriptor!.homeServerIdentityId,
-            accountId: context.scope.accountId, authentication: { kind: 'account' as const, tokenEpoch: 0 },
-            actionId: 'projects.inspect' as const, requestId: request.requestId, target: request.target };
-          expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material })).not.toBeNull();
-          return Response.json(prepareExternalActionResponseV2({ binding, material, request, execution, executedMachineId: 'm1',
-            randomBytes: length => new Uint8Array(length).fill(13) }).response);
-        }
-        const request = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
-        return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.inspect', requestId: request.requestId, execution }));
-      }
+      const projectResponse = await projectBoundary.handle(url, init);
+      if (projectResponse) return projectResponse;
       if (url.pathname === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) {
         const value = { enabled: true, destination: { kind: 'machine', machineId: 'm1' }, unavailable: 'fail',
           allowAdHoc: false, scriptOverrides: {}, services: {} };
@@ -2161,7 +2232,10 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       });
       expect(context.sessionSpawnNewActionBoundarySpy.mock.calls[0]![0].authoringOrigin).toEqual(originAtBirth ? draft.authoringOrigin : undefined);
       if (e2ee) expect(displayConflicts).toBe(0);
-      if (!e2ee) expect(displayConflicts).toBeGreaterThan(0);
+      if (publication === 'stable') expect(displayConflicts).toBeGreaterThan(0);
+      if (publication === 'newer-Session-push') expect(readSessionOwnerMetadataView(visible!)).toMatchObject({
+        summary: { text: 'First turn completed', updatedAt: 2 },
+      });
       expect(racedPublication).toBe(publication === 'newer-Session-push');
     } finally { rpcObservation.mockRestore(); hydration.mockRestore(); await hook.unmount(); }
   });
@@ -2272,15 +2346,19 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect(message).toContain(code);
       expect(message).toContain('purpose_binding');
       expect(message).toContain('unreachable');
-      expect(message).toContain(requestId);
+      const buttons = context.modalAlertSpy.mock.calls[0]?.[2] as ReadonlyArray<{ text: string; onPress?: () => void }> | undefined;
+      buttons?.find(button => button.text === 'approvals.technicalDetails')?.onPress?.();
+      expect(context.modalAlertSpy.mock.calls.at(-1)?.[0]).toBe('approvals.technicalDetails');
+      expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(requestId);
+      expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(code);
     } finally { await hook.unmount(); }
   });
 
   it('settles a terminal directory preflight refusal without waiting for a spawn operation', async () => {
-    const context = await setupTaskHarness();
+    const context = await setupTaskHarness({ httpsHome: true });
     const { writeNewSessionDraft, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
     const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
-    const { awaitManualSessionSpawnOperation } = await import('@/sync/domains/session/spawn/manualSessionSpawnOperation');
+    const { readSpawnAttemptCustodyState } = await import('@/sync/domains/session/spawn/spawnAttemptNonceStore');
     const draftId = 'directory-refusal-draft';
     const userAttemptId = 'directory-refusal-attempt';
     const prompt = 'Keep my first input';
@@ -2295,7 +2373,14 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       return undefined;
     };
     const settlement = vi.fn();
-    const attempts = vi.fn();
+    let terminalResultAtDraftRelease: unknown;
+    const attempts = vi.fn(attempt => {
+      if (attempt !== null) return;
+      const custody = readSpawnAttemptCustodyState(context.scope);
+      terminalResultAtDraftRelease = custody.status === 'valid'
+        ? Object.values(custody.attempts).find(candidate => candidate.userAttemptId === userAttemptId)?.terminalResult
+        : undefined;
+    });
     const promptStore = createNewSessionPromptStore(prompt);
     const hook = await renderHook(() => {
       const [isCreating, setIsCreating] = React.useState(false);
@@ -2313,9 +2398,9 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect(context.modalAlertSpy).toHaveBeenCalledTimes(1);
       expect(attempts.mock.calls.at(-1)?.[0]).toBeNull();
       expect(context.sessionSpawnNewActionBoundarySpy).not.toHaveBeenCalled();
-      await expect(awaitManualSessionSpawnOperation(context.scope, userAttemptId,
-        new AbortController().signal, 'm1')).resolves.toMatchObject({ type: 'error', code: 'spawn_failed', retryable: false,
-          launchError: { code: 'filesystem_identity_custody_unavailable' } });
+      expect(terminalResultAtDraftRelease).toMatchObject({ type: 'error', code: 'spawn_failed', retryable: false,
+        launchError: { code: 'filesystem_identity_custody_unavailable' } });
+      expect(readSpawnAttemptCustodyState(context.scope)).toEqual({ status: 'missing' });
       expect(methods.filter(method => method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT)).toHaveLength(1);
       expect(methods).not.toContain(ACTION_OPERATION_RPC_METHODS_V2.list);
       expect(methods).not.toContain(ACTION_OPERATION_RPC_METHODS_V2.get);
@@ -2523,7 +2608,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect(settlement).not.toHaveBeenCalled();
       if (terminalState === 'retired') {
         await hook.unmount();
-        terminal.resolve({ kind: 'found', operation: { ...operation, state: 'succeeded', revision: 2, settledAt: 3, result } });
+        terminal.resolve({ kind: 'found', operation: { ...operation, state: 'succeeded', revision: 2, settledAt: 3, result: projectSessionSpawnNewActionResultV1(result) } });
         await createPromise;
         expect(settlement).not.toHaveBeenCalled();
         expect(router.replace).not.toHaveBeenCalled();
@@ -2537,7 +2622,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       }
       await act(async () => {
         context.storageState.applySessions([createSessionFixture({ id: result.sessionId, serverId: context.scope.serverId, encryptionMode: 'plain' })]);
-        terminal.resolve({ kind: 'found', operation: { ...operation, state: 'succeeded', revision: 2, settledAt: 3, result } });
+        terminal.resolve({ kind: 'found', operation: { ...operation, state: 'succeeded', revision: 2, settledAt: 3, result: projectSessionSpawnNewActionResultV1(result) } });
       });
       await vi.waitFor(() => expect(settlement).toHaveBeenCalledWith({ status: 'accepted', sessionId: result.sessionId }));
       await createPromise;
@@ -2629,7 +2714,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         ...(terminalState === 'failed' ? { error: { errorCode: 'spawn_failed', error: 'Runner failed' } } : {}),
       }] });
       terminal.resolve({ kind: 'found', operation: { ...operation, state: terminalState, revision: 2, settledAt: 3,
-        ...(terminalState === 'succeeded' ? { result } : {}),
+        ...(terminalState === 'succeeded' ? { result: projectSessionSpawnNewActionResultV1(result) } : {}),
         ...(terminalState === 'failed' ? { error: { errorCode: 'spawn_failed', error: 'Runner failed' } } : {}),
       } });
       await flushHookEffects({ cycles: 8, turns: 4 });
