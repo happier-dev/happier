@@ -37,6 +37,16 @@ export async function openWorkbenchDescriptorPage(
     return { status: 'opened', subPath: page.subPath };
 }
 
+/** Open the Workbench page with no database named: its catalogue. An empty `subPath` is the catalogue's address. */
+export async function openWorkbenchCatalogue(
+    ui: Pick<PluginUiHostApi, 'openSurface'>,
+    signal?: AbortSignal,
+): Promise<{ status: 'opened'; subPath: string } | { status: 'unavailable' }> {
+    if (signal?.aborted) return { status: 'unavailable' };
+    await ui.openSurface(WORKBENCH_PAGE_VIEW_ID, undefined, signal ? { signal } : undefined);
+    return { status: 'opened', subPath: '' };
+}
+
 /** Open the selected database through the Environment destination; any other database is unavailable here. */
 export async function openEnvironmentWorkbenchPage(
     ui: Pick<PluginUiHostApi, 'openSurface'>,

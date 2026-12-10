@@ -5,7 +5,7 @@ import { DatabaseAccessReadResultV1Schema, DatabaseDescriptorV1Schema, DatabaseF
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { WorkbenchInstance } from '../workbench.js';
-import { openWorkbenchDescriptorPage, openWorkbenchPage } from './openWorkbenchPage.js';
+import { openWorkbenchCatalogue, openWorkbenchDescriptorPage, openWorkbenchPage } from './openWorkbenchPage.js';
 import { WorkbenchModeSchema } from './subPath.js';
 import { WORKBENCH_PAGE_ARTIFACT_ID } from './views.js';
 
@@ -31,9 +31,12 @@ const historyClearInput = defineProtocolObject({ address }, { policy: 'closed' }
 const unavailable = { status: 'unavailable' } as const;
 const unavailableSchema = defineProtocolObject({ status: defineProtocolLiteral(unavailable.status) }, { policy: 'closed' });
 const place = defineProtocolObject(placeFields, { policy: 'closed' }).optional();
+// No operand is the person's own "Open database": the command palette and toolbar cannot name a database, so the
+// Action opens the catalogue where they choose one.
 const inputSchema = defineProtocolUnion([
     defineProtocolObject({ descriptor: DatabaseDescriptorV1Schema, place }, { policy: 'closed' }),
     defineProtocolObject({ target: DatabaseWorktreeTargetV1Schema, place }, { policy: 'closed' }),
+    defineProtocolObject({}, { policy: 'closed' }),
 ]);
 const resultSchema = defineProtocolUnion([
     defineProtocolObject({ status: defineProtocolLiteral('opened'), subPath: defineProtocolString() }, { policy: 'closed' }),
@@ -44,6 +47,8 @@ export const openWorkbenchActions = {
     [localId]: {
         ...databaseActionMetadata[UI_DATABASE_OPEN_ACTION_ID_V1],
         ...client,
+        // The palette and toolbar invoke it directly; descriptor and target are for callers that name a database.
+        inputHints: { fields: [] },
         inputSchema,
         resultSchema,
     },
@@ -167,6 +172,7 @@ export function invokeOpenWorkbench(input: unknown, { signal, ui }: Readonly<{
     ui: Pick<PluginUiHostApi, 'openSurface'>;
 }>) {
     const operand = inputSchema.parse(input);
+    if (!('descriptor' in operand) && !('target' in operand)) return openWorkbenchCatalogue(ui, signal);
     if ('descriptor' in operand) return openWorkbenchDescriptorPage(ui, operand.descriptor, operand.place, signal);
     const { target } = operand;
     if (target.source.kind !== 'sqlite_file') return Promise.resolve(unavailable);

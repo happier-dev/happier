@@ -1940,6 +1940,46 @@ describe('plugin contributed Action controller', () => {
         },
     );
 
+    it.each(['commandPalette', 'secondary'] as const)('opens the Database page from the %s Open database entry, which carries no operand', async placement => {
+        const [{ PLUGIN_MANIFEST }, { invokeOpenWorkbench }, { WORKBENCH_PAGE_VIEW_ID }, { databaseActionLocalIdV1 }, { UI_DATABASE_OPEN_ACTION_ID_V1 },
+            { normalizePluginActionInputHintsV2 }] = await Promise.all([
+            import('../../../../../../packages/plugins/database-workbench/src/manifest'),
+            import('../../../../../../packages/plugins/database-workbench/src/ui/surface/openWorkbench'),
+            import('../../../../../../packages/plugins/database-workbench/src/ui/surface/views'),
+            import('@happier-dev/plugin-sdk/actions'),
+            import('@happier-dev/database-protocol'),
+            import('@happier-dev/protocol/plugins/actions/v2'),
+        ]);
+        const declaration = PLUGIN_MANIFEST.contributes.actions!.find(
+            candidate => candidate.id === databaseActionLocalIdV1(UI_DATABASE_OPEN_ACTION_ID_V1))!;
+        const opened: unknown[] = [];
+        const fixture = createRegisteredClientActionFixture((input, context) => invokeOpenWorkbench(input, context),
+            { scopes: ['global'], placementBindings: ['commandPalette', 'secondary'] });
+        const initial = snapshot([action({
+            id: CLIENT_REGISTERED_LOCAL_ID, occurrenceId: 'client-registered-occurrence', scopes: ['global'], placementBindings: ['commandPalette', 'secondary'],
+            inputSchema: declaration.inputSchema as PluginJsonSchemaV2,
+            inputHints: normalizePluginActionInputHintsV2(declaration.inputHints, declaration.inputSchema) ?? null,
+        })], { pluginId: CLIENT_REGISTERED_PLUGIN_ID });
+        const current: PluginContributedActionCurrentSnapshot = {
+            ...initial, pluginUiProjection: fixture.projection, resolveContributedAction: () => fixture.action,
+            host: { ...initial.host, openSurface: async request => { opened.push(request); return { ok: true }; } },
+        };
+        const controller = createPluginContributedActionController({ resolveCurrent: () => current });
+        await fixture.composition.unload();
+        try {
+            await fixture.composition.reconcile([fixture.activation]);
+            const [entry] = controller.list({ placement, scope: 'global' });
+            if (!entry) throw new Error('expected the Open database entry');
+            const outcome = await controller.open(entry);
+            expect({ kind: outcome.kind, ...(outcome.kind === 'direct' ? { outcome: outcome.outcome } : {}) }).toMatchObject({
+                kind: 'direct', outcome: { ok: true },
+            });
+            expect(opened).toEqual([{ destination: { pluginId: CLIENT_REGISTERED_PLUGIN_ID, localId: WORKBENCH_PAGE_VIEW_ID } }]);
+        } finally {
+            await fixture.composition.unload();
+        }
+    });
+
     it.each([
         { placement: 'message.menu', resolution: 'available' },
         { placement: 'commandPalette', resolution: 'available' },
