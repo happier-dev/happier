@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { useWindowDimensions } from 'react-native';
+import { useWindowFontScale } from '@/utils/platform/useWindowFontScale';
+
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks/useAppPaneScopeLayout';
@@ -54,7 +55,7 @@ export function useResolveSessionCompanionPlacementForDensity(
             presentedInSidePanel: scope?.right.isOpen === true && scope.right.activeTabId === 'companion',
         };
     });
-    const { fontScale } = useWindowDimensions();
+    const fontScale = useWindowFontScale();
     const insets = useSafeAreaInsets();
     const keyboardHeightPx = useKeyboardHeight();
     const cockpitBottomChromePx = useSessionCockpitBottomChromeHeight();

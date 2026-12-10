@@ -466,12 +466,12 @@ export function GalleryGrid(props: GalleryGridProps) {
     }),
     [props.insetPx, theme.space.s16],
   );
-  const measure = (event: { nativeEvent: { layout: { width: number } } }) => {
+  const measure = React.useCallback((event: { nativeEvent: { layout: { width: number } } }) => {
     const next = event.nativeEvent.layout.width;
     setWidth((current) =>
       current !== null && Math.abs(current - next) < 0.5 ? current : next,
     );
-  };
+  }, []);
   if (props.loading && items.length === 0 && props.folders.length === 0) {
     return <GallerySkeleton insetPx={props.insetPx} header={props.header}
       testID={props.testID ? `${props.testID}-loading` : undefined} />;

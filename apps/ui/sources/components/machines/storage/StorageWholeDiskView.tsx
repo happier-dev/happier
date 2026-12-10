@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { View } from 'react-native';
 import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -762,12 +763,12 @@ function ScanProgress(
               {progress.usedBytes === undefined
                 ? t('machineStorage.disk.progressMetaOpen', {
                     sized: formatMachineBytes(progress.sizedBytes, 'storage'),
-                    items: progress.items.toLocaleString(getPreferredLanguage()),
+                    items: formatWithCachedNumberFormatter(progress.items, getPreferredLanguage()),
                   })
                 : t('machineStorage.disk.progressMeta', {
                     sized: formatMachineBytes(progress.sizedBytes, 'storage'),
                     used: formatMachineBytes(progress.usedBytes, 'storage'),
-                    items: progress.items.toLocaleString(getPreferredLanguage()),
+                    items: formatWithCachedNumberFormatter(progress.items, getPreferredLanguage()),
                   })}
             </Text>
             <View style={styles.grow} />

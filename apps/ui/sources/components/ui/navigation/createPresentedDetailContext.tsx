@@ -16,7 +16,7 @@ export function createPresentedDetailContext<T>() {
     function Provider(props: Readonly<{ children: React.ReactNode }>) {
         const [model, setModel] = React.useState<T | null>(null);
         // Embedded detail pages borrow chrome from their containing detail and return it on close.
-        const presentations = React.useRef(new Map<object, { model: T; depth: number }>());
+        const [presentations] = React.useState(() => ({ current: new Map<object, { model: T; depth: number }>() }));
         const update = React.useCallback(() => {
             let selected: { model: T; depth: number } | undefined;
             for (const entry of presentations.current.values()) {

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
@@ -634,7 +635,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
       ) : null}
       {summary.missingMoneyCount > 0 ? (
         <Text style={[styles.reasonLabel, caption]} testID={`${props.testID}.unpriced`}>
-          {t('usage.board.page.factUnpriced')} · {t('usage.board.page.unpricedRecords', { count: summary.missingMoneyCount.toLocaleString() })} ·{' '}
+          {t('usage.board.page.factUnpriced')} · {t('usage.board.page.unpricedRecords', { count: formatWithCachedNumberFormatter(summary.missingMoneyCount) })} ·{' '}
           {t('usage.board.page.unpricedCaption')}
         </Text>
       ) : null}

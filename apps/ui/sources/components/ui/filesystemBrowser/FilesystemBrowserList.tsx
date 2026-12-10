@@ -144,5 +144,7 @@ export const FilesystemBrowserList = React.memo(function FilesystemBrowserList(p
             ref={props.listRef}
         />
     );
-    return props.treeRole ? <View {...{ dataSet: props.treeDataSet }} style={{ flex: 1, minHeight: 0 }}>{list}</View> : list;
+    return props.treeRole ? <View {...{ dataSet: props.treeDataSet }} style={TREE_WRAPPER_STYLE}>{list}</View> : list;
 });
+
+const TREE_WRAPPER_STYLE = { flex: 1, minHeight: 0 } as const;

@@ -1,11 +1,11 @@
 import * as React from 'react';
-import { Platform, View, useWindowDimensions } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-sdk/ui';
 import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 
 import { useAtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
-import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
@@ -31,14 +31,13 @@ import {
 /** The New Session field and its resting chrome, without the full editor or live controls. */
 export function AgentInputNewSessionRestingBox(props: Readonly<{ input: React.ReactNode; trailing?: React.ReactNode }>) {
     const { theme } = useUnistyles();
-    const { width } = useWindowDimensions();
     const boundary = useAtmosphereBandBoundary();
     const glass = isGlassComposerSurface({ setting: useSetting('composerSurfaceStyle') });
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const inputSurface = { surface: 'composer', part: 'input', state: 'default' } as const;
     // The live composer's rhythm for this pointer, so opening the field never moves its line or its rails.
     const rhythm = useAgentInputFieldRhythm();
-    const phone = isMobileLayoutWidth(width);
+    const phone = useIsMobileLayoutWidth();
     const rhythmStyles = React.useMemo(() => ({
         panel: { paddingTop: resolveAgentInputPanelPaddingTop(phone ? resolveAgentInputPhonePanelPaddingX(theme) : theme.space.s8, rhythm) },
         rails: { height: rhythm.chipRailGap + NEW_SESSION_RESTING_RAILS_HEIGHT_PX },

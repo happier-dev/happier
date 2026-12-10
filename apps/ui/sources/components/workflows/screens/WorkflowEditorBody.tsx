@@ -945,7 +945,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         anchorRef: React.RefObject<View | null>;
         tab: WorkflowStepIoCentreTab;
     }> | null>(null);
-    const promptFocusByBlockId = React.useRef(new Map<string, () => void>());
+    const [promptFocusByBlockId] = React.useState(() => ({ current: new Map<string, () => void>() }));
     /**
      * The one prompt being edited. Every other prompt is its static picture, so a long workflow
      * mounts one live composer, not one per step; pressing, tabbing into or focusing a prompt

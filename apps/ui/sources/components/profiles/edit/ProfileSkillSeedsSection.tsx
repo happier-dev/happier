@@ -33,10 +33,10 @@ export function ProfileSkillSeedsSection(props: Readonly<{
         () => new Map((library.unavailableItems ?? []).filter(item => item.reason !== 'not_found').map(item => [item.skillId, item])),
         [library.unavailableItems],
     );
-    const candidates = React.useMemo(
-        () => library.items.filter(item => !seeds.includes(item.skillId)),
-        [library.items, seeds],
-    );
+    const candidates = React.useMemo(() => {
+        const selected = new Set(seeds);
+        return library.items.filter(item => !selected.has(item.skillId));
+    }, [library.items, seeds]);
     const ready = library.status === 'ready';
     const remove = React.useCallback(
         (skillId: string) => onChange(seeds.filter(id => id !== skillId)),

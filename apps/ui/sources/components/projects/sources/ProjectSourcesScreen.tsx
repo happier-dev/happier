@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { useWindowFontScale } from '@/utils/platform/useWindowFontScale';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { COLLECTION_RAIL_MIN_WIDTH_PX, HappierListDetailLayout } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_COLLECTION_RAIL_WIDTH_PX } from '@happier-dev/plugin-ui/advanced';
@@ -124,7 +125,7 @@ const ProjectSourcesCollection = React.memo(function ProjectSourcesCollection(
   const router = useRouter();
   const navigateToOpen = useNavigateToProjectOpen();
   const { theme } = useUnistyles();
-  const { fontScale } = useWindowDimensions();
+  const fontScale = useWindowFontScale();
   const railWidth = useCollectionRailWidth('project-sources');
   const params = useLocalSearchParams<{ source?: string | string[] }>();
   const requested = props.selectedSourceId ?? readParam(params.source);

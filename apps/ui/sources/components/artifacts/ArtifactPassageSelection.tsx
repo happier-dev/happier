@@ -324,7 +324,7 @@ function WebPassageSelection(
       ? paint.segments : [{ kind: 'prose', start: 0, markdown: props.markdown }],
     [paint, props.markdown],
   );
-  const segmentViews = React.useRef(new Map<number, View>());
+  const [segmentViews] = React.useState(() => ({ current: new Map<number, View>() }));
   const segmentsRef = React.useRef(segments);
   segmentsRef.current = segments;
   const [selected, setSelected] = React.useState<Selected | null>(null);
@@ -336,7 +336,7 @@ function WebPassageSelection(
     const measured = (frame.current as unknown as HTMLElement | null)?.getBoundingClientRect?.().width;
     if (measured) setWidth(measured);
   }, []);
-  const cardViews = React.useRef(new Map<string, View>());
+  const [cardViews] = React.useState(() => ({ current: new Map<string, View>() }));
   const [marks, setMarks] = React.useState<
     ReadonlyMap<string, readonly Rect[]>
   >(new Map());

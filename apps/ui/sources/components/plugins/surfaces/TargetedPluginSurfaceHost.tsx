@@ -330,17 +330,19 @@ export function TargetedPluginSurfaceHost(props: Readonly<{
     target: DaemonPluginUiTargetedSurfaceMountV1['target'];
     renderMountedSurface: (request: TargetedPluginSurfaceMountRequest) => React.ReactNode;
 }>): React.ReactElement | null {
-    const request = props.presentation
-        ? readTargetedPluginSurfaceReactMountRequest({
-            presentation: props.presentation,
-            mounts: props.mounts,
-            target: props.target,
-        })
-        : readTargetedPluginSurfaceMountRequest({
-            node: props.node,
-            mounts: props.mounts,
-            target: props.target,
-        });
+    const request = React.useMemo(() => (
+        props.presentation
+            ? readTargetedPluginSurfaceReactMountRequest({
+                presentation: props.presentation,
+                mounts: props.mounts,
+                target: props.target,
+            })
+            : readTargetedPluginSurfaceMountRequest({
+                node: props.node,
+                mounts: props.mounts,
+                target: props.target,
+            })
+    ), [props.mounts, props.node, props.presentation, props.target]);
     // An own presentation fallback is renderer-owned, including an explicit
     // `null`. Only an omitted property delegates to the caller fallback, so
     // presence — not value — is the fact this reads.
@@ -349,9 +351,13 @@ export function TargetedPluginSurfaceHost(props: Readonly<{
         && Object.prototype.hasOwnProperty.call(presentation, 'fallback')
         ? presentation.fallback
         : props.fallback;
-    if (!request) return <>{fallback}</>;
-    const mountedRequest = fallback === undefined
-        ? request
-        : Object.freeze({ ...request, fallback });
+    const mountedRequest = React.useMemo(() => (
+        !request
+            ? null
+            : fallback === undefined
+                ? request
+                : Object.freeze({ ...request, fallback })
+    ), [fallback, request]);
+    if (!mountedRequest) return <>{fallback}</>;
     return <>{props.renderMountedSurface(mountedRequest)}</>;
 }

@@ -45,10 +45,10 @@ export function useAcknowledgedBoardWidgetArrivals(
     const ready = acknowledged !== null;
     const ids = React.useMemo(() => (ready ? (placements ?? []).map(placement => placement.instance.id) : null), [ready, placements]);
     const seen = useSessionBoardArrivals(ids);
-    const captured = React.useRef(new Map<string, Readonly<{
+    const [captured] = React.useState(() => ({ current: new Map<string, Readonly<{
         placement: WorkBoardWidgetPlacementV1;
         capture: NonNullable<ReturnType<typeof captureWorkBoardWidgetMoveV1>>;
-    }>>());
+    }>>() }));
     if (acknowledged) {
         for (const placement of placements ?? []) {
             const id = placement.instance.id;

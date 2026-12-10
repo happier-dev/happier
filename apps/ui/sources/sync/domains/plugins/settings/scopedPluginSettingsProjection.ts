@@ -1590,7 +1590,7 @@ export function useScopedPluginSettingsProjection(
     const previousRecordKeyRef = React.useRef(recordKey);
     const previousAccountLifetimeRef = React.useRef(params.accountLifetime);
     const dirtyDraftsRef = React.useRef<Drafts>(EMPTY_DRAFTS);
-    const draftVersionByKeyRef = React.useRef(new Map<string, number>());
+    const [draftVersionByKeyRef] = React.useState(() => ({ current: new Map<string, number>() }));
     const [dirtyDrafts, setDirtyDrafts] = React.useState<Drafts>(EMPTY_DRAFTS);
 
     React.useEffect(() => {

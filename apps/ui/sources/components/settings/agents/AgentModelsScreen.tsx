@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ModelVisibilityRefV1 } from '@happier-dev/protocol/providers/model-selection';
@@ -442,7 +443,7 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
                 <Text testID="agent-models.freshness" style={[styles.footerText, { color: theme.colors.text.secondary }]}>
                     {t('settingsAgents.detailPage.modelsListsChecked', {
                         machine: machineName,
-                        time: new Date(listsCheckedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
+                        time: formatWithCachedDateTimeFormatter(listsCheckedAt, undefined, MODEL_CHECKED_TIME_FORMAT_OPTIONS),
                     })}
                 </Text>
                 <RoundButton
@@ -581,3 +582,5 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
     },
 }));
+
+const MODEL_CHECKED_TIME_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: 'numeric', minute: '2-digit' });

@@ -237,7 +237,7 @@ function SessionBoardControllerRuntimeOwner(props: React.PropsWithChildren<Reado
         props.address.sessionId,
         pluginRuntime,
     );
-    const viewFocusTargetsRef = React.useRef(new Map<string, FocusReturnTarget>());
+    const [viewFocusTargetsRef] = React.useState(() => ({ current: new Map<string, FocusReturnTarget>() }));
     const viewActionsFocusTargetRef = React.useRef<FocusReturnTarget>(null);
     const onViewFocusTargetChange = React.useCallback((viewId: string, target: FocusReturnTarget) => {
         if (target == null) viewFocusTargetsRef.current.delete(viewId);

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
@@ -139,7 +140,7 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
     [cleanup, list],
   );
   const number = (value: number) =>
-    value.toLocaleString(language);
+    formatWithCachedNumberFormatter(value, language);
 
   return (
     <View testID="machine-storage-worktrees" onLayout={layout.onLayout}>

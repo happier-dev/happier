@@ -363,7 +363,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     enabled?: boolean;
 }>>) {
     const enabled = props.enabled !== false;
-    const gestures = React.useRef(new Set<KeyboardGesture>());
+    const [gestures] = React.useState(() => ({ current: new Set<KeyboardGesture>() }));
     const registerGesture = React.useCallback((gesture: KeyboardGesture) => {
         gestures.current.add(gesture);
         return () => { gestures.current.delete(gesture); gesture.cancel(); };

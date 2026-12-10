@@ -56,11 +56,11 @@ export function useMachineResourceLiveDemand(machineKeys: readonly MachineResour
         : (stableMonitoringKeysRef.current = enabledKeys);
     const monitoring = useMonitoringTargets(monitoringKeys);
     const identities = useMachineDaemonReadIdentities(monitoringKeys);
-    const versions = React.useRef(new WeakMap<(typeof identities)[number], number | null | undefined>());
+    const [versions] = React.useState(() => ({ current: new WeakMap<(typeof identities)[number], number | null | undefined>() }));
     const demandKeys = React.useMemo(() => new WeakMap<ReadIdentity, string>(), [options.detail]);
     const projection = React.useRef<{ monitoring: typeof monitoring; targets: Map<string, Target> } | null>(null);
     // One demand per Machine. Roster changes keep surviving reads and watches.
-    const demands = React.useRef(new Map<string, Demand>());
+    const [demands] = React.useState(() => ({ current: new Map<string, Demand>() }));
 
     React.useEffect(() => {
         for (const [index, identity] of identities.entries()) {

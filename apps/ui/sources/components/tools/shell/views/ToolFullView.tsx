@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
+import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 import { ToolCall, Message } from "@happier-dev/session-core/messages";
 import { CodeView } from '@/components/ui/media/CodeView';
 import { Metadata } from '@happier-dev/session-core/state';
@@ -163,7 +164,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     // Check if there's a specialized content view for this tool.
     // ToolFullView always renders the same tool renderer in `detailLevel="full"` mode.
     const SpecializedFullView = getToolViewComponent(normalizedToolName);
-    const screenWidth = useWindowDimensions().width;
+    const widePadding = useWindowWidthAtLeast(701);
     const toolViewShowDebugByDefault = useSetting('toolViewShowDebugByDefault');
     const permissionPromptSurface = useSetting('permissionPromptSurface');
     const [showDebug, setShowDebug] = React.useState<boolean>(toolViewShowDebugByDefault);
@@ -274,7 +275,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         const transcriptHeader = pageHeader && toolTranscriptHeader ? <>{pageHeader}{toolTranscriptHeader}</> : pageHeader ?? toolTranscriptHeader;
 
         return (
-            <View style={[styles.container, { paddingHorizontal: screenWidth > 700 ? 16 : 0 }]}>
+            <View style={[styles.container, { paddingHorizontal: widePadding ? 16 : 0 }]}>
                 <View style={[styles.contentWrapper, contentMaxWidthStyle, { flex: 1, minHeight: 0 }]}>
                     <View style={styles.transcriptSection}>
                         <TranscriptNicknameSidechainScope sidechainId={transcriptDatasetIdentity}>

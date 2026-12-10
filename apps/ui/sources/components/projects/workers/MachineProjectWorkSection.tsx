@@ -224,11 +224,24 @@ export function FreshCopyRow(
   // The executor's typed dependencies, named from your own operations where known (31s3).
   const active = useActiveActionOperations();
   const dependencies = props.notice?.dependencies ?? [];
-  const ownDependency = dependencies
-    .map((dependency) => active.find((operation) => operation.snapshot.operationId === dependency.operationId))
-    .find((operation) => operation !== undefined) ?? null;
+  const activeById = React.useMemo(() => {
+    if (dependencies.length === 0 || active.length === 0) return null;
+    const map = new Map<string, (typeof active)[number]>();
+    for (const operation of active) map.set(operation.snapshot.operationId, operation);
+    return map;
+  }, [active, dependencies.length]);
+  let ownDependency: (typeof active)[number] | null = null;
+  if (activeById) {
+    for (const dependency of dependencies) {
+      const match = activeById.get(dependency.operationId);
+      if (match !== undefined) {
+        ownDependency = match;
+        break;
+      }
+    }
+  }
   const dependencyLines = dependencies.map((dependency) => {
-    const operation = active.find((candidate) => candidate.snapshot.operationId === dependency.operationId);
+    const operation = activeById?.get(dependency.operationId);
     const ref = operation?.snapshot.domainRef;
     const name = (ref?.kind === 'projectCommand' ? ref.script?.name : null) ?? operation?.snapshot.title ?? t('projectWorkers.dependencyOther');
     return `${name} · ${DEPENDENCY_STATE[dependency.state]()}`;

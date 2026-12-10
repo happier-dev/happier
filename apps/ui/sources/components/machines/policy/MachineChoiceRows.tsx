@@ -55,17 +55,16 @@ export function useMachineChoices(
       }),
     [machineIds, names, pickerRows.length],
   );
-  const addItems = React.useMemo(
-    () =>
-      pickerRows
-        .filter((row) => !machineIds.includes(row.candidate.target.machineId))
-        .map((row) => ({
+  const addItems = React.useMemo(() => {
+    const selectedIds = new Set(machineIds);
+    return pickerRows
+      .filter((row) => !selectedIds.has(row.candidate.target.machineId))
+      .map((row) => ({
           id: row.candidate.target.machineId,
           title: row.candidate.displayName,
           testID: `${testIDPrefix}:add:${row.candidate.target.machineId}`,
-        })),
-    [machineIds, pickerRows, testIDPrefix],
-  );
+      }));
+  }, [machineIds, pickerRows, testIDPrefix]);
   return { rows, addItems };
 }
 

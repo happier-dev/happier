@@ -574,7 +574,7 @@ function WidgetAreaPlacements(props: PlacementsProps): React.ReactElement {
     }, [byId]);
     // A group child draws plain inside its group. Its placement and group position keep their
     // identity while the layout is unchanged, so the memoized item skips unrelated area renders.
-    const groupChildren = React.useRef(new Map<string, Readonly<{ source: WidgetPlacementV1; placement: WidgetPlacementV1; parent: WidgetAreaGroupChild }>>());
+    const [groupChildren] = React.useState(() => ({ current: new Map<string, Readonly<{ source: WidgetPlacementV1; placement: WidgetPlacementV1; parent: WidgetAreaGroupChild }>>() }));
     const retainGroupChild = (instanceId: string, source: WidgetPlacementV1, next: WidgetAreaGroupChild) => {
         const prior = groupChildren.current.get(instanceId);
         const parent = prior && prior.parent.group === next.group && prior.parent.index === next.index && prior.parent.wide === next.wide

@@ -335,9 +335,9 @@ export function WorkflowBlockListEditor(
     () => listWorkflowBlockOrdinalsV1(draft.blocks),
     [draft.blocks],
   );
-  const actionPresentations = React.useRef(new Map<string, WorkflowActionRowPresentation>());
+  const [actionPresentations] = React.useState(() => ({ current: new Map<string, WorkflowActionRowPresentation>() }));
   const nextActionPresentations = new Map<string, WorkflowActionRowPresentation>();
-  const stepPresentations = React.useRef(new Map<string, WorkflowStepRowPresentation>());
+  const [stepPresentations] = React.useState(() => ({ current: new Map<string, WorkflowStepRowPresentation>() }));
   const nextStepPresentations = new Map<string, WorkflowStepRowPresentation>();
   for (const block of blocks) {
     if (block.kind === 'action') {
@@ -382,9 +382,8 @@ export function WorkflowBlockListEditor(
   const [engagement] = React.useState(createWorkflowRowEngagement);
 
   // A leaf block's row is its card; a container's row spans its whole body, so only its own control anchors.
-  const cardRefs = React.useRef(
-    new Map<string, React.RefObject<View | null>>(),
-  );
+  const [cardRefs] = React.useState(() => ({ current: new Map<string, React.RefObject<View | null>>(),
+   }));
   const cardRefFor = React.useCallback(
     (blockId: string): React.RefObject<View | null> => {
       const existing = cardRefs.current.get(blockId);

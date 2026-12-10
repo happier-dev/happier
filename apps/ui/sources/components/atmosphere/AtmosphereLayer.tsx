@@ -169,14 +169,14 @@ const AtmospherePicture = React.memo(function AtmospherePicture(
   const renderGroup = React.useMemo(() => ({}), []);
   const frame = atmospherePictureFrame(layout, props.windowFrame, scene);
   const [ready, setReady] = React.useState(false);
-  const paintedCanvases = React.useRef(new Set<object>());
+  const [paintedCanvases] = React.useState(() => new Set<object>());
   // Readiness follows presented pixels, including a surviving split projection. A new source keeps
   // the old pixels in the same canvas until its own render lands; a replacement canvas starts empty.
   const onPresentationChange = React.useCallback((canvas: object, painted: boolean) => {
-    if (painted) paintedCanvases.current.add(canvas);
-    else paintedCanvases.current.delete(canvas);
-    setReady(paintedCanvases.current.size > 0);
-  }, []);
+    if (painted) paintedCanvases.add(canvas);
+    else paintedCanvases.delete(canvas);
+    setReady(paintedCanvases.size > 0);
+  }, [paintedCanvases]);
   const covers = atmosphere.shown && (atmosphere.source === 'planet' || (record ? (layout === 'wallpaper' ? ready : true) : false));
   const behind = covers ? atmosphere.atmosphereBehind : 'none';
   React.useEffect(() => {
@@ -365,7 +365,7 @@ const AtmospherePicture = React.memo(function AtmospherePicture(
 function PictureCanvas({ onPresentationChange, ...props }: Omit<BackdropCanvasProps, 'onReady'> & Readonly<{
   onPresentationChange: (canvas: object, painted: boolean) => void;
 }>) {
-  const canvas = React.useRef({}).current;
+  const canvas = React.useRef({});
   React.useLayoutEffect(() => () => onPresentationChange(canvas, false), [canvas, onPresentationChange]);
   const onReady = React.useCallback(() => onPresentationChange(canvas, true), [canvas, onPresentationChange]);
   return <BackdropCanvas {...props} onReady={onReady} />;

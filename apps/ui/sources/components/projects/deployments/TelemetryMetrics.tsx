@@ -35,7 +35,7 @@ import {
 import { serviceCheckWindowEnds } from './serviceCheckPresentation';
 import { TelemetryCard } from './TelemetryCard';
 import { DeploymentTelemetryComparison } from './DeploymentTelemetryComparison';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 const METRICS_PROJECTION: PluginUiResourceProjection<ReturnType<typeof readTelemetryCaptureMetricsSnapshot>> = {
   decode: content => readTelemetryCaptureMetricsSnapshot(content.bytes),
@@ -223,7 +223,7 @@ export function TelemetryMetrics(props: Readonly<{
           return <View key={id} style={[styles.chart, twoUp ? styles.chartHalf : null]}
             testID={`project-deployments.telemetry.metrics.${id}`}>
             <TelemetryChartHead title={title} latest={value === undefined ? '—'
-              : `${value.toLocaleString(locale)}${id === 'gc' && measurement?.unit ? ` ${measurement.unit}` : ''}`}
+              : `${formatWithCachedNumberFormatter(value, locale)}${id === 'gc' && measurement?.unit ? ` ${measurement.unit}` : ''}`}
               detail={value === undefined ? t('deploymentTelemetry.metrics.notReported') : null} />
           </View>;
         })}

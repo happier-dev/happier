@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineResourceAttentionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
@@ -202,14 +203,14 @@ export const MachineMoreFrom = React.memo(function MachineMoreFrom(
     ? (['files', 'ptys', 'processes', 'inotify'] as const).flatMap((key) => {
         const limit = limits[key];
         if (!limit) return [];
-        const values = { name: t(LIMIT_KEYS[key]), used: limit.used.toLocaleString() };
+        const values = { name: t(LIMIT_KEYS[key]), used: formatWithCachedNumberFormatter(limit.used) };
         return [
           {
             key,
             // The signed/unsigned 64-bit kernel infinity sentinels round to these JSON numbers.
             value: limit.max === 2 ** 63 || limit.max === 2 ** 64
               ? t('machineVitals.more.limits.unlimitedEntry', values)
-              : t('machineVitals.more.limits.entry', { ...values, max: limit.max.toLocaleString() }),
+              : t('machineVitals.more.limits.entry', { ...values, max: formatWithCachedNumberFormatter(limit.max) }),
             tone: resolveLimitTone(props.attention, key),
           },
         ];

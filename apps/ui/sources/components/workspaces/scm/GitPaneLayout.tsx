@@ -58,7 +58,7 @@ const GitHistoryScroll = React.memo(function GitHistoryScroll(props: Readonly<{
     timeline: React.ReactElement<GitTimelineSectionProps> | null;
 }>) {
     const scrollRef = React.useRef<ScrollView>(null);
-    const rowsRef = React.useRef(new Map<string, { y: number; height: number }>());
+    const [rowsRef] = React.useState(() => ({ current: new Map<string, { y: number; height: number }>() }));
     const anchorRef = React.useRef<{ sha: string; y: number } | null>(null);
     const offsetRef = React.useRef(0);
     React.useLayoutEffect(() => {

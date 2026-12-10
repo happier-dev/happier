@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { Pressable, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import type { UsageRecapComposed } from '@happier-dev/protocol/usage/usageRecap';
@@ -356,7 +357,7 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
             barAppearance={{ minimumVisibleFraction: 0.1, fillOpacity: 0.92, zeroFillOpacity: 0.25, trackColor: theme.colors.background.canvas }}
             rows={slide.visual.rows.map(row => ({ ...row, id: row.label, color: accentColor }))}
             renderRow={(row, rowVisual) => <ChartTooltip triggerTestID={`usage-rank-bar-${row.label}`} title={row.label}
-                value={row.value?.toLocaleString() ?? t('usage.board.plans.cellUnknown')} accentColor={accentColor}>{rowVisual}</ChartTooltip>} />;
+                value={row.value != null ? formatWithCachedNumberFormatter(row.value) : t('usage.board.plans.cellUnknown')} accentColor={accentColor}>{rowVisual}</ChartTooltip>} />;
     }
 
     return (

@@ -87,7 +87,7 @@ export const CommitProposalView = React.memo(function CommitProposalView(props: 
     const [focused, setFocused] = React.useState<string | null>(null);
     const [openGroups, setOpenGroups] = React.useState<ReadonlySet<string>>(() => new Set());
     const scrollRef = React.useRef<ScrollView | null>(null);
-    const groupY = React.useRef(new Map<string, number>());
+    const [groupY] = React.useState(() => ({ current: new Map<string, number>() }));
     /** Group positions are measured inside the groups column; the column's own offset completes them. */
     const groupsTop = React.useRef(0);
 

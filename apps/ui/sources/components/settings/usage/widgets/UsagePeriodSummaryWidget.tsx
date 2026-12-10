@@ -1,4 +1,5 @@
 import { readUsageStreak } from '@happier-dev/protocol/usage/usageActivitySummary';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { UsagePeriodSummaryBody, type UsageSummaryMetric } from '@happier-dev/plugin-ui/presentation';
@@ -97,7 +98,7 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const intervals = measuredIntervals?.coverage === 'complete_for_supplied_facts' ? measuredIntervals : null;
   const subline = [
     comparison !== null ? t('usage.board.page.vsPrevious') : null,
-    t('usage.board.page.sessionsCount', { count: view.hero.sessions.toLocaleString() }),
+    t('usage.board.page.sessionsCount', { count: formatWithCachedNumberFormatter(view.hero.sessions) }),
     // Only beside what you paid: when the Cost column shows the same API-priced amount, the line would say it twice
     // (design clarity 1203 #10).
     !cost && invoice?.amountUsd != null && apiEquivalent?.amountUsd != null

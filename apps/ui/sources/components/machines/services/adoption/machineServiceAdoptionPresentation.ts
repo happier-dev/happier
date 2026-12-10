@@ -17,5 +17,13 @@ export function canAdoptMachineService(row: MachineServiceRowV1): boolean {
 
 /** How many captured variables still need a value or a saved secret. The Action refuses any other set of bindings. */
 export function machineServiceAdoptionMissing(variables: readonly Variable[], bindings: readonly Pick<EnvironmentVariableBindingV1, 'name' | 'phase'>[]): number {
-  return variables.filter(variable => !bindings.some(binding => binding.name === variable.name && binding.phase === variable.phase)).length;
+  if (variables.length === 0) return 0;
+  if (bindings.length === 0) return variables.length;
+  const boundKeys = new Set<string>();
+  for (const binding of bindings) boundKeys.add(`${binding.phase}\u0000${binding.name}`);
+  let missing = 0;
+  for (const variable of variables) {
+    if (!boundKeys.has(`${variable.phase}\u0000${variable.name}`)) missing += 1;
+  }
+  return missing;
 }

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, useWindowDimensions } from 'react-native';
+import { Dimensions, Platform } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useSessionCockpitSurfaceNavigation } from '@/components/workspaceCockpit/session/SessionCockpitSurfaceNavigation';
 import { resolveSessionPaneScreenRoutePath } from '@/components/workspaceCockpit/session/sessionCockpitState';
@@ -16,7 +16,6 @@ export function useSessionFilePaneNavigation(params: Readonly<{ scopeId: string;
     const router = useRouter();
     const cockpit = useSessionCockpitSurfaceNavigation();
     const switchSurface = cockpit?.switchSurface;
-    const { width } = useWindowDimensions();
     const deviceType = useDeviceType();
     const multiPaneEnabled = useLocalSetting('uiMultiPanePanelsEnabled') !== false;
     const paneLayout = useOptionalAppPaneScopeLayout();
@@ -28,7 +27,7 @@ export function useSessionFilePaneNavigation(params: Readonly<{ scopeId: string;
             return;
         }
         const single = paneSupportsMultiPane !== null ? !paneSupportsMultiPane : resolvePaneLayout({
-            containerWidthPx: width,
+            containerWidthPx: Dimensions?.get?.('window')?.width ?? 0,
             deviceType: resolveMultiPaneDeviceType({ platform: Platform.OS, deviceType }),
             multiPaneEnabled,
             rightOpen: true,
@@ -40,6 +39,6 @@ export function useSessionFilePaneNavigation(params: Readonly<{ scopeId: string;
         if (single) {
             router.push(resolveSessionPaneScreenRoutePath(params.sessionId, surface, { serverId: params.serverId }));
         }
-    }, [switchSurface, deviceType, multiPaneEnabled, paneSupportsMultiPane, params.serverId, params.sessionId, router, width]);
+    }, [switchSurface, deviceType, multiPaneEnabled, paneSupportsMultiPane, params.serverId, params.sessionId, router]);
     return useWorkspaceFilePaneNavigation(params.scopeId, onNavigate);
 }

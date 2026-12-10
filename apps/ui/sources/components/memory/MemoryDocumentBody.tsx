@@ -512,7 +512,8 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
   const viewFacts = view?.facts;
   React.useEffect(() => {
     setCollapsing((list) => {
-      const next = list.filter((entry) => !entry.settled || (viewFacts ?? []).some((fact) => fact.id === entry.fact.id));
+      const viewFactIds = viewFacts && viewFacts.length > 0 ? new Set(viewFacts.map((fact) => fact.id)) : null;
+      const next = list.filter((entry) => !entry.settled || (viewFactIds !== null && viewFactIds.has(entry.fact.id)));
       return next.length === list.length ? list : next;
     });
   }, [viewFacts]);

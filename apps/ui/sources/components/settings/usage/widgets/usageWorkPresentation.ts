@@ -1,4 +1,5 @@
 import { addUsageMeasuredTokens, aggregateUsageContributionCosts, compareUsageMeasurementsDescending, createEmptyUsageCost, createEmptyUsageTokens, createUsageCostPartitionAccumulator, selectResolvedUsageCost, type UsageSelectedCostAccumulator } from '@happier-dev/protocol/usage/usageAggregation';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { UsageAnalyticsTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
 import type { RepositoryCheckpointCommitEvidence } from '@happier-dev/protocol/sessions/changes/types';
@@ -220,7 +221,7 @@ export function usageWorkCauseLabel(cause: UsageWorkUnreadCause): string {
   }
   return t(cause.kind === 'unreachable' ? 'usage.board.work.workUnreadUnreachable' : 'usage.board.work.workUnreadOther', {
     count: cause.count,
-    formattedCount: cause.count.toLocaleString(getPreferredLanguage()),
+    formattedCount: formatWithCachedNumberFormatter(cause.count, getPreferredLanguage()),
   });
 }
 

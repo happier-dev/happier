@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
@@ -165,7 +166,7 @@ function MachineWorktreesWidgetBody(
     );
   }
   const number = (value: number) =>
-    value.toLocaleString(getPreferredLanguage());
+    formatWithCachedNumberFormatter(value, getPreferredLanguage());
   const hero = (
     <View testID={`${props.testID}.hero`} style={styles.hero}>
       <View style={styles.valueRow}>

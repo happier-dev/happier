@@ -257,7 +257,7 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
         paneRef.current = pane;
         controlledDestinationRef.current = controlledDestination;
     }, [controlledDestination, pane]);
-    const startEditingFileHandlersRef = React.useRef(new Map<string, () => void>());
+    const [startEditingFileHandlersRef] = React.useState(() => ({ current: new Map<string, () => void>() }));
     const getStartEditingFileHandler = React.useCallback((tabKey: string, isPreview: boolean): () => void => {
         const cacheKey = `${tabKey}:${isPreview ? 'preview' : 'pinned'}`;
         const cached = startEditingFileHandlersRef.current.get(cacheKey);

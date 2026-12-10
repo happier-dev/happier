@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { StyleSheet as NativeStyleSheet, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -67,7 +68,7 @@ export function FilePageInfoDialog(
     rows.push({
       id: 'lines',
       label: t('files.pane.page.infoLines'),
-      value: facts.lineCount.toLocaleString(),
+      value: formatWithCachedNumberFormatter(facts.lineCount),
     });
   if (typeof facts.sizeBytes === 'number')
     rows.push({

@@ -144,7 +144,7 @@ export function readApprovalAcceptedOperationId(request: ApprovalRequest): strin
 function useApprovalAcceptedOperation(request: ApprovalRequest, serverId: string | null): Readonly<{
     title: string; text: string; active: boolean;
 }> | null {
-    const operationId = readApprovalAcceptedOperationId(request);
+    const operationId = React.useMemo(() => readApprovalAcceptedOperationId(request), [request]);
     // Operations are keyed by the Home's scope id, not by this device's profile id for it.
     const operationServerId = operationId && serverId ? resolveServerProfileScopeIdForIdentifier(serverId) : null;
     const operation = useActionOperation({ serverId: operationServerId, operationId: operationId ?? '' });

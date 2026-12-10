@@ -288,7 +288,7 @@ function FileContentPanelInner({
     const codeScrollContentRef = React.useRef<View>(null);
     const codeScrollOffsetRef = React.useRef(0);
     const codeScrollHeightRef = React.useRef(0);
-    const codeViewportListeners = React.useRef(new Set<() => void>());
+    const [codeViewportListeners] = React.useState(() => ({ current: new Set<() => void>() }));
     const externalCodeScrollView = React.useMemo(() => ({
         scrollRef: codeScrollRef,
         contentRef: codeScrollContentRef,

@@ -656,7 +656,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
      * Run change, cannot lose someone's own words. This is the one reviewed
      * buffer, not a second recovery store, and nothing here is persisted.
      */
-    const recoveryTexts = React.useRef(new Map<string, Readonly<{ continuation?: string; replacement?: string }>>()).current;
+    const [recoveryTexts] = React.useState(() => new Map<string, Readonly<{ continuation?: string; replacement?: string }>>());
 
     const activityListRef = React.useRef<VirtualizedListRef | null>(null);
     const activityScrollOffsetRef = React.useRef(0);

@@ -572,7 +572,7 @@ export function useFileBlameRegion(
   React.useLayoutEffect(() => {
     openRunStore.set(openRunId);
   }, [openRunId, openRunStore]);
-  const anchors = React.useRef(new Map<string, View>());
+  const [anchors] = React.useState(() => ({ current: new Map<string, View>() }));
   const anchorRef = React.useRef<View | null>(null);
   const registerAnchor = React.useCallback(
     (runId: string, node: View | null) => {

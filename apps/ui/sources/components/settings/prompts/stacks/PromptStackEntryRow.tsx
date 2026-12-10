@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -69,7 +70,7 @@ export const PromptStackEntryRow = React.memo(function PromptStackEntryRow(props
         }
         if (props.onBudgetChange) {
             for (const choice of promptStackBudgetChoices(entry.maxChars, {
-                everything: t('contextPages.load.everything'), words: count => t('contextPages.load.words', { count: count.toLocaleString() }),
+                everything: t('contextPages.load.everything'), words: count => t('contextPages.load.words', { count: formatWithCachedNumberFormatter(count) }),
             })) list.push({ id: `budget.${choice.maxChars ?? 'all'}`, title: choice.title, icon: 'file-text',
                 group: { id: 'budget', title: t('contextPages.load.title') },
                 selected: (entry.maxChars ?? null) === choice.maxChars, disabled: props.disabled,

@@ -1,7 +1,8 @@
 import * as React from 'react';
+import { useWindowFontScale } from '@/utils/platform/useWindowFontScale';
 import { AppShellTailContext } from '@/components/navigation/shell/appShellTail';
 import { Stack, usePathname } from '@/components/appShell/workspace/destinationRoute';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_COLLECTION_RAIL_WIDTH_PX } from '@happier-dev/plugin-ui/advanced';
 import {
@@ -56,7 +57,7 @@ export type SettingsCollectionLayoutProps = Readonly<{
 export const SettingsCollectionLayout = React.memo(function SettingsCollectionLayout(props: SettingsCollectionLayoutProps) {
     const pathname = usePathname().replace(/\/+$/, '');
     const { theme } = useUnistyles();
-    const { fontScale } = useWindowDimensions();
+    const fontScale = useWindowFontScale();
     const isModalPresentation = useDeviceType() !== 'phone';
     const preferredLanguage = getPreferredLanguage();
     const routes = React.useMemo(() => getSettingsStackScreenDefinitions(t, {

@@ -460,8 +460,16 @@ export function useProjectsListModel() {
         const serverId = activeServer.serverId;
         // The Session list census of this Home: the rows the sessions list itself draws.
         const sessions = Object.values(readSessionListRowsForServerId(storage.getState().sessionListRowsByServerId, serverId) ?? {});
-        const folders = listSessionFolders(sessions).filter(folder => !refs.some(ref => ref.machineId === folder.machineId
-            && isWorkspacePathWithinRootV1(folder.path, ref.rootPath)));
+        const refsByMachineId = new Map<string, typeof refs>();
+        for (const ref of refs) {
+            const existing = refsByMachineId.get(ref.machineId);
+            if (existing) existing.push(ref);
+            else refsByMachineId.set(ref.machineId, [ref]);
+        }
+        const folders = listSessionFolders(sessions).filter(folder => {
+            const machineRefs = refsByMachineId.get(folder.machineId);
+            return !machineRefs || !machineRefs.some(ref => isWorkspacePathWithinRootV1(folder.path, ref.rootPath));
+        });
         return [...accepted, ...folders.map((folder): ProjectsTreeProject => {
             const name = resolveWorkspacePathBasenameV1(folder.path) ?? folder.path;
             const where = readTreeMachine(folder.machineId);

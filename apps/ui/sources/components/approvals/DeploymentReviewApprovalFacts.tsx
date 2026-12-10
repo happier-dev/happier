@@ -969,8 +969,10 @@ export function describeDeploymentEnvironmentUpdateFields(
 ): ApprovalFieldsPresentation {
   const previews = describePreviewsChange(approval.previewTemplate, current);
   const nextServices = approval.definition?.services;
-  const removed = nextServices && current.services ? current.services.filter(service => !nextServices.includes(service)) : [];
-  const added = nextServices && current.services ? nextServices.filter(service => !current.services!.includes(service)) : [];
+  const nextServiceSet = nextServices && current.services ? new Set(nextServices) : null;
+  const currentServiceSet = nextServices && current.services ? new Set(current.services) : null;
+  const removed = nextServiceSet && current.services ? current.services.filter(service => !nextServiceSet.has(service)) : [];
+  const added = currentServiceSet && nextServices ? nextServices.filter(service => !currentServiceSet.has(service)) : [];
   const set = (approval.bindings?.set ?? []).flatMap(binding => binding.purpose === 'variable' ? [binding] : []);
   const removedVariables = (approval.bindings?.remove ?? []).flatMap(binding => binding.purpose === 'variable' ? [binding] : []);
   // A previews change says itself in one sentence that names the Environment, so it needs no Environment row.

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { FilesEditorAiSuggestionsV1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveProviderModelPickerVisibility } from '@happier-dev/protocol/providers/catalog/modelPickerVisibility';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -51,7 +52,7 @@ function AiSuggestionUsageRow() {
     const cost = usage.costReports > 0
         ? `${t('files.editing.aiSuggestions.reportedCost')}: ${formatUsageCost(usage.reportedCostUsd, 'USD')}`
         : t('files.editing.aiSuggestions.noCost');
-    return <SettingRow setting={rows.aiSuggestionsUsage} detail={usage.requested.toLocaleString()}
+    return <SettingRow setting={rows.aiSuggestionsUsage} detail={formatWithCachedNumberFormatter(usage.requested)}
         subtitle={cost} showChevron={false} />;
 }
 

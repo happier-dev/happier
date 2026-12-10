@@ -1,6 +1,7 @@
 import * as React from 'react';
+import { useWindowFontScale } from '@/utils/platform/useWindowFontScale';
 import { applySessionCompanionHumanIntent } from './presentation/sessionCompanionHumanAction';
-import { I18nManager, Platform, View, useWindowDimensions, type ViewProps } from 'react-native';
+import { I18nManager, Platform, View, type ViewProps } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
@@ -94,7 +95,7 @@ export const SessionCompanionHost = React.memo(function SessionCompanionHost(
     props: SessionCompanionHostProps,
 ) {
     const styles = stylesheet;
-    const { fontScale } = useWindowDimensions();
+    const fontScale = useWindowFontScale();
     const controller = useSessionCompanionController({
         sessionId: props.session.id,
         serverId: props.address.serverId,

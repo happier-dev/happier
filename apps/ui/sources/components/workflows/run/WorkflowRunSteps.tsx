@@ -211,7 +211,7 @@ export function WorkflowRunSteps(props: Readonly<{
     const presentationContext = React.useMemo(() => ({}), [draft, acceptedByBlockId, props.frozenChildren,
         props.inputs, props.sessionDisplayLabelsById, presentEngine, props.invocationStatusContext,
         props.runId, props.machineId, props.serverId, props.testIDPrefix, props.notStartedLabel, props.reviewerStatuses, sourceKey, preferredLanguage]);
-    const previousPresentations = React.useRef(new Map<string, StepPresentation>());
+    const [previousPresentations] = React.useState(() => ({ current: new Map<string, StepPresentation>() }));
     const factsByBlock = React.useMemo(() => {
         const result = new Map<string, StepOccurrenceFact[]>();
         for (const invocation of props.invocations) {

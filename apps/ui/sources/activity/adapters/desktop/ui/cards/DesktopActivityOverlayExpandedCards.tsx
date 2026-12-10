@@ -533,12 +533,16 @@ function ExpandedCardList(props: Readonly<{
         onContentSizeChange?.(width, height);
     }, [onContentSizeChange]);
     const initialIndex = props.focusRequested ? props.rows.findIndex(row => row.focus) : -1;
+    const resolvedHeight = Math.min(maxHeight, contentHeight ?? props.rows.length * PAGE_LIST_METRICS.rowMinHeightPx);
+    const listStyle = React.useMemo(
+        () => [style, { flexGrow: 0, flexShrink: 1, minHeight: 0, height: resolvedHeight }],
+        [resolvedHeight, style],
+    );
     return <VirtualizedList {...scroll} data={props.rows} keyExtractor={extractExpandedRowKey}
         renderItem={renderItem} estimatedItemSize={PAGE_LIST_METRICS.rowMinHeightPx}
         initialScrollIndex={initialIndex > 0 ? initialIndex : undefined}
         onContentSizeChange={handleContentSizeChange}
-        style={[style, { flexGrow: 0, flexShrink: 1, minHeight: 0,
-            height: Math.min(maxHeight, contentHeight ?? props.rows.length * PAGE_LIST_METRICS.rowMinHeightPx) }]} />;
+        style={listStyle} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

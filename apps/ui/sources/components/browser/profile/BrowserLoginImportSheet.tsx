@@ -191,13 +191,12 @@ export function BrowserLoginImportSheet(
   );
   const machineNames = useMachineDisplayNamesById(machineIds);
   // Machines shown together are named together: a same-named sibling gets the suffix that tells it apart.
-  const machineParts = React.useMemo(
-    () =>
-      resolveMachineDisplayNameParts(
-        machines.filter((m) => machineIds.includes(m.id)),
-      ),
-    [machineIds, machines],
-  );
+  const machineParts = React.useMemo(() => {
+    const machineIdSet = new Set(machineIds);
+    return resolveMachineDisplayNameParts(
+      machines.filter((m) => machineIdSet.has(m.id)),
+    );
+  }, [machineIds, machines]);
   const machineName = (id: string) => {
     const parts = machineParts.get(id);
     return parts

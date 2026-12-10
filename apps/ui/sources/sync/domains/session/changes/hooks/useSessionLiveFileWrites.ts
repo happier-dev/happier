@@ -16,9 +16,9 @@ function equalWrite(left: LiveFileWrite | undefined, right: LiveFileWrite): bool
 
 /** Both session and workspace consumers read the same canonical effective activity answer. */
 export function useLiveFileWritesFromSessionSnapshots(snapshots: readonly FileWriteSessionRunningSnapshot[], workspaceRoot: string | null, includeSidechains = false): ReadonlyMap<string, LiveFileWrite> {
-    const projected = React.useRef(new Map<string, Readonly<{
+    const [projected] = React.useState(() => ({ current: new Map<string, Readonly<{
         runningCalls: FileWriteSessionRunningSnapshot['runningCalls']; root: string | null; includeSidechains: boolean; writes: ReadonlyMap<string, LiveFileWrite>;
-    }>>());
+    }>>() }));
     const readNextRefreshAtMs = React.useCallback((nowMs: number) => {
         let next: number | null = null;
         for (const snapshot of snapshots) {

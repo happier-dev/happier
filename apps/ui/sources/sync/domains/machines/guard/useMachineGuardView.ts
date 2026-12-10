@@ -88,7 +88,7 @@ export function useMachinesGuardActivity(input: Readonly<{ serverId?: string | n
     }, [keys]);
     const states = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     // Demand per machine: a machine that turns unreadable releases only its own read; the others keep theirs.
-    const demands = React.useRef(new Map<string, () => void>());
+    const [demands] = React.useState(() => ({ current: new Map<string, () => void>() }));
     React.useEffect(() => {
         const enabled = JSON.parse(enabledId) as boolean[];
         const wanted = new Map(keys.flatMap((key, index) => (enabled[index] ? [[JSON.stringify(key), key] as const] : [])));

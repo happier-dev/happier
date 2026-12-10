@@ -1,5 +1,5 @@
 import React from "react";
-import { Platform, ScrollView, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
+import { Platform, ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
@@ -14,7 +14,8 @@ import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 
 import { AgentInputChipPickerDetailPane } from "./AgentInputChipPickerDetailPane";
-import { shouldShowAgentInputChipPickerRail } from "./AgentInputChipPickerLayout";
+import { AGENT_INPUT_CHIP_PICKER_STACKED_WIDTH } from "./AgentInputChipPickerLayout";
+import { useWindowWidthAtLeast } from "@/utils/platform/useViewportClass";
 import { AgentInputChipPickerOptionSelector } from "./AgentInputChipPickerOptionSelector";
 import {
   AGENT_INPUT_CHIP_PICKER_DETAIL_MIN_HEIGHT,
@@ -37,7 +38,7 @@ type AgentInputChipPickerFocusState = Readonly<{
 export function AgentInputChipPickerPanel(
   props: AgentInputChipPickerPanelProps,
 ) {
-  const { width: windowWidth } = useWindowDimensions();
+  const wideEnoughForRail = useWindowWidthAtLeast(AGENT_INPUT_CHIP_PICKER_STACKED_WIDTH);
   const { theme } = useUnistyles();
   // The rail is part of the panel's material: solid it is the canvas step, over glass only a faint secondary tint
   // (owner 2026-11-11 desktop #23: an opaque near-black rail beside the glass model column).
@@ -115,7 +116,7 @@ export function AgentInputChipPickerPanel(
   // A narrow window (a phone) stacks the Agent strip above the same detail as the wide rail layout:
   // switching Agents happens in place, with no drill-in (owner R5, 2026-11-09).
   const detailedLayout =
-    shouldShowAgentInputChipPickerRail(props.options, windowWidth)
+    detailed && wideEnoughForRail
       ? "split"
       : "stacked";
   const detailPaneStyle =

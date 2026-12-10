@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { Platform, Pressable, useWindowDimensions, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 
-import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 import { resolveAgentInputActionBarLayout, type AgentInputActionBarLayout } from '@/components/sessions/agentInput/layout/actionBarLogic';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -179,14 +180,14 @@ export const AgentInputDocumentPreview = React.memo(
     const tint = theme.colors.composer.chipTint;
     const chipDensity = useSetting('agentInputChipDensity');
     // The live row's own rhythm: a narrow window tightens the chip gap, and a scrolling bar never wraps.
-    const windowWidth = useWindowDimensions().width;
+    const isMobileLayout = useIsMobileLayoutWidth();
     const actionBarLayout = resolveAgentInputActionBarLayout({
       configuredLayout: useSetting('agentInputActionBarLayout'),
       ...(props.hostActionBarLayout === undefined ? {} : { hostLayout: props.hostActionBarLayout }),
       platform: Platform.OS,
-      isMobileLayout: isMobileLayoutWidth(windowWidth),
+      isMobileLayout,
     });
-    const narrow = windowWidth < 420;
+    const narrow = !useWindowWidthAtLeast(420);
     const voiceEnabled = useFeatureEnabled('voice');
     const showLabels = chipDensity !== 'icons';
     const textStyle = React.useMemo(

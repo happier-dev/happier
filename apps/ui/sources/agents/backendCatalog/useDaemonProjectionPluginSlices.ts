@@ -31,7 +31,7 @@ export function useDaemonProjectionPluginSlices(params: Readonly<{
     // settled slice read never waits on a commit that already happened.
     const entry = React.useSyncExternalStore(subscribe, readEntry, readEntry);
     const committedEntry = React.useRef<unknown>(undefined);
-    const waiters = React.useRef(new Set<() => void>());
+    const [waiters] = React.useState(() => ({ current: new Set<() => void>() }));
     React.useLayoutEffect(() => {
         committedEntry.current = entry;
         for (const release of [...waiters.current]) release();

@@ -1,7 +1,8 @@
 import { useLastUsedBackendSelection } from '@/hooks/session/useLastUsedBackendSelection';
 import { useAiLaunchProfiles } from '@/sync/store/useAiLaunchProfiles';
 import React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
+import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 import { useRouter, useLocalSearchParams, useNavigation } from 'expo-router';
 import { NewSessionPickerRouteScreen } from '@/components/sessions/new/navigation/NewSessionPickerRouteScreen';
 import { StyleSheet } from 'react-native-unistyles';
@@ -111,7 +112,7 @@ export default React.memo(function ProfileEditScreen() {
     const profileIdParam = Array.isArray(params.profileId) ? params.profileId[0] : params.profileId;
     const cloneFromProfileIdParam = Array.isArray(params.cloneFromProfileId) ? params.cloneFromProfileId[0] : params.cloneFromProfileId;
     const profileDataParam = Array.isArray(params.profileData) ? params.profileData[0] : params.profileData;
-    const screenWidth = useWindowDimensions().width;
+    const widePadding = useWindowWidthAtLeast(701);
     const launchProfiles = useAiLaunchProfiles();
     const profileScope = useAccountSettingsScope();
     const [isDirty, setIsDirty] = React.useState(false);
@@ -286,7 +287,7 @@ export default React.memo(function ProfileEditScreen() {
                 {/* The profile editor's keyboard-aware list owns keyboard avoidance for this screen. */}
                 <View style={profileEditScreenStyles.container}>
                     <View style={[
-                        { flex: 1, paddingHorizontal: screenWidth > 700 ? 16 : 8 }
+                        { flex: 1, paddingHorizontal: widePadding ? 16 : 8 }
                     ]}>
                         <View style={[
                             { maxWidth: layout.maxWidth, flex: 1, width: '100%', alignSelf: 'center' }

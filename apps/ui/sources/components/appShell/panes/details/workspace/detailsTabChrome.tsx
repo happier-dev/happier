@@ -98,7 +98,7 @@ export function useDetailsTabUnsavedKeys(pinTab: (tabKey: string, options?: Read
     const [unsavedKeys, setUnsavedKeys] = React.useState<ReadonlySet<string>>(() => new Set());
     const pinTabRef = React.useRef(pinTab);
     pinTabRef.current = pinTab;
-    const chromeByKeyRef = React.useRef(new Map<string, DetailsTabChromeApi>());
+    const [chromeByKeyRef] = React.useState(() => ({ current: new Map<string, DetailsTabChromeApi>() }));
     const chromeFor = React.useCallback((tabKey: string): DetailsTabChromeApi => {
         const existing = chromeByKeyRef.current.get(tabKey);
         if (existing) return existing;

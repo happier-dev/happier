@@ -1,6 +1,7 @@
 import * as React from 'react';
+import { useWindowFontScale } from '@/utils/platform/useWindowFontScale';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
-import { Platform, View, useWindowDimensions } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierListDetailLayout, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
@@ -248,7 +249,7 @@ const InboxListDetail = React.memo(function InboxListDetail(props: Readonly<{
     keyboard: Readonly<{ model: InboxModel; view: InboxContentView; open: (route: string) => void; selectedItem: InboxItem | undefined }>;
 }>) {
     const { theme } = useUnistyles();
-    const { fontScale } = useWindowDimensions();
+    const fontScale = useWindowFontScale();
     const railWidth = useCollectionRailWidth('inbox');
     const scale = Math.max(1, fontScale);
     return (

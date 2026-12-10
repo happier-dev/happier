@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
@@ -87,7 +88,7 @@ export const MachineActivityPage = React.memo(function MachineActivityPage(props
                     ) : (
                         <SegmentedTabBar<Filter> role="radiogroup" segmentSizing="content"
                             accessibilityLabel={t('machineGuard.activity.filters.label')} testIDPrefix="machine-activity-filter"
-                            tabs={FILTERS.map(id => { const count = filterCount(id); return { id, label: t(`machineGuard.activity.filters.${id}`), ...(count === null ? {} : { count: count.toLocaleString(getPreferredLanguage()) }) }; })}
+                            tabs={FILTERS.map(id => { const count = filterCount(id); return { id, label: t(`machineGuard.activity.filters.${id}`), ...(count === null ? {} : { count: formatWithCachedNumberFormatter(count, getPreferredLanguage()) }) }; })}
                             activeTabId={filter} onSelectTab={setFilter} />
                     )}
                     <PolicyValueSelect testID="machine-activity-range" label={t('machineGuard.activity.ranges.label')}
@@ -179,7 +180,7 @@ function ActivitySummary(props: Readonly<{ list: MachineGuardActivityListV1 }>) 
                     value={<VitalsValue value={trashParts.value} unit={trashParts.unit} />}
                     sub={trashItems > 0 ? <VitalsSubLine>{t('machineGuard.activity.kinds.trashMoved', { count: trashItems })}</VitalsSubLine> : undefined} />,
                 <VitalsTile key="look" label={t('machineGuard.activity.tiles.needsLook')}
-                    value={<VitalsValue value={needsLook.toLocaleString(getPreferredLanguage())}
+                    value={<VitalsValue value={formatWithCachedNumberFormatter(needsLook, getPreferredLanguage())}
                         color={needsLook > 0 ? theme.colors.state.attention.textForeground : undefined} />}
                     sub={needsLook === 0 ? <VitalsSubLine>{t('machineGuard.activity.tiles.needsLookNone')}</VitalsSubLine> : undefined} />,
             ]}

@@ -1,3 +1,4 @@
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type {
   HappierPublicProfileUsageLabels, PublicUsageOriginalLabels, UsageAtmosphereLabels, UsageCalendarLabels, UsageConstellationLabels,
   UsageCrewLabels, UsageDayLabels, UsageDaylightLabels, UsageMachinesLabels, UsageMoonsLabels, UsageOrbitLabels,
@@ -24,7 +25,7 @@ export function usagePublicOriginalLabels(query: Pick<UsageQuery, 'timeZoneOffse
       currentStreakDays: t('publicIdentity.publicData.fields.currentStreak'), bestStreakDays: t('publicIdentity.publicData.fields.bestStreak'),
       peakParallel: t('publicIdentity.publicData.fields.peakParallel'),
     },
-    formatMetric: (kind, value) => kind === 'agentTimeMs' ? formatUsageDuration(value) : kind === 'tokens' ? formatTokenCount(value) : value.toLocaleString(),
+    formatMetric: (kind, value) => kind === 'agentTimeMs' ? formatUsageDuration(value) : kind === 'tokens' ? formatTokenCount(value) : formatWithCachedNumberFormatter(value),
     activityLevel: t('publicIdentity.page.activityLevel'), level: value => levels[value] ?? t('common.unavailable'),
     tokensFromParts: t('usage.board.page.tokensFromParts'),
     date: dates.short, weekdays: usageChartWeekdays(), clock: usageChartClock,
@@ -228,7 +229,7 @@ export function usageRunLengthLabels(caption: string): UsageRunLengthLabels {
       emptyTitle: t('usage.board.charts.runEmptyTitle'),
     },
     values: { ...usageChartValuesLabels(), agentColumn: t('usage.board.charts.agentColumn'), medianColumn: t('usage.board.charts.median'),
-      p90Column: t('usage.board.charts.p90'), samplesColumn: t('usage.board.charts.closedTurns'), formatCount: (count) => count.toLocaleString() } };
+      p90Column: t('usage.board.charts.p90'), samplesColumn: t('usage.board.charts.closedTurns'), formatCount: (count) => formatWithCachedNumberFormatter(count) } };
 }
 
 export function usageRecordsCaption(): string {
@@ -265,7 +266,7 @@ export function usagePublicChartLabels(query: Pick<UsageQuery, 'timeZoneOffsetMi
       format: (kind, value) => ({
         title: recordTitles[kind],
         value: kind === 'longestTurnMs' ? formatUsageDuration(value) : kind === 'peakParallel' ? t('usage.board.charts.atOnceCount', { count: value })
-          : kind === 'mergedPrs' ? value.toLocaleString() : t('usage.board.charts.daysCount', { count: value }),
+          : kind === 'mergedPrs' ? formatWithCachedNumberFormatter(value) : t('usage.board.charts.daysCount', { count: value }),
         detail: period,
       }),
       caption: usageRecordsCaption(),

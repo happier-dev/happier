@@ -1,5 +1,7 @@
 import * as React from 'react';
-import { ActivityIndicator, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, View } from 'react-native';
+import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -69,7 +71,7 @@ export function StarAskCard(
   const count =
     props.presentation.kind === 'star' ? props.presentation.count : null;
   const done = props.state === 'done';
-  const stacked = useWindowDimensions().width < STACK_BELOW_PX;
+  const stacked = !useWindowWidthAtLeast(STACK_BELOW_PX);
 
   // The card leaves on its own once the thanks has been read.
   const { onThanksFinished } = props;
@@ -205,7 +207,7 @@ export function StarAskCard(
                   count === null
                     ? undefined
                     : t('supporterAsk.starWithCount', {
-                        count: count.toLocaleString(),
+                        count: formatWithCachedNumberFormatter(count),
                       })
                 }
                 title={
@@ -234,7 +236,7 @@ export function StarAskCard(
                     <View style={styles.countSegment}>
                       <View style={styles.countRule} />
                       <Text style={styles.countText}>
-                        {count.toLocaleString()}
+                        {formatWithCachedNumberFormatter(count)}
                       </Text>
                     </View>
                   )
@@ -317,7 +319,7 @@ function RollingCount(
     opacity: roll.value,
     transform: [{ translateY: (1 - roll.value) * COUNT_ROLL_PX }],
   }));
-  const next = props.to.toLocaleString();
+  const next = formatWithCachedNumberFormatter(props.to);
   return (
     <View style={styles.roll}>
       {/* Sized by the new value; both layers sit over it. */}
@@ -329,7 +331,7 @@ function RollingCount(
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
       >
-        {props.from.toLocaleString()}
+        {formatWithCachedNumberFormatter(props.from)}
       </Animated.Text>
       <Animated.Text
         style={[styles.countText, styles.chipText, styles.rollLayer, incoming]}

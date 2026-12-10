@@ -101,12 +101,16 @@ function Card(props: Readonly<{
   const decision = useInlineApprovalDecision({ id: artifact.id, header: artifact.header ?? null }, request, sessionId, props.serverId);
   const titleInput = readApprovalArtifactTitleInput(artifact, props.parsed, [sessionId]);
   const requestTitle = useApprovalRequestTitle(titleInput, props.serverId).title;
-  const draftApproval = readDiscussionDraftApproval(request);
+  const draftApproval = React.useMemo(() => readDiscussionDraftApproval(request), [request]);
   const draft = draftApproval !== null;
   // Who is waiting leads the card (lab T2-A), as the list line names them; a request that names no one keeps the
   // Action's own title with the generic line.
+  const waitingSessionAddresses = React.useMemo(
+    () => (sessionId ? [{ serverId: props.serverId, sessionId }] : EMPTY_WAITING_SESSION_ADDRESSES),
+    [props.serverId, sessionId],
+  );
   const waitingName = useSessionDisplayNameProjections(
-    sessionId ? [{ serverId: props.serverId, sessionId }] : [], useDiscussionSessionLabelProjection(true))[0]?.trim() || null;
+    waitingSessionAddresses, useDiscussionSessionLabelProjection(true))[0]?.trim() || null;
   const title = waitingName
     ? t(draft ? 'session.collaboration.discussion.home.draftWaitingNamed' : 'session.collaboration.discussion.home.approvalPendingNamed', { name: waitingName })
     : requestTitle;
@@ -148,3 +152,5 @@ function Card(props: Readonly<{
 const styles = StyleSheet.create(() => ({
   stacked: { width: '100%' },
 }));
+
+const EMPTY_WAITING_SESSION_ADDRESSES: readonly { serverId: string; sessionId: string }[] = Object.freeze([]);

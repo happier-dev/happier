@@ -804,7 +804,7 @@ function PastCycleRow(props: Readonly<{ cycle: UsagePlanPastCycle; nowMs: number
   const text = usePlanText();
   const { cycle } = props;
   const ended = t('usage.board.plans.pastCycleEnded', {
-    time: new Date(cycle.resetAtMs).toLocaleDateString([], { day: 'numeric', month: 'short' }),
+    time: formatWithCachedDateTimeFormatter(cycle.resetAtMs, undefined, PAST_CYCLE_DATE_FORMAT_OPTIONS),
   });
   const value = cycle.value;
   const detail =
@@ -951,3 +951,5 @@ const styles = StyleSheet.create((theme) => ({
   cycleBody: { flex: 1, minWidth: 0, gap: theme.space.s4 },
   targetNote: { ...Typography.default(), color: theme.colors.text.secondary },
 }));
+
+const PAST_CYCLE_DATE_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ day: 'numeric', month: 'short' });

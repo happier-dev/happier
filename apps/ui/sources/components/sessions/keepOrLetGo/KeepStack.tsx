@@ -585,7 +585,7 @@ export function KeepStack(props: KeepStackProps) {
 
     // Preview elements are built once per card id while it is among the top two, so a re-render of
     // the stack (a refusal, a settled Keep) does not rebuild them.
-    const previewCacheRef = React.useRef(new Map<string, React.ReactNode>());
+    const [previewCacheRef] = React.useState(() => ({ current: new Map<string, React.ReactNode>() }));
     const previewFor = React.useCallback((item: KeepStackItem): React.ReactNode => {
         if (!renderPreview) return null;
         const cache = previewCacheRef.current;
@@ -683,11 +683,17 @@ export function KeepStack(props: KeepStackProps) {
         </View>
     ) : null;
 
+    const listHeight = Math.min(items.length * LIST_ROW_ESTIMATE_PX, LIST_MAX_HEIGHT_PX);
+    const listContainerStyle = React.useMemo(
+        () => [styles.list, { height: listHeight }],
+        [listHeight],
+    );
+
     if (view === 'list') {
         return (
             <View style={styles.container} testID={props.testID}>
                 {toggle}
-                <View style={[styles.list, { height: Math.min(items.length * LIST_ROW_ESTIMATE_PX, LIST_MAX_HEIGHT_PX) }]} testID="keep-stack-list">
+                <View style={listContainerStyle} testID="keep-stack-list">
                     <VirtualizedList
                         data={items}
                         keyExtractor={keyOfItem}

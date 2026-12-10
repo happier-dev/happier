@@ -81,9 +81,15 @@ export function DeploymentMoveSheet(props: DeploymentMoveSheetInput & CustomModa
     const [starting, setStarting] = React.useState(false);
     const [primaryService, setPrimaryService] = React.useState(source.primaryService);
     const [serviceMenuOpen, setServiceMenuOpen] = React.useState(false);
-    const destinations = machines.filter((machine): machine is typeof machine & { installationId: string } =>
-        Boolean(machine.installationId) && !sourceLink.machines.includes(machine.id));
-    const members = machines.filter(machine => sourceLink.members.some(member => member.machineId === machine.id));
+    const { destinations, members } = React.useMemo(() => {
+        const sourceMachineIds = new Set(sourceLink.machines);
+        const memberMachineIds = new Set(sourceLink.members.map(member => member.machineId));
+        return {
+            destinations: machines.filter((machine): machine is typeof machine & { installationId: string } =>
+                Boolean(machine.installationId) && !sourceMachineIds.has(machine.id)),
+            members: machines.filter(machine => memberMachineIds.has(machine.id)),
+        };
+    }, [machines, sourceLink.machines, sourceLink.members]);
     const destination = destinations.find(machine => machine.id === destinationId) ?? null;
     const busy = starting || move.pending;
     const confirm = async () => {

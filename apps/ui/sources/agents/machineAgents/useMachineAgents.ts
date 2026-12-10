@@ -376,7 +376,7 @@ export function useMachineAgent(target: MachineAgentsTarget & Readonly<{ agentId
 /** Explicit per-machine retry for multi-machine surfaces; mounting this hook never probes inventory. */
 export function useRefreshMachineAgents(serverId: string): (machineId: string) => Promise<void> {
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
-    const requests = React.useRef(new Map<string, AbortController>());
+    const [requests] = React.useState(() => ({ current: new Map<string, AbortController>() }));
     React.useEffect(() => () => {
         for (const abort of requests.current.values()) abort.abort();
         requests.current.clear();

@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Platform, View, useWindowDimensions } from 'react-native';
+import { Platform, View } from 'react-native';
+import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -78,8 +79,7 @@ const PRIMARY_ACTION_TEST_ID_PREFIX: Readonly<Record<HomeRowPrimaryAction, strin
  */
 export function SavedServersSection(props: SavedServersSectionProps) {
     const { theme } = useUnistyles();
-    const { width } = useWindowDimensions();
-    const compact = width < ITEM_ROW_ACTIONS_COMPACT_THRESHOLD_PX;
+    const compact = !useWindowWidthAtLeast(ITEM_ROW_ACTIONS_COMPACT_THRESHOLD_PX);
     const routineScope = resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost());
     const groups = Array.isArray(props.serverGroups) ? props.serverGroups : [];
 

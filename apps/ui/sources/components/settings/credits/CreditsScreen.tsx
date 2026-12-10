@@ -60,11 +60,16 @@ export const CreditsScreen = React.memo(function CreditsScreen() {
     return () => controller.abort();
   }, [attempt]);
 
-  const header = (
-    <SettingsPageHeader
-      title={t('planSurface.creditsTitle')}
-      description={t('planSurface.creditsSubtitle')}
-    />
+  const title = t('planSurface.creditsTitle');
+  const description = t('planSurface.creditsSubtitle');
+  const header = React.useMemo(
+    () => (
+      <SettingsPageHeader
+        title={title}
+        description={description}
+      />
+    ),
+    [description, title],
   );
   if (state.status !== 'ready' || state.wall.entries.length === 0) {
     return (

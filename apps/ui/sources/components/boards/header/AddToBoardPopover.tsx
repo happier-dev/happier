@@ -215,8 +215,8 @@ const AddToBoardList = React.memo(function AddToBoardList(props: Readonly<{
     const presenceMachines = React.useMemo(() => Object.values(machineLists).flatMap(list => list ?? []), [machineLists]);
     const presenceNowMs = useMachinePresenceNowMs(presenceMachines);
     const activeServerId = props.homes.activeServerId;
-    const refsRef = React.useRef(new Map<string, BoardItemRefV1>());
-    const widgetsRef = React.useRef(new Map<string, WidgetAddEntry>());
+    const [refsRef] = React.useState(() => ({ current: new Map<string, BoardItemRefV1>() }));
+    const [widgetsRef] = React.useState(() => ({ current: new Map<string, WidgetAddEntry>() }));
     const { sections: widgetSections } = useAccountWidgetAddSections({ scope: props.widgets.scope, instances: props.widgets.instances,
         addInstance: props.addWidget, labels: BOARD_WIDGET_LABELS, testID: 'board-add.widgets' });
 
@@ -238,7 +238,7 @@ const AddToBoardList = React.memo(function AddToBoardList(props: Readonly<{
             ),
         };
     }, [theme.colors.text.secondary, theme.colors.text.tertiary]);
-    const publishedOptionsRef = React.useRef(new Map<string, SelectionListOption>());
+    const [publishedOptionsRef] = React.useState(() => ({ current: new Map<string, SelectionListOption>() }));
 
     const step = React.useMemo<SelectionListStep>(() => {
         const nowMs = Date.now();

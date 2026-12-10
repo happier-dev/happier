@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -229,7 +230,7 @@ function OutputAllowanceEditor(props: Readonly<{
                 label={t('settingsProviders.models.outputAllowance')}
                 labelNativeID="provider-model-output-allowance-label"
                 supportingText={retained !== null
-                    ? t('settingsProviders.models.outputAllowanceSaved', { tokens: retained.toLocaleString() })
+                    ? t('settingsProviders.models.outputAllowanceSaved', { tokens: formatWithCachedNumberFormatter(retained) })
                     : usedByEditor ? t('settingsProviders.models.outputAllowanceUnsetForEditor') : undefined}
             >
                 <FieldTextInput

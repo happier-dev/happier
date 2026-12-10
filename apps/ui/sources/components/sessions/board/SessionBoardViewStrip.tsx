@@ -106,7 +106,7 @@ export function SessionBoardViewStrip(props: Readonly<{
     // A roving tablist owns its focus as well as its selection: the tab the
     // person just chose becomes the strip's only tab stop, so leaving the caret
     // on the previous one strands it outside the tab order.
-    const viewRefs = React.useRef(new Map<string, { focus?: () => void }>());
+    const [viewRefs] = React.useState(() => ({ current: new Map<string, { focus?: () => void }>() }));
     const focusedViewIdRef = React.useRef<string | null>(null);
     const [renameDraft, setRenameDraft] = React.useState('');
     const renameSettledRef = React.useRef(false);

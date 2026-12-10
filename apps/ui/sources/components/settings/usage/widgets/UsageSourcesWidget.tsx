@@ -1,4 +1,5 @@
 import { USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -165,7 +166,7 @@ export function UsageSourcesMachines(
   const [stateProjection, setStateProjection] = React.useState<Readonly<{
     lifetime: ServerAccountScopeLifetime; key: string; states: ReadonlyMap<string, UsageSourcesMachineReport>;
   }> | null>(null);
-  const retries = React.useRef(new Map<string, UsageSourcesController['discover']>());
+  const [retries] = React.useState(() => ({ current: new Map<string, UsageSourcesController['discover']>() }));
   const reportState = React.useCallback((machineId: string, report: UsageSourcesMachineReport, retry?: UsageSourcesController['discover']) => {
     if (retry) retries.current.set(machineId, retry); else retries.current.delete(machineId);
     setStateProjection(previous => {
@@ -252,7 +253,7 @@ export function UsageSourcesMachines(
           const machine = offlineById.get(row.machineId);
           if (!machine) return null;
           const label = t('usage.board.sources.importedRecords', {
-            count: row.recordCount.toLocaleString(getPreferredLanguage()), records: row.recordCount,
+            count: formatWithCachedNumberFormatter(row.recordCount, getPreferredLanguage()), records: row.recordCount,
           });
           return <View key={JSON.stringify([row.machineId, row.agentId])} style={styles.source}>
             <View style={styles.sourceMark}><UsageAgentMark agentId={row.agentId} serverId={props.serverId} /></View>
@@ -356,7 +357,7 @@ function HappierSessionsSource(props: Readonly<{ wide: boolean; offlineCount: nu
 }
 
 function usageSourceImportLabel(run: UsageSourceImportV1): string {
-  const count = run.sessionCount.toLocaleString(getPreferredLanguage());
+  const count = formatWithCachedNumberFormatter(run.sessionCount, getPreferredLanguage());
   if (run.status === 'reading') return t('usage.board.sources.importReading', { count, sessions: run.sessionCount });
   if (run.status === 'failed') return usageSourceFailureLabel(run.errorCode, 'failed');
   const label = t('usage.board.sources.importComplete', { count, sessions: run.sessionCount });

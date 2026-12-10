@@ -82,11 +82,11 @@ export function useExactHomeAccountSettings(
         }));
         return () => releases.forEach(release => release());
     }, [scopesKey, keysKey]);
-    const previousSettings = React.useRef(new Map<string, {
+    const [previousSettings] = React.useState(() => ({ current: new Map<string, {
         token: string | null;
         keysKey: string;
         settings: Partial<AccountSettings> | null;
-    }>());
+    }>() }));
     const readSnapshot = React.useCallback(() => {
         const next: typeof previousSettings.current = new Map();
         for (const scope of scopes) {

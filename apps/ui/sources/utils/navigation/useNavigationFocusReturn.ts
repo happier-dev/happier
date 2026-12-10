@@ -77,11 +77,11 @@ export function useNavigationFocusReturn(options: Readonly<{ ready?: boolean }> 
     const ready = options.ready ?? true;
     const sourceId = useDestinationInstanceKey();
     const targetRef = React.useRef<FocusReturnTarget>(null);
-    const nativeTargetsByTestIdRef = React.useRef(new Map<string, Exclude<FocusReturnTarget, number | null | undefined>>());
-    const nativeTargetCallbacksByTestIdRef = React.useRef(new Map<
+    const [nativeTargetsByTestIdRef] = React.useState(() => ({ current: new Map<string, Exclude<FocusReturnTarget, number | null | undefined>>() }));
+    const [nativeTargetCallbacksByTestIdRef] = React.useState(() => ({ current: new Map<
         string,
         React.RefCallback<Exclude<FocusReturnTarget, number | null | undefined>>
-    >());
+    >() }));
     const navigationIntentRef = useNavigationFocusReturnIntentRef();
     const restoreFocus = useRestoreFocusToTrigger(targetRef);
 

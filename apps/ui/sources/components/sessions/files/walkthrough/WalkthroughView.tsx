@@ -264,7 +264,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
   const evidencePresentation = React.useMemo(() => props.active !== false && props.presentFileEvidence
     ? { present: props.presentFileEvidence, nativeViewport } : null,
   [nativeViewport, props.active, props.presentFileEvidence]);
-  const stopOffsets = React.useRef(new Map<string, number>());
+  const [stopOffsets] = React.useState(() => ({ current: new Map<string, number>() }));
   const othersOffset = React.useRef<number | null>(null);
   const findingsOffset = React.useRef<number | null>(null);
   const streamOffset = React.useRef(0);
@@ -296,9 +296,8 @@ export const WalkthroughView = React.memo(function WalkthroughView(
     void Promise.resolve(onCheckAdmission()).finally(() => setCheckingAdmission(false));
   }, [onCheckAdmission, checkingAdmission]);
   // Stops present on first paint appear as they are; only later arrivals while writing fade into their slot.
-  const initialStopIds = React.useRef(
-    new Set(reading.stops.map((stop) => stop.id)),
-  );
+  const [initialStopIds] = React.useState(() => ({ current: new Set(reading.stops.map((stop) => stop.id)),
+   }));
   const stopsRef = React.useRef(reading.stops);
   stopsRef.current = reading.stops;
   const firstUnreadIdRef = React.useRef(firstUnreadId);
