@@ -41,9 +41,8 @@ import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { admitAccountDataEraseThroughEncryptionTransitionInTx, readActiveAccountEncryptionTransitionIdInTx } from "@/app/encryption/accountEncryptionTransitionCoordinator";
 import { cleanupPluginWebhooksForAccountDeletionTxV1 } from "@/app/plugins/webhooks/accountDeletion";
 import { deleteDefaultAccountPetPrivateObject } from "@/app/pets/accountPetLibraryRuntime";
-import { deleteSessionWithRecipientsInTx } from "@/app/session/delete/deleteOwnedSession";
+import { deleteRetiredAccountSessionsInTx } from "@/app/session/delete/deleteOwnedSession";
 import { deleteDiscussionMessageReactionsInTx } from "@/app/expressions/deleteMessageReactions";
-import { SessionDeleteConditionLostError } from "@/app/session/delete/deleteSessionTree";
 import { publishNativeCredentialPolicyChangesInTx } from '@/app/teams/credentials/nativePolicyChanges';
 import { eraseSessionAccessGrantsForAccountInTx, readSessionAccessGrantsForAccountErasureInTx } from "@/app/session/access/sessionAccessGrantService";
 import { eraseDiscussionAccessGrantsForAccountInTx, readDiscussionAccessGrantsForAccountErasureInTx } from "@/app/discussions/accessService";
@@ -691,12 +690,12 @@ async function readAccountErasureScopeInTx(tx: Tx, accountId: string) {
     const machineIds = machines.sort();
     const machineAudiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, machineIds);
     const machineAccountIds = [...new Set([...machineAudiences.values()].flat())].sort();
-    const ownedSessionIds = ownedSessions.map(session => session.id);
+    const ownedSessionIds = ownedSessions.map(session => session.id).sort();
     // Deleting an owned Session retires its scoped Automations through their
     // real owner, including review, Run, Follow and managed-wake projections.
     const scopedAutomations = await tx.automation.findMany({ where: {
         accountId, scopeSessionId: { in: ownedSessionIds }, deletedAt: null,
-    }, select: { id: true } });
+    }, select: { id: true, scopeSessionId: true } });
     const automationIds = scopedAutomations.map(automation => automation.id);
     const [discussionAudiences, workflowAudience, runners] = await Promise.all([
         resolveDiscussionAudiencesInTx(tx, discussions.map(discussion => discussion.id)),
@@ -704,7 +703,7 @@ async function readAccountErasureScopeInTx(tx: Tx, accountId: string) {
             runWhere: { accountId, automationId: { in: automationIds } } }),
         tx.ephemeralRunnerActivation.findMany({ where: {
             sessionId: { in: ownedSessionIds }, state: 'materialized',
-        }, select: { creatorAccountId: true, machineId: true } }),
+        }, select: { creatorAccountId: true, machineId: true, sessionId: true } }),
     ]);
     const runnerAudiences = await Promise.all(runners.flatMap(runner => runner.machineId
         ? [readAutomationMachineAssignmentRemovalPublicationAudienceInTx(tx, {
@@ -713,6 +712,11 @@ async function readAccountErasureScopeInTx(tx: Tx, accountId: string) {
     return {
         machineIds,
         machineAccountIds,
+        ownedSessionIds,
+        scopedLifecycleSessionIds: [
+            ...scopedAutomations.flatMap(automation => automation.scopeSessionId ? [automation.scopeSessionId] : []),
+            ...runners.map(runner => runner.sessionId),
+        ],
         sessionIds: [...new Set([...ownedSessionIds, ...shares.map(share => share.sessionId),
             ...responsibilitySessionIds, ...workflowAudience.sessionIds,
             ...runnerAudiences.flatMap(audience => audience.sessionIds)])].sort(),
@@ -1081,20 +1085,16 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             accountId: input.accountId,
             machineIds: machines.map(machine => machine.id),
         });
-        const sessions = await tx.session.findMany({ where: { accountId: input.accountId }, select: { id: true }, orderBy: { id: "asc" } });
         await tx.publicShareAccessLog.deleteMany({ where: { userId: input.accountId } });
         await eraseSessionAccessGrantsForAccountInTx(tx, { accountId: input.accountId });
         await eraseDiscussionAccessGrantsForAccountInTx(tx, { accountId: input.accountId });
         await tx.publicSessionShare.deleteMany({ where: { createdByUserId: input.accountId } });
         await tx.artifactSignedInLink.deleteMany({ where: { createdByUserId: input.accountId } });
-        for (const session of sessions) {
-            const deleted = await deleteSessionWithRecipientsInTx(tx, {
-                sessionId: session.id,
-                ownerAccountId: input.accountId,
-                reason: "account_erasure",
-            });
-            if (!deleted.ok) throw new SessionDeleteConditionLostError();
-        }
+        await deleteRetiredAccountSessionsInTx(tx, {
+            accountId: input.accountId,
+            sessionIds: erasureScope.ownedSessionIds,
+            scopedLifecycleSessionIds: erasureScope.scopedLifecycleSessionIds,
+        });
         await erasePrematerializedEphemeralRunnerActivationsForAccountInTx(tx, {
             creatorAccountId: input.accountId,
         });

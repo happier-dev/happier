@@ -17,11 +17,13 @@ async function deleteMessageReactionsForTargetQueryInTx(
     `);
 }
 
-export async function deleteSessionMessageReactionsInTx(tx: Tx, sessionId: string): Promise<void> {
+export async function deleteSessionMessageReactionsForSessionsInTx(tx: Tx, sessionIds: readonly string[]): Promise<void> {
     const { sql, identifier: id } = storageSql();
-    await deleteMessageReactionsForTargetQueryInTx(tx, 'session_message', sql.sql`
-        SELECT ${id('id')} FROM ${id('SessionMessage')} WHERE ${id('sessionId')} = ${sessionId}
-    `);
+    for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        await deleteMessageReactionsForTargetQueryInTx(tx, 'session_message', sql.sql`
+            SELECT ${id('id')} FROM ${id('SessionMessage')} WHERE ${id('sessionId')} IN (${sql.join(ids)})
+        `);
+    }
 }
 
 export async function deleteDiscussionMessageReactionsInTx(

@@ -275,6 +275,18 @@ async function readRowInTx(
     });
 }
 
+/** Discover the retained draft bindings which need the Session deletion lifecycle. */
+export async function readDraftBoundSessionIdsInTx(tx: Tx, accountId: string): Promise<string[]> {
+    const rows = await tx.userKVStore.findMany({
+        where: { accountId, key: { startsWith: ACCOUNT_SESSION_DRAFT_KV_PREFIX }, value: { not: null } },
+        select: { key: true },
+    });
+    return rows.flatMap(({ key }) => {
+        const address = parseSessionDraftPhysicalKey(key);
+        return address && !isAccountOwnedDraftAddressV2(address) ? [address.sessionId] : [];
+    });
+}
+
 /**
  * Tombstones every draft address bound to the Session across a set of Accounts
  * in one batched sweep. Parsed canonical addresses and the encoded segment

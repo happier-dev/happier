@@ -13,9 +13,10 @@ import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracki
 import { resolveSessionGrantedAccountIdsInTx } from '@/app/session/access/sessionRecipients';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
-import { deleteSessionMessageReactionsInTx } from '@/app/expressions/deleteMessageReactions';
+import { deleteSessionMessageReactionsForSessionsInTx } from '@/app/expressions/deleteMessageReactions';
 import { publishNativeCredentialPolicyChangesInTx } from '@/app/teams/credentials/nativePolicyChanges';
 import { deleteSessionApprovalConsentsInTx } from '@/app/artifacts/sessionApprovalConsentWriteAdmission';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 export class SessionDeleteConditionLostError extends Error {
     constructor() {
@@ -143,13 +144,51 @@ export async function deleteSessionTree(
             ...(row._max.observedAt ? [row._max.observedAt] : []),
         ]),
     });
-    notifySessionTranscriptMutationAfterCommit(tx, {
-        kind: 'remove-session',
-        sessionId: params.sessionId,
-    });
-    afterTx(tx, () => notifySessionHumanPresenceAccessChanged({ sessionId: params.sessionId }));
+    publishSessionTreeRemovalAfterCommit(tx, params.sessionId);
 
     return counts;
+}
+
+function publishSessionTreeRemovalAfterCommit(tx: Tx, sessionId: string): void {
+    notifySessionTranscriptMutationAfterCommit(tx, { kind: 'remove-session', sessionId });
+    afterTx(tx, () => notifySessionHumanPresenceAccessChanged({ sessionId }));
+}
+
+async function deleteSessionTranscriptRowsInTx(tx: Tx, sessionIds: string[]) {
+    await deleteSessionMessageReactionsForSessionsInTx(tx, sessionIds);
+    const where = { sessionId: { in: sessionIds } };
+    const deletedMessages = await tx.sessionMessage.deleteMany({ where });
+    const deletedReports = await tx.usageReport.deleteMany({ where });
+    return { deletedMessages: deletedMessages.count, deletedReports: deletedReports.count };
+}
+
+async function deleteSessionTreeAccessKeysInTx(tx: Tx, sessionIds: string[]): Promise<number> {
+    const where = { sessionId: { in: sessionIds } };
+    const bindings = await tx.accessKey.findMany({ where, select: { accountId: true, machineId: true, sessionId: true } });
+    const deleted = await tx.accessKey.deleteMany({ where });
+    // Sockets hold connect-time authority and must close when their exact tuple disappears.
+    if (bindings.length > 0) afterTx(tx, () => eventRouter.disconnectSessionBoundSockets(bindings));
+    return deleted.count;
+}
+
+/**
+ * Purge Sessions whose deletion needs only persisted-tree cleanup. The caller
+ * holds erasure's exclusive parent fences and has handled the Session effects
+ * for real relationships through the recipients-aware lifecycle.
+ */
+export async function deleteRetiredAccountSessionTreesInTx(
+    tx: Tx,
+    accountId: string,
+    sessionIds: readonly string[],
+): Promise<void> {
+    for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const ids = [...chunk];
+        await deleteSessionTranscriptRowsInTx(tx, ids);
+        await deleteSessionTreeAccessKeysInTx(tx, ids);
+        const result = await tx.session.deleteMany({ where: { accountId, id: { in: ids } } });
+        if (result.count !== ids.length) throw new SessionDeleteConditionLostError();
+        for (const sessionId of ids) publishSessionTreeRemovalAfterCommit(tx, sessionId);
+    }
 }
 
 /** Remove persisted transcripts and the exact Machine sockets that could publish their content. */
@@ -169,14 +208,7 @@ export async function deleteSessionTranscriptChildren(
             select: { id: true, creatorAccountId: true, machineId: true },
         });
 
-    await deleteSessionMessageReactionsInTx(tx, sessionId);
-    const deletedMessages = await tx.sessionMessage.deleteMany({
-        where: { sessionId: sessionId },
-    });
-
-    const deletedReports = await tx.usageReport.deleteMany({
-        where: { sessionId: sessionId },
-    });
+    const counts = await deleteSessionTranscriptRowsInTx(tx, [sessionId]);
 
     let revokedRunnerAccessKeys = 0;
     if (runnerActivation) {
@@ -200,28 +232,12 @@ export async function deleteSessionTranscriptChildren(
         } });
     }
 
-    // Session-scoped sockets hold their connect-time Machine access; the deleted Session's bound
-    // sockets are evicted after commit instead of being refused per RPC.
-    const boundAccessKeys = await tx.accessKey.findMany({
-        where: { sessionId: sessionId },
-        select: { accountId: true, machineId: true },
-    });
-    const deletedAccessKeys = await tx.accessKey.deleteMany({
-        where: { sessionId: sessionId },
-    });
-    if (boundAccessKeys.length > 0) {
-        afterTx(tx, () => eventRouter.disconnectSessionBoundSockets(boundAccessKeys.map(key => ({
-            accountId: key.accountId, machineId: key.machineId, sessionId: sessionId,
-        }))));
-    }
-
     return {
-        deletedMessages: deletedMessages.count,
-        deletedReports: deletedReports.count,
+        ...counts,
         // Runner Machine revocation deliberately removes its tuple before the
         // generic sweep so established exact sockets can be found and evicted.
         // Report the complete Session deletion outcome rather than only the
         // rows left for the final sweep.
-        deletedAccessKeys: revokedRunnerAccessKeys + deletedAccessKeys.count,
+        deletedAccessKeys: revokedRunnerAccessKeys + await deleteSessionTreeAccessKeysInTx(tx, [sessionId]),
     };
 }

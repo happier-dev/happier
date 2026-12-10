@@ -1,0 +1,82 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { AccountErasureResponseV1Schema } from "@happier-dev/protocol/auth/accountErasure";
+
+import { registerAccountErasureRoute } from "@/app/api/routes/auth/registerAccountErasureRoute";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { auth } from "@/app/auth/auth";
+import { initEncrypt } from "@/modules/encrypt";
+import { db, initDbPostgres } from "@/storage/db";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
+
+beforeAll(async () => {
+    const url = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
+    if (!url || process.env.DATABASE_URL !== url) throw new Error("Run with a disposable PostgreSQL DB-contract database");
+    vi.stubEnv("HANDY_MASTER_SECRET", "disposable-account-erasure-scale");
+    vi.stubEnv("AUTH_REQUIRED_LOGIN_PROVIDERS", "");
+    initDbPostgres();
+    await db.$connect();
+    await initEncrypt();
+    await auth.init();
+});
+
+afterAll(async () => {
+    await db.$disconnect();
+    vi.unstubAllEnvs();
+});
+
+it("purges the 800-Session Usage cohort without issuing a Session delete for each row", async () => {
+    await withAuthenticatedTestApp(app => {
+        app.decorate("disconnectAccountSockets", () => {});
+        registerAccountErasureRoute(app);
+    }, async app => {
+        const erase = async (sessionCount: number, nativeCount: number) => {
+            const account = await db.account.create({ data: { encryptionMode: "plain" } });
+            const sessionIds = Array.from({ length: sessionCount }, () => randomUUID());
+            await db.session.createMany({ data: sessionIds.map(id => ({
+                id, accountId: account.id, tag: id, metadata: "{}", encryptionMode: "plain",
+            })) });
+            await db.sessionMessage.createMany({ data: sessionIds.flatMap(sessionId => [1, 2].map(seq => ({
+                sessionId, seq, content: { t: "plain", v: {} },
+            }))) });
+            const observedAt = new Date();
+            await db.usageEvent.createMany({
+                data: [...sessionIds, ...Array.from({ length: nativeCount }, () => null)].map(sessionId => ({
+                    accountId: account.id, sessionId, observedAt, agentId: "codex",
+                    source: sessionId ? "runtime" : "native", scope: "turn_delta", totalTokens: 32_156,
+                })),
+            });
+            const token = await auth.createToken(account.id, undefined, {
+                signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+            });
+            let sessionDeletes = 0;
+            const stop = observePrismaRequests(db, { before: request => {
+                if (request.model === "Session" && (request.action === "deleteMany" || request.action === "deleteOne")) {
+                    sessionDeletes++;
+                }
+            } });
+            try {
+                const response = await app.inject({
+                    method: "POST",
+                    url: "/v1/auth/account/delete",
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { confirmation: "DELETE", storeCancellationAcknowledged: true },
+                });
+                return { accountId: account.id, sessionIds, sessionDeletes, response };
+            } finally {
+                stop();
+            }
+        };
+        const control = await erase(1, 0);
+        const scale = await erase(800, 200);
+        expect(control.response.statusCode).toBe(200);
+        expect(AccountErasureResponseV1Schema.parse(control.response.json())).toEqual({ status: "deleted" });
+        expect(scale.sessionDeletes).toBe(control.sessionDeletes);
+        expect(scale.response.statusCode).toBe(200);
+        expect(AccountErasureResponseV1Schema.parse(scale.response.json())).toEqual({ status: "deleted" });
+        await expect(db.account.findUnique({ where: { id: scale.accountId } })).resolves.toBeNull();
+        await expect(db.session.count({ where: { accountId: scale.accountId } })).resolves.toBe(0);
+        await expect(db.sessionMessage.count({ where: { sessionId: { in: scale.sessionIds } } })).resolves.toBe(0);
+        await expect(db.usageEvent.count({ where: { accountId: scale.accountId } })).resolves.toBe(0);
+    }, { authentication: "real" });
+});

@@ -2,7 +2,7 @@ import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import type { Prisma } from '@prisma/client';
 import { log } from '@/utils/logging/log';
 import { acquireAccountChangePublicationLocksInTx, markAccountsChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
-import { tombstoneSessionDraftsForLifecycleInTx } from '@/app/account/sessionDrafts/sessionDraftService';
+import { readDraftBoundSessionIdsInTx, tombstoneSessionDraftsForLifecycleInTx } from '@/app/account/sessionDrafts/sessionDraftService';
 import { SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
 
 const SESSION_DELETED_CHANGE_HINT = SessionDeletedChangeHintV1Schema.parse({
@@ -17,7 +17,7 @@ import { publishSessionProviderBrokerConsumersChangedInTx } from '@/app/provider
 import { readNativeCredentialPolicyPublicationAccountIdsInTx } from '@/app/teams/credentials/nativePolicyChanges';
 import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterCommit';
 
-import { deleteSessionTree, SessionDeleteConditionLostError } from './deleteSessionTree';
+import { deleteRetiredAccountSessionTreesInTx, deleteSessionTree, SessionDeleteConditionLostError } from './deleteSessionTree';
 import { applyManagedCreationScopeEndInTx } from '@/app/machines/managed/managedCreationBirth';
 import { emitSessionDeletedUpdate } from './emitSessionDeletedUpdate';
 import { loadSessionDeleteRecipients } from './loadSessionDeleteRecipients';
@@ -87,6 +87,51 @@ export async function deleteOwnedSession(
         }
         throw error;
     }
+}
+
+/** An admitted Account purge can delete independent trees together. Only
+ * Sessions with retained lifecycle relationships need per-Session effects. */
+export async function deleteRetiredAccountSessionsInTx(
+    tx: Tx,
+    params: Readonly<{ accountId: string; sessionIds: readonly string[]; scopedLifecycleSessionIds: readonly string[] }>,
+): Promise<void> {
+    if (params.sessionIds.length === 0) return;
+    const [relatedSessions, consentBindings, draftBoundSessionIds] = await Promise.all([
+        tx.session.findMany({
+            where: { accountId: params.accountId, OR: [
+                { grants: { some: {} } },
+                { managedCreationId: { not: null } },
+                { followSourceEdges: { some: {} } },
+                { followDestinationEdges: { some: {} } },
+                { teamCredentialBindings: { some: {} } },
+                { usageEvents: { some: { teamCredentialResourceId: { not: null } } } },
+            ] },
+            select: { id: true },
+        }),
+        tx.artifact.findMany({
+            where: { accountId: params.accountId, approvalSessionId: { not: null } },
+            select: { approvalSessionId: true },
+        }),
+        readDraftBoundSessionIdsInTx(tx, params.accountId),
+    ]);
+    const lifecycleSessionIds = new Set([
+        ...params.scopedLifecycleSessionIds,
+        ...relatedSessions.map(session => session.id),
+        ...consentBindings.map(artifact => artifact.approvalSessionId),
+        ...draftBoundSessionIds,
+    ]);
+    const independentSessionIds: string[] = [];
+    for (const sessionId of params.sessionIds) {
+        if (!lifecycleSessionIds.has(sessionId)) {
+            independentSessionIds.push(sessionId);
+            continue;
+        }
+        const deleted = await deleteSessionWithRecipientsInTx(tx, {
+            sessionId, ownerAccountId: params.accountId, reason: 'account_erasure',
+        });
+        if (!deleted.ok) throw new SessionDeleteConditionLostError();
+    }
+    await deleteRetiredAccountSessionTreesInTx(tx, params.accountId, independentSessionIds);
 }
 
 /**
