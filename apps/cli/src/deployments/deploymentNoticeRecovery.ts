@@ -7,10 +7,11 @@ import {
 } from '@happier-dev/deployments/contracts/v1';
 import { deploymentRevisionLabelV1, projectDeploymentReceiptSourceFactsV1, projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { INBOX_NOTICE_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 import type { AccountNoticeRecoveryChoiceV1 } from '@happier-dev/protocol/activity/accountNoticeRecoveryV1';
 import { logger } from '@/ui/logger';
 
-function isOlderThanReceipt(candidate: DeploymentReceiptHeaderV1, receipt: DeploymentReceiptHeaderV1): boolean {
+export function isOlderThanReceipt(candidate: DeploymentReceiptHeaderV1, receipt: DeploymentReceiptHeaderV1): boolean {
     return candidate.requestedAtMs < receipt.requestedAtMs
         || (candidate.requestedAtMs === receipt.requestedAtMs && candidate.id.localeCompare(receipt.id) < 0);
 }
@@ -97,9 +98,35 @@ export function deploymentNoticeRollbackChoice(environment: DeploymentEnvironmen
         retainPreviousDeployments: environment.content.retainPreviousDeployments });
     if (!target) return null;
     return { actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, label: `Roll back to ${deploymentRevisionLabelV1(target.revision)}`,
-        input: { serverId: environment.environment.serverId, environmentId: environment.environment.id,
-            expectedRevision: environment.environment.revision, targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
-            requestKey: `notice-rollback:${receipt.deployment.id}`, deploymentId: target.deploymentId,
-            contentArtifactId: environment.environment.contentArtifactId,
-            contentHeaderVersion: environment.environment.contentHeaderVersion, contentBodyVersion: environment.environment.contentBodyVersion } };
+        input: deploymentNoticeRollbackInput(environment.environment, link, target.deploymentId, receipt.deployment.id) };
+}
+
+function deploymentNoticeRollbackInput(
+    owner: DeploymentEnvironmentDetailV1['environment'],
+    link: DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink'],
+    deploymentId: string,
+    failedDeploymentId: string,
+) {
+    return { serverId: owner.serverId, environmentId: owner.id, expectedRevision: owner.revision,
+        targetLinkId: link.id, expectedTargetLinkRevision: link.revision, deploymentId,
+        contentArtifactId: owner.contentArtifactId, contentHeaderVersion: owner.contentHeaderVersion,
+        contentBodyVersion: owner.contentBodyVersion, requestKey: `notice-rollback:${failedDeploymentId}` };
+}
+
+/** Project the failed rollout's recorded code and backup into the existing Inbox Actions. */
+export function deploymentNoticeMigrationRecoveryChoices(environment: DeploymentEnvironmentDetailV1,
+    link: DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink'], receipt: DeploymentReceiptDetailV1, artifactId: string):
+    AccountNoticeRecoveryChoiceV1[] {
+    const choices: AccountNoticeRecoveryChoiceV1[] = [];
+    const target = receipt.content.ownServer?.rollbackTarget;
+    if (target) {
+        const rollback = deploymentNoticeRollbackInput(environment.environment, link, target.deploymentId, receipt.deployment.id);
+        const restoreBackupId = receipt.content.ownServer?.preMigrationBackup?.source.snapshot.snapshotId;
+        if (restoreBackupId) choices.push({ actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
+            label: 'Restore backup and roll back code',
+            input: { ...rollback, restoreBackupId, requestKey: `notice-restore-rollback:${receipt.deployment.id}` } });
+        choices.push({ actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, label: 'Roll back code only', input: rollback });
+    }
+    choices.push({ actionId: INBOX_NOTICE_DISMISS_ACTION_ID_V1, label: 'Keep and fix forward', input: { artifactId } });
+    return choices;
 }

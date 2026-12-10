@@ -11,7 +11,8 @@ import { createHealthCheckSourceInstanceIdV1, type HealthAlertIdentityV1,
 import { createCliHealthCheckSourceReader } from '@/session/actions/workflowTriggers';
 import { projectDeploymentReceiptHistoryEntryV1, type DeploymentBackupRunInputV1 } from '@happier-dev/deployments';
 import { projectSavedHealthAlertSelection } from './healthChecks/readSavedHealthCheckSource';
-import { createDeploymentNoticeRollbackHistoryStop, deploymentNoticeRollbackChoice, readDeploymentNoticeHistory } from './deploymentNoticeRecovery';
+import { createDeploymentNoticeRollbackHistoryStop, deploymentNoticeMigrationRecoveryChoices,
+  deploymentNoticeRollbackChoice, isOlderThanReceipt, readDeploymentNoticeHistory } from './deploymentNoticeRecovery';
 import { readDeploymentNoticeMachineLabels } from './deploymentNoticeLabels';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { buildDeploymentBackupActionInputV1, type DeploymentBackupTargetV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -139,7 +140,10 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
       if (!current) return;
       const { environment, receipt, link } = current;
       const recovered = receipt.deployment.state === 'succeeded';
-      const rollbackHistory = receipt.deployment.state === 'failed'
+      const needsMigrationRecoveryChoice = receipt.deployment.state === 'failed'
+        && receipt.content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy === 'ask'
+        && receipt.content.steps.some(step => step.id === MIGRATION_STEP && (step.state === 'succeeded' || step.state === 'failed'));
+      const rollbackHistory = receipt.deployment.state === 'failed' && !needsMigrationRecoveryChoice
         ? createDeploymentNoticeRollbackHistoryStop(environment, receipt, link.activeDeploymentId)
         : null;
       const [history, labels] = await Promise.all([
@@ -150,14 +154,11 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
         readDeploymentNoticeMachineLabels({ credentials: host.credentials, token: host.credentials.token,
           serverHttpBaseUrl: host.serverHttpBaseUrl, machineIds: receipt.content.machineResults.map(row => row.machineId), signal }),
       ]);
-      const rollbackChoice = receipt.deployment.state === 'failed' ? deploymentNoticeRollbackChoice(environment, receipt, history) : null;
+      const rollbackChoice = rollbackHistory ? deploymentNoticeRollbackChoice(environment, receipt, history) : null;
       const deploymentLabel = projectDeploymentReceiptHistoryEntryV1(receipt).historyTitle;
       const healthyIncumbent = link.activeDeploymentId !== undefined && link.members.length > 0 && link.members.every(member =>
         receipt.content.machineResults.some(row => row.machineId === member.machineId && row.installationId === member.installationId
           && row.currentDeploymentId === link.activeDeploymentId && row.health === 'healthy'));
-      const needsMigrationRecoveryChoice = receipt.deployment.state === 'failed'
-        && receipt.content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy === 'ask'
-        && receipt.content.steps.some(step => step.id === MIGRATION_STEP && (step.state === 'succeeded' || step.state === 'failed'));
       const needsProductionAttention = !recovered && environment.environment.protection === 'production'
         && (receipt.deployment.state === 'outcome_unknown' || !healthyIncumbent);
       // The current Environment read admits Source access; its ownership does
@@ -167,7 +168,13 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
           environmentId: environment.environment.id, targetLinkId: link.id, condition: 'deployment_failed' } },
         page: { kind: 'host', page: 'environment', targetLinkId: link.id, deploymentId: receipt.deployment.id, environment: { serverId: host.serverId,
           projectSourceId: environment.environment.projectSourceId, environmentId: environment.environment.id } },
-        ...(rollbackChoice ? { recoveryChoices: [rollbackChoice] } : {}),
+        isLaterDeployment: async deploymentId => {
+          const previous = await host.readReceipt({ environmentId: environment.environment.id, deploymentId, context });
+          return isOlderThanReceipt(previous.deployment, receipt.deployment);
+        },
+        ...(needsMigrationRecoveryChoice ? {
+          recoveryChoices: ({ artifactId }) => deploymentNoticeMigrationRecoveryChoices(environment, link, receipt, artifactId),
+        } : rollbackChoice ? { recoveryChoices: [rollbackChoice] } : {}),
         title: `${environment.content.name}: ${recovered ? 'deployment recovered' : receipt.deployment.state === 'outcome_unknown'
           ? 'deployment outcome unknown' : 'deployment failed'}`,
         type: needsMigrationRecoveryChoice || needsProductionAttention ? 'blocked' : 'update',

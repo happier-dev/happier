@@ -13,9 +13,12 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { runDeploymentBackupV1 } from '@happier-dev/deployments';
+import { createActionExecutor } from '@happier-dev/protocol';
+import { createCliInboxReadAction } from '@/session/actions/inboxActions';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { publishBackupFreshnessNotices } from './backups/freshness';
 import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { DeploymentBackupTargetV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { DeploymentBackupTargetV1Schema, DeploymentPreMigrationBackupV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { createBackupSettlementNotices, createDeploymentSettlementNotices, readEnvironmentAlertDeliveryForHost } from './deploymentSettlementNotices';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
@@ -101,7 +104,10 @@ describe('settlement notice admission and arrival cost', () => {
     expect(await readEnvironmentAlertDeliveryForHost({ credentials, serverHttpBaseUrl: 'http://backup-health.test' },
       environmentId, new AbortController().signal)).toEqual({ kind: 'paused' });
   });
-  it.each(['plain', 'e2ee'] as const)('consumes settled deployment pairs and typed backup outcomes without reopening Source access in %s mode', async mode => {
+  it.each([
+    ['settled deployments and backups', 'plain'], ['settled deployments and backups', 'e2ee'],
+    ['Ask migration recovery', 'plain'], ['Ask migration recovery', 'e2ee'],
+  ] as const)('publishes %s without reopening Source access in %s mode', async (scenario, mode) => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
     const machineKey = new Uint8Array(randomBytes(32));
     const credentials = { token, encryption: mode === 'plain' ? null
@@ -145,6 +151,7 @@ describe('settlement notice admission and arrival cost', () => {
     let mutations = 0;
     let advanceDuringNoticeRead = false;
     const rows = new Map<string, { id: string } & Record<string, unknown>>();
+    const settledReceipts = new Map<string, typeof receipt>();
     // Only HTTP/storage adapters are substituted. Notice encoding, encryption,
     // retained-condition updates and delivery decisions use the real owners.
     const machineRow = () => ({ id: 'machine-a', active: true,
@@ -197,7 +204,10 @@ describe('settlement notice admission and arrival cost', () => {
     const host: OwnServerDeploymentTargetHostInput = { credentials, serverId: environment.environment.serverId,
       serverHttpBaseUrl: baseUrl, machineId: environment.environment.controllerMachineId!,
       async readEnvironment() { environmentReads++; return structuredClone(environment); },
-      async readReceipt() { receiptReads++; return structuredClone(receipt); },
+      async readReceipt({ deploymentId }) {
+        receiptReads++;
+        return structuredClone(settledReceipts.get(deploymentId) ?? receipt);
+      },
       async *readBuildHistory() { yield* history; },
       async writeTransition() { throw new Error('Notices cannot settle deployments'); },
       runtime: { async acquire() { throw new Error('Notices cannot acquire native effects'); } } };
@@ -270,28 +280,90 @@ describe('settlement notice admission and arrival cost', () => {
     expect(firstFailure).toMatchObject({ healthPhase: 'open', page: { deploymentId: receipt.deployment.id } });
     expect(firstFailure).not.toHaveProperty('recoveryChoices');
 
-    environment.environment.protection = 'nonProduction';
-    const observedConfiguration = environment.content.ownServer;
-    environment.content.ownServer = createOwnServerEnvironmentConfigurationV1({ ...observedConfiguration,
-      migration: { service: 'app', argv: ['migrate'] }, migrationFailurePolicy: 'rollbackCodeOnly',
-    });
-    const approvedBasis = receipt.content.ownServer.approvedInputBasis;
-    receipt.content.ownServer.approvedInputBasis = { ...approvedBasis, ownServer: {
-      ...environment.content.ownServer, migrationFailurePolicy: 'ask',
-    } };
-    const noticeId = [...rows.keys()][0]!;
-    for (const [state, type] of [['skipped', 'update'], ['running', 'update'], ['failed', 'blocked'], ['succeeded', 'blocked']] as const) {
-      receipt.content.steps = [{ id: MIGRATION_STEP, label: 'Run candidate migration', state }];
-      await arrive();
-      expect([...rows.keys()]).toEqual([noticeId]);
-      const notice = await runWithServerHttpBaseUrl(baseUrl, () => store.read(noticeId, { includeSharedAudience: false }));
-      expect.soft(notice && readOwnedNoticeArtifactV1(notice, 'account-owner')).toMatchObject({
-        type, healthPhase: 'open', page: { deploymentId: receipt.deployment.id },
+    if (scenario === 'Ask migration recovery') {
+      environment.environment.protection = 'nonProduction';
+      const observedConfiguration = environment.content.ownServer;
+      environment.content.ownServer = createOwnServerEnvironmentConfigurationV1({ ...observedConfiguration,
+        migration: { service: 'app', argv: ['migrate'] }, migrationFailurePolicy: 'rollbackCodeOnly',
       });
+      receipt.content.ownServer.approvedInputBasis = { ...receipt.content.ownServer.approvedInputBasis, ownServer: {
+        ...environment.content.ownServer, migrationFailurePolicy: 'ask',
+      } };
+      receipt.content.ownServer.rollbackTarget = {
+        deploymentId: restored.deployment.id, revision: { kind: 'repository', sha: 'b'.repeat(40) },
+      };
+      const snapshotId = 'c'.repeat(64);
+      const capture = DeploymentPreMigrationBackupV1Schema.parse({ sourceFormat: 'postgresCustom',
+        target: { service: 'db', adapter: 'postgres-v1', database: 'app' }, repository: { repository: '/backup' },
+        configuration: { configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 'local' },
+          occurrenceId: 'storage', config: {}, credentialBindings: [],
+          sources: [{ kind: 'dump', sourceId: 'main', service: 'db', consistency: 'logical' }],
+          ownership: { environmentId: environment.environment.id, prefix: environment.environment.id }, retention: { kind: 'keepEverything' } },
+        source: { schemaVersion: 1, environmentId: environment.environment.id, sourceId: 'main', kind: 'dump', configRevision: 1,
+          repositoryId: 'd'.repeat(64), snapshot: { snapshotId, treeId: 'e'.repeat(64), hostname: 'db',
+            time: '2026-12-10T12:00:00Z', paths: ['/database.dump'], tags: [] },
+          totalBytesProcessed: 1, totalFilesProcessed: 1, producerChecksumSha256: 'f'.repeat(64) } });
+      const noticeId = [...rows.keys()][0]!;
+      for (const [state, type] of [['skipped', 'update'], ['running', 'update'], ['failed', 'blocked'], ['succeeded', 'blocked']] as const) {
+        receipt.content.steps = [{ id: MIGRATION_STEP, label: 'Run candidate migration', state }];
+        if (state === 'succeeded') receipt.content.ownServer.preMigrationBackup = capture;
+        await arrive();
+        expect([...rows.keys()]).toEqual([noticeId]);
+        const notice = await runWithServerHttpBaseUrl(baseUrl, () => store.read(noticeId, { includeSharedAudience: false }));
+        expect.soft(notice && readOwnedNoticeArtifactV1(notice, 'account-owner')).toMatchObject({
+          type, healthPhase: 'open', page: { deploymentId: receipt.deployment.id },
+        });
+        if (type === 'blocked') {
+          expect.soft(notice && readOwnedNoticeArtifactV1(notice, 'account-owner')).toMatchObject({
+            recoveryChoices: [
+              ...(state === 'succeeded' ? [{ actionId: 'deployments.rollback', label: 'Restore backup and roll back code',
+                input: { deploymentId: restored.deployment.id, restoreBackupId: snapshotId } }] : []),
+              { actionId: 'deployments.rollback', label: 'Roll back code only', input: { deploymentId: restored.deployment.id } },
+              { actionId: 'inbox.notice.dismiss', input: { artifactId: noticeId } },
+            ],
+          });
+        }
+      }
+
+      rows.clear();
+      const publishFailure = async (failed: typeof receipt) => publish(request,
+        { environment: structuredClone(environment), receipt: failed },
+        { environment: structuredClone(environment), receipt: failed }, { kind: 'available' });
+      const first = structuredClone(receipt);
+      first.deployment.settledAtMs = first.deployment.requestedAtMs + 1_000;
+      const next = structuredClone(first);
+      next.deployment.id = 'later-failed-migration';
+      next.deployment.requestedAtMs += 2_000;
+      next.deployment.settledAtMs = next.deployment.requestedAtMs + 1_000;
+      settledReceipts.set(first.deployment.id, first);
+      settledReceipts.set(next.deployment.id, next);
+      await publishFailure(first);
+      const readNotice = async () => {
+        const row = await runWithServerHttpBaseUrl(baseUrl,
+          () => store.read(noticeId, { includeSharedAudience: false }));
+        return row && readOwnedNoticeArtifactV1(row, 'account-owner');
+      };
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        appShellAction: createCliInboxReadAction({ store, accountId: 'account-owner', serverId: host.serverId }) });
+      const dismissed = await runWithServerHttpBaseUrl(baseUrl, () => executor.execute('inbox.notice.dismiss', { artifactId: noticeId },
+        { surface: 'cli', authority: 'account_automation', serverId: host.serverId,
+          runtimeAccountId: 'account-owner', expectedAccountId: 'account-owner' }));
+      expect(dismissed).toMatchObject({ ok: true, result: { status: 'dismissed' } });
+      const afterDismiss = mutations;
+      const beforeReplay = receiptReads;
+      await publishFailure(first);
+      expect(await readNotice()).toMatchObject({ status: 'dismissed', page: { deploymentId: first.deployment.id } });
+      expect(mutations).toBe(afterDismiss);
+      expect(receiptReads).toBe(beforeReplay);
+      await publishFailure(next);
+      expect.soft(await readNotice()).toMatchObject({ status: 'open', page: { deploymentId: next.deployment.id } });
+      const afterNext = mutations;
+      await publishFailure(first);
+      expect.soft(await readNotice()).toMatchObject({ status: 'open', page: { deploymentId: next.deployment.id } });
+      expect(mutations).toBe(afterNext);
+      expect(receiptReads).toBe(beforeReplay + 2);
+      return;
     }
-    receipt.content.ownServer.approvedInputBasis = approvedBasis;
-    receipt.content.steps = [];
-    environment.content.ownServer = observedConfiguration;
 
     environment.environment.protection = 'production';
     link.activeDeploymentId = undefined;

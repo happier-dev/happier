@@ -4943,8 +4943,12 @@ activation. A missing capture, unknown/foreign ID, failed or uncertain restore
 never enters code-only compensation. Other members consume the first member's
 successful restore step. The failed receipt's recovery control consumes its
 captured migration policy: restore-and-rollback includes the retained snapshot,
-Ask offers restore-and-rollback, explicit code-only rollback, or Cancel, and a
-missing required snapshot never falls back to code-only. Database recovery stays
+Ask offers restore-and-rollback when a capture exists, explicit code-only rollback
+when a retained code target exists, or Cancel. The Inbox’s Needs you notice uses
+the failed receipt's same code and backup and offers Keep and fix forward to
+dismiss that notice. A newer failed rollout that needs a recovery choice reopens
+the notice. Replays of the same or earlier receipts preserve the dismissal.
+Automatic recovery requires the captured backup. Database recovery stays
 available when the incumbent code is already active. The delta is ready for the next security batch; review
 does not gate development or QA. DEP-21 still needs its loaded public recovery
 journey. Automatic pre-migration rollback recovery remains PostgreSQL-only;

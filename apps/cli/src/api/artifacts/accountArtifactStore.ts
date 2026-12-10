@@ -11,6 +11,7 @@ import { artifactAccessUrl as accessUrl, requireArtifactAccessResponse as requir
   reportArtifactTemplateAcceptedVersion } from './artifactAccessHttp';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { INBOX_NOTICE_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 import type { executeCanvasEditDecisionV1 } from '@happier-dev/protocol/actions/executor/canvasEditDecision';
 import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1, type CanvasEditDecisionInputV1,
   type PrepareCanvasEditCandidateV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
@@ -2171,6 +2172,8 @@ export function createAccountArtifactStore(params: Readonly<{
       noticeActivity?: AccountNoticeArtifactHeaderV1['noticeActivity'];
       recoveryChoices?: Readonly<NonNullable<AccountNoticeArtifactHeaderV1['recoveryChoices']>>
         | ((reference: Readonly<{ artifactId: string }>) => Readonly<NonNullable<AccountNoticeArtifactHeaderV1['recoveryChoices']>>);
+      /** Compare only the exact prior receipt selected by the retained condition. */
+      isLaterDeployment?: (deploymentId: string) => Promise<boolean>;
       signal?: AbortSignal; beforeWrite?: () => void | Promise<void>;
     }>): Promise<AccountNoticeWriteReceipt> => {
       const accountId = contentAccountId;
@@ -2203,7 +2206,7 @@ export function createAccountArtifactStore(params: Readonly<{
         const recoveryChoices = typeof input.recoveryChoices === 'function' ? input.recoveryChoices({ artifactId }) : input.recoveryChoices;
         const content = AccountNoticeArtifactBodyV1Schema.parse({ ...baseContent,
           ...(recoveryChoices === undefined ? {} : { recoveryChoices }) });
-        if (content.recoveryChoices?.some(choice => choice.actionId === 'inbox.notice.dismiss' && choice.input.artifactId !== artifactId)) {
+        if (content.recoveryChoices?.some(choice => choice.actionId === INBOX_NOTICE_DISMISS_ACTION_ID_V1 && choice.input.artifactId !== artifactId)) {
           throw Object.assign(new Error('notice_recovery_target_mismatch'), { code: 'notice_recovery_target_mismatch' });
         }
         const health = content.healthPhase !== undefined;
@@ -2218,7 +2221,20 @@ export function createAccountArtifactStore(params: Readonly<{
               && !(notice.healthPhase === 'open' && content.healthPhase === 'recovered'))) {
           return { artifactId, revision: current!.revision, changed: false, opened: false, pushWorthy: false };
         }
-        const reopen = health ? notice?.healthPhase !== content.healthPhase
+        const asksForRecovery = content.recoveryChoices?.some(choice => choice.actionId === INBOX_NOTICE_DISMISS_ACTION_ID_V1) === true;
+        const previousPage = notice?.page;
+        const nextPage = content.page;
+        let newerRecoveryRequest = false;
+        if (current && input.isLaterDeployment && previousPage && 'kind' in previousPage && previousPage.page === 'environment'
+          && nextPage && 'kind' in nextPage && nextPage.page === 'environment' && previousPage.deploymentId
+          && nextPage.deploymentId !== previousPage.deploymentId && (asksForRecovery
+            || notice?.recoveryChoices?.some(choice => choice.actionId === INBOX_NOTICE_DISMISS_ACTION_ID_V1))) {
+          if (!await input.isLaterDeployment(previousPage.deploymentId)) {
+            return { artifactId, revision: current.revision, changed: false, opened: false, pushWorthy: false };
+          }
+          newerRecoveryRequest = asksForRecovery;
+        }
+        const reopen = health ? notice?.healthPhase !== content.healthPhase || newerRecoveryRequest
           : notice?.resolved === true && !content.resolved;
         if (notice) {
           const previous = AccountNoticeArtifactBodyV1Schema.parse({ v: notice.v, source: notice.source, type: notice.type,
@@ -2249,9 +2265,9 @@ export function createAccountArtifactStore(params: Readonly<{
           // evidence refreshes, non-production updates or recovery phases.
           const opening = header.source.kind === 'host' && header.source.topic === 'service_health'
             && (header.healthPhase === 'open' || header.healthPhase === 'recovered')
-            && (!notice || notice.healthPhase !== header.healthPhase || notice.type !== header.type);
+            && (!notice || notice.healthPhase !== header.healthPhase || notice.type !== header.type || newerRecoveryRequest);
           const opened = header.status === 'open' && !header.resolved
-            && (health ? header.healthPhase === 'open' && (!notice || notice.healthPhase === 'recovered' || notice.resolved)
+            && (health ? header.healthPhase === 'open' && (!notice || notice.healthPhase === 'recovered' || notice.resolved || newerRecoveryRequest)
               : !notice || notice.resolved);
           const pushWorthy = opened || !health && header.status === 'open' && !header.resolved && notice !== null
             && !resolveInboxItemAttentionV1(notice.type).person.push && resolveInboxItemAttentionV1(header.type).person.push;
