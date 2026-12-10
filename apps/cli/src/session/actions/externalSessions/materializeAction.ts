@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { canCancelExternalSessionOperationV1, EXTERNAL_SESSION_REQUIRED_ITEM_DIAGNOSTIC_CAP_V1, ExternalSessionOperationSemanticRequestV1Schema, projectExternalSessionOperationProgressV1, resolveExternalSessionOperationTimelineV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import { ExternalSessionOperationCancelInputV1Schema, ExternalSessionOperationDiscardInputV1Schema, ExternalSessionOperationResumeInputV1Schema, ExternalSessionOperationRetryInputV1Schema, ExternalSessionOperationStatusInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
@@ -822,7 +823,7 @@ export function createExternalSessionMaterializeActionExecutor(
       || response.claim.operationId !== claim.operationId
       || response.claim.operationClaimId !== claim.operationClaimId
       || response.revision !== record.revision
-      || JSON.stringify(response.priorStableStorage) !== JSON.stringify(record.priorStableStorage)
+      || !sameStrictJsonValue(response.priorStableStorage, record.priorStableStorage, { omitUndefinedObjectMembers: true })
     ) return null;
 
     const acceptedThroughServerSeq = response.acceptedThroughServerSeq;
@@ -1357,8 +1358,7 @@ export function createExternalSessionMaterializeActionExecutor(
       throw new Error(`historical_${commandKind}:${ready.kind === 'error' ? ready.errorCode : 'invalid'}`);
     }
     if (
-      JSON.stringify(ready.priorStableStorage)
-        !== JSON.stringify(record.priorStableStorage)
+      !sameStrictJsonValue(ready.priorStableStorage, record.priorStableStorage, { omitUndefinedObjectMembers: true })
     ) {
       throw new ExternalSessionMaterializeSourceInterruptionError(
         'source_changed',
@@ -2194,8 +2194,7 @@ export function createExternalSessionMaterializeActionExecutor(
           revision: current.revision,
         });
         if (
-          JSON.stringify(inspectedPriorStableStorage)
-            !== JSON.stringify(current.priorStableStorage)
+          !sameStrictJsonValue(inspectedPriorStableStorage, current.priorStableStorage, { omitUndefinedObjectMembers: true })
         ) {
           throw new ExternalSessionMaterializeSourceInterruptionError(
             'source_changed',

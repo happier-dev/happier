@@ -3,6 +3,9 @@ import { containsProviderRegisteredSensitiveValue } from '@happier-dev/protocol/
 
 type ResponseContract = RecipientOperationV1['response'];
 
+const UTF8_DECODER_FATAL = new TextDecoder('utf-8', { fatal: true });
+const UTF8_ENCODER = new TextEncoder();
+
 /** A zero-byte response declares no representation, so it needs no media type. */
 export function acceptsRecipientOperationResponseContentType(
   contract: ResponseContract,
@@ -20,13 +23,13 @@ export function projectRecipientOperationResponseBody(
   if (body.byteLength > contract.maxBytes) return null;
   if (contract.maxBytes === 0) return body;
   try {
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(body);
+    const text = UTF8_DECODER_FATAL.decode(body);
     const projectedText = JSON.stringify(JSON.parse(text));
     if (
       projectedText === undefined
       || containsProviderRegisteredSensitiveValue(projectedText, sourceCredentials)
     ) return null;
-    const projected = new TextEncoder().encode(projectedText);
+    const projected = UTF8_ENCODER.encode(projectedText);
     return projected.byteLength <= contract.maxBytes ? projected : null;
   } catch {
     return null;

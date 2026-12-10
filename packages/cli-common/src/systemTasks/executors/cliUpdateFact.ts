@@ -3,8 +3,9 @@ import { spawn } from 'node:child_process';
 import { resolvePublicReleaseRingLabelForId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import { resolveHappyHomeDirFromEnvironment } from '../../agents/resolveHappyHomeDir.js';
-import { readInstalledVersionMarkersSync, resolveFirstPartyInstallLayout } from '../../firstPartyRuntime/index.js';
-import { resolveWindowsCommandInvocation } from '../../process/index.js';
+import { resolveFirstPartyInstallLayout } from '../../firstPartyRuntime/installLayout.js';
+import { readInstalledVersionMarkersSync } from '../../firstPartyRuntime/versionMarkers.js';
+import { resolveWindowsCommandInvocation } from '../../process/windows/resolveWindowsCommandInvocation.js';
 import {
   acquireSingleFlightLock,
   CLI_UPDATE_CHECK_INTERVAL_MS,

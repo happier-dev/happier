@@ -1,5 +1,7 @@
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
+const UTF8_DECODER_FATAL = new TextDecoder('utf-8', { fatal: true });
+
 /**
  * Expands one credential into the exact text representations that may surface
  * outside a sensitive log field. Basic usernames are deliberately excluded:
@@ -23,9 +25,7 @@ export function readCredentialRedactionValues(input: Readonly<{
             try {
                 const decodedBytes = decodeBase64(token, 'base64');
                 if (encodeBase64(decodedBytes, 'base64') === token) {
-                    const decoded = new TextDecoder('utf-8', {
-                        fatal: true,
-                    }).decode(decodedBytes);
+                    const decoded = UTF8_DECODER_FATAL.decode(decodedBytes);
                     const separator = decoded.indexOf(':');
                     if (separator >= 0) {
                         values.push(decoded);

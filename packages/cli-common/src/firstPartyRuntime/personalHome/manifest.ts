@@ -81,10 +81,34 @@ export function assertNonCollidingPersonalHomeBackupPaths(entries: readonly Read
 function assertBoundedString(value: unknown, field: string, max = 4096): asserts value is string {
   if (typeof value !== 'string' || value.length === 0 || value.length > max) throw new Error(`Invalid Personal Home manifest ${field}`);
 }
+const MANIFEST_TOP_LEVEL_KEYS = [
+  'createdAt', 'databaseProvider', 'entries', 'filesProvider', 'format', 'happierVersion',
+  'homeServerIdentityId', 'masterSecretFingerprint', 'schemaVersion', 'sourcePlatform',
+  'sourceRuntimeMode', 'version',
+] as const;
+
+function hasExactOwnKeys(record: Record<string, unknown>, expected: readonly string[]): boolean {
+  let count = 0;
+  for (const key in record) {
+    if (Object.hasOwn(record, key)) count += 1;
+  }
+  if (count !== expected.length) return false;
+  for (let i = 0; i < expected.length; i += 1) {
+    if (!Object.hasOwn(record, expected[i]!)) return false;
+  }
+  return true;
+}
+
 function assertManifestEntry(value: unknown): PersonalHomeBackupEntry {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Personal Home manifest entry');
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).sort().join(',') !== 'path,sha256,size') throw new Error('Invalid Personal Home manifest entry fields');
+  let keyCount = 0;
+  for (const key in record) {
+    if (Object.hasOwn(record, key)) keyCount += 1;
+  }
+  if (keyCount !== 3 || !Object.hasOwn(record, 'path') || !Object.hasOwn(record, 'sha256') || !Object.hasOwn(record, 'size')) {
+    throw new Error('Invalid Personal Home manifest entry fields');
+  }
   if (typeof record.path !== 'string' || !record.path) throw new Error('Invalid Personal Home manifest entry path');
   assertAllowedPersonalHomeBackupPath(record.path);
   if (!Number.isSafeInteger(record.size) || (record.size as number) < 0) throw new Error(`Invalid Personal Home manifest entry size: ${record.path}`);
@@ -95,8 +119,7 @@ function assertManifestEntry(value: unknown): PersonalHomeBackupEntry {
 export function parsePersonalHomeBackupManifest(value: unknown): PersonalHomeBackupManifestV1 {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Personal Home backup manifest');
   const record = value as Record<string, unknown>;
-  const expected = ['createdAt', 'databaseProvider', 'entries', 'filesProvider', 'format', 'happierVersion', 'homeServerIdentityId', 'masterSecretFingerprint', 'schemaVersion', 'sourcePlatform', 'sourceRuntimeMode', 'version'];
-  if (Object.keys(record).sort().join(',') !== expected.join(',')) throw new Error('Invalid Personal Home manifest fields');
+  if (!hasExactOwnKeys(record, MANIFEST_TOP_LEVEL_KEYS)) throw new Error('Invalid Personal Home manifest fields');
   if (record.format !== PERSONAL_HOME_BACKUP_FORMAT || record.version !== PERSONAL_HOME_BACKUP_VERSION) throw new Error('Unsupported Personal Home backup manifest');
   assertBoundedString(record.createdAt, 'createdAt', 128); if (Number.isNaN(Date.parse(record.createdAt))) throw new Error('Invalid Personal Home manifest createdAt');
   assertBoundedString(record.happierVersion, 'happierVersion'); assertBoundedString(record.schemaVersion, 'schemaVersion'); assertBoundedString(record.homeServerIdentityId, 'homeServerIdentityId');
@@ -105,9 +128,20 @@ export function parsePersonalHomeBackupManifest(value: unknown): PersonalHomeBac
   assertBoundedString(record.sourcePlatform, 'sourcePlatform', 64); if (record.sourceRuntimeMode !== 'user' && record.sourceRuntimeMode !== 'system') throw new Error('Invalid Personal Home manifest sourceRuntimeMode');
   if (!Array.isArray(record.entries)) throw new Error('Invalid Personal Home manifest entries');
   const entries = record.entries.map(assertManifestEntry);
-  assertNonCollidingPersonalHomeBackupPaths(entries.map((entry) => ({ path: entry.path, kind: 'file' })));
-  const paths = new Set(entries.map((entry) => entry.path));
-  for (const required of ['database/home.sqlite', 'secrets/handy-master-secret.txt', 'configuration/home.env.json']) if (!paths.has(required)) throw new Error('Personal Home backup is missing a required entry');
-  return Object.freeze({ format: PERSONAL_HOME_BACKUP_FORMAT, version: PERSONAL_HOME_BACKUP_VERSION, createdAt: record.createdAt, happierVersion: record.happierVersion, schemaVersion: record.schemaVersion, homeServerIdentityId: record.homeServerIdentityId, masterSecretFingerprint: record.masterSecretFingerprint, databaseProvider: 'sqlite', filesProvider: 'local', sourcePlatform: record.sourcePlatform, sourceRuntimeMode: record.sourceRuntimeMode, entries: Object.freeze(entries.slice().sort((a, b) => comparePersonalHomeBackupArtifactNames(a.path, b.path))) });
+  const pathDescriptors = new Array<{ path: string; kind: 'file' }>(entries.length);
+  let hasDatabase = false;
+  let hasMasterSecret = false;
+  let hasHomeEnv = false;
+  for (let i = 0; i < entries.length; i += 1) {
+    const p = entries[i]!.path;
+    pathDescriptors[i] = { path: p, kind: 'file' };
+    if (p === 'database/home.sqlite') hasDatabase = true;
+    else if (p === 'secrets/handy-master-secret.txt') hasMasterSecret = true;
+    else if (p === 'configuration/home.env.json') hasHomeEnv = true;
+  }
+  assertNonCollidingPersonalHomeBackupPaths(pathDescriptors);
+  if (!hasDatabase || !hasMasterSecret || !hasHomeEnv) throw new Error('Personal Home backup is missing a required entry');
+  entries.sort((a, b) => comparePersonalHomeBackupArtifactNames(a.path, b.path));
+  return Object.freeze({ format: PERSONAL_HOME_BACKUP_FORMAT, version: PERSONAL_HOME_BACKUP_VERSION, createdAt: record.createdAt, happierVersion: record.happierVersion, schemaVersion: record.schemaVersion, homeServerIdentityId: record.homeServerIdentityId, masterSecretFingerprint: record.masterSecretFingerprint, databaseProvider: 'sqlite', filesProvider: 'local', sourcePlatform: record.sourcePlatform, sourceRuntimeMode: record.sourceRuntimeMode, entries: Object.freeze(entries) });
 }
 export function serializePersonalHomeManifest(manifest: PersonalHomeBackupManifestV1): string { return `${JSON.stringify(parsePersonalHomeBackupManifest(manifest), null, 2)}\n`; }

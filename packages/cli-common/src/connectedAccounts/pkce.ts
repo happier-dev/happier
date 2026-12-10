@@ -1,5 +1,7 @@
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
+const UTF8_ENCODER = new TextEncoder();
+
 export interface PkceCodes {
   verifier: string;
   challenge: string;
@@ -27,7 +29,7 @@ export async function generatePkceCodes(
   bytes: number = 32,
 ): Promise<PkceCodes> {
   const verifier = encodeBase64(crypto.randomBytes(clampPkceVerifierBytes(bytes)), 'base64url');
-  const challenge = encodeBase64(await crypto.sha256(new TextEncoder().encode(verifier)), 'base64url');
+  const challenge = encodeBase64(await crypto.sha256(UTF8_ENCODER.encode(verifier)), 'base64url');
 
   return { verifier, challenge };
 }

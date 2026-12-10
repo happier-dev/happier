@@ -7,16 +7,13 @@ import { readExecutablePlatform } from '../../process/executablePlatform.js';
 
 import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
-import type {
-  FirstPartyComponentId,
-  PreparedFirstPartyComponentPayload,
-} from '../../firstPartyRuntime/index.js';
+import { readAcquisitionFailureCause } from '../../firstPartyRuntime/acquisitionProgress.js';
+import { getFirstPartyComponentCatalogEntry, type FirstPartyComponentId } from '../../firstPartyRuntime/componentCatalog.js';
+import { assertValidFirstPartyVersionId } from '../../firstPartyRuntime/installLayout.js';
 import {
-  getFirstPartyComponentCatalogEntry,
-  assertValidFirstPartyVersionId,
   prepareFirstPartyComponentPayloadFromGitHubRelease,
-  readAcquisitionFailureCause,
-} from '../../firstPartyRuntime/index.js';
+  type PreparedFirstPartyComponentPayload,
+} from '../../firstPartyRuntime/prepareFirstPartyComponentPayloadFromGitHubRelease.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features';
 import {

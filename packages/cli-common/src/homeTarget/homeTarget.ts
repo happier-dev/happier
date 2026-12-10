@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { ACCOUNT_DIRECTORY_MAX_URL_UTF8_BYTES, HomeApplicationOriginV1Schema, HomeConnectionDescriptorV1Schema, HomeCredentialDestinationV1Schema, createHomeCredentialDestinationV1, isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { HomeConnectionDescriptorV1, HomeCredentialDestinationV1 } from '@happier-dev/protocol';
 
@@ -88,13 +89,16 @@ function parseApplicationUrl(value: unknown): string {
   return new URL(parsed.data).toString().replace(/\/+$/u, '');
 }
 
+const UTF8_ENCODER = new TextEncoder();
+
 function parseWebappUrl(value: unknown): string {
   const normalized = typeof value === 'string' ? value.trim() : '';
   try {
     const parsed = new URL(normalized);
     if (
       !normalized
-      || new TextEncoder().encode(normalized).byteLength > ACCOUNT_DIRECTORY_MAX_URL_UTF8_BYTES
+      || (normalized.length * 3 > ACCOUNT_DIRECTORY_MAX_URL_UTF8_BYTES
+        && UTF8_ENCODER.encode(normalized).byteLength > ACCOUNT_DIRECTORY_MAX_URL_UTF8_BYTES)
       || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
       || parsed.username
       || parsed.password
@@ -315,7 +319,7 @@ export function parseResolvedHomeTarget(value: unknown): ResolvedHomeTarget {
     && (
       identity !== descriptor.homeServerIdentityId
       || !credentialDestination
-      || JSON.stringify(credentialDestination) !== JSON.stringify(createHomeCredentialDestinationV1(descriptor))
+      || !isDeepStrictEqual(credentialDestination, createHomeCredentialDestinationV1(descriptor))
     )
   ) {
     throw new HomeTargetResolutionError('invalid_target', 'Resolved Home target descriptor projection is inconsistent');

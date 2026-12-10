@@ -95,13 +95,14 @@ export function createConnectedAccountPurposeTargetAccountListing(source: Readon
       if (!source.resolveConnectedAccountEndpoints) throw configuredOriginsUnavailable();
       const inventory = await source.readTargetAccountInventory(input);
       const page = inventory.entries.slice(0, input.limit);
-      const accounts: ConnectedAccountPurposeListedAccount[] = [];
-      for (const entry of page) {
-        const endpoints = await readEndpoints(entry, input.signal);
-        accounts.push(Object.freeze({ account: entry.account, displayName: entry.displayName, state: entry.state,
-          connectedAccountOrigins: Object.freeze([...new Set(endpoints.map(endpoint => endpoint.origin))].sort()),
-          connectedAccountBases: Object.freeze(endpoints.map(endpoint => endpoint.base)) }));
-      }
+      const accounts: ConnectedAccountPurposeListedAccount[] = await Promise.all(
+        page.map(async (entry) => {
+          const endpoints = await readEndpoints(entry, input.signal);
+          return Object.freeze({ account: entry.account, displayName: entry.displayName, state: entry.state,
+            connectedAccountOrigins: Object.freeze([...new Set(endpoints.map(endpoint => endpoint.origin))].sort()),
+            connectedAccountBases: Object.freeze(endpoints.map(endpoint => endpoint.base)) });
+        }),
+      );
       return Object.freeze({ status: page.length < inventory.entries.length ? 'truncated' as const : 'complete' as const,
         accounts: Object.freeze(accounts) });
     },

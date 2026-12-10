@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 
-import { doesCliLauncherUseInstallation, uninstallManagedFirstPartyComponent, type UninstallManagedFirstPartyComponentResult } from '../../firstPartyRuntime/index.js';
+import { doesCliLauncherUseInstallation } from '../../firstPartyRuntime/managedCliShimInstall.js';
+import { uninstallManagedFirstPartyComponent, type UninstallManagedFirstPartyComponentResult } from '../../firstPartyRuntime/uninstallManagedFirstPartyComponent.js';
 import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import {

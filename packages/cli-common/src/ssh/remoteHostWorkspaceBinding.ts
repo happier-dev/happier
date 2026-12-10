@@ -17,9 +17,11 @@ const envelopeSchema = z.discriminatedUnion('authMode', [
 
 export type RemoteHostWorkspaceBindingV1 = z.infer<typeof envelopeSchema>;
 
+const UTF8_DECODER_FATAL = new TextDecoder('utf-8', { fatal: true });
+
 export function parseRemoteHostWorkspaceBindingV1(bytes: Uint8Array): RemoteHostWorkspaceBindingV1 {
     try {
-        return envelopeSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
+        return envelopeSchema.parse(JSON.parse(UTF8_DECODER_FATAL.decode(bytes)));
     } catch {
         // Decode/validation failures must never carry the lease contents.
         throw Object.assign(new Error('The Remote Host SSH binding is unavailable'), { code: 'credential_unavailable' });

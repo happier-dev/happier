@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { EXTERNAL_SESSION_REQUIRED_ITEM_DIAGNOSTIC_CAP_V1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -143,7 +144,7 @@ async function admitMaterializeSource(
     !persisted
     || loaded.session.remoteSessionId !== request.source.remoteSessionId
     || loaded.session.linkGeneration !== request.source.linkGeneration
-    || JSON.stringify(persisted.qualifiedIdentity) !== JSON.stringify(request.source.qualifiedIdentity)
+    || !sameStrictJsonValue(persisted.qualifiedIdentity, request.source.qualifiedIdentity, { omitUndefinedObjectMembers: true })
   ) {
     throw new ExternalSessionMaterializeSourceInterruptionError(
       'source_changed',

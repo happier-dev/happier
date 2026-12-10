@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { PluginRequestInterceptorContributionV1 } from '@happier-dev/protocol';
 import type {
     HttpMethod,
@@ -455,11 +456,13 @@ function bindingIdentity(pluginId: string, localId: string): string {
     return `${pluginId}\u0000requestInterceptors\u0000${localId}`;
 }
 
+const UTF8_DECODER = new TextDecoder();
+
 function declarationsEqual(
     left: PluginRequestInterceptorContributionV1,
     right: PluginRequestInterceptorContributionV1,
 ): boolean {
-    return JSON.stringify(left) === JSON.stringify(right);
+    return isDeepStrictEqual(left, right);
 }
 
 function resolveDemandedBindings(params: Readonly<{
@@ -683,7 +686,7 @@ export function createPluginHttpService(params: CreatePluginHttpServiceParams): 
                             try { next = nextPluginHttpRedirect(effectiveRequest, response, privateHeaderNames,
                                 (response.status === 307 || response.status === 308)
                                 && effectiveRequest.body !== undefined && effectiveRequest.body.byteLength > 0
-                                && params.containsRegisteredSecret?.(new TextDecoder().decode(effectiveRequest.body)) === true,
+                                && params.containsRegisteredSecret?.(UTF8_DECODER.decode(effectiveRequest.body)) === true,
                                 params.containsRegisteredSecret); }
                             catch (error) { await transport.dispose?.(response); throw error; }
                             if (!next) return response;

@@ -1,6 +1,8 @@
 import type { ConnectedServiceCredentialRefreshFailureKindV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 
 /** Preserve the existing authentication classification for callers needing only the kind. */
+const UTF8_DECODER = new TextDecoder();
+
 export function classifyConnectedAccountTokenEndpointFailure(response: Readonly<{
     status: number;
     body: Uint8Array;
@@ -23,7 +25,7 @@ export function parseConnectedAccountTokenEndpointFailure(response: Readonly<{
 }> {
     let errorCode: unknown;
     try {
-        const body: unknown = JSON.parse(new TextDecoder().decode(response.body));
+        const body: unknown = JSON.parse(UTF8_DECODER.decode(response.body));
         if (body !== null && typeof body === 'object' && !Array.isArray(body)) {
             const error = (body as Record<string, unknown>).error;
             errorCode = error !== null && typeof error === 'object' && !Array.isArray(error)

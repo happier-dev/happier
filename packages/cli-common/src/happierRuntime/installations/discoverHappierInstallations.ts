@@ -13,14 +13,11 @@ import {
   type PublicReleaseRingLabel,
 } from '@happier-dev/release-runtime/releaseRings';
 
-import {
-  FIRST_PARTY_COMPONENT_IDS,
-  resolveInstalledFirstPartyComponentPaths,
-  resolveFirstPartyInstallLayout,
-  resolveRelayRuntimeDefaults,
-  type FirstPartyComponentId,
-} from '../../firstPartyRuntime/index.js';
-import { resolveWindowsCommandOnPath } from '../../process/index.js';
+import { FIRST_PARTY_COMPONENT_IDS, type FirstPartyComponentId } from '../../firstPartyRuntime/componentCatalog.js';
+import { resolveFirstPartyInstallLayout } from '../../firstPartyRuntime/installLayout.js';
+import { resolveRelayRuntimeDefaults } from '../../firstPartyRuntime/relayRuntime.js';
+import { resolveInstalledFirstPartyComponentPaths } from '../../firstPartyRuntime/resolveInstalledComponentPaths.js';
+import { resolveWindowsCommandOnPath } from '../../process/windows/resolveWindowsCommandInvocation.js';
 import type { HappierActiveInvocation, HappierInstallation, HappierInstallationInventory, HappierInstallationSource } from '../types.js';
 import { isHappierRuntimePathWithinRoot, normalizeHappierRuntimePath } from '../runtimePathMatching.js';
 

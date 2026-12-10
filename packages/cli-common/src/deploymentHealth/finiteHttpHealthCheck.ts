@@ -9,6 +9,8 @@ import { deploymentDomainHealthStatusMatchesV1 } from '@happier-dev/protocol/dep
 
 /** P50 resolves these facts from the current saved source and chosen observer.
  * This host-internal value is never an Action operand or network authority. */
+const UTF8_DECODER = new TextDecoder();
+
 export type AdmittedHttpHealthCheckV1 = Readonly<{
     sourceInstanceId: string;
     checkId: string;
@@ -110,7 +112,7 @@ async function observe(check: HttpProbe, context: HealthCheckFiniteLeafContextV1
                 if (stream.status === 403 && stream.headers.server?.toLowerCase() === 'cloudflare') {
                     const prefixLength = 'error code: 1010'.length + 1;
                     for await (const chunk of stream.chunks) {
-                        errorPrefix += new TextDecoder().decode(chunk.subarray(0, prefixLength - errorPrefix.length));
+                        errorPrefix += UTF8_DECODER.decode(chunk.subarray(0, prefixLength - errorPrefix.length));
                         if (errorPrefix.length >= prefixLength || !'error code: 1010'.startsWith(errorPrefix)) break;
                     }
                 }
@@ -122,7 +124,7 @@ async function observe(check: HttpProbe, context: HealthCheckFiniteLeafContextV1
                 responseBody: kind === 'http' ? 'buffer' : 'discard',
                 ...(kind === 'certificate' ? { observeTlsPeer: true as const } : {}),
             }, { signal: context.signal });
-            if (kind === 'http') errorPrefix = new TextDecoder().decode(response.body.subarray(0, 'error code: 1010'.length + 1));
+            if (kind === 'http') errorPrefix = UTF8_DECODER.decode(response.body.subarray(0, 'error code: 1010'.length + 1));
         }
     } catch (error) {
         context.signal.throwIfAborted();
@@ -156,7 +158,7 @@ async function observe(check: HttpProbe, context: HealthCheckFiniteLeafContextV1
                 remedy: 'Review Cloudflare error 1010 guidance for this health client. Pages and workers.dev Browser Integrity Check cannot be disabled; other zones can adjust the blocking rule.' });
         }
         const statusMatched = deploymentDomainHealthStatusMatchesV1(response.status, expectStatus);
-        const keywordMatched = check.keyword === undefined || new TextDecoder().decode(response.body).includes(check.keyword);
+        const keywordMatched = check.keyword === undefined || UTF8_DECODER.decode(response.body).includes(check.keyword);
         return result(check, kind, context, startedAt, statusMatched && keywordMatched ? 'up' : 'down',
             { httpStatus: response.status, ...(expectStatus === undefined ? {} : { expectStatus }),
                 ...(!statusMatched ? { reason: 'http_status_mismatch' } : {}),

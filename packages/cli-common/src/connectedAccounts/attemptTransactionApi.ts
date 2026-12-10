@@ -4,6 +4,9 @@ import { z } from 'zod/mini';
 import type { HttpService } from '../plugins/http/contracts.js';
 
 // Shared custody bound for staged credential material; after expiry, recover by starting a new attempt.
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+
 export const CONNECTED_ACCOUNT_ATTEMPT_TRANSACTION_LIFETIME_MS = 24 * 60 * 60_000;
 
 export function resolveConnectedAccountAttemptTransactionExpiry(input: Readonly<{
@@ -161,10 +164,10 @@ export function createConnectedAccountAttemptTransactionApi(
     const response = await params.http.request({
       url, method, headers: options.headers, redirect: 'error',
       ...(params.timeoutMs === undefined ? {} : { timeoutMs: params.timeoutMs }),
-      ...(body === undefined ? {} : { body: new TextEncoder().encode(JSON.stringify(body)) }),
+      ...(body === undefined ? {} : { body: UTF8_ENCODER.encode(JSON.stringify(body)) }),
     });
     let data: unknown;
-    try { data = JSON.parse(new TextDecoder().decode(response.body)); }
+    try { data = JSON.parse(UTF8_DECODER.decode(response.body)); }
     catch { throw new ConnectedAccountAttemptTransactionApiError('connected_account_attempt_transaction_contract_invalid'); }
     return { status: response.status, data };
   };

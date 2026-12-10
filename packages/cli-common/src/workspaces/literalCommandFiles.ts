@@ -7,6 +7,8 @@ import type { ProjectCommandFileFactV1 } from '@happier-dev/protocol/workspaces/
  * The host's contained checkout reader. `readBytes` refuses paths that leave the checkout
  * (`outside_root`), including through links; `realpath`/`stat` read the same source.
  */
+const UTF8_DECODER = new TextDecoder();
+
 export type LiteralCommandFileIo = Readonly<{
     readBytes(root: string, file: string): Promise<Readonly<{ kind: 'read'; bytes: Uint8Array } | { kind: 'absent' } | { kind: 'refused'; code: string }>>;
     realpath(path: string): Promise<string>;
@@ -283,7 +285,7 @@ export async function readLiteralCommandExecutedFiles(root: string, cwd: string,
         if (manifestBytes.kind === 'read') {
             facts.set(manifest, { file: manifest, digest: createHash('sha256').update(manifestBytes.bytes).digest('hex') });
             try {
-                const parsed: unknown = JSON.parse(new TextDecoder().decode(manifestBytes.bytes));
+                const parsed: unknown = JSON.parse(UTF8_DECODER.decode(manifestBytes.bytes));
                 if (parsed && typeof parsed === 'object' && 'main' in parsed && typeof parsed.main === 'string' && parsed.main.trim()) main = parsed.main;
             } catch { /* An invalid manifest's bytes are already the reviewed fact; Node falls back to index.js. */ }
         } else {

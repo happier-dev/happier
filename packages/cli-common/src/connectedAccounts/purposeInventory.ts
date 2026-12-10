@@ -76,13 +76,21 @@ export async function readConnectedAccountPurposeInventory(
 ): Promise<Readonly<{ entries: readonly ConnectedAccountPurposeInventoryEntry[] }>> {
   input.signal.throwIfAborted();
   const entries = new Map<string, ConnectedAccountPurposeInventoryEntry>();
-  if (source.available) for (const serviceRef of input.serviceRefs) {
-    const service = await source.resolveService(serviceRef, input.signal);
-    if (!service) continue;
-    const accounts = await source.listAccounts(service.service, input.signal, true);
-    input.signal.throwIfAborted();
-    for (const entry of projectConnectedAccountPurposeInventory({ ...service, profiles: accounts }).entries) {
-      entries.set(inventoryKey(entry.account), entry);
+  if (source.available && input.serviceRefs.length > 0) {
+    const serviceEntriesList = await Promise.all(
+      input.serviceRefs.map(async (serviceRef) => {
+        const service = await source.resolveService(serviceRef, input.signal);
+        if (!service) return null;
+        const accounts = await source.listAccounts(service.service, input.signal, true);
+        input.signal.throwIfAborted();
+        return projectConnectedAccountPurposeInventory({ ...service, profiles: accounts }).entries;
+      }),
+    );
+    for (const serviceEntries of serviceEntriesList) {
+      if (!serviceEntries) continue;
+      for (const entry of serviceEntries) {
+        entries.set(inventoryKey(entry.account), entry);
+      }
     }
   }
   input.signal.throwIfAborted();

@@ -1,10 +1,26 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isDeploymentBackupActionIdV1, isDeploymentBackupReadActionIdV1, isDeploymentReadActionIdV1, isDeploymentTransportActionIdV1, type DeploymentBackupActionIdV1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
-import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionSpec } from '@happier-dev/protocol/actions';
+import { materializeActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecNormalization';
+import { DEPLOYMENT_ACTION_SPECS_V1 } from '@happier-dev/protocol/actions/specs/deployments';
 import { isDeploymentDataRoleBindingWriteV1, isDeploymentEnvironmentPlacementActionV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { createCliActionDeps } from './createCliActionDeps';
+
+let cachedDeploymentSpecsById: ReadonlyMap<string, ActionSpec> | null = null;
+function getDeploymentActionSpec(actionId: string): ActionSpec {
+  if (cachedDeploymentSpecsById === null) {
+    const byId = new Map<string, ActionSpec>();
+    for (const declaration of DEPLOYMENT_ACTION_SPECS_V1) {
+      byId.set(declaration.id, materializeActionSpec(declaration));
+    }
+    cachedDeploymentSpecsById = byId;
+  }
+  const spec = cachedDeploymentSpecsById.get(actionId);
+  if (!spec) throw new Error(`Unknown deployment ActionSpec: ${actionId}`);
+  return spec;
+}
 
 export function isControllerDeploymentMutationAction(actionId: string, input: unknown): boolean {
   if (actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1) {
@@ -13,7 +29,7 @@ export function isControllerDeploymentMutationAction(actionId: string, input: un
   return actionId === 'deployments.deploy' || actionId === 'deployments.rollback'
     || actionId === 'deployments.promote' || actionId === 'deployments.teardown'
     || actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
-      && getActionSpec(DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1).safetyForInput?.(input) !== 'safe';
+      && getDeploymentActionSpec(DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1).safetyForInput?.(input) !== 'safe';
 }
 
 /** The coordinator carries the accepted parent, while the receiver carries its own exact child proof. */
@@ -67,7 +83,7 @@ export function readControllerDeploymentDispatch(
     || backupDispatch
     || isDeploymentTransportActionIdV1(actionId) && !isDeploymentReadActionIdV1(actionId)
       && isDeploymentEnvironmentPlacementActionV1(actionId, input,
-        resolveActionExecutionPlacementForInput(getActionSpec(actionId), input, context.actionCaller, context.surface ?? 'cli'),
+        resolveActionExecutionPlacementForInput(getDeploymentActionSpec(actionId), input, context.actionCaller, context.surface ?? 'cli'),
         { canPrepareAccountBindings: true })
     ? actionId : null;
   if (!dispatchActionId) return null;

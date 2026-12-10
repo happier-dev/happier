@@ -9,25 +9,30 @@ import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
 
 import {
   FirstPartyAcquisitionError,
-  installVersionedPayload,
-  recordDesktopInstallation, readDesktopInstallationContext, recordDesktopResourceUse,
   readAcquisitionFailureCause,
   redactAcquisitionDiagnostic,
+  type FirstPartyAcquisitionOptions,
+} from '../../firstPartyRuntime/acquisitionProgress.js';
+import type { FirstPartyComponentId } from '../../firstPartyRuntime/componentCatalog.js';
+import { readDesktopInstallationContext, recordDesktopInstallation } from '../../firstPartyRuntime/desktopInstallations.js';
+import { recordDesktopResourceUse } from '../../firstPartyRuntime/desktopResourceOwnership.js';
+import { resolveTerminalHappierCli } from '../../firstPartyRuntime/ensureHappierCliPathExposure.js';
+import { readHappierCliChoiceSync } from '../../firstPartyRuntime/happierCliChoice.js';
+import { resolveFirstPartyInstallLayout } from '../../firstPartyRuntime/installLayout.js';
+import { installVersionedPayload } from '../../firstPartyRuntime/installVersionedPayload.js';
+import {
   prepareFirstPartyComponentPayloadFromGitHubRelease,
-  readHappierCliChoiceSync,
-  readInstalledVersionMarkersSync,
-  resolveFirstPartyInstallLayout,
-  resolveInstalledFirstPartyComponentPaths,
-  resolveTerminalHappierCli,
+  type PreparedFirstPartyComponentPayload,
+} from '../../firstPartyRuntime/prepareFirstPartyComponentPayloadFromGitHubRelease.js';
+import { resolveInstalledFirstPartyComponentPaths } from '../../firstPartyRuntime/resolveInstalledComponentPaths.js';
+import {
   ManagedCliUpdateError,
   runManagedCliUpdate,
-  type FirstPartyComponentId,
-  type FirstPartyAcquisitionOptions,
   type ManagedCliUpdateRestart,
   type ManagedCliUpdateResult,
-  type PreparedFirstPartyComponentPayload,
-} from '../../firstPartyRuntime/index.js';
-import { resolveWindowsCommandInvocation } from '../../process/index.js';
+} from '../../firstPartyRuntime/runManagedCliUpdate.js';
+import { readInstalledVersionMarkersSync } from '../../firstPartyRuntime/versionMarkers.js';
+import { resolveWindowsCommandInvocation } from '../../process/windows/resolveWindowsCommandInvocation.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { applyPublicReleaseRingScopeToEnv } from './releaseRingScopedEnv.js';
 import { mergeAbortSignals } from '../../plugins/http/service.js';

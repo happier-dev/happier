@@ -9,6 +9,7 @@ import { createTranscriptStreamSegmentAssembler, interpretTranscriptStreamSegmen
 import {
   advanceSessionReceivedMessageCurrentness, isSessionMessageRevisionHeld, isSessionMessageRowCurrent,
 } from '@happier-dev/session-core/transcript/currentness';
+import { compareTranscriptMessagesOldestFirst } from '@happier-dev/session-core/messages';
 import { applyReducedMessages, type OrderedTranscript } from '@happier-dev/session-core/transcript/orderedMessages';
 import {
   listPendingRequests, readSharedMetadataActionConfirmationState, readSharedMetadataPresentationCompletedRequests,
@@ -165,19 +166,19 @@ export async function createSessionController(params: LiveParams): Promise<Happi
       return listPendingRequests(facts, EMPTY_TRANSCRIPT_MESSAGES, transcriptStatesCache);
     }
     const toolCallMessages: TranscriptMessage[] = [];
-    if (toolCallMessageIds.size === 1) {
-      const [onlyId] = toolCallMessageIds;
-      const only = onlyId ? transcript.messagesById[onlyId] : undefined;
-      if (only) toolCallMessages.push(only);
-    } else {
-      const ids = transcript.messageIdsOldestFirst;
-      for (let i = 0; i < ids.length; i += 1) {
-        const id = ids[i]!;
-        if (toolCallMessageIds.has(id)) {
-          const msg = transcript.messagesById[id];
-          if (msg) toolCallMessages.push(msg);
-        }
+    let inOldestFirstOrder = true;
+    let prev: TranscriptMessage | undefined;
+    for (const id of toolCallMessageIds) {
+      const msg = transcript.messagesById[id];
+      if (!msg) continue;
+      if (inOldestFirstOrder && prev !== undefined && compareTranscriptMessagesOldestFirst(prev, msg) > 0) {
+        inOldestFirstOrder = false;
       }
+      toolCallMessages.push(msg);
+      prev = msg;
+    }
+    if (!inOldestFirstOrder && toolCallMessages.length > 1) {
+      toolCallMessages.sort(compareTranscriptMessagesOldestFirst);
     }
     return listPendingRequests(facts, toolCallMessages, transcriptStatesCache);
   };
@@ -246,9 +247,10 @@ export async function createSessionController(params: LiveParams): Promise<Happi
   const applyRows = (rows: readonly OpenedSessionMessage[], authoritative: boolean) => {
     if (signal.aborted) return;
     const normalized: NormalizedMessage[] = [];
+    let sessionReceived = received.get(params.sessionId);
     for (const row of rows) {
       const updatedAt = row.updatedAt ?? row.createdAt;
-      const previous = received.get(params.sessionId)?.get(row.id);
+      const previous = sessionReceived?.get(row.id);
       if (!isSessionMessageRowCurrent({ existingUpdatedAt: previous, incomingUpdatedAt: updatedAt, isAuthoritativeUpdate: authoritative })) continue;
       // Failed stored content is still an authoritative row. The canonical
       // normalizer owns its visible unsupported-content representation.
@@ -258,6 +260,7 @@ export async function createSessionController(params: LiveParams): Promise<Happi
       if (message) normalized.push(authoritative ? { ...message, isAuthoritativeUpdate: true } : message);
       if (row.opened.status === 'locked') publish({ lockedReason: 'session_content_locked' });
       advanceSessionReceivedMessageCurrentness(received, params.sessionId, row.id, updatedAt);
+      sessionReceived ??= received.get(params.sessionId);
       if (row.localId) {
         const raw = row.opened.status === 'ready' ? row.opened.value : null;
         const meta = raw !== null && typeof raw === 'object' && !Array.isArray(raw)
