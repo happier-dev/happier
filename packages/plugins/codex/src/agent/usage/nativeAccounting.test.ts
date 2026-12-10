@@ -120,7 +120,7 @@ it('replays measured zero explicitly while preserving omitted native counters an
         reasoning_output_tokens: 0, total_tokens: 0 } }, timestamp: '2026-01-01T00:00:02.000Z' },
   ].map(record => JSON.stringify(record) + '\n').join(''));
   const result = await createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } }).readAccounting?.({
-    source: { kind: 'codexHome', home: 'user', homePath }, signal: new AbortController().signal,
+    ...accountingRequest(homePath),
   });
   expect(result).toMatchObject({ ok: true, value: { observations: [
     { inferenceId: 'partial', observation: { tokens: { input: 0, output: null, cacheRead: null, cacheWrite: null, reasoning: null, total: null }, cost: null } },
@@ -138,7 +138,7 @@ it('retains separate legacy records when a rewritten source reuses a native Sess
     { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: input, output_tokens: 2 } } }, timestamp },
   ].map((record) => JSON.stringify(record) + '\n').join('');
   const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } });
-  const request = { source: { kind: 'codexHome', home: 'user', homePath }, signal: new AbortController().signal };
+  const request = accountingRequest(homePath);
   await writeFile(file, snapshot(100, '2026-01-01T00:00:02.000Z'));
   const initial = await contribution.readAccounting?.(request);
   if (!initial?.ok || initial.value.outcome !== 'advanced') throw new Error('Initial accounting failed');
@@ -163,7 +163,7 @@ it('rejects last-only active-context usage instead of treating it as a paid infe
     { type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } } }, timestamp: '2026-01-01T00:00:02.000Z' },
   ].map((value) => JSON.stringify(value) + '\n').join(''));
   expect(await createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } }).readAccounting?.({
-    source: { kind: 'codexHome', home: 'user', homePath }, signal: new AbortController().signal,
+    ...accountingRequest(homePath),
   })).toMatchObject({ ok: true, value: { coverage: { complete: false }, observations: [] } });
 });
 it('uses the pinned modern recorder native thread and response identities with its authoritative total', async () => {
@@ -176,7 +176,7 @@ it('uses the pinned modern recorder native thread and response identities with i
       usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 20, reasoning_output_tokens: 5, total_tokens: 123 } }, timestamp: '2026-01-01T00:00:02.000Z' },
   ].map((value) => JSON.stringify(value) + '\n').join(''));
   expect(await createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } }).readAccounting?.({
-    source: { kind: 'codexHome', home: 'user', homePath }, signal: new AbortController().signal,
+    ...accountingRequest(homePath),
   })).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: true }, observations: [
     { nativeSessionId: 'paid-thread', inferenceId: 'resp_1', accounting: { inputIncludesCache: true, outputIncludesReasoning: true },
       observation: { scope: 'turn_delta', key: 'resp_1', tokens: { input: 100, output: 20, cacheRead: 40, reasoning: 5, total: 123 } } },
@@ -192,7 +192,7 @@ it('retains a native paid record without assigning another turn or thread model'
       usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } }, timestamp: '2026-01-01T00:00:02.000Z' },
   ].map((value) => JSON.stringify(value) + '\n').join(''));
   expect(await createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } }).readAccounting?.({
-    source: { kind: 'codexHome', home: 'user', homePath }, signal: new AbortController().signal,
+    ...accountingRequest(homePath),
   })).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: false }, observations: [
     { nativeSessionId: 'other-thread', inferenceId: 'resp_other', observation: { modelId: null, cost: null, tokens: { total: 12 } } },
   ] } });
@@ -207,10 +207,41 @@ it('accounts the legacy counter grammar without adding cached input or reasoning
     { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: usage, last_token_usage: usage } }, timestamp: '2026-01-01T00:00:02.000Z' },
   ].map((value) => JSON.stringify(value) + '\n').join(''));
   const result = await createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } }).readAccounting?.({
-    source: { kind: 'codexHome', home: 'user', homePath }, signal: new AbortController().signal, deadlineAtMs: Date.now() + 30_000, maxSerializedBytes: 100_000,
+    ...accountingRequest(homePath), deadlineAtMs: Date.now() + 30_000, maxSerializedBytes: 100_000,
   });
   expect(result).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ nativeSessionId: 'codex-native',
     accounting: { inputIncludesCache: true, outputIncludesReasoning: true },
     project: { rootPath: '/native/codex-project' },
     observation: { provider: 'codex', tokens: { total: 120, input: 100, output: 20, cacheRead: 40, reasoning: 5 } } }] } });
+});
+
+it('drains a bounded legacy backfill while preserving its final partial coverage', async () => {
+  const homePath = await mkdtemp(join(tmpdir(), 'happier-codex-accounting-')); roots.push(homePath);
+  const dir = join(homePath, 'sessions'); await mkdir(dir);
+  await writeFile(join(dir, 'rollout.jsonl'), [
+    { type: 'session_meta', payload: { id: 'legacy-native' }, timestamp: '2026-01-01T00:00:00.000Z' },
+    ...Array.from({ length: 12 }, (_, index) => ({
+      type: 'event_msg', timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, index + 1)).toISOString(),
+      payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 10 * (index + 1), output_tokens: 2 } } },
+    })),
+  ].map(record => JSON.stringify(record) + '\n').join(''));
+
+  const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } });
+  const request = accountingRequest(homePath);
+  const all = await contribution.readAccounting?.(request);
+  if (!all?.ok || all.value.outcome !== 'advanced') throw new Error('Legacy accounting setup failed');
+  expect(all.value.observations).toHaveLength(12);
+  expect(all.value.coverage).toEqual({ complete: false, reason: 'unrecognized_accounting_record' });
+
+  const maxSerializedBytes = Buffer.byteLength(JSON.stringify(all)) - 1;
+  const first = await contribution.readAccounting?.({ ...request, maxSerializedBytes });
+  if (!first?.ok || first.value.outcome !== 'advanced') throw new Error('Expected bounded legacy accounting');
+  expect(first.value.coverage).toEqual({ complete: false, reason: 'reading' });
+  expect(first.value.observations.length).toBeLessThan(all.value.observations.length);
+  expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(maxSerializedBytes);
+  const last = await contribution.readAccounting?.({ ...request, maxSerializedBytes, cursor: first.value.nextCursor });
+  if (!last?.ok || last.value.outcome !== 'advanced') throw new Error('Expected remaining legacy accounting');
+  expect(last.value.coverage).toEqual(all.value.coverage);
+  expect([...first.value.observations, ...last.value.observations]).toEqual(all.value.observations);
+  expect(last.value.nextCursor).toBe(all.value.nextCursor);
 });

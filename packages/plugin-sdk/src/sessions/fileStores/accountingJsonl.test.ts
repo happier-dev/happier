@@ -190,6 +190,37 @@ it('fits bounded pages and resumes exactly at the first unread multibyte observa
   expect(await read(undefined, undefined, 1)).toMatchObject({ ok: false, code: 'agent_error', retryable: false });
 });
 
+it('drains a bounded sibling file and retains partial coverage until the original tail completes', async () => {
+  const { root, file, read } = await setup();
+  const sibling = join(root, 'sibling.jsonl');
+  const ids = Array.from({ length: 12 }, (_, index) => `sibling-${index}`);
+  await appendFile(file, '{"id":"tail","total":20');
+  const initial = await read();
+  if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Expected initial accounting');
+  expect(initial.value.coverage).toEqual({ complete: false, reason: 'partial_appended_record' });
+  await writeFile(sibling, ids.map(id => line(id, 20)).join(''));
+  const all = await read();
+  if (!all.ok || all.value.outcome !== 'advanced') throw new Error('Accounting setup failed');
+  expect(all.value.coverage).toEqual({ complete: false, reason: 'partial_appended_record' });
+  expect(await read(initial.value.nextCursor, [sibling])).toMatchObject({ ok: true, value: {
+    outcome: 'advanced', coverage: all.value.coverage, observations: all.value.observations.slice(1),
+  } });
+  const budget = Buffer.byteLength(JSON.stringify(all)) - 100;
+  const first = await read(undefined, undefined, budget);
+  if (!first.ok || first.value.outcome !== 'advanced') throw new Error('Expected bounded accounting');
+  expect(first.value.coverage).toEqual({ complete: false, reason: 'reading' });
+  expect(first.value.observations.length).toBeLessThan(all.value.observations.length);
+  const remaining = await read(first.value.nextCursor, undefined, budget);
+  if (!remaining.ok || remaining.value.outcome !== 'advanced') throw new Error('Expected remaining accounting');
+  expect(remaining.value.coverage).toEqual(all.value.coverage);
+  expect([...first.value.observations, ...remaining.value.observations]).toEqual(all.value.observations);
+  expect(await read(remaining.value.nextCursor)).toEqual({ ok: true, value: { outcome: 'unchanged' } });
+  await appendFile(file, '}\n');
+  expect(await read(remaining.value.nextCursor, [file])).toMatchObject({ ok: true, value: {
+    outcome: 'advanced', coverage: { complete: true }, observations: [{ inferenceId: 'tail' }],
+  } });
+});
+
 it('avoids per-line envelope serialization across non-usage records and multi-chunk lines while preserving last-record witness checks', async () => {
   const root = await mkdtemp(join(tmpdir(), 'happier-accounting-line-cost-')); roots.push(root);
   const file = join(root, 'session.jsonl');
@@ -249,4 +280,28 @@ it('avoids per-line envelope serialization across non-usage records and multi-ch
   if (!appended.ok || appended.value.outcome !== 'advanced') throw new Error('Expected appended observation');
   await writeFile(file, `${lines.join('\n')}\n${JSON.stringify({ kind: 'usage', id: 'rewritten', total: 99 })}\n${JSON.stringify({ kind: 'usage', id: 'extra', total: 1 })}\n`);
   expect(await readFile(appended.value.nextCursor, 1024 * 1024)).toEqual({ ok: true, value: { outcome: 'gap_or_cursor_expired' } });
+});
+
+it('pages an exact file hint within the retained partial coverage envelope', async () => {
+  const { root, file, read } = await setup();
+  const sibling = join(root, 'sibling.jsonl');
+  await appendFile(file, '{"id":"tail","total":20');
+  const initial = await read();
+  if (!initial.ok || initial.value.outcome !== 'advanced') throw new Error('Expected initial accounting');
+  await writeFile(sibling, line('sibling-1', 20) + line('sibling-2', 30));
+
+  const unbounded = await read(initial.value.nextCursor, [sibling]);
+  if (!unbounded.ok || unbounded.value.outcome !== 'advanced') throw new Error('Expected unbounded sibling append');
+  expect(unbounded.value.coverage).toEqual({ complete: false, reason: 'partial_appended_record' });
+
+  const budget = Buffer.byteLength(JSON.stringify(unbounded)) - 1;
+  const first = await read(initial.value.nextCursor, [sibling], budget);
+  expect(first).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: false, reason: 'reading' } } });
+  if (!first.ok || first.value.outcome !== 'advanced') throw new Error('Expected bounded sibling append');
+  expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(budget);
+  const last = await read(first.value.nextCursor, [sibling], budget);
+  if (!last.ok || last.value.outcome !== 'advanced') throw new Error('Expected remaining sibling accounting');
+  expect(last.value.coverage).toEqual(unbounded.value.coverage);
+  expect([...first.value.observations, ...last.value.observations]).toEqual(unbounded.value.observations);
+  expect(Buffer.byteLength(JSON.stringify(last))).toBeLessThanOrEqual(budget);
 });

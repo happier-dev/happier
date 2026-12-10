@@ -124,7 +124,7 @@ function sameJsonlState(a: AgentAccountingJsonlState, b: AgentAccountingJsonlSta
 const SHA256_B64URL_PLACEHOLDER = 'A'.repeat(43);
 
 async function* completeRecords(path: string, startOffset: number, size: number, signal: AbortSignal,
-  onPartial: () => void): AsyncGenerator<Readonly<{ value: unknown; malformed: boolean; offset: number; endOffset: number; rawLine?: Buffer }>> {
+  onPartial?: () => void): AsyncGenerator<Readonly<{ value: unknown; malformed: boolean; offset: number; endOffset: number; rawLine?: Buffer }>> {
   if (startOffset === size) return;
   const stream = createReadStream(path, { start: startOffset, end: size - 1, signal });
   let carryChunks: Buffer[] = [];
@@ -163,7 +163,7 @@ async function* completeRecords(path: string, startOffset: number, size: number,
         offset = endOffset; start = nl + 1;
       }
     }
-    if (carryBytes > 0) onPartial();
+    if (carryBytes > 0) onPartial?.();
   } finally { stream.destroy(); }
 }
 
@@ -202,13 +202,15 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
   const cursor: Cursor = previous ? { ...previous, files: { ...previous.files } } : { v: 1, source, files: {}, incomplete: false };
   const observations: AgentExternalSessionAccountingObservation[] = [];
   let changed = !previous;
-  let partial = false;
   const budget = params.invocation.maxSerializedBytes;
-  const advanced = (nextCursor: string, rows: readonly AgentExternalSessionAccountingObservation[], pagePending: boolean) =>
+  const recordIssue = () => cursor.incomplete ? cursor.incompleteReason ?? 'unrecognized_accounting_record' : undefined;
+  const advanced = (nextCursor: string, rows: readonly AgentExternalSessionAccountingObservation[], reason: string | undefined) =>
     ok({ outcome: 'advanced', observations: rows, nextCursor,
-      coverage: { complete: !cursor.incomplete && !partial && !pagePending,
-        ...(cursor.incomplete ? { reason: cursor.incompleteReason ?? 'unrecognized_accounting_record' } : partial ? { reason: 'partial_appended_record' } : pagePending ? { reason: 'reading' } : {}) } });
-  const result = (pagePending = false) => advanced(encode(cursor), observations, pagePending);
+      coverage: reason === undefined ? { complete: true } : { complete: false, reason } });
+  const partialTailReason = () => Object.values(cursor.files).some(({ offset, size }) => offset < size)
+    ? 'partial_appended_record' : undefined;
+  const result = (pagePending = false) => advanced(encode(cursor), observations,
+    pagePending ? 'reading' : recordIssue() ?? partialTailReason());
   const fits = (value: unknown) => budget === undefined || jsonBytes(value) <= budget;
   try {
     const { fileFormat } = params;
@@ -305,7 +307,13 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
     // Count the contents of the files object and observations array, excluding their brackets.
     let fileBytes = budget === undefined ? 0 : jsonBytes(cursor.files) - 2;
     let cursorEnvelopeBytes = budget === undefined ? 0 : jsonBytes({ ...cursor, files: {} });
-    let advancedEnvelopeBytes = budget === undefined ? 0 : jsonBytes(advanced('', [], true));
+    const readingEnvelopeBytes = budget === undefined ? 0 : jsonBytes(advanced('', [], 'reading'));
+    const measureAdvancedEnvelope = () => Math.max(readingEnvelopeBytes, jsonBytes(advanced('', [], recordIssue())));
+    let advancedEnvelopeBytes = budget === undefined ? 0 : measureAdvancedEnvelope();
+    const partialTailEnvelopeBytes = budget === undefined ? 0 : jsonBytes(advanced('', [], 'partial_appended_record'));
+    // Count retained unfinished tails once so exact-file reads can budget a
+    // terminal partial result without walking the retained cursor per record.
+    let retainedPartialTails = budget === undefined ? 0 : Object.values(cursor.files).filter(({ offset, size }) => offset < size).length;
     let observationBytes = 0;
     const materializeLastRecord = (target: Frontier, pending: Readonly<{ start: number; end: number; rawLine: Buffer }> | undefined) => {
       if (pending) {
@@ -356,9 +364,10 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
           fileBytes += frontierBytes - (prior ? jsonBytes(prior) : 0);
         }
         cursor.files[key] = frontier;
+        if (budget !== undefined && prior && prior.offset < prior.size) retainedPartialTails -= 1;
         if (frontier.offset === size) return;
         let pendingLastLine: Readonly<{ start: number; end: number; rawLine: Buffer }> | undefined;
-        for await (const item of completeRecords(readPath, frontier.offset, size, params.invocation.signal, () => { partial = true; })) {
+        for await (const item of completeRecords(readPath, frontier.offset, size, params.invocation.signal)) {
           const interruptedRead = getAgentExternalSessionsInvocationFailure(params.invocation); if (interruptedRead) return interruptedRead;
           const oldState = budget === undefined ? frontier.state : { ...frontier.state };
           const oldOffset = frontier.offset; const oldIncomplete = cursor.incomplete; const oldReason = cursor.incompleteReason;
@@ -385,11 +394,13 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
           const incompleteChanged = cursor.incomplete !== oldIncomplete || cursor.incompleteReason !== oldReason;
           if (incompleteChanged) {
             cursorEnvelopeBytes = jsonBytes({ ...cursor, files: {} });
-            advancedEnvelopeBytes = jsonBytes(advanced('', [], true));
+            advancedEnvelopeBytes = measureAdvancedEnvelope();
           }
+          const coverageEnvelopeBytes = retainedPartialTails > 0
+            ? Math.max(advancedEnvelopeBytes, partialTailEnvelopeBytes) : advancedEnvelopeBytes;
           const needsFrontierMeasure = projection.observations.length > 0 || !oldWitness || incompleteChanged
             || !sameJsonlState(frontier.state, oldState)
-            || (advancedEnvelopeBytes + Math.ceil((cursorEnvelopeBytes + fileBytes + 64) * 4 / 3) + observationBytes > budget);
+            || (coverageEnvelopeBytes + Math.ceil((cursorEnvelopeBytes + fileBytes + 64) * 4 / 3) + observationBytes > budget);
           if (!needsFrontierMeasure) continue;
 
           const nextFrontierBytes = jsonBytes(frontier);
@@ -397,7 +408,7 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
           frontierBytes = nextFrontierBytes;
           // Base64url is unpadded and its alphabet needs no JSON escaping.
           const cursorBytes = cursorEnvelopeBytes + fileBytes;
-          const pageBytes = advancedEnvelopeBytes + Math.ceil(cursorBytes * 4 / 3) + observationBytes;
+          const pageBytes = coverageEnvelopeBytes + Math.ceil(cursorBytes * 4 / 3) + observationBytes;
           if (pageBytes <= budget) continue;
 
           observations.splice(observations.length - projection.observations.length);
@@ -413,6 +424,7 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
         }
         materializeLastRecord(frontier, pendingLastLine);
         if (budget !== undefined) {
+          if (frontier.offset < frontier.size) retainedPartialTails += 1;
           const finalFrontierBytes = jsonBytes(frontier);
           fileBytes += finalFrontierBytes - frontierBytes;
         }
