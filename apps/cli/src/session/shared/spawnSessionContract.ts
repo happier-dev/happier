@@ -376,13 +376,18 @@ export const SessionCreationOutcomeSchema = z.strictObject({
   organizationPlacement: SessionOrganizationPlacementV1Schema,
 });
 
-/** Local daemon control transport schemas, consumed by the real HTTP routes. */
-const SpawnSessionControlErrorDetailSchema = z.pipe(z.unknown(), z.transform((value, context) => {
+function normalizeControlErrorDetail(value: unknown, context: z.core.ParsePayload) {
   const detail = normalizeSpawnSessionErrorDetail(value);
   if (detail) return detail;
-  context.issues.push({ code: 'custom', message: 'Invalid Session spawn error detail', input: context.value });
+  context.issues.push({ code: 'custom', message: 'Invalid Session spawn error detail', input: value });
   return z.NEVER;
-}));
+}
+
+/** Local daemon control transport schemas, consumed by the real HTTP routes. */
+const SpawnSessionControlErrorDetailSchema = z.codec(z.unknown(), z.custom<SpawnSessionErrorDetail>(), {
+  decode: normalizeControlErrorDetail,
+  encode: normalizeControlErrorDetail,
+});
 
 export const SpawnSessionControlBadRequestSchema = z.object({
   success: z.boolean(),
@@ -393,7 +398,7 @@ export const SpawnSessionControlBadRequestSchema = z.object({
 });
 
 export const SpawnSessionControlErrorResponseSchema = z.object({
-  sessionId: z.optional(asHostProtocolZod(SessionIdSchema)),
+  sessionId: z.optional(z.string().check(z.refine((value) => SessionIdSchema.safeParse(value).success))),
   success: z.boolean(),
   error: z.optional(z.string()),
   errorCode: z.optional(z.string()),

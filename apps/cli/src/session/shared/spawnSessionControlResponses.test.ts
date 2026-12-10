@@ -65,17 +65,22 @@ describe('daemon spawn control response serialization', () => {
     } finally { await app.close(); }
   });
 
-  it('keeps ordinary spawn failures compatible without Agent identity', async () => {
+  it.each([undefined, 'committed-session'])('keeps ordinary spawn failures compatible with Session ID %s', async (sessionId) => {
     const app = fastify();
     app.setSerializerCompiler(serializerCompiler);
     app.get('/failure', { schema: { response: { 500: SpawnSessionControlErrorResponseSchema } } }, async (_request, reply) => {
       reply.code(500);
-      return projectSpawnSessionControlErrorResponse({ errorCode: 'SPAWN_FAILED', errorMessage: 'Spawn failed.' });
+      return projectSpawnSessionControlErrorResponse({ errorCode: 'SPAWN_FAILED', errorMessage: 'Spawn failed.', sessionId });
     });
     try {
       const response = await app.inject({ method: 'GET', url: '/failure' });
       expect(response.statusCode).toBe(500);
-      expect(response.json()).toEqual({ success: false, errorCode: 'SPAWN_FAILED', error: 'Spawn failed.' });
+      expect(response.json()).toEqual({
+        success: false,
+        errorCode: 'SPAWN_FAILED',
+        error: 'Spawn failed.',
+        ...(sessionId === undefined ? {} : { sessionId }),
+      });
     } finally {
       await app.close();
     }
