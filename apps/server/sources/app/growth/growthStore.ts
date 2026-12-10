@@ -82,6 +82,8 @@ export interface GrowthStore {
     countPlacedSiteRows(siteId: string, kind: GrowthRow['kind'], idPrefix: string): Promise<number | null>;
 }
 
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
 const namespace = `${ACCOUNT_SCOPED_KV_RESERVED_PREFIX}growth/v1/`;
 // LIKE prefixes contain only literal characters, including when a site ID contains '%' or '_'.
 const encodeId = (id: string) => Buffer.from(id, 'utf8').toString('hex');
@@ -138,7 +140,7 @@ async function readGrowthPlacementInTx(tx: Tx, accountId: string, siteId: string
         select: { version: true, value: true },
     });
     if (!row?.value) return null;
-    const { placement } = storedPlacementSchema.parse(JSON.parse(new TextDecoder().decode(row.value)));
+    const { placement } = storedPlacementSchema.parse(JSON.parse(UTF8_DECODER.decode(row.value)));
     return { placement, revision: row.version };
 }
 
@@ -160,7 +162,7 @@ export function readGrowthPlacementForAdmissionInTx(tx: Tx, accountId: string, s
  */
 export function createHostedGrowthStore(accountId: string): GrowthStore {
     const placementBytes = (placement: GrowthPlacement) =>
-        new TextEncoder().encode(JSON.stringify({ v: 1, placement }));
+        UTF8_ENCODER.encode(JSON.stringify({ v: 1, placement }));
     const provider = () => getDbProviderFromEnv(process.env, 'postgres');
 
     const decodeScheduledSocial = (key: string, value: Uint8Array): CloudScheduledSocialPost =>

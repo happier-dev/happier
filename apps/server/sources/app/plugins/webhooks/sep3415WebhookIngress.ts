@@ -15,7 +15,7 @@ import type { AutomationRunAdmissionIneligibleReason } from "@/app/automations/a
 import { db } from "@/storage/db";
 import {
     createInitialPluginWebhookCredentialV1,
-    readPluginWebhookVerificationCredentialsV1,
+    readPluginWebhookVerificationCredentialsBatchV1,
 } from "./credentialStore";
 import type { ActivePluginWebhookEndpointV1 } from "./routeStore";
 import {
@@ -674,18 +674,30 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
         return { examined: 0, renewed: 0, warned: 0 };
     }
 
-    let renewed = 0;
-    let warned = 0;
-    for (const endpoint of endpoints) {
+    const evaluated = endpoints.flatMap((endpoint) => {
         const meta = readStoredSubscriptionMetadata(endpoint.routingPolicy);
-        if (!meta || !endpoint.accountId) continue;
+        if (!meta || !endpoint.accountId) return [];
         const decision = evaluateSep3415WebhookSubscriptionRenewalV1({
             subscriptionId: meta.subscriptionId,
             expiresAt: meta.expiresAt,
             requiresMachineOnlySecret: meta.requiresMachineOnlySecret,
             now,
         });
-        if (decision.kind === "fresh") continue;
+        if (decision.kind === "fresh") return [];
+        return [{ endpoint, accountId: endpoint.accountId, meta, decision }] as const;
+    });
+    const renewRouteIds = params.renewSubscription
+        ? evaluated
+            .filter(({ decision }) => decision.kind === "renewOnHomeSweep")
+            .map(({ endpoint }) => endpoint.routeId)
+        : [];
+    const credentialsByRouteId = renewRouteIds.length > 0
+        ? await readPluginWebhookVerificationCredentialsBatchV1({ routeIds: renewRouteIds, now }).catch(() => new Map())
+        : new Map<string, ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>>>();
+
+    let renewed = 0;
+    let warned = 0;
+    for (const { endpoint, accountId, meta, decision } of evaluated) {
         if (decision.kind === "warnAndRenewOnNextMachineOnline") {
             if (meta.warningCode !== decision.warningCode) {
                 await db.pluginWebhookEndpoint.update({
@@ -704,16 +716,13 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
             continue;
         }
         if (params.renewSubscription) {
-            const verificationCredentials = await readPluginWebhookVerificationCredentialsV1({
-                routeId: endpoint.routeId,
-                now,
-            }).catch(() => []);
+            const verificationCredentials = credentialsByRouteId.get(endpoint.routeId) ?? [];
             const activeSigningSecret = verificationCredentials[0]?.secret;
             let renewedResult: Sep3415WebhookRenewalResultV1;
             try {
                 renewedResult = await params.renewSubscription({
                     endpointId: endpoint.id,
-                    accountId: endpoint.accountId,
+                    accountId,
                     subscriptionId: decision.subscriptionId,
                     eventName: meta.eventName,
                     callbackUrl: meta.callbackUrl,

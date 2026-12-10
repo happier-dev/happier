@@ -551,14 +551,36 @@ export async function countActiveTeamOwnersInTx(
     tx: Tx,
     input: Readonly<{ teamId: string; excludeMembershipIds?: readonly string[] }>,
 ): Promise<number> {
+    const baseWhere = {
+        teamId: input.teamId,
+        role: TeamRole.owner,
+        status: TeamMembershipStatus.active,
+        account: { status: AccountStatus.active },
+    };
     const excluded = input.excludeMembershipIds ?? [];
-    return tx.teamMembership.count({
-        where: {
-            teamId: input.teamId,
-            role: TeamRole.owner,
-            status: TeamMembershipStatus.active,
-            account: { status: AccountStatus.active },
-            ...(excluded.length > 0 ? { id: { notIn: [...excluded] } } : {}),
-        },
-    });
+    if (excluded.length === 0) {
+        return tx.teamMembership.count({ where: baseWhere });
+    }
+    if (excluded.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 5 })) {
+        return tx.teamMembership.count({
+            where: {
+                ...baseWhere,
+                id: { notIn: [...excluded] },
+            },
+        });
+    }
+    const uniqueExcluded = [...new Set(excluded)];
+    const total = await tx.teamMembership.count({ where: baseWhere });
+    if (total === 0) return 0;
+    let excludedActiveOwners = 0;
+    for (const chunk of portableQueryChunks({ values: uniqueExcluded, bindingsPerValue: 1, fixedBindings: 5 })) {
+        excludedActiveOwners += await tx.teamMembership.count({
+            where: {
+                ...baseWhere,
+                id: { in: [...chunk] },
+            },
+        });
+        if (excludedActiveOwners >= total) return 0;
+    }
+    return Math.max(0, total - excludedActiveOwners);
 }

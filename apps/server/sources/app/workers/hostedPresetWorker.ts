@@ -33,6 +33,7 @@ import { createHostedMachineMaterializer } from './hostedMachineProvisionerTarge
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import {
     admitHostedPresetSandbox,
     assertHostedPresetRunStillQueuedInTx,
@@ -149,28 +150,40 @@ function buildStoppedHostedLifecycle(stoppedAtMs: number, lapsedAtMs?: number): 
     };
 }
 
-function readHostedLifecyclePage(homeId: string, after?: string, machineIds?: readonly string[]) {
-    return db.managedMachine.findMany({
-        where: { homeId, presetId: { not: null }, controllerMachineId: null, controllerInstallationId: null,
-            creationState: 'active', archivedAt: null, allocation: 'bound',
-            OR: [
-                { desired: 'start' },
-                { desired: 'stop', retention: jsonPathEquals(['effect'], 'delete') },
-                { desired: 'stop', launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'happierCredits') },
-                { desired: 'delete', desiredWhen: 'now' },
-            ],
-            enrolledMachineId: machineIds
-                ? (machineIds.length === 1 ? machineIds[0] : { in: [...machineIds] })
-                : { not: null },
-            ...(after ? { id: { gt: after } } : {}) },
-        orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
-        select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true,
-            admittedInput: true, observation: true,
-            presetId: true, launch: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
-            enrolledMachineId: true, desired: true, intentRevision: true,
-            enrolledMachine: { select: { active: true, lastActiveAt: true,
-                managedActivityKind: true, managedActivityIdleSince: true } } },
-    });
+async function readHostedLifecyclePage(homeId: string, after?: string, machineIds?: readonly string[]) {
+    const queryForEnrolled = (enrolledMachineId: Prisma.ManagedMachineWhereInput['enrolledMachineId']) =>
+        db.managedMachine.findMany({
+            where: { homeId, presetId: { not: null }, controllerMachineId: null, controllerInstallationId: null,
+                creationState: 'active', archivedAt: null, allocation: 'bound',
+                OR: [
+                    { desired: 'start' },
+                    { desired: 'stop', retention: jsonPathEquals(['effect'], 'delete') },
+                    { desired: 'stop', launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'happierCredits') },
+                    { desired: 'delete', desiredWhen: 'now' },
+                ],
+                enrolledMachineId,
+                ...(after ? { id: { gt: after } } : {}) },
+            orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
+            select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true,
+                admittedInput: true, observation: true,
+                presetId: true, launch: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
+                enrolledMachineId: true, desired: true, intentRevision: true,
+                enrolledMachine: { select: { active: true, lastActiveAt: true,
+                    managedActivityKind: true, managedActivityIdleSince: true } } },
+        });
+    if (!machineIds) return queryForEnrolled({ not: null });
+    if (machineIds.length === 0) return [];
+    if (machineIds.length === 1) return queryForEnrolled(machineIds[0]);
+    if (machineIds.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 16 })) {
+        return queryForEnrolled({ in: [...machineIds] });
+    }
+    const uniqueMachineIds = [...new Set(machineIds)];
+    const collected: Awaited<ReturnType<typeof queryForEnrolled>> = [];
+    for (const chunk of portableQueryChunks({ values: uniqueMachineIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+        collected.push(...await queryForEnrolled({ in: [...chunk] }));
+    }
+    collected.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return collected.slice(0, hostedLifecyclePageSize);
 }
 type HostedLifecycleRow = Awaited<ReturnType<typeof readHostedLifecyclePage>>[number];
 

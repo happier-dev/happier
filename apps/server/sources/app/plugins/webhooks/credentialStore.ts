@@ -314,6 +314,117 @@ export async function readPluginWebhookVerificationCredentialsV1(_params: Readon
     return credentials;
 }
 
+export async function readPluginWebhookVerificationCredentialsBatchV1(params: Readonly<{
+    routeIds: readonly string[];
+    now?: Date;
+}>): Promise<ReadonlyMap<string, ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>>>> {
+    const uniqueRouteIds = [...new Set(params.routeIds)];
+    if (uniqueRouteIds.length === 0) return new Map();
+    const now = params.now ?? new Date();
+    const routes = await inReadSnapshot(async (tx) => {
+        const collected: Array<{
+            id: string;
+            verifierKind: string;
+            currentCredential: {
+                credentialVersionId: string;
+                verifierKind: string;
+                encryptedSecret: Uint8Array;
+                state: string;
+            } | null;
+            previousCredential: {
+                id: string;
+                routeId: string;
+                credentialVersionId: string;
+                verifierKind: string;
+                encryptedSecret: Uint8Array;
+                state: string;
+                acceptUntil: Date | null;
+            } | null;
+        }> = [];
+        for (const chunk of portableQueryChunks({ values: uniqueRouteIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            collected.push(...await tx.pluginWebhookRoute.findMany({
+                where: {
+                    id: { in: [...chunk] },
+                    enabled: true,
+                    revokedAt: null,
+                },
+                select: {
+                    id: true,
+                    verifierKind: true,
+                    currentCredential: {
+                        select: {
+                            credentialVersionId: true,
+                            verifierKind: true,
+                            encryptedSecret: true,
+                            state: true,
+                        },
+                    },
+                    previousCredential: {
+                        select: {
+                            id: true,
+                            routeId: true,
+                            credentialVersionId: true,
+                            verifierKind: true,
+                            encryptedSecret: true,
+                            state: true,
+                            acceptUntil: true,
+                        },
+                    },
+                },
+            }));
+        }
+        return collected;
+    });
+
+    const result = new Map<string, ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>>>();
+    for (const route of routes) {
+        const previous = route.previousCredential;
+        if (
+            previous?.state === "previous"
+            && previous.acceptUntil !== null
+            && previous.acceptUntil.getTime() <= now.getTime()
+        ) {
+            result.set(route.id, await readPluginWebhookVerificationCredentialsV1({ routeId: route.id, now }));
+            continue;
+        }
+        if (!isPluginWebhookSignedVerifierKindV1(route.verifierKind)) {
+            result.set(route.id, []);
+            continue;
+        }
+        const credentials: Array<Readonly<{ credentialVersionId: string; secret: string }>> = [];
+        const current = route.currentCredential;
+        if (current?.state === "current" && current.verifierKind === route.verifierKind) {
+            credentials.push({
+                credentialVersionId: current.credentialVersionId,
+                secret: decryptPluginWebhookCredentialSecretV1({
+                    routeId: route.id,
+                    verifierKind: route.verifierKind,
+                    credentialVersionId: current.credentialVersionId,
+                    encryptedSecret: Uint8Array.from(current.encryptedSecret),
+                }),
+            });
+        }
+        if (
+            previous?.state === "previous"
+            && previous.verifierKind === route.verifierKind
+            && previous.acceptUntil !== null
+            && previous.acceptUntil.getTime() > now.getTime()
+        ) {
+            credentials.push({
+                credentialVersionId: previous.credentialVersionId,
+                secret: decryptPluginWebhookCredentialSecretV1({
+                    routeId: route.id,
+                    verifierKind: route.verifierKind,
+                    credentialVersionId: previous.credentialVersionId,
+                    encryptedSecret: Uint8Array.from(previous.encryptedSecret),
+                }),
+            });
+        }
+        result.set(route.id, credentials);
+    }
+    return result;
+}
+
 export async function retireExpiredPluginWebhookCredentialsV1(params: Readonly<{
     now?: Date;
     batchSize?: number;

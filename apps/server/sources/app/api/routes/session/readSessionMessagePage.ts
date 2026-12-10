@@ -18,6 +18,7 @@ import { isSessionCollaborationEnabled, parsePostgresSessionAccessRawRow, POSTGR
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { PRESENT_USER_REQUIRED_ERROR } from "@/app/api/utils/apiTokenRouteAdmission";
 import { type SessionMessagePageResponse, type SessionListPreviewQuery, isAdmittedSessionListPreviewRequest, readExternalShareableSequence, projectExternalShareableReferencedUserRow, resolveRequestedMessageRoles, buildRequestedMessageRoleWhere, SESSION_MESSAGE_PAGE_ROW_SELECT, findAvailableSessionToolOutputs, projectSessionMessagePage, SESSION_MESSAGE_PAGE_DEFAULT_LIMIT, POSTGRES_SESSION_MESSAGE_PAGE_COLUMNS_SQL, getPostgresSessionMessageRawReader, normalizePostgresSessionMessageRawRow, collectAvailableSessionToolOutputsFromProjection, type PostgresSessionMessagePageRawRow } from './sessionMessagePageProjection';
 import { decodeSessionMessageToolOutput } from '@/storage/sessionMessageToolOutput';
@@ -491,6 +492,44 @@ export async function readSessionMessagePage(input: Readonly<{
                     : collectAvailableSessionToolOutputsFromProjection(pageSlice);
                 fetchedMessages = decodedRows;
             }
+        } else if (turnProjectionPaging !== null) {
+            if (turnProjectionPaging.seqs.length === 0) {
+                fetchedMessages = [];
+            } else {
+                const orderDirection = afterSeq !== undefined ? 'asc' : 'desc';
+                const seqChunks = portableQueryChunks({
+                    values: turnProjectionPaging.seqs,
+                    bindingsPerValue: 1,
+                    fixedBindings: 16,
+                });
+                const combined: typeof fetchedMessages = [];
+                for (const seqChunk of seqChunks) {
+                    const chunkWhere: Prisma.SessionMessageWhereInput = { ...where, seq: { in: [...seqChunk] } };
+                    const publicationWhere = externalShareableProjection
+                        ? buildShareableSessionMessagePublicationWhere({
+                            where: chunkWhere,
+                            publication,
+                            additionalSessionWhere: currentParticipantWhere,
+                        })
+                        : buildSessionMessagePublicationWhere({
+                            where: {
+                                ...chunkWhere,
+                                session: currentParticipantWhere,
+                            },
+                            publication,
+                        });
+                    const chunkRows = await tx.sessionMessage.findMany({
+                        where: publicationWhere,
+                        orderBy: { seq: orderDirection },
+                        select: SESSION_MESSAGE_PAGE_ROW_SELECT,
+                    }).then(row => decodeStoredSessionMessages(row));
+                    combined.push(...chunkRows);
+                }
+                if (seqChunks.length > 1) {
+                    combined.sort((a, b) => (orderDirection === 'asc' ? a.seq - b.seq : b.seq - a.seq));
+                }
+                fetchedMessages = combined;
+            }
         } else {
             const publicationWhere = externalShareableProjection
                 ? buildShareableSessionMessagePublicationWhere({
@@ -508,9 +547,7 @@ export async function readSessionMessagePage(input: Readonly<{
             fetchedMessages = await tx.sessionMessage.findMany({
                 where: publicationWhere,
                 orderBy: { seq: afterSeq !== undefined ? 'asc' : 'desc' },
-                // The turn projection is already bounded by the seq set it resolved; a row take
-                // would truncate a turn's reply away from its prompt.
-                ...(turnProjectionPaging === null ? { take: limit + 1 } : {}),
+                take: limit + 1,
                 select: SESSION_MESSAGE_PAGE_ROW_SELECT,
             }).then(row => decodeStoredSessionMessages(row));
         }

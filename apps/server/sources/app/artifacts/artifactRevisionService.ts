@@ -4,7 +4,8 @@ import type { SessionAccessAuthentication } from "@/app/session/access/sessionAc
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readArtifactStorageEnv } from "@/app/features/catalog/readFeatureEnv";
 import { acquireArtifactPublicationLocksInTx, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx, resolveArtifactAudienceInTx } from "./artifactAccessService";
-import { readArtifactStorageUsageInTx, readProjectPinnedArtifactBodyVersionsInTx, storageSize, storageSql, storedDateTimestamp } from "./artifactStorageService";
+import { deleteArtifactRevisionsOutsideKeepSetInTx, readArtifactStorageUsageInTx, readProjectPinnedArtifactBodyVersionsInTx, storageSize, storageSql, storedDateTimestamp } from "./artifactStorageService";
+import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { viewerMayTrimArtifactRevisions } from './artifactClassification';
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
@@ -84,13 +85,40 @@ export async function trimArtifactRevisions(input: Readonly<{ actorAccountId: st
         if (!access.ok || !viewerMayTrimArtifactRevisions(access.artifact.access, access.artifact.kindHint)) return null;
         const { sql, identifier: name, bytes } = storageSql();
         const pinnedBodyVersions = await readProjectPinnedArtifactBodyVersionsInTx(tx, artifactId, access.artifact.kindHint);
-        const [total] = await tx.$queryRaw<Array<{ freedBytes: number | bigint | string }>>(sql.sql`
-            SELECT COALESCE(SUM(${bytes('body')} + COALESCE(${bytes('provenance')}, 0)), 0) AS ${name('freedBytes')}
-            FROM ${name('ArtifactRevision')} WHERE ${name('artifactId')} = ${artifactId}
-                ${pinnedBodyVersions.length > 0 ? sql.sql`AND ${name('bodyVersion')} NOT IN (${sql.join(pinnedBodyVersions)})` : sql.empty}`);
-        const freedBytes = storageSize(total?.freedBytes ?? 0);
-        const removed = await tx.artifactRevision.deleteMany({ where: { artifactId,
-            ...(pinnedBodyVersions.length > 0 ? { bodyVersion: { notIn: pinnedBodyVersions } } : {}) } });
+        let freedBytes: number;
+        let removed: { count: number };
+        if (pinnedBodyVersions.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 2 })) {
+            const [total] = await tx.$queryRaw<Array<{ freedBytes: number | bigint | string }>>(sql.sql`
+                SELECT COALESCE(SUM(${bytes('body')} + COALESCE(${bytes('provenance')}, 0)), 0) AS ${name('freedBytes')}
+                FROM ${name('ArtifactRevision')} WHERE ${name('artifactId')} = ${artifactId}
+                    ${pinnedBodyVersions.length > 0 ? sql.sql`AND ${name('bodyVersion')} NOT IN (${sql.join(pinnedBodyVersions)})` : sql.empty}`);
+            freedBytes = storageSize(total?.freedBytes ?? 0);
+            removed = await deleteArtifactRevisionsOutsideKeepSetInTx(tx, artifactId, pinnedBodyVersions);
+        } else {
+            const pinnedSet = new Set(pinnedBodyVersions);
+            const existing = await tx.artifactRevision.findMany({
+                where: { artifactId },
+                select: { bodyVersion: true },
+            });
+            const staleVersions = existing
+                .map((row) => row.bodyVersion)
+                .filter((version) => !pinnedSet.has(version));
+            let freedTotal = 0;
+            let removedCount = 0;
+            for (const chunk of portableQueryChunks({ values: staleVersions, bindingsPerValue: 1, fixedBindings: 2 })) {
+                const [chunkTotal] = await tx.$queryRaw<Array<{ freedBytes: number | bigint | string }>>(sql.sql`
+                    SELECT COALESCE(SUM(${bytes('body')} + COALESCE(${bytes('provenance')}, 0)), 0) AS ${name('freedBytes')}
+                    FROM ${name('ArtifactRevision')} WHERE ${name('artifactId')} = ${artifactId}
+                        AND ${name('bodyVersion')} IN (${sql.join([...chunk])})`);
+                freedTotal = storageSize(freedTotal + storageSize(chunkTotal?.freedBytes ?? 0));
+                const deleted = await tx.artifactRevision.deleteMany({
+                    where: { artifactId, bodyVersion: { in: [...chunk] } },
+                });
+                removedCount += deleted.count;
+            }
+            freedBytes = freedTotal;
+            removed = { count: removedCount };
+        }
         if (removed.count > 0) await markAccountsChanged(tx, { accountIds: await resolveArtifactAudienceInTx(tx, artifactId),
             kind: 'artifact', entityId: artifactId });
         const obsolete = await captureArtifactOrphanBlobsInTx(tx, artifactId);

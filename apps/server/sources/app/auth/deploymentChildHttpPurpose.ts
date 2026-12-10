@@ -12,6 +12,7 @@ import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeD
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DirectRouteGrantRequestV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentCandidatePublicationHttpPurposeInTx, isDeploymentWorkspaceListHttpPurpose } from '@/app/deployments/deploymentPreparationAuthorization';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -226,8 +227,12 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
                 inputSchema: spec.inputSchema, input: receiptInput.data }).path === proof.path;
         const artifactId = readArtifactId(proof.path);
         if (!metadata && !artifactId) return false;
-        const receipt = await tx.deployment.findFirst({ where: { id: deploymentId, environmentId: input.environmentId,
-            targetLinkId: { in: [...(await getLineage()).lineage] } }, select: { contentArtifactId: true } });
+        let receipt: { contentArtifactId: string | null } | null = null;
+        for (const linkChunk of portableQueryChunks({ values: [...(await getLineage()).lineage], bindingsPerValue: 1, fixedBindings: 4 })) {
+            receipt = await tx.deployment.findFirst({ where: { id: deploymentId, environmentId: input.environmentId,
+                targetLinkId: { in: [...linkChunk] } }, select: { contentArtifactId: true } });
+            if (receipt) break;
+        }
         if (!receipt) return false;
         return metadata ? { metadataRead: { environmentId: input.environmentId, deploymentId, contentCustody: true } }
             : artifactId === receipt.contentArtifactId;
@@ -273,18 +278,33 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
     const receiptIds = [...new Set([parent?.id, parent?.rollbackOfDeploymentId, promotedFromDeploymentId,
         ...(routing.kind === 'review' ? [routing.input.deploymentId, reviewScope?.selected?.activeDeploymentId] : []),
         ...(routing.kind === 'member' ? [routing.selectedDeploymentId] : [])].filter((id): id is string => !!id))];
-    const reviewReceiptScope = reviewScope ? { environmentId: input.environmentId,
-        targetLinkId: { in: [...reviewScope.lineage] }, state: { in: ['succeeded', 'running_unverified'] } } : {};
+    const hasDeploymentInLineage = async (
+        lineageIds: readonly string[],
+        whereExtra: Readonly<Record<string, unknown>>,
+    ): Promise<boolean> => {
+        for (const linkChunk of portableQueryChunks({ values: lineageIds, bindingsPerValue: 1, fixedBindings: 10 })) {
+            const matched = await tx.deployment.findFirst({
+                where: { ...whereExtra, targetLinkId: { in: [...linkChunk] } },
+                select: { id: true },
+            });
+            if (matched !== null) return true;
+        }
+        return false;
+    };
     const receiptRead = DeploymentReceiptGetInputV1Schema.safeParse(proof.routeInput);
     const sourceReceipt = sourceCustodyRead && receiptRead.success && receiptRead.data.environmentId === input.environmentId
         && !receiptIds.includes(receiptRead.data.deploymentId)
-        && await tx.deployment.findFirst({ where: { id: receiptRead.data.deploymentId, environmentId: input.environmentId,
-            targetLinkId: { in: [...(await getLineage()).lineage] } }, select: { id: true } }) !== null;
+        && await hasDeploymentInLineage([...(await getLineage()).lineage], {
+            id: receiptRead.data.deploymentId,
+            environmentId: input.environmentId,
+        });
     if (receiptRead.success && receiptRead.data.serverId === input.serverId && (sourceReceipt
         || promotionReceipt?.id === receiptRead.data.deploymentId && promotionReceipt.environmentId === receiptRead.data.environmentId
         || receiptIds.includes(receiptRead.data.deploymentId) && (!reviewScope
-            || receiptRead.data.environmentId === input.environmentId && await tx.deployment.findFirst({ where: {
-                id: receiptRead.data.deploymentId, ...reviewReceiptScope }, select: { id: true } }) !== null))) {
+            || receiptRead.data.environmentId === input.environmentId && await hasDeploymentInLineage(
+                [...reviewScope.lineage],
+                { id: receiptRead.data.deploymentId, environmentId: input.environmentId, state: { in: ['succeeded', 'running_unverified'] } },
+            )))) {
         const spec = getActionSpec(deploymentActionIds.DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1);
         const transport = spec.serverTransport;
         if (transport && bindHomeDomainHttpRequestV1({ transport, inputSchema: spec.inputSchema, input: receiptRead.data }).path === proof.path)
@@ -304,10 +324,20 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
     if ((routing.kind !== 'prepare' && artifactId === routing.input.contentArtifactId) || artifactId === environment.contentArtifactId) return true;
     const { links, lineage } = await getLineage();
     if (links.some(link => lineage.has(link.id) && link.contentArtifactId === artifactId)) return true;
-    if (sourceCustodyRead && await tx.deployment.findFirst({ where: { environmentId: input.environmentId,
-        targetLinkId: { in: [...lineage] }, contentArtifactId: artifactId }, select: { id: true } }) !== null) return true;
-    return receiptIds.length > 0 && await tx.deployment.findFirst({ where: { id: { in: receiptIds },
-        ...reviewReceiptScope, contentArtifactId: artifactId }, select: { id: true } }) !== null;
+    if (sourceCustodyRead && await hasDeploymentInLineage([...lineage], {
+        environmentId: input.environmentId, contentArtifactId: artifactId,
+    })) return true;
+    if (receiptIds.length === 0) return false;
+    if (reviewScope) {
+        return await hasDeploymentInLineage([...reviewScope.lineage], {
+            id: { in: receiptIds },
+            environmentId: input.environmentId,
+            state: { in: ['succeeded', 'running_unverified'] },
+            contentArtifactId: artifactId,
+        });
+    }
+    return await tx.deployment.findFirst({ where: { id: { in: receiptIds },
+        contentArtifactId: artifactId }, select: { id: true } }) !== null;
 }
 
 export async function isDeploymentChildHttpPurposeInTx(...args: Parameters<typeof readDeploymentChildHttpPurposeInTx>): Promise<boolean> {

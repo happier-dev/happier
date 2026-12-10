@@ -7,6 +7,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import type { AutomationTargetType } from "./automationTypes";
 import {
@@ -64,10 +65,40 @@ export function classifyAutomationConversationTargetEligibilityV1(params: Readon
         : "eligible";
 }
 
+type ScopedAutomationConversationTriggerRefInput =
+    | AutomationConversationScopedTriggerRefV1
+    | Omit<AutomationConversationScopedTriggerRefV1, 'pullRequest'>
+    | undefined;
+
+function evaluateScopedAutomationConversationTriggerMatch(params: Readonly<{
+    accountEncryptionMode: string;
+    automationId: string;
+    ref: NonNullable<ScopedAutomationConversationTriggerRefInput>;
+    row: Readonly<{ kind: string; revision: number; sourceSessionId: string | null; definitionEnvelope: string | null }>;
+    matchPullRequest?: boolean;
+}>): boolean {
+    const { ref, row } = params;
+    if (row.kind !== ref.triggerKind || row.revision !== ref.triggerRevision || row.sourceSessionId !== ref.sessionId || !row.definitionEnvelope) return false;
+    let envelope: unknown;
+    try { envelope = JSON.parse(row.definitionEnvelope); } catch { return false; }
+    const mode = params.accountEncryptionMode === 'plain' ? 'plain' : 'e2ee';
+    const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ mode, envelope,
+        binding: { v: 1, automationId: params.automationId, triggerId: ref.triggerId,
+            triggerRevision: row.revision, triggerKind: ref.triggerKind } });
+    // E2EE selection is attested by the current authenticated host, which alone
+    // can open the private definition. Public row correspondence is still checked here.
+    if (mode === 'e2ee') return opened.kind === 'materialUnavailable';
+    if (opened.kind !== 'available') return false;
+    const definition = AutomationPullRequestTriggerSchema.safeParse(opened.definition);
+    return definition.success && definition.data.kind === ref.triggerKind
+        && (params.matchPullRequest === false || ('pullRequest' in ref
+            && createCanonicalJsonSigningInput(definition.data.pullRequest) === createCanonicalJsonSigningInput(ref.pullRequest)));
+}
+
 /** The trigger row and Account-mode envelope remain the correspondence authority. */
 export async function matchesScopedAutomationConversationTriggerTx(params: Readonly<{
     tx: Tx; accountId: string; automationId: string; scopeSessionId: string | null;
-    scopedTrigger: AutomationConversationScopedTriggerRefV1 | Omit<AutomationConversationScopedTriggerRefV1, 'pullRequest'> | undefined;
+    scopedTrigger: ScopedAutomationConversationTriggerRefInput;
     requireEnabled?: boolean;
     matchPullRequest?: boolean;
 }>): Promise<boolean> {
@@ -83,20 +114,94 @@ export async function matchesScopedAutomationConversationTriggerTx(params: Reado
     if (!row || row.kind !== ref.triggerKind || row.revision !== ref.triggerRevision || row.sourceSessionId !== ref.sessionId || !row.definitionEnvelope) return false;
     const account = await params.tx.account.findUnique({ where: { id: params.accountId }, select: { encryptionMode: true } });
     if (!account) return false;
-    let envelope: unknown;
-    try { envelope = JSON.parse(row.definitionEnvelope); } catch { return false; }
-    const mode = account.encryptionMode === 'plain' ? 'plain' : 'e2ee';
-    const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ mode, envelope,
-        binding: { v: 1, automationId: params.automationId, triggerId: ref.triggerId,
-            triggerRevision: row.revision, triggerKind: ref.triggerKind } });
-    // E2EE selection is attested by the current authenticated host, which alone
-    // can open the private definition. Public row correspondence is still checked here.
-    if (mode === 'e2ee') return opened.kind === 'materialUnavailable';
-    if (opened.kind !== 'available') return false;
-    const definition = AutomationPullRequestTriggerSchema.safeParse(opened.definition);
-    return definition.success && definition.data.kind === ref.triggerKind
-        && (params.matchPullRequest === false || ('pullRequest' in ref
-            && createCanonicalJsonSigningInput(definition.data.pullRequest) === createCanonicalJsonSigningInput(ref.pullRequest)));
+    return evaluateScopedAutomationConversationTriggerMatch({
+        accountEncryptionMode: account.encryptionMode,
+        automationId: params.automationId,
+        ref,
+        row,
+        matchPullRequest: params.matchPullRequest,
+    });
+}
+
+/** Batched correspondence check for multi-admission conversation batches (1 Account read + chunked Trigger read). */
+export async function matchScopedAutomationConversationTriggersBatchTx(params: Readonly<{
+    tx: Tx;
+    accountId: string;
+    checks: readonly Readonly<{
+        automationId: string;
+        scopeSessionId: string | null;
+        scopedTrigger: ScopedAutomationConversationTriggerRefInput;
+    }>[];
+    requireEnabled?: boolean;
+    matchPullRequest?: boolean;
+}>): Promise<readonly boolean[]> {
+    const results = new Array<boolean>(params.checks.length).fill(false);
+    const pending: Array<{
+        index: number;
+        automationId: string;
+        ref: NonNullable<ScopedAutomationConversationTriggerRefInput>;
+    }> = [];
+    for (let index = 0; index < params.checks.length; index += 1) {
+        const check = params.checks[index]!;
+        const ref = check.scopedTrigger;
+        if (!ref) {
+            results[index] = check.scopeSessionId === null;
+            continue;
+        }
+        if (check.scopeSessionId !== ref.sessionId) {
+            results[index] = false;
+            continue;
+        }
+        pending.push({ index, automationId: check.automationId, ref });
+    }
+    if (pending.length === 0) return results;
+
+    const triggerIds = [...new Set(pending.map((item) => item.ref.triggerId))];
+    const rowsById = new Map<string, {
+        id: string;
+        automationId: string;
+        enabled: boolean;
+        kind: string;
+        revision: number;
+        sourceSessionId: string | null;
+        definitionEnvelope: string | null;
+    }>();
+    for (const chunk of portableQueryChunks({ values: triggerIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await params.tx.automationTrigger.findMany({
+            where: { id: { in: [...chunk] }, deletedAt: null },
+            select: {
+                id: true,
+                automationId: true,
+                enabled: true,
+                kind: true,
+                revision: true,
+                sourceSessionId: true,
+                definitionEnvelope: true,
+            },
+        });
+        for (const row of rows) rowsById.set(row.id, row);
+    }
+    const account = await params.tx.account.findUnique({
+        where: { id: params.accountId },
+        select: { encryptionMode: true },
+    });
+    if (!account) return results;
+
+    for (const item of pending) {
+        const row = rowsById.get(item.ref.triggerId);
+        if (!row || row.automationId !== item.automationId || (params.requireEnabled !== false && !row.enabled)) {
+            results[item.index] = false;
+            continue;
+        }
+        results[item.index] = evaluateScopedAutomationConversationTriggerMatch({
+            accountEncryptionMode: account.encryptionMode,
+            automationId: item.automationId,
+            ref: item.ref,
+            row,
+            matchPullRequest: params.matchPullRequest,
+        });
+    }
+    return results;
 }
 
 /**

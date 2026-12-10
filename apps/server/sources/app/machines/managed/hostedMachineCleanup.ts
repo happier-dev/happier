@@ -21,6 +21,7 @@ import { createHostedMachineMaterializer } from '@/app/workers/hostedMachineProv
 import { decryptBytes, encryptBytes } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { warn } from '@/utils/logging/log';
 
@@ -324,7 +325,10 @@ export async function eraseHostedMachinesForAccount(accountId: string, env: Node
         return await inTx(tx => settleErasedHostedSandboxLeasesInTx(tx, accountId, new Date()));
     }
     const ids = await listHostedManagedMachineIdsForAccountInTx(db, accountId, env);
-    const rows = ids.length > 0 ? await db.managedMachine.findMany({ where: { id: { in: [...ids] } } }) : [];
+    const rows: StoredManagedMachine[] = [];
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })) {
+        rows.push(...await db.managedMachine.findMany({ where: { id: { in: [...chunk] } } }));
+    }
     const io = { signal: new AbortController().signal, fetch: globalThis.fetch };
     let pending = false;
     for (const row of rows) {

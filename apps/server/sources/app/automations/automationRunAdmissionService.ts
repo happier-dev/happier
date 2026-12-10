@@ -48,7 +48,7 @@ import {
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
 import { automationPullRequestWatchDeadlineId, isPullRequestWatchDeadlineId } from "./automationPullRequestWatch";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
-import { matchesScopedAutomationConversationTriggerTx } from "./automationConversationTargetVerificationService";
+import { matchScopedAutomationConversationTriggersBatchTx } from "./automationConversationTargetVerificationService";
 import { applyAutomationRunTerminalEffectsTx, supersedeQueuedAutomationRunsTx } from "./automationRunSucceeded";
 import {
     decodeAutomationRunCause,
@@ -1205,26 +1205,44 @@ export async function admitAutomationRunsTx(params: Readonly<{
             }),
         },
     ]));
-    const scopedConversationMatches: boolean[] = [];
-    for (const { request, cause } of placedAdmissions) {
+    const scopedConversationMatches = new Array<boolean>(placedAdmissions.length).fill(false);
+    const pendingConversationChecks: Array<{
+        position: number;
+        automationId: string;
+        scopeSessionId: string | null;
+        scopedTrigger: typeof placedAdmissions[number]["request"]["scopedConversationTrigger"];
+    }> = [];
+    for (let index = 0; index < placedAdmissions.length; index += 1) {
+        const { request, cause } = placedAdmissions[index]!;
         if (cause.kind !== "conversation" || !cause.triggerId) {
-            scopedConversationMatches.push(true);
+            scopedConversationMatches[index] = true;
             continue;
         }
         if (request.scopedConversationTrigger?.triggerId !== cause.triggerId) {
-            scopedConversationMatches.push(false);
+            scopedConversationMatches[index] = false;
             continue;
         }
         const automation = automationsById.get(request.automationId);
         if (!automation) {
-            scopedConversationMatches.push(false);
+            scopedConversationMatches[index] = false;
             continue;
         }
-        scopedConversationMatches.push(await matchesScopedAutomationConversationTriggerTx({
-            tx: params.tx, accountId: params.accountId,
-            automationId: automation.id, scopeSessionId: automation.scopeSessionId,
+        pendingConversationChecks.push({
+            position: index,
+            automationId: automation.id,
+            scopeSessionId: automation.scopeSessionId,
             scopedTrigger: request.scopedConversationTrigger,
-        }));
+        });
+    }
+    if (pendingConversationChecks.length > 0) {
+        const batchMatches = await matchScopedAutomationConversationTriggersBatchTx({
+            tx: params.tx,
+            accountId: params.accountId,
+            checks: pendingConversationChecks,
+        });
+        for (let i = 0; i < pendingConversationChecks.length; i += 1) {
+            scopedConversationMatches[pendingConversationChecks[i]!.position] = batchMatches[i] ?? false;
+        }
     }
     const managedPresetOwner = [...workflowRecipes.values()].some(recipe => recipe.presetTarget !== undefined)
         ? await import('@/app/machines/managed/machinePresetService') : null;

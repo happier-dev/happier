@@ -1,7 +1,7 @@
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { isApprovalRequestV2TerminalStatus } from '@happier-dev/protocol/approvals/approvalRequestStatus';
 import { getDbProviderFromEnv } from "@/storage/prisma";
-import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { poolTeamLimitsBySeats, readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
@@ -648,11 +648,13 @@ export async function retainArtifactBodyRevisionInTx(tx: Tx, input: Readonly<{
         await tx.artifactRevision.create({ data: { ...revision, body: Buffer.from(input.body), provenance: input.provenance ? Buffer.from(input.provenance) : null } });
     }
     if (revisionRetentionCount === 0) {
-        await tx.artifactRevision.deleteMany({ where: { artifactId: input.artifactId,
-            ...(pinnedBodyVersions.length > 0 ? { bodyVersion: { notIn: [...pinnedBodyVersions] } } : {}) } });
+        await deleteArtifactRevisionsOutsideKeepSetInTx(tx, input.artifactId, pinnedBodyVersions);
         return;
     }
-    if (getDbProviderFromEnv(process.env, "postgres") === "postgres") {
+    if (
+        getDbProviderFromEnv(process.env, "postgres") === "postgres"
+        && pinnedBodyVersions.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 4 })
+    ) {
         // Keep the retained set on the database connection holding the Artifact write.
         const { sql, identifier } = storageSql();
         const table = identifier("ArtifactRevision");
@@ -671,6 +673,40 @@ export async function retainArtifactBodyRevisionInTx(tx: Tx, input: Readonly<{
     }
     const retained = await tx.artifactRevision.findMany({ where: { artifactId: input.artifactId },
         orderBy: { bodyVersion: "desc" }, take: revisionRetentionCount, select: { bodyVersion: true } });
-    await tx.artifactRevision.deleteMany({ where: { artifactId: input.artifactId,
-        bodyVersion: { notIn: [...pinnedBodyVersions, ...retained.map(row => row.bodyVersion)] } } });
+    await deleteArtifactRevisionsOutsideKeepSetInTx(tx, input.artifactId, [
+        ...pinnedBodyVersions,
+        ...retained.map(row => row.bodyVersion),
+    ]);
+}
+
+export async function deleteArtifactRevisionsOutsideKeepSetInTx(
+    tx: Tx,
+    artifactId: string,
+    keepBodyVersions: readonly number[],
+): Promise<{ count: number }> {
+    const uniqueKeep = [...new Set(keepBodyVersions)];
+    if (uniqueKeep.length === 0) {
+        return await tx.artifactRevision.deleteMany({ where: { artifactId } });
+    }
+    if (uniqueKeep.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 2 })) {
+        return await tx.artifactRevision.deleteMany({
+            where: { artifactId, bodyVersion: { notIn: uniqueKeep } },
+        });
+    }
+    const keepSet = new Set(uniqueKeep);
+    const existing = await tx.artifactRevision.findMany({
+        where: { artifactId },
+        select: { bodyVersion: true },
+    });
+    const staleVersions = existing
+        .map((row) => row.bodyVersion)
+        .filter((version) => !keepSet.has(version));
+    let count = 0;
+    for (const chunk of portableQueryChunks({ values: staleVersions, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const deleted = await tx.artifactRevision.deleteMany({
+            where: { artifactId, bodyVersion: { in: [...chunk] } },
+        });
+        count += deleted.count;
+    }
+    return { count };
 }

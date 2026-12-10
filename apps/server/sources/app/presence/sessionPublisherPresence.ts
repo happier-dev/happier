@@ -62,7 +62,7 @@ import { recordWebLatencyPhase, timeWebLatencyPhase } from '@/utils/webLatencyTr
 import { schedulePresenceDeadline } from './timeout';
 import { publishPresenceDeadline } from './presenceRedisQueue';
 import { publishSessionPublisherClose } from './publishSessionPublisherClose';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import {
     mapPendingActivationAuthorization,
@@ -777,18 +777,51 @@ export function createSessionPublisherPresence(options: Readonly<{
         // Keep that custody in place. Without the host's exact local evidence,
         // a claim may already have been represented in a provider invocation.
         const retainedLocalIds = await readInheritedQuietPendingContextInTx(tx, binding.sessionId, retainedContext?.localIds ?? []);
-        const inherited = await tx.sessionPendingMessage.updateMany({
-            where: {
-                sessionId: binding.sessionId,
-                status: "queued",
-                deliveryState: "delivering",
-                ...(retainedLocalIds.length ? { localId: { notIn: retainedLocalIds } } : {}),
-            },
-            data: {
-                deliveryState: "blocked",
-                deliveryBlockedReason: "delivery_outcome_uncertain",
-            },
-        });
+        let inheritedCount = 0;
+        if (retainedLocalIds.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 5 })) {
+            const updated = await tx.sessionPendingMessage.updateMany({
+                where: {
+                    sessionId: binding.sessionId,
+                    status: "queued",
+                    deliveryState: "delivering",
+                    ...(retainedLocalIds.length ? { localId: { notIn: retainedLocalIds } } : {}),
+                },
+                data: {
+                    deliveryState: "blocked",
+                    deliveryBlockedReason: "delivery_outcome_uncertain",
+                },
+            });
+            inheritedCount = updated.count;
+        } else {
+            const retainedSet = new Set(retainedLocalIds);
+            const deliveringRows = await tx.sessionPendingMessage.findMany({
+                where: {
+                    sessionId: binding.sessionId,
+                    status: "queued",
+                    deliveryState: "delivering",
+                },
+                select: { id: true, localId: true },
+            });
+            const toBlockIds = deliveringRows
+                .filter((row) => row.localId === null || !retainedSet.has(row.localId))
+                .map((row) => row.id);
+            for (const idChunk of portableQueryChunks({ values: toBlockIds, bindingsPerValue: 1, fixedBindings: 5 })) {
+                const updated = await tx.sessionPendingMessage.updateMany({
+                    where: {
+                        id: { in: [...idChunk] },
+                        sessionId: binding.sessionId,
+                        status: "queued",
+                        deliveryState: "delivering",
+                    },
+                    data: {
+                        deliveryState: "blocked",
+                        deliveryBlockedReason: "delivery_outcome_uncertain",
+                    },
+                });
+                inheritedCount += updated.count;
+            }
+        }
+        const inherited = { count: inheritedCount };
         // Only the retiring host's exact pre-dispatch proof permits reuse of
         // this input. A frozen claim or historical disposal reason is not proof.
         const undispatched = await tx.sessionPendingMessage.updateMany({

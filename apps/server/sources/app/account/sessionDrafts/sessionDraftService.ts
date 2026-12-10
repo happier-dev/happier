@@ -6,7 +6,7 @@ import * as privacyKit from "privacy-kit";
 
 import { closeDraftEphemeralRunnerActivationsInTx } from "@/app/ephemeralRunner/activationLifecycle";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
-import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { markAccountChanged, markAccountChangesBatch } from "@/app/changes/markAccountChanged";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { eventRouter } from "@/app/events/eventRouter";
 import { acquireUserKvRowLockInTx, applyUserKvMutationsInTx, UserKvMutationConflictError } from "@/app/kv/kvMutate";
@@ -167,14 +167,13 @@ function contentMatchesMode(
  * strict V1 parsers reject, so a released client ignores them instead of
  * feeding an unknown address into its V1 draft handler.
  */
-export async function publishDraftMutationInTx(
-    tx: Tx,
+function buildDraftMutationPublication(
     params: Readonly<{
         accountId: string;
         address: SessionDraftAddressV2;
         record: SessionDraftRecordV2;
     }>,
-): Promise<void> {
+) {
     const status = params.record.content === null ? "deleted" as const : "present" as const;
     const addressV1 = isSessionDraftAddressV1(params.address) && isSessionDraftContentV1(params.record.content)
         ? params.address
@@ -194,23 +193,74 @@ export async function publishDraftMutationInTx(
             revision: params.record.revision,
             status,
         };
-    await markAccountChanged(tx, {
+    return {
         accountId: params.accountId,
-        kind: "account",
         entityId: buildSessionDraftAccountChangeEntityIdV2(params.address),
         hint,
+        payload: {
+            type: addressV1 ? SESSION_DRAFT_SOCKET_EVENT : SESSION_DRAFT_V2_SOCKET_EVENT,
+            ...hint,
+        },
+        recipientFilter: isAccountOwnedDraftAddressV2(params.address)
+            ? ({ type: "user-scoped-only" } as const)
+            : ({ type: "all-interested-in-session", sessionId: params.address.sessionId } as const),
+    };
+}
+
+export async function publishDraftMutationInTx(
+    tx: Tx,
+    params: Readonly<{
+        accountId: string;
+        address: SessionDraftAddressV2;
+        record: SessionDraftRecordV2;
+    }>,
+): Promise<void> {
+    const publication = buildDraftMutationPublication(params);
+    await markAccountChanged(tx, {
+        accountId: publication.accountId,
+        kind: "account",
+        entityId: publication.entityId,
+        hint: publication.hint,
     });
     afterTx(tx, () => {
         eventRouter.emitEphemeral({
-            userId: params.accountId,
-            payload: {
-                type: addressV1 ? SESSION_DRAFT_SOCKET_EVENT : SESSION_DRAFT_V2_SOCKET_EVENT,
-                ...hint,
-            },
-            recipientFilter: isAccountOwnedDraftAddressV2(params.address)
-                ? { type: "user-scoped-only" }
-                : { type: "all-interested-in-session", sessionId: params.address.sessionId },
+            userId: publication.accountId,
+            payload: publication.payload,
+            recipientFilter: publication.recipientFilter,
         });
+    });
+}
+
+async function publishDraftMutationsBatchInTx(
+    tx: Tx,
+    mutations: readonly Readonly<{
+        accountId: string;
+        address: SessionDraftAddressV2;
+        record: SessionDraftRecordV2;
+    }>[],
+): Promise<void> {
+    if (mutations.length === 0) return;
+    if (mutations.length === 1) {
+        await publishDraftMutationInTx(tx, mutations[0]!);
+        return;
+    }
+    const publications = mutations.map(buildDraftMutationPublication);
+    await markAccountChangesBatch(
+        tx,
+        publications.map((publication) => ({
+            accountIds: [publication.accountId],
+            entityId: publication.entityId,
+            hint: publication.hint,
+        })),
+    );
+    afterTx(tx, () => {
+        for (const publication of publications) {
+            eventRouter.emitEphemeral({
+                userId: publication.accountId,
+                payload: publication.payload,
+                recipientFilter: publication.recipientFilter,
+            });
+        }
     });
 }
 
@@ -304,15 +354,16 @@ export async function tombstoneSessionDraftsForLifecycleInTx(
             updatedByAccountAndKey.set(compositeKey(row.accountId, row.key), row);
         }
     }
-    for (const { accountId, row, address } of allTargets) {
+    const publications = allTargets.map(({ accountId, row, address }) => {
         const updated = updatedByAccountAndKey.get(compositeKey(accountId, row.key));
         if (!updated) throw new Error("Session draft lifecycle tombstone row disappeared");
-        await publishDraftMutationInTx(tx, {
+        return {
             accountId,
             address,
             record: mapRow(updated, address),
-        });
-    }
+        };
+    });
+    await publishDraftMutationsBatchInTx(tx, publications);
     return true;
 }
 
@@ -439,17 +490,23 @@ export async function migrateNewSessionDraftsForAccountModeInTx(
         throw new Error("Session draft migration rows disappeared after atomic CAS");
     }
     const records: SessionDraftRecordV2[] = [];
+    const publications: Array<{
+        accountId: string;
+        address: SessionDraftAddressV2;
+        record: SessionDraftRecordV2;
+    }> = [];
     for (const row of updatedRows) {
         const item = incomingByKey.get(row.key);
         if (!item) throw new Error("Validated session draft migration became incomplete");
         const record = mapRow(row, item.address);
         records.push(record);
-        await publishDraftMutationInTx(tx, {
+        publications.push({
             accountId: params.accountId,
             address: item.address,
             record,
         });
     }
+    await publishDraftMutationsBatchInTx(tx, publications);
     return { status: "applied", records };
 }
 

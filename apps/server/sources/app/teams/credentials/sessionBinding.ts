@@ -219,40 +219,172 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
         await tx.sessionTeamCredentialBinding.deleteMany({ where: { sessionId: input.sessionId,
             ...(reuseNative ? { slotKind: { not: 'provider_model:vendor-native' } } : {}) } });
     }
+    type NetSlotEffect =
+        | Readonly<{ kind: 'delete'; slotKey: Uint8Array<ArrayBuffer> }>
+        | Readonly<{
+            kind: 'set';
+            slotKind: string;
+            slotKey: Uint8Array<ArrayBuffer>;
+            resourceId: string;
+            resourceRevision: number;
+            nativeManagedId: string | null;
+            nativeDeliveryJson: string | null;
+        }>;
+    const slotEffects = new Map<string, NetSlotEffect>();
     for (const intent of input.intents) {
-        const slotKey = Buffer.from(key(intent.slot));
+        const slotKey: Uint8Array<ArrayBuffer> = Uint8Array.from(key(intent.slot));
+        const hexKey = Buffer.from(slotKey).toString('hex');
         if (intent.resourceId === null) {
-            await tx.sessionTeamCredentialBinding.deleteMany({
-                where: { sessionId: input.sessionId, slotKey },
-            });
+            slotEffects.set(hexKey, { kind: 'delete', slotKey });
         } else {
             if (intent.deliveryMode === 'vendor-native' && reuseNative) continue;
             const native = intent.deliveryMode === 'vendor-native' ? nativeSelections.get(intent.resourceId) : undefined;
-            await tx.sessionTeamCredentialBinding.upsert({
-                where: { sessionId_slotKind_slotKey: { sessionId: input.sessionId, slotKind: persistedSlotKind(intent.slot, intent.deliveryMode), slotKey } },
-                create: {
-                    sessionId: input.sessionId,
-                    slotKind: persistedSlotKind(intent.slot, intent.deliveryMode),
-                    slotKey,
-                    resourceId: intent.resourceId,
-                    resourceRevision: intent.expectedResourceRevision,
-                    nativeManagedId: native?.safeFacet.managedId ?? null,
-                    nativeDeliveryJson: native ? JSON.stringify(native) : null,
-                },
-                update: {
-                    resourceId: intent.resourceId,
-                    resourceRevision: intent.expectedResourceRevision,
-                    nativeManagedId: native?.safeFacet.managedId ?? null,
-                    nativeDeliveryJson: native ? JSON.stringify(native) : null,
-                },
+            slotEffects.set(hexKey, {
+                kind: 'set',
+                slotKind: persistedSlotKind(intent.slot, intent.deliveryMode),
+                slotKey,
+                resourceId: intent.resourceId,
+                resourceRevision: intent.expectedResourceRevision,
+                nativeManagedId: native?.safeFacet.managedId ?? null,
+                nativeDeliveryJson: native ? JSON.stringify(native) : null,
             });
+        }
+    }
+    if (input.replaceExisting) {
+        if (reuseNative && slotEffects.size > 0) {
+            const touchedSlotKeys = [...slotEffects.values()].map((effect) => effect.slotKey);
+            for (const chunk of portableQueryChunks({ values: touchedSlotKeys, bindingsPerValue: 1, fixedBindings: 3 })) {
+                await tx.sessionTeamCredentialBinding.deleteMany({
+                    where: {
+                        sessionId: input.sessionId,
+                        slotKind: 'provider_model:vendor-native',
+                        slotKey: { in: [...chunk] },
+                    },
+                });
+            }
+        }
+        const toCreate = [...slotEffects.values()]
+            .filter((effect): effect is Extract<NetSlotEffect, { kind: 'set' }> => effect.kind === 'set')
+            .map((effect) => ({
+                sessionId: input.sessionId,
+                slotKind: effect.slotKind,
+                slotKey: effect.slotKey,
+                resourceId: effect.resourceId,
+                resourceRevision: effect.resourceRevision,
+                nativeManagedId: effect.nativeManagedId,
+                nativeDeliveryJson: effect.nativeDeliveryJson,
+            }));
+        for (const chunk of portableQueryChunks({ values: toCreate, bindingsPerValue: 7 })) {
+            await tx.sessionTeamCredentialBinding.createMany({ data: [...chunk] });
+        }
+    } else if (slotEffects.size > 0) {
+        const deleteSlotKeys: Uint8Array<ArrayBuffer>[] = [];
+        const setEffects: Array<readonly [string, Extract<NetSlotEffect, { kind: 'set' }>]> = [];
+        for (const [hexKey, effect] of slotEffects) {
+            if (effect.kind === 'delete') deleteSlotKeys.push(effect.slotKey);
+            else setEffects.push([hexKey, effect]);
+        }
+        for (const chunk of portableQueryChunks({ values: deleteSlotKeys, bindingsPerValue: 1, fixedBindings: 2 })) {
             await tx.sessionTeamCredentialBinding.deleteMany({
-                where: {
-                    sessionId: input.sessionId,
-                    slotKey,
-                    slotKind: { not: persistedSlotKind(intent.slot, intent.deliveryMode) },
-                },
+                where: { sessionId: input.sessionId, slotKey: { in: [...chunk] } },
             });
+        }
+        if (setEffects.length > 0) {
+            const existingByHexKey = new Map<string, Array<{
+                slotKind: string;
+                slotKey: Uint8Array<ArrayBuffer>;
+                resourceId: string;
+                resourceRevision: number;
+                nativeManagedId: string | null;
+                nativeDeliveryJson: string | null;
+            }>>();
+            for (const chunk of portableQueryChunks({
+                values: setEffects.map(([, effect]) => effect.slotKey),
+                bindingsPerValue: 1,
+                fixedBindings: 2,
+            })) {
+                const existingRows = await tx.sessionTeamCredentialBinding.findMany({
+                    where: { sessionId: input.sessionId, slotKey: { in: [...chunk] } },
+                    select: {
+                        slotKind: true,
+                        slotKey: true,
+                        resourceId: true,
+                        resourceRevision: true,
+                        nativeManagedId: true,
+                        nativeDeliveryJson: true,
+                    },
+                });
+                for (const row of existingRows) {
+                    const slotKeyBytes: Uint8Array<ArrayBuffer> = Uint8Array.from(row.slotKey);
+                    const hexKey = Buffer.from(slotKeyBytes).toString('hex');
+                    const list = existingByHexKey.get(hexKey);
+                    const normalized = { ...row, slotKey: slotKeyBytes };
+                    if (list) list.push(normalized);
+                    else existingByHexKey.set(hexKey, [normalized]);
+                }
+            }
+            const mismatchedDeletes: Array<{ slotKind: string; slotKey: Uint8Array<ArrayBuffer> }> = [];
+            const toCreate: Array<{
+                sessionId: string;
+                slotKind: string;
+                slotKey: Uint8Array<ArrayBuffer>;
+                resourceId: string;
+                resourceRevision: number;
+                nativeManagedId: string | null;
+                nativeDeliveryJson: string | null;
+            }> = [];
+            const toUpdate: Array<Extract<NetSlotEffect, { kind: 'set' }>> = [];
+            for (const [hexKey, effect] of setEffects) {
+                const existingList = existingByHexKey.get(hexKey) ?? [];
+                let matchedRow: (typeof existingList)[number] | undefined;
+                for (const existing of existingList) {
+                    if (existing.slotKind === effect.slotKind) matchedRow = existing;
+                    else mismatchedDeletes.push({ slotKind: existing.slotKind, slotKey: existing.slotKey });
+                }
+                if (!matchedRow) {
+                    toCreate.push({
+                        sessionId: input.sessionId,
+                        slotKind: effect.slotKind,
+                        slotKey: effect.slotKey,
+                        resourceId: effect.resourceId,
+                        resourceRevision: effect.resourceRevision,
+                        nativeManagedId: effect.nativeManagedId,
+                        nativeDeliveryJson: effect.nativeDeliveryJson,
+                    });
+                } else if (
+                    matchedRow.resourceId !== effect.resourceId
+                    || matchedRow.resourceRevision !== effect.resourceRevision
+                    || matchedRow.nativeManagedId !== effect.nativeManagedId
+                    || matchedRow.nativeDeliveryJson !== effect.nativeDeliveryJson
+                ) {
+                    toUpdate.push(effect);
+                }
+            }
+            for (const chunk of portableQueryChunks({ values: mismatchedDeletes, bindingsPerValue: 2, fixedBindings: 2 })) {
+                await tx.sessionTeamCredentialBinding.deleteMany({
+                    where: { sessionId: input.sessionId, OR: [...chunk] },
+                });
+            }
+            for (const chunk of portableQueryChunks({ values: toCreate, bindingsPerValue: 7 })) {
+                await tx.sessionTeamCredentialBinding.createMany({ data: [...chunk] });
+            }
+            for (const effect of toUpdate) {
+                await tx.sessionTeamCredentialBinding.update({
+                    where: {
+                        sessionId_slotKind_slotKey: {
+                            sessionId: input.sessionId,
+                            slotKind: effect.slotKind,
+                            slotKey: effect.slotKey,
+                        },
+                    },
+                    data: {
+                        resourceId: effect.resourceId,
+                        resourceRevision: effect.resourceRevision,
+                        nativeManagedId: effect.nativeManagedId,
+                        nativeDeliveryJson: effect.nativeDeliveryJson,
+                    },
+                });
+            }
         }
     }
     return { ok: true };
