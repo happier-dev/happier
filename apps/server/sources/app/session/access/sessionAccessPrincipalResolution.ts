@@ -94,10 +94,15 @@ export async function resolveSessionAccessPrincipalsInTx(input: Readonly<{
     // Grantability remains the membership owner's identity-only answer. Display
     // bytes are read separately at this output boundary and projected only to
     // the admitted requester.
-    const grantableGroupLabels = grantableGroups.size === 0 ? [] : await input.tx.teamGroup.findMany({
-        where: { id: { in: [...grantableGroups.keys()] } },
-        select: { id: true, name: true },
-    });
+    const grantableGroupLabels: Array<{ id: string; name: string }> = [];
+    if (grantableGroups.size > 0) {
+        for (const ids of portableQueryChunks({ values: [...grantableGroups.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
+            grantableGroupLabels.push(...await input.tx.teamGroup.findMany({
+                where: { id: { in: [...ids] } },
+                select: { id: true, name: true },
+            }));
+        }
+    }
     const groupLabelsById = new Map(grantableGroupLabels.map((group) => [group.id, group.name]));
     const result: ResolveSessionAccessPrincipalsResponseV1["principals"] = [];
     for (const subject of subjects) {

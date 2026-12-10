@@ -3,7 +3,6 @@ import {
     assertAccountChangePublicationAudienceInTx,
     beforeAccountChangePublication,
     markAccountProjectionChanges,
-    markAccountsChanged,
     type AccountChangePublication,
 } from "@/app/changes/markAccountChanged";
 
@@ -22,7 +21,7 @@ import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGua
 import { readManagedWakeControllerPublicationAccountIdsInTx } from "@/app/machines/managed/managedWakeAvailability";
 import { cancelWorkflowRunTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 import { publishQueuedAutomationRuleMachineWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
-import { resolveArtifactAudienceInTx } from "@/app/artifacts/artifactAccessService";
+import { resolveArtifactAudiencesInTx } from "@/app/artifacts/artifactAccessService";
 import { isHomeMonitorTrigger } from "@/app/workers/homeMonitorStorage";
 import { publishHomeMonitorWake } from "@/app/workers/homeMonitorWake";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
@@ -517,15 +516,41 @@ export async function removeAutomationMachineAssignmentsTx(
             );
         }
         const actionRevisions = await readAutomationActionWorkflowRevisionsInTx(params.tx, actionIndexDefs);
-        const audienceByWorkflowId = new Map<string, readonly string[]>();
-        const resolveAudienceCached = async (workflowId: string) => {
-            let audience = audienceByWorkflowId.get(workflowId);
-            if (!audience) {
-                audience = await resolveArtifactAudienceInTx(params.tx, workflowId);
-                audienceByWorkflowId.set(workflowId, audience);
+
+        // Batch shared-workflow audience reads and artifact publications across all changed definitions once.
+        const sharedWorkflowIds = new Set<string>();
+        const sharedDiffByIndex = new Map<number, Readonly<{
+            oldShared: ReturnType<typeof projectAutomationActionIndexRows>;
+            newShared: ReturnType<typeof projectAutomationActionIndexRows>;
+            oldWorkflowId: string | null;
+            newWorkflowId: string | null;
+        }>>();
+        for (let index = 0; index < publishedEntries.length; index += 1) {
+            const { item, publishedRow } = publishedEntries[index]!;
+            const prevDef = item.previous as unknown as AutomationActionIndexDefinition;
+            const currDef = publishedRow as unknown as AutomationActionIndexDefinition;
+            const oldShared = projectAutomationActionIndexRows(prevDef, actionRevisions, true);
+            const newShared = projectAutomationActionIndexRows(currDef, actionRevisions, true);
+            if (JSON.stringify(oldShared) !== JSON.stringify(newShared)) {
+                const oldWorkflowId = oldShared.length ? prevDef.workflowDefinitionId : null;
+                const newWorkflowId = newShared.length ? currDef.workflowDefinitionId : null;
+                if (oldWorkflowId) sharedWorkflowIds.add(oldWorkflowId);
+                if (newWorkflowId) sharedWorkflowIds.add(newWorkflowId);
+                sharedDiffByIndex.set(index, { oldShared, newShared, oldWorkflowId, newWorkflowId });
             }
-            return audience;
-        };
+        }
+        const audienceByWorkflowId = sharedWorkflowIds.size > 0
+            ? await resolveArtifactAudiencesInTx(params.tx, [...sharedWorkflowIds])
+            : new Map<string, readonly string[]>();
+
+        const sharedRecipientsByWorkflowId = new Map<string, Set<string>>();
+        const pendingSharedEmits: Array<Readonly<{
+            accountId: string;
+            workflowId: string;
+            automationId: string;
+            currDef: AutomationActionIndexDefinition;
+            rows: ReturnType<typeof projectAutomationActionIndexRows>;
+        }>> = [];
 
         let homeMonitorChanged = false;
         const homeTriggersSignature = (item: Pick<AutomationListItemRow, "enabled" | "triggers">) =>
@@ -533,7 +558,8 @@ export async function removeAutomationMachineAssignmentsTx(
                 ? item.triggers.filter(isHomeMonitorTrigger).map((trigger) => `${trigger.id}:${trigger.revision}`).join(",")
                 : "";
 
-        for (const { item, publishedRow } of publishedEntries) {
+        for (let index = 0; index < publishedEntries.length; index += 1) {
+            const { item, publishedRow } = publishedEntries[index]!;
             const ownerCursor = cursorByAutomationKey.get(`${item.accountId}\0${item.automationId}`)!;
             const prevDef = item.previous as unknown as AutomationActionIndexDefinition;
             const currDef = publishedRow as unknown as AutomationActionIndexDefinition;
@@ -548,39 +574,34 @@ export async function removeAutomationMachineAssignmentsTx(
                 ...(ownIndexChanged ? { actionIndex: { automationId: item.automationId, rows: newOwn } } : {}),
             }));
 
-            const oldShared = projectAutomationActionIndexRows(prevDef, actionRevisions, true);
-            const newShared = projectAutomationActionIndexRows(currDef, actionRevisions, true);
-            if (JSON.stringify(oldShared) !== JSON.stringify(newShared)) {
-                const oldWorkflowId = oldShared.length ? prevDef.workflowDefinitionId : null;
-                const newWorkflowId = newShared.length ? currDef.workflowDefinitionId : null;
-                const oldAudience = oldWorkflowId ? await resolveAudienceCached(oldWorkflowId) : [];
+            const sharedDiff = sharedDiffByIndex.get(index);
+            if (sharedDiff) {
+                const { oldShared, newShared, oldWorkflowId, newWorkflowId } = sharedDiff;
+                const oldAudience = oldWorkflowId ? (audienceByWorkflowId.get(oldWorkflowId) ?? []) : [];
                 const newAudience = newWorkflowId === oldWorkflowId
                     ? oldAudience
-                    : newWorkflowId ? await resolveAudienceCached(newWorkflowId) : [];
+                    : newWorkflowId ? (audienceByWorkflowId.get(newWorkflowId) ?? []) : [];
                 const previousSet = new Set(oldAudience);
                 const currentSet = new Set(newAudience);
                 const recipients = [...new Set([...oldAudience, ...newAudience])].filter((id) => id !== item.accountId);
-                const changes = recipients.flatMap((recipientAccountId) => {
+                const entityId = newWorkflowId ?? oldWorkflowId!;
+                for (const recipientAccountId of recipients) {
                     const before = previousSet.has(recipientAccountId) ? oldShared : [];
                     const rows = currentSet.has(recipientAccountId) ? newShared : [];
-                    return JSON.stringify(before) === JSON.stringify(rows) ? [] : [{ accountId: recipientAccountId, rows }];
-                });
-                if (changes.length > 0) {
-                    const sharedCursors = await markAccountsChanged(params.tx, {
-                        accountIds: changes.map((change) => change.accountId),
-                        kind: "artifact",
-                        entityId: newWorkflowId ?? oldWorkflowId!,
-                    });
-                    const sharedCursorByAccountId = new Map(sharedCursors.map((cursor) => [cursor.accountId, cursor]));
-                    for (const change of changes) {
-                        const sharedCursor = sharedCursorByAccountId.get(change.accountId)!;
-                        afterTx(params.tx, () => emitAutomationUpsert({
-                            accountId: change.accountId,
-                            automation: currDef,
-                            cursor: sharedCursor.resolveCursor(),
-                            actionIndex: { automationId: item.automationId, rows: change.rows },
-                        }));
+                    if (JSON.stringify(before) === JSON.stringify(rows)) continue;
+                    let entityRecipients = sharedRecipientsByWorkflowId.get(entityId);
+                    if (!entityRecipients) {
+                        entityRecipients = new Set();
+                        sharedRecipientsByWorkflowId.set(entityId, entityRecipients);
                     }
+                    entityRecipients.add(recipientAccountId);
+                    pendingSharedEmits.push({
+                        accountId: recipientAccountId,
+                        workflowId: entityId,
+                        automationId: item.automationId,
+                        currDef,
+                        rows,
+                    });
                 }
             }
 
@@ -598,6 +619,37 @@ export async function removeAutomationMachineAssignmentsTx(
                 cursor: ownerCursor,
                 previousAssignments: item.removed,
             });
+        }
+
+        if (sharedRecipientsByWorkflowId.size > 0) {
+            const recipientsByEntity = new Map<string, readonly string[]>(
+                [...sharedRecipientsByWorkflowId.entries()].map(([workflowId, accountIds]) => [workflowId, [...accountIds]]),
+            );
+            const sharedPublications = await markAccountProjectionChanges(params.tx, "artifact", recipientsByEntity);
+            const sortedSharedPairs: Array<Readonly<{ accountId: string; entityId: string }>> = [];
+            for (const entityId of [...recipientsByEntity.keys()].sort()) {
+                for (const accountId of [...new Set(recipientsByEntity.get(entityId)!)].sort()) {
+                    sortedSharedPairs.push({ accountId, entityId });
+                }
+            }
+            sortedSharedPairs.sort((left, right) => left.accountId < right.accountId ? -1
+                : left.accountId > right.accountId ? 1
+                    : left.entityId < right.entityId ? -1
+                        : left.entityId > right.entityId ? 1 : 0);
+            const sharedCursorByKey = new Map<string, AccountChangePublication>();
+            for (let i = 0; i < sortedSharedPairs.length; i += 1) {
+                const pair = sortedSharedPairs[i]!;
+                sharedCursorByKey.set(`${pair.accountId}\0${pair.entityId}`, sharedPublications[i]!);
+            }
+            for (const emit of pendingSharedEmits) {
+                const sharedCursor = sharedCursorByKey.get(`${emit.accountId}\0${emit.workflowId}`)!;
+                afterTx(params.tx, () => emitAutomationUpsert({
+                    accountId: emit.accountId,
+                    automation: emit.currDef,
+                    cursor: sharedCursor.resolveCursor(),
+                    actionIndex: { automationId: emit.automationId, rows: emit.rows },
+                }));
+            }
         }
 
         if (homeMonitorChanged) afterTx(params.tx, publishHomeMonitorWake);

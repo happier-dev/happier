@@ -31,6 +31,14 @@ import { readCurrentSessionScopedMachineAccessFactsInTx } from '@/app/api/socket
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import type { Fastify } from '../../types';
 
+const DESTINATION_MACHINE_VERIFY_SELECT = {
+    id: true,
+    installationId: true,
+    installationPublicKey: true,
+    revokedAt: true,
+    replacedByMachineId: true,
+} as const;
+
 /** Rechecks existing installation-signed RPC or requester Session facts; never issues an admission credential. */
 export function registerMachineAdmissionRoutes(app: Fastify): void {
     app.post('/v1/machines/:id/admission/verify', {
@@ -228,7 +236,10 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
             }
             const destination = prefetchedMachines.has(admitted.route.parentMachineId)
                 ? prefetchedMachines.get(admitted.route.parentMachineId) ?? null
-                : await db.machine.findUnique({ where: { id: admitted.route.parentMachineId } }).then(decodeMachineStoredContent);
+                : await db.machine.findUnique({
+                    where: { id: admitted.route.parentMachineId },
+                    select: DESTINATION_MACHINE_VERIFY_SELECT,
+                });
             if (!destination?.installationId || !destination.installationPublicKey
                 || destination.installationId !== admitted.route.parentInstallationId
                 || classifyMachineAvailabilityState(destination) !== 'available') return reply.code(403).send({ error: 'access_denied' });
@@ -351,7 +362,10 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
             }
             const destination = prefetchedMachines.has(destinationId)
                 ? prefetchedMachines.get(destinationId) ?? null
-                : await db.machine.findUnique({ where: { id: destinationId } }).then(decodeMachineStoredContent);
+                : await db.machine.findUnique({
+                    where: { id: destinationId },
+                    select: DESTINATION_MACHINE_VERIFY_SELECT,
+                });
             if (!destination?.installationId || destination.installationId !== destinationInstallationId || !destination.installationPublicKey
                 || classifyMachineAvailabilityState(destination) !== 'available'
                 || !admitted.verified.binding.handoffAdmission

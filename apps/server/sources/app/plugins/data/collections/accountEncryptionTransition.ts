@@ -8,8 +8,8 @@ import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/tea
 import type { PluginCollectionSharingCensusResponseV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
-import { readCollectionResourceRecipientCensusInTx } from './sharingAccessService';
-import { publishCollectionSharingChangedInTx } from './sharingStorage';
+import { readCollectionResourceRecipientCensusesBatchInTx, type CollectionResourceRecipientCensus } from './sharingAccessService';
+import { publishCollectionSharingRowIdsChangedInTx } from './sharingStorage';
 import { validateResourceAccountEncryptionMigrationKeysInTx } from '@/app/teams/resourceGrantAccess';
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import type { Tx } from "@/storage/inTx";
@@ -145,15 +145,30 @@ function hasResourceKeysOrGrants(row: PersistedTransitionRow): boolean {
     return row._count.grants + row._count.keyEnvelopes > 0;
 }
 
-async function transitionResourceInTx(tx: Tx, accountId: string, row: PersistedTransitionRow) {
-    return hasResourceKeysOrGrants(row) ? readCollectionResourceRecipientCensusInTx(tx, {
-        actorAccountId: accountId, ownerAccountId: accountId, ...identityOf(row),
-    }) : null;
+async function readTransitionResourcesBatchInTx(
+    tx: Tx,
+    accountId: string,
+    rows: readonly PersistedTransitionRow[],
+): Promise<ReadonlyMap<string, CollectionResourceRecipientCensus>> {
+    const sharedRowIds = rows.filter(hasResourceKeysOrGrants).map((row) => row.id);
+    if (sharedRowIds.length === 0) return new Map();
+    return readCollectionResourceRecipientCensusesBatchInTx(tx, {
+        ownerAccountId: accountId,
+        rowDbIds: sharedRowIds,
+    });
 }
 
-async function validResourceTargetInTx(params: Readonly<{ tx: Tx; accountId: string; toMode: 'plain' | 'e2ee';
-    ownerContentPublicKeyFingerprint?: string | null; targetRecipient?: VerifiedOtherResourceRecipientV1 }>, row: PersistedTransitionRow, item: AccountEncryptionMigrateCollectionStageItem): Promise<boolean> {
-    const resource = await transitionResourceInTx(params.tx, params.accountId, row);
+async function validResourceTargetInTx(
+    params: Readonly<{
+        tx: Tx;
+        accountId: string;
+        toMode: 'plain' | 'e2ee';
+        ownerContentPublicKeyFingerprint?: string | null;
+        targetRecipient?: VerifiedOtherResourceRecipientV1;
+    }>,
+    resource: CollectionResourceRecipientCensus | undefined,
+    item: AccountEncryptionMigrateCollectionStageItem,
+): Promise<boolean> {
     if (!resource) return item.recipientKeyEnvelopes === undefined
         && !(item.targetEnvelope.t === 'encrypted' && item.targetEnvelope.k === 'collection');
     if (params.toMode === 'e2ee' && (item.targetEnvelope.t !== 'encrypted' || item.targetEnvelope.k !== 'collection')) return false;
@@ -365,16 +380,22 @@ export async function inspectPluginCollectionAccountEncryptionTransitionInTx(
     const loaded = await readValidatedTransitionPageInTx(params);
     if (loaded.status === "invalid_content") return loaded;
     if (loaded.status === "identity_relocation_unsupported") return loaded;
-    const items = await Promise.all(loaded.rows.map(async (row) => ({
-        ...identityOf(row.persisted),
-        ...(hasResourceKeysOrGrants(row.persisted) ? { resource: await readCollectionResourceRecipientCensusInTx(params.tx, {
-            actorAccountId: params.accountId, ownerAccountId: params.accountId, ...identityOf(row.persisted),
-        }) } : {}),
-        revision: row.persisted.revision,
-        sourceEnvelope: row.sourceEnvelope,
-        schemaVersion: row.persisted.schemaVersion,
-        contractDigest: row.persisted.contractDigest,
-    })));
+    const resourcesByRowId = await readTransitionResourcesBatchInTx(
+        params.tx,
+        params.accountId,
+        loaded.rows.map((row) => row.persisted),
+    );
+    const items = loaded.rows.map((row) => {
+        const resource = resourcesByRowId.get(row.persisted.id);
+        return {
+            ...identityOf(row.persisted),
+            ...(resource ? { resource } : {}),
+            revision: row.persisted.revision,
+            sourceEnvelope: row.sourceEnvelope,
+            schemaVersion: row.persisted.schemaVersion,
+            contractDigest: row.persisted.contractDigest,
+        };
+    });
     return {
         status: "complete",
         items,
@@ -448,15 +469,20 @@ export async function validatePluginCollectionAccountEncryptionTransitionStageIn
         return { status: "migration_incomplete" };
     }
 
+    const requestedRows = loaded.rows.filter((row) => requestedByIdentity.has(identityKey(row.persisted)));
+    const resourcesByRowId = await readTransitionResourcesBatchInTx(
+        params.tx,
+        params.accountId,
+        requestedRows.map((row) => row.persisted),
+    );
     const validated: Array<Readonly<{
         item: AccountEncryptionMigrateCollectionStageItem;
         sourceEncodedBytes: bigint;
         targetEncodedBytes: bigint;
     }>> = [];
     let targetEncodedBytes = 0n;
-    for (const row of loaded.rows) {
-        const requested = requestedByIdentity.get(identityKey(row.persisted));
-        if (!requested) continue;
+    for (const row of requestedRows) {
+        const requested = requestedByIdentity.get(identityKey(row.persisted))!;
         if (
             requested.expectedRevision !== row.persisted.revision
             || requested.schemaVersion !== row.persisted.schemaVersion
@@ -466,7 +492,7 @@ export async function validatePluginCollectionAccountEncryptionTransitionStageIn
             return { status: "migration_incomplete" };
         }
         try {
-            if (!await validResourceTargetInTx(params, row.persisted, requested)) return { status: "invalid_content" };
+            if (!await validResourceTargetInTx(params, resourcesByRowId.get(row.persisted.id), requested)) return { status: "invalid_content" };
             const target = assertPluginCollectionStoredContentForAccountTransition({
                 contract: row.contract,
                 encryptionMode: params.toMode,
@@ -607,6 +633,11 @@ export async function applyPluginCollectionAccountEncryptionTransitionInTx(
 
     let targetContentBytes = 0n;
 
+    const resourcesByRowId = await readTransitionResourcesBatchInTx(
+        params.tx,
+        params.accountId,
+        loaded.rows.map((row) => row.persisted),
+    );
     const targetContentByRowId = new Map<string, PluginCollectionContentEnvelopeV1>();
     for (const row of loaded.rows) {
         const item = targetsByIdentity.get(identityKey(row.persisted));
@@ -620,7 +651,7 @@ export async function applyPluginCollectionAccountEncryptionTransitionInTx(
             return { status: "migration_incomplete" };
         }
         try {
-            if (!await validResourceTargetInTx(params, row.persisted, item)) return { status: "invalid_content" };
+            if (!await validResourceTargetInTx(params, resourcesByRowId.get(row.persisted.id), item)) return { status: "invalid_content" };
             const target = assertPluginCollectionStoredContentForAccountTransition({
                 contract: row.contract,
                 encryptionMode: params.toMode,
@@ -997,14 +1028,18 @@ export async function applyPluginCollectionAccountEncryptionTransitionInTx(
         }
         const revision = advancePluginCollectionRevision(currentMaximumRevision);
         if (states.length > 0) {
-            const readiness = await params.tx.pluginCollectionIndexState.updateMany({
-                where: {
-                    id: { in: states.map((state) => state.id) },
-                    buildState: "ready",
-                },
-                data: { indexedThroughRevision: revision },
-            });
-            if (readiness.count !== states.length) {
+            let updatedReadiness = 0;
+            for (const idChunk of portableQueryChunks({ values: states.map((state) => state.id), bindingsPerValue: 1, fixedBindings: 3 })) {
+                const readiness = await params.tx.pluginCollectionIndexState.updateMany({
+                    where: {
+                        id: { in: [...idChunk] },
+                        buildState: "ready",
+                    },
+                    data: { indexedThroughRevision: revision },
+                });
+                updatedReadiness += readiness.count;
+            }
+            if (updatedReadiness !== states.length) {
                 throw new PluginCollectionAccountEncryptionTransitionConflictError();
             }
         }
@@ -1059,8 +1094,11 @@ export async function applyPluginCollectionAccountEncryptionTransitionInTx(
             hint,
         });
     }
-    for (const row of loaded.rows) {
-        if (hasResourceKeysOrGrants(row.persisted)) await publishCollectionSharingChangedInTx(params.tx, row.persisted.id);
+    const sharedRowIds = loaded.rows
+        .filter((row) => hasResourceKeysOrGrants(row.persisted))
+        .map((row) => row.persisted.id);
+    if (sharedRowIds.length > 0) {
+        await publishCollectionSharingRowIdsChangedInTx(params.tx, sharedRowIds);
     }
     return { status: "applied" };
 }

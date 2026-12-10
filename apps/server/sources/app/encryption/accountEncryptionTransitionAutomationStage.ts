@@ -223,7 +223,7 @@ function sourceItemContent(item: AutomationAccountEncryptionTransitionInventoryI
 export function measureAccountEncryptionTransitionAutomationSourceItemBytes(
     item: AutomationAccountEncryptionTransitionInventoryItem,
 ): bigint {
-    return BigInt(new TextEncoder().encode(sourceItemContent(item)).byteLength);
+    return BigInt(Buffer.byteLength(sourceItemContent(item), "utf8"));
 }
 
 function stageItemContent(item: AutomationAccountEncryptionTransitionStageItem): string {
@@ -234,7 +234,7 @@ function stageItemContent(item: AutomationAccountEncryptionTransitionStageItem):
 export function measureAccountEncryptionTransitionAutomationStageItemBytes(
     item: AutomationAccountEncryptionTransitionStageItem,
 ): bigint {
-    return BigInt(new TextEncoder().encode(stageItemContent(item)).byteLength);
+    return BigInt(Buffer.byteLength(stageItemContent(item), "utf8"));
 }
 
 function parseJson(value: string): unknown | null {

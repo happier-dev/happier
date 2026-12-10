@@ -832,11 +832,14 @@ type AccountEncryptionTransitionInventoryCursor = Readonly<{
     after: AccountEncryptionTransitionStageIdentity;
 }>;
 
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
+
 function encodeAccountEncryptionTransitionInventoryCursor(
     cursor: AccountEncryptionTransitionInventoryCursor,
 ): string {
     return encodeBase64(
-        new TextEncoder().encode(JSON.stringify(cursor)),
+        UTF8_ENCODER.encode(JSON.stringify(cursor)),
         "base64url",
     );
 }
@@ -851,7 +854,7 @@ function decodeAccountEncryptionTransitionInventoryCursor(
         // accept only its one canonical encoding.
         if (encodeBase64(decoded, "base64url") !== value) return null;
         const parsed = JSON.parse(
-            new TextDecoder("utf-8", { fatal: true }).decode(decoded),
+            UTF8_FATAL_DECODER.decode(decoded),
         ) as unknown;
         if (
             parsed === null
@@ -902,7 +905,7 @@ function encodeAccountEncryptionTransitionAutomationInventoryCursor(
     cursor: AccountEncryptionTransitionAutomationInventoryCursor,
 ): string {
     return encodeBase64(
-        new TextEncoder().encode(JSON.stringify(cursor)),
+        UTF8_ENCODER.encode(JSON.stringify(cursor)),
         "base64url",
     );
 }
@@ -914,7 +917,7 @@ function decodeAccountEncryptionTransitionAutomationInventoryCursor(
         const decoded = decodeBase64(value, "base64url");
         if (encodeBase64(decoded, "base64url") !== value) return null;
         const parsed = JSON.parse(
-            new TextDecoder("utf-8", { fatal: true }).decode(decoded),
+            UTF8_FATAL_DECODER.decode(decoded),
         ) as unknown;
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
             return null;

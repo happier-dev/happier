@@ -11,12 +11,13 @@ import type { OutboundIdentityNetworkPolicy } from "@/app/net/outboundIdentityNe
 const USERINFO_SUBJECT_MISMATCH = "OAUTH_JSON_ATTRIBUTE_COMPARISON_FAILED";
 // openid-client's code for a non-200 UserInfo response without a WWW-Authenticate challenge.
 const USERINFO_UNEXPECTED_STATUS = "OAUTH_RESPONSE_IS_NOT_CONFORM";
+const UTF8_DECODER = new TextDecoder();
 
 function readUnverifiedJwtClaims(token: string): Record<string, unknown> | null {
     const parts = token.split(".");
     if (parts.length !== 3 || !parts[1]) return null;
     try {
-        const payload: unknown = JSON.parse(new TextDecoder().decode(privacyKit.decodeBase64(parts[1], "base64url")));
+        const payload: unknown = JSON.parse(UTF8_DECODER.decode(privacyKit.decodeBase64(parts[1], "base64url")));
         return typeof payload === "object" && payload !== null && !Array.isArray(payload)
             ? (payload as Record<string, unknown>)
             : null;

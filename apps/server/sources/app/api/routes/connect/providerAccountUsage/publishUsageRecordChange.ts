@@ -1,4 +1,4 @@
-import { enqueueAccountChangePublication, markAccountChanged } from '@/app/changes/markAccountChanged';
+import { enqueueAccountChangePublication, markAccountChangesBatch } from '@/app/changes/markAccountChanged';
 import type { Tx } from '@/storage/inTx';
 import { buildProviderAccountUsageMaterialChangesV1, readProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 
@@ -30,6 +30,13 @@ export function publishUsageRecordChange(tx: Tx, input: Readonly<{
                     : { fromAtMs: historyFromAtMs, afterCursor: previousCursor },
             })];
         }
-        for (const change of changes) await markAccountChanged(transaction, { accountId, ...change });
+        await markAccountChangesBatch(
+            transaction,
+            changes.map((change) => ({
+                accountIds: [accountId],
+                entityId: change.entityId,
+                ...('hint' in change ? { hint: change.hint } : {}),
+            })),
+        );
     });
 }

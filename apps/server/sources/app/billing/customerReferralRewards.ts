@@ -3,6 +3,7 @@ import type { PlansConfigV1 } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
 import { log } from '@/utils/logging/log';
 
 import { selectPolarAccountPlanSubscription } from './accountPlanSubscription';
@@ -87,13 +88,16 @@ export async function earnCustomerReferralRewardInTx(tx: Tx, input: Readonly<{
     const settledDiscountIds = new Set(
         attribution.polarDiscounts.flatMap(row => row.settledOrderId !== null ? [row.discountId] : []),
     );
-    let referrer: ReferralCreditRecipient | undefined;
+    const pendingRedemptions: Array<Readonly<{ discountId: string; orderId: string }>> = [];
     for (const { initial, discountId } of candidates) {
-        if (!settledDiscountIds.has(discountId)) {
-            if (await recordPolarFirstMonthRedemptionInTx(tx, initial.order, discountId)) {
-                settledDiscountIds.add(discountId);
-            }
+        if (!settledDiscountIds.has(discountId) && (isSettledUsdOrder(initial.order) || isReversedPolarReferralOrder(initial.order))) {
+            settledDiscountIds.add(discountId);
+            pendingRedemptions.push({ discountId, orderId: initial.order.id });
         }
+    }
+    await recordPolarFirstMonthRedemptionsBatchInTx(tx, pendingRedemptions);
+    let referrer: ReferralCreditRecipient | undefined;
+    for (const { initial } of candidates) {
         referrer = await recordRewardInTx(tx, initial, attribution.referralCode, invoices, batchCtx) ?? referrer;
     }
     return referrer;
@@ -142,25 +146,50 @@ export async function earnTeamCustomerReferralRewardsInTx(
         matched.map(({ referralCode }) => referralCode),
         invoices,
     );
-    for (const { initial, discountId, referralCode } of matched) {
-        if (!settledDiscountIds.has(discountId)) {
-            if (await recordPolarFirstMonthRedemptionInTx(tx, initial.order, discountId)) {
-                settledDiscountIds.add(discountId);
-            }
+    const pendingRedemptions: Array<Readonly<{ discountId: string; orderId: string }>> = [];
+    for (const { initial, discountId } of matched) {
+        if (!settledDiscountIds.has(discountId) && (isSettledUsdOrder(initial.order) || isReversedPolarReferralOrder(initial.order))) {
+            settledDiscountIds.add(discountId);
+            pendingRedemptions.push({ discountId, orderId: initial.order.id });
         }
+    }
+    await recordPolarFirstMonthRedemptionsBatchInTx(tx, pendingRedemptions);
+    for (const { initial, referralCode } of matched) {
         const referrer = await recordRewardInTx(tx, initial, referralCode, invoices, batchCtx);
         if (referrer) referrers.set(referrer.id, referrer);
     }
     return [...referrers.values()];
 }
 
-async function recordPolarFirstMonthRedemptionInTx(tx: Tx, order: PolarOrder, discountId: string): Promise<boolean> {
-    if (!isSettledUsdOrder(order) && !isReversedPolarReferralOrder(order)) return false;
-    await tx.polarCustomerReferralDiscount.updateMany({
-        where: { discountId, settledOrderId: null },
-        data: { settledOrderId: order.id },
-    });
-    return true;
+async function recordPolarFirstMonthRedemptionsBatchInTx(
+    tx: Tx,
+    entries: readonly Readonly<{ discountId: string; orderId: string }>[],
+): Promise<void> {
+    if (entries.length === 0) return;
+    if (entries.length === 1) {
+        const only = entries[0]!;
+        await tx.polarCustomerReferralDiscount.updateMany({
+            where: { discountId: only.discountId, settledOrderId: null },
+            data: { settledOrderId: only.orderId },
+        });
+        return;
+    }
+    const { sql, identifier } = storageSql();
+    const table = identifier('PolarCustomerReferralDiscount');
+    const discountIdCol = identifier('discountId');
+    const settledOrderIdCol = identifier('settledOrderId');
+    for (const chunk of portableQueryChunks({ values: entries, bindingsPerValue: 3, fixedBindings: 0 })) {
+        const cases = sql.join(
+            chunk.map((entry) => sql.sql`WHEN ${entry.discountId} THEN ${entry.orderId}`),
+            ' ',
+        );
+        const ids = sql.join(chunk.map((entry) => sql.sql`${entry.discountId}`), ', ');
+        await tx.$executeRaw(sql.sql`
+            UPDATE ${table}
+            SET ${settledOrderIdCol} = CASE ${discountIdCol} ${cases} END
+            WHERE ${settledOrderIdCol} IS NULL AND ${discountIdCol} IN (${ids})
+        `);
+    }
 }
 
 type ReferralInvoice = Readonly<{ order: PolarOrder; at: number; amount: number }>;

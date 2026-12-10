@@ -226,6 +226,8 @@ async function validatePromotionInTx(tx: Tx, context: TaskPromotionContext, prom
     return { ok: true, value: true };
 }
 
+const UTF8_ENCODER = new TextEncoder();
+
 /** Promote the already locked Task, with optional grant admission before the recipient envelopes are written. */
 export async function promoteTaskResourceInTx(tx: Tx, context: TaskPromotionContext, promotion: TaskResourcePromotionV1,
     grantChange?: Readonly<{ write: () => Promise<void>; previousAudience: readonly string[] }>,
@@ -234,7 +236,7 @@ export async function promoteTaskResourceInTx(tx: Tx, context: TaskPromotionCont
     if (access.encryptionMode !== 'e2ee') return { ok: false, error: 'task_encryption_mode_mismatch' };
     const valid = await validatePromotionInTx(tx, context, promotion);
     if (!valid.ok) return valid;
-    const nextValue = new TextEncoder().encode(JSON.stringify(promotion.content));
+    const nextValue = UTF8_ENCODER.encode(JSON.stringify(promotion.content));
     try {
         const applied = await applyUserKvMutationsInTx(tx, { uid: access.ownerAccountId }, [{ key: row.key,
             version: promotion.expectedVersion, value: privacyKit.encodeBase64(nextValue) }], (mutation, existing) => {

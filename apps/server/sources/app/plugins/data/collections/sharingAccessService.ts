@@ -16,9 +16,10 @@ import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { mayManageResourceGrants, projectResourceGrantRows, validateResourceGrantPrincipalInTx, readResourceGrantPrincipalAudienceInTx,
+    resolveResourceGrantAudienceFromFacts, resolveResourceGrantAccessFromFacts,
     projectResourceRecipientCensus, projectResourceRecipientCensusRow, projectResourceRecipientEnvelope, projectCurrentResourceRecipientEnvelope,
     validateResourceRecipientEnvelopeCommit, validateResourceRecipientKeyEnvelopes, applyResourceRecipientKeyEnvelopesInTx } from '@/app/teams/resourceGrantAccess';
-import { collectionRecipientEnvelopeStorageAdapter, resolveCollectionAudienceInTx, publishCollectionSharingChangedInTx } from './sharingStorage';
+import { collectionGrantStorageAdapter, collectionRecipientEnvelopeStorageAdapter, resolveCollectionAudienceInTx, publishCollectionSharingChangedInTx } from './sharingStorage';
 import { CollectionSharingError, collectionIdentityWhere, resolveCollectionSharingContextInTx, type CollectionSharingContext, type CollectionActorInput } from './sharingResourceService';
 import { mutatePluginCollectionInTx } from './mutation';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -126,6 +127,134 @@ export async function readCollectionResourceRecipientCensusInTx(tx: Tx, input: C
     return { ownerAccountId: census.ownerAccountId, access: census.access, encryptionMode: census.encryptionMode,
         dataEncryptionKey: census.dataEncryptionKey, callerDataEncryptionKey: census.callerDataEncryptionKey,
         recipients: census.recipients };
+}
+
+export type CollectionResourceRecipientCensus = Awaited<ReturnType<typeof readCollectionResourceRecipientCensusInTx>>;
+
+/** Batched owner census across many shared rows in one chunked read per table (zero N+1 during account transitions). */
+export async function readCollectionResourceRecipientCensusesBatchInTx(
+    tx: Tx,
+    input: Readonly<{ ownerAccountId: string; rowDbIds: readonly string[] }>,
+): Promise<ReadonlyMap<string, CollectionResourceRecipientCensus>> {
+    const uniqueRowDbIds = [...new Set(input.rowDbIds)];
+    if (uniqueRowDbIds.length === 0) return new Map();
+
+    const factsByRowId = await collectionGrantStorageAdapter.readAccessFactsBatchInTx(tx, uniqueRowDbIds);
+    const audienceByRowId = new Map<string, readonly string[]>();
+    const accessByRowId = new Map<string, NonNullable<ReturnType<typeof resolveResourceGrantAccessFromFacts>>>();
+    const allAccountIds = new Set<string>();
+
+    for (const rowDbId of uniqueRowDbIds) {
+        const facts = factsByRowId.get(rowDbId);
+        if (!facts) throw new CollectionSharingError('collection_unavailable');
+        const access = resolveResourceGrantAccessFromFacts(facts, input.ownerAccountId);
+        if (!access || !access.encryptionMode) throw new CollectionSharingError('collection_unavailable');
+        accessByRowId.set(rowDbId, access);
+        const audience = [...new Set(resolveResourceGrantAudienceFromFacts(facts))]
+            .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+        audienceByRowId.set(rowDbId, audience);
+        for (const accountId of audience) allAccountIds.add(accountId);
+    }
+
+    const envelopesByRowId = new Map<string, Array<{
+        rowDbId: string;
+        recipientAccountId: string;
+        encryptedDataKey: Uint8Array<ArrayBuffer>;
+        recipientContentPublicKeyFingerprint: string;
+    }>>();
+    for (const ids of portableQueryChunks({ values: uniqueRowDbIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.pluginCollectionKeyEnvelope.findMany({
+            where: { rowDbId: { in: [...ids] } },
+        });
+        for (const envelope of rows) {
+            const list = envelopesByRowId.get(envelope.rowDbId);
+            if (list) list.push(envelope);
+            else envelopesByRowId.set(envelope.rowDbId, [envelope]);
+        }
+    }
+
+    const sortedAccountIds = [...allAccountIds].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+    const readAccounts = (ids: readonly string[]) => tx.account.findMany({
+        where: { id: { in: [...ids] } },
+        select: RECIPIENT_READINESS_SELECT,
+    });
+    const accountById = new Map<string, Awaited<ReturnType<typeof readAccounts>>[number]>();
+    for (const ids of portableQueryChunks({ values: sortedAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        for (const account of await readAccounts(ids)) accountById.set(account.id, account);
+    }
+
+    const eligibleAccountIds = new Set<string>();
+    if (pqcWriterActivationEnabled) {
+        for (const accountId of sortedAccountIds) eligibleAccountIds.add(accountId);
+    } else {
+        for (const envelopes of envelopesByRowId.values()) {
+            for (const envelope of envelopes) {
+                if (envelope.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG) {
+                    eligibleAccountIds.add(envelope.recipientAccountId);
+                }
+            }
+        }
+    }
+    const currentRecipients = eligibleAccountIds.size > 0
+        ? await readCurrentAccountResourceRecipientsInTx(tx, [...eligibleAccountIds])
+        : undefined;
+
+    const results = new Map<string, CollectionResourceRecipientCensus>();
+    for (const rowDbId of uniqueRowDbIds) {
+        const access = accessByRowId.get(rowDbId)!;
+        const audience = audienceByRowId.get(rowDbId)!;
+        const envelopes = envelopesByRowId.get(rowDbId) ?? [];
+        const accounts = audience.flatMap((id) => {
+            const account = accountById.get(id);
+            return account ? [account] : [];
+        });
+        const projectedAccounts = accounts.map((account) => ({
+            account,
+            readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account),
+            currentRecipient: currentRecipients?.get(account.id),
+        }));
+        const owner = envelopes.find((envelope) => envelope.recipientAccountId === input.ownerAccountId);
+        const ownerKey = owner?.encryptedDataKey ?? new Uint8Array();
+        const caller = accountById.get(input.ownerAccountId);
+        const callerEnvelope = owner;
+        const callerKey = caller && callerEnvelope
+            ? projectResourceRecipientEnvelope(caller, callerEnvelope, undefined, currentRecipients?.get(input.ownerAccountId))
+            : null;
+        if (access.encryptionMode === 'e2ee' && !owner && access.level === 'owner') {
+            results.set(rowDbId, {
+                ownerAccountId: input.ownerAccountId,
+                access: access.level,
+                encryptionMode: 'e2ee',
+                dataEncryptionKey: null,
+                callerDataEncryptionKey: null,
+                recipients: projectedAccounts.map(({ account, readiness, currentRecipient }) => projectResourceRecipientCensusRow({
+                    access,
+                    ownerDataEncryptionKey: ownerKey,
+                    account,
+                    readiness,
+                    currentRecipient,
+                })),
+            });
+            continue;
+        }
+        const projected = projectResourceRecipientCensus({
+            access,
+            ownerDataEncryptionKey: ownerKey,
+            callerDataEncryptionKey: callerKey,
+            accounts: projectedAccounts,
+            envelopes,
+        });
+        if (!projected.ok) throw new CollectionSharingError('collection_content_unavailable');
+        results.set(rowDbId, {
+            ownerAccountId: input.ownerAccountId,
+            access: access.level,
+            encryptionMode: projected.value.encryptionMode,
+            dataEncryptionKey: projected.value.dataEncryptionKey,
+            callerDataEncryptionKey: projected.value.callerDataEncryptionKey,
+            recipients: projected.value.recipients,
+        });
+    }
+    return results;
 }
 
 async function writeGrant(tx: Tx, input: PluginCollectionSharingSetGrantRequestV1, rowDbId: string, actorAccountId: string) {

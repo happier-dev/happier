@@ -25,6 +25,8 @@ import { inTx } from '@/storage/inTx';
 import { admitTeamCredentialBrokerMachineForResourceInTx } from '@/app/teams/credentials/brokerPlacementResolver';
 import { authorizeTeamCredentialResourceTestActorInTx } from '@/app/teams/credentials/resourceTest';
 import { logger } from '@/utils/logging/log';
+
+const UTF8_ENCODER = new TextEncoder();
 import { TeamCredentialBrokerApplicationFailureCodeV1Schema } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 
@@ -219,7 +221,7 @@ function createProviderBrokerCarrierDispatch(input: Readonly<{
             } },
         });
         const body = JSON.stringify(request);
-        const wire = new TextEncoder().encode([
+        const wire = UTF8_ENCODER.encode([
             `POST ${TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1} HTTP/1.1`,
             'Host: provider-broker.internal', 'Content-Type: application/json',
             `Content-Length: ${Buffer.byteLength(body)}`, 'Connection: close', '', body,

@@ -3,6 +3,8 @@ import { Readable } from "node:stream";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import * as privacyKit from "privacy-kit";
 
+const UTF8_ENCODER = new TextEncoder();
+
 import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_API_BASE_PATH_V1, TEAM_CREDENTIAL_EXTERNAL_PROVIDER_HTTP_ROUTES_V1, TeamCredentialExternalProviderApplicationRequestV1Schema, TeamCredentialExternalProviderErrorV1Schema, TeamCredentialExternalProviderRequestHeadersV1Schema, type TeamCredentialExternalProviderApplicationRequestV1, type TeamCredentialExternalProviderErrorCodeV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import { resolveTeamCredentialExternalApiAvailability } from '@happier-dev/protocol/features/payload/capabilities/teamCredentialCapabilities';
 import type { Fastify } from "@/app/api/types";
@@ -204,7 +206,7 @@ export function registerExternalProviderApiRoutes(
                     ? null
                     : request.body === undefined
                         ? null
-                        : privacyKit.encodeBase64(new TextEncoder().encode(JSON.stringify(request.body)));
+                        : privacyKit.encodeBase64(UTF8_ENCODER.encode(JSON.stringify(request.body)));
                 const applicationRequest = TeamCredentialExternalProviderApplicationRequestV1Schema.safeParse({
                     v: 1,
                     requestId: randomUUID(),

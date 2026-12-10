@@ -1,4 +1,3 @@
-import { decodeMachineStoredContent, decodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -184,11 +183,20 @@ export async function materializeEphemeralRunner(params: Readonly<{
 
             if (row.state === "materialized") {
                 const [session, machine, accessKey] = await Promise.all([
-                    tx.session.findFirst({ where: { id: row.sessionId, accountId: row.creatorAccountId } }).then(decodeSessionStoredContent),
-                    tx.machine.findFirst({ where: { id: row.machineId, accountId: row.creatorAccountId, kind: "ephemeral_session_runner" } }).then(decodeMachineStoredContent),
-                    tx.accessKey.findUnique({ where: { accountId_machineId_sessionId: {
-                        accountId: row.creatorAccountId, machineId: row.machineId, sessionId: row.sessionId,
-                    } } }),
+                    tx.session.findFirst({
+                        where: { id: row.sessionId, accountId: row.creatorAccountId },
+                        select: { id: true },
+                    }),
+                    tx.machine.findFirst({
+                        where: { id: row.machineId, accountId: row.creatorAccountId, kind: "ephemeral_session_runner" },
+                        select: { id: true },
+                    }),
+                    tx.accessKey.findUnique({
+                        where: { accountId_machineId_sessionId: {
+                            accountId: row.creatorAccountId, machineId: row.machineId, sessionId: row.sessionId,
+                        } },
+                        select: { data: true },
+                    }),
                 ]);
                 const persistedBootstrap = readStoredRunnerBootstrap(row.sealedBootstrap);
                 const exact = session !== null && machine !== null && accessKey !== null

@@ -74,7 +74,10 @@ export async function discardPublicProfilePicture(prepared: PreparedPublicProfil
     const identity = { id: prepared.uploadId, accountId: prepared.accountId };
     await db.uploadedFile.updateMany({ where: { ...identity, reuseKey: publicProfilePictureWritingReuseKey },
         data: { reuseKey: publicProfilePictureRejectedReuseKey } });
-    const row = await db.uploadedFile.findFirst({ where: { ...identity, reuseKey: publicProfilePictureRejectedReuseKey } });
+    const row = await db.uploadedFile.findFirst({
+        where: { ...identity, reuseKey: publicProfilePictureRejectedReuseKey },
+        select: { path: true, reuseKey: true },
+    });
     if (row) await deleteAccountPrivateFileUpload({ ...identity, path: row.path, reuseKey: row.reuseKey });
 }
 
@@ -86,7 +89,10 @@ export async function retirePublicProfilePictureInTx(tx: Tx, accountId: string, 
 
 /** Cleanup never sweeps writing or applied images; failed deletes retain their exact locator. */
 export async function cleanupPublicProfilePictures(accountId: string): Promise<void> {
-    const rows = await db.uploadedFile.findMany({ where: { accountId, reuseKey: publicProfilePictureRejectedReuseKey } });
+    const rows = await db.uploadedFile.findMany({
+        where: { accountId, reuseKey: publicProfilePictureRejectedReuseKey },
+        select: { id: true, path: true, reuseKey: true },
+    });
     for (const row of rows) await deleteAccountPrivateFileUpload({ accountId, id: row.id, path: row.path, reuseKey: row.reuseKey });
 }
 
@@ -101,8 +107,10 @@ export async function readPublicProfilePicture(input: Readonly<{ accountId: stri
     { ok: true; bytes: Uint8Array; mimeType: 'image/png'; width: number; height: number; thumbhash: string } |
     { ok: false; reason: 'not_found' | 'storage_unavailable' }
 > {
-    const row = await db.uploadedFile.findFirst({ where: { id: input.pictureId, accountId: input.accountId,
-        reuseKey: publicProfilePictureAppliedReuseKey } });
+    const row = await db.uploadedFile.findFirst({
+        where: { id: input.pictureId, accountId: input.accountId, reuseKey: publicProfilePictureAppliedReuseKey },
+        select: { path: true, width: true, height: true, thumbhash: true },
+    });
     if (!row) return { ok: false, reason: 'not_found' };
     if (!row.width || !row.height || !row.thumbhash) return { ok: false, reason: 'storage_unavailable' };
     try {

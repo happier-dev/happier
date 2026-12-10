@@ -487,14 +487,27 @@ export async function readSessionAccessTranscriptRowsInTx(
     if (pgReader) {
         return readSessionAccessProjectionRowsPostgresInTx(pgReader, sessionIds, [accountId]);
     }
-    return reader.session.findMany({
-        where: { id: { in: [...sessionIds] } },
-        select: withSessionContentSelect({
-            ...buildSessionAccessProjectionSelect(accountId, await readSessionAccessProjectionContextInTx(reader, [accountId])),
-            latestTurnId: true,
-            updatedAt: true,
-        }),
-    }).then(decodeSessionStoredContent);
+    const select = withSessionContentSelect({
+        ...buildSessionAccessProjectionSelect(accountId, await readSessionAccessProjectionContextInTx(reader, [accountId])),
+        latestTurnId: true,
+        updatedAt: true,
+    });
+    const uniqueSessionIds = [...new Set(sessionIds)];
+    const chunks = portableQueryChunks({ values: uniqueSessionIds, bindingsPerValue: 1, fixedBindings: 10 });
+    if (chunks.length === 1) {
+        return reader.session.findMany({
+            where: { id: { in: [...chunks[0]!] } },
+            select,
+        }).then(decodeSessionStoredContent);
+    }
+    const rows: SessionAccessTranscriptProjectionRow[] = [];
+    for (const ids of chunks) {
+        rows.push(...await reader.session.findMany({
+            where: { id: { in: [...ids] } },
+            select,
+        }).then(decodeSessionStoredContent));
+    }
+    return rows;
 }
 
 /**

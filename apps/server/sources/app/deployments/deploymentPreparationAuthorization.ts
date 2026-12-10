@@ -255,22 +255,36 @@ export async function readAdmittedDeploymentScopeInTx(tx: Tx,
         const deployFamily = deploymentOperationForRootActionV1(binding.actionId);
         if (selectedReferenceEnvironmentId === undefined && !preparation && (deployFamily === 'deploy' || deployFamily === 'rollback' || deployFamily === 'promote')
             && seeds.environment.size > 0) {
-            const previews = await tx.deploymentEnvironment.findMany({ where: { id: { in: [...seeds.environment] }, purpose: 'preview',
-                deletedAt: null }, select: { projectSourceId: true,
-                    previewTemplateEnvironment: { select: { id: true, projectSourceId: true } } } });
-            for (const preview of previews) {
-                const templateId = readPreviewTemplateInAdmittedSource(preview);
-                if (templateId) seeds.environment.add(templateId);
+            for (const envIds of portableQueryChunks({ values: [...seeds.environment], bindingsPerValue: 1, fixedBindings: 3 })) {
+                const previews = await tx.deploymentEnvironment.findMany({
+                    where: { id: { in: [...envIds] }, purpose: 'preview', deletedAt: null },
+                    select: {
+                        projectSourceId: true,
+                        previewTemplateEnvironment: { select: { id: true, projectSourceId: true } },
+                    },
+                });
+                for (const preview of previews) {
+                    const templateId = readPreviewTemplateInAdmittedSource(preview);
+                    if (templateId) seeds.environment.add(templateId);
+                }
             }
         }
         return { environmentIds: seeds.environment, sourceIds: seeds.source, artifactIds: seeds.artifact, machineIds: seeds.machine };
     }
-    let environments = await tx.deploymentEnvironment.findMany({ where: { id: { in: [...seeds.environment] } },
-        select: { id: true, projectSourceId: true, contentArtifactId: true, controllerMachineId: true, buildMachineId: true, edgeMachineId: true,
+    const readEnvironmentsChunk = (ids: readonly string[]) => tx.deploymentEnvironment.findMany({
+        where: { id: { in: [...ids] } },
+        select: {
+            id: true, projectSourceId: true, contentArtifactId: true, controllerMachineId: true, buildMachineId: true, edgeMachineId: true,
             telemetryMachineId: true, previewTemplateEnvironment: { select: { id: true, projectSourceId: true } }, purpose: true, deletedAt: true,
             targetLinks: { select: { id: true, predecessorTargetLinkId: true, contentArtifactId: true, activeDeploymentId: true, machineId: true, machines: { select: { machineId: true } } } },
             domains: { select: { id: true, contentArtifactId: true,
-                ...(backup ? { capturedPlacements: true, state: true, deletedAt: true } : {}) } } } });
+                ...(backup ? { capturedPlacements: true, state: true, deletedAt: true } : {}) } },
+        },
+    });
+    let environments: Awaited<ReturnType<typeof readEnvironmentsChunk>> = [];
+    for (const envIds of portableQueryChunks({ values: [...seeds.environment], bindingsPerValue: 1, fixedBindings: 2 })) {
+        environments.push(...await readEnvironmentsChunk(envIds));
+    }
     let deploymentIds: Set<string> | undefined;
     let receiptTargets: { environmentId: string; targetLinkId: string }[] | undefined;
     if (backup) {

@@ -26,15 +26,24 @@ const EMPTY_READBACK: AccountAddOnReadback = Object.freeze({ managedServers: nul
 const cacheKey = (accountId: string) => `billing.polar-monthly-add-ons.v1:${accountId}`;
 
 /** Serialize usage and purchased-unit changes independently of publication audiences. */
+const EMPTY_READBACK_JSON = JSON.stringify(EMPTY_READBACK);
+
 export async function lockAlwaysOnCapacityInTx(tx: Tx, accountIds: readonly string[]): Promise<void> {
+    const sortedAccountIds = [...new Set(accountIds)].sort();
+    if (sortedAccountIds.length === 0) return;
     const { sql, identifier, mysql } = storageSql();
     const table = identifier('SimpleCache');
     const key = identifier('key');
+    const valueCol = identifier('value');
+    const updatedAtCol = identifier('updatedAt');
     const onConflict = mysql ? sql.sql`ON DUPLICATE KEY UPDATE ${key} = ${key}`
         : sql.sql`ON CONFLICT (${key}) DO UPDATE SET ${key} = EXCLUDED.${key}`;
-    for (const accountId of [...new Set(accountIds)].sort()) {
-        await tx.$executeRaw(sql.sql`INSERT INTO ${table} (${key}, ${identifier('value')}, ${identifier('updatedAt')})
-            VALUES (${cacheKey(accountId)}, ${JSON.stringify(EMPTY_READBACK)}, CURRENT_TIMESTAMP) ${onConflict}`);
+    for (const chunk of portableQueryChunks({ values: sortedAccountIds, bindingsPerValue: 2, fixedBindings: 0 })) {
+        const values = sql.join(
+            chunk.map((accountId) => sql.sql`(${cacheKey(accountId)}, ${EMPTY_READBACK_JSON}, CURRENT_TIMESTAMP)`),
+            ', ',
+        );
+        await tx.$executeRaw(sql.sql`INSERT INTO ${table} (${key}, ${valueCol}, ${updatedAtCol}) VALUES ${values} ${onConflict}`);
     }
 }
 

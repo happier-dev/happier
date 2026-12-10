@@ -200,15 +200,16 @@ export async function removeDiscussionAttachment(input: DiscussionAttachmentRead
             return discussionFailure('discussion_manage_denied');
         }
         const reuseKey = discussionAttachmentRejectedUploadReuseKey(blobId);
+        const custodySelect = { id: true, accountId: true, path: true, reuseKey: true } as const;
         let custody: { id: string; accountId: string; path: string; reuseKey: string | null } | null;
         if (row.removedByAccountId === null) {
             const accountId = row.message.discussion.ownerAccountId;
-            custody = await tx.uploadedFile.create({ data: { accountId, path: row.storageKey, reuseKey } });
+            custody = await tx.uploadedFile.create({ data: { accountId, path: row.storageKey, reuseKey }, select: custodySelect });
             await tx.discussionAttachment.update({ where: { blobId },
                 data: { removedByAccountId: actorAccountId, storedSizeBytes: 0 } });
             await markDiscussionReadersChangedInTx({ tx, discussionId, messageSeq: row.message.seq });
         } else {
-            custody = await tx.uploadedFile.findFirst({ where: { path: row.storageKey, reuseKey } });
+            custody = await tx.uploadedFile.findFirst({ where: { path: row.storageKey, reuseKey }, select: custodySelect });
         }
         return discussionSuccess({ removed: { blobId, removedByAccountId: row.removedByAccountId ?? actorAccountId }, custody });
     }, { prepare: () => prepareDiscussionMutationAccounts(input) });

@@ -143,8 +143,14 @@ export async function prepareDiscussionAttachmentAccountEncryptionConversions(in
 
 /** The existing Account fence serializes cancellation with activation and Account erasure. */
 export async function cancelDiscussionAttachmentAccountEncryptionConversion(input: Readonly<{ accountId: string; uploadId: string }>): Promise<void> {
-    const candidates = await db.uploadedFile.findMany({ where: { accountId: input.accountId,
-        path: { endsWith: `/${input.uploadId}` }, reuseKey: { startsWith: discussionAttachmentConversionUploadPrefix } } });
+    const candidates = await db.uploadedFile.findMany({
+        where: {
+            accountId: input.accountId,
+            path: { endsWith: `/${input.uploadId}` },
+            reuseKey: { startsWith: discussionAttachmentConversionUploadPrefix },
+        },
+        select: { id: true, path: true, reuseKey: true },
+    });
     for (const candidate of candidates) {
         const [blobId, encryptionMode, size] = candidate.reuseKey!.slice(discussionAttachmentConversionUploadPrefix.length).split(':');
         if (!blobId || (encryptionMode !== 'plain' && encryptionMode !== 'e2ee') || !/^\d+$/.test(size ?? '')
@@ -152,11 +158,17 @@ export async function cancelDiscussionAttachmentAccountEncryptionConversion(inpu
         const prepared = await inTx(async tx => {
             const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, 'content');
             if (fence.status === 'account_not_found') return null;
-            const current = await tx.uploadedFile.findFirst({ where: { id: candidate.id, accountId: input.accountId,
-                path: candidate.path, reuseKey: candidate.reuseKey } });
-            if (!current) return null;
-            await tx.uploadedFile.update({ where: { id: current.id }, data: { reuseKey: discussionAttachmentRejectedUploadReuseKey(blobId) } });
-            return { accountId: input.accountId, row: { blobId, storageKey: current.path, encryptionMode, storedSizeBytes: BigInt(size!) } };
+            const updated = await tx.uploadedFile.updateMany({
+                where: {
+                    id: candidate.id,
+                    accountId: input.accountId,
+                    path: candidate.path,
+                    reuseKey: candidate.reuseKey,
+                },
+                data: { reuseKey: discussionAttachmentRejectedUploadReuseKey(blobId) },
+            });
+            if (updated.count !== 1) return null;
+            return { accountId: input.accountId, row: { blobId, storageKey: candidate.path, encryptionMode, storedSizeBytes: BigInt(size!) } };
         });
         if (prepared) await discardDiscussionAttachmentCandidate(prepared);
     }

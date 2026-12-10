@@ -25,6 +25,8 @@ function readRefreshRequestedAt(metadata: unknown): number | undefined {
  * This is a bounded old-storage adapter: current writes remain owned by the
  * qualified ProviderAccountUsage repository and never write this table.
  */
+const UTF8_DECODER = new TextDecoder();
+
 export async function readReleasedConnectedServiceQuotaSnapshot(params: Readonly<{
     accountId: string;
     serviceId: string;
@@ -53,7 +55,7 @@ export async function readReleasedConnectedServiceQuotaSnapshot(params: Readonly
         },
     });
     if (!row) return null;
-    const ciphertext = new TextDecoder().decode(row.snapshot);
+    const ciphertext = UTF8_DECODER.decode(row.snapshot);
     if (!ciphertext.trim()) return null;
     const refreshRequestedAt = readRefreshRequestedAt(row.metadata);
     return {

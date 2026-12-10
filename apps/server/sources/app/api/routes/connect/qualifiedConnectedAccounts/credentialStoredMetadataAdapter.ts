@@ -23,6 +23,8 @@ import {
 import {
     resolveConnectedServiceCredentialRevision,
 } from "../credentials/credentialRevision";
+
+const UTF8_DECODER = new TextDecoder();
 import {
     decodeCredentialTokenString,
 } from "../connectedServicesV2/credentialTokenCodec";
@@ -210,7 +212,7 @@ export function decodeLegacyQualifiedConnectedAccountCredentialEnvelope(
             legacyPlainCredentialStorageKeyPath(params),
             new Uint8Array(params.token),
         )
-        : new TextDecoder().decode(params.token);
+        : UTF8_DECODER.decode(params.token);
     const record = createStoredReadSchema(ConnectedServiceCredentialRecordV1Schema).parse(
         JSON.parse(json),
     );

@@ -1447,13 +1447,13 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
 }>[]> {
     const targetRowIds = [...new Set(input.targetRowIds)];
     if (targetRowIds.length === 0) return [];
-    const incoming = await input.tx.pluginCollectionRelation.findMany({
+    const readIncomingChunk = (ids: readonly string[]) => input.tx.pluginCollectionRelation.findMany({
         where: {
             accountId: input.accountId,
             targetKind: "collection",
             targetPluginId: input.resolved.contract.pluginId,
             targetCollectionId: input.resolved.contract.collectionId,
-            targetRowId: { in: targetRowIds },
+            targetRowId: { in: [...ids] },
             deletedAt: null,
         },
         orderBy: [
@@ -1499,6 +1499,23 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
             },
         },
     });
+    const targetChunks = portableQueryChunks({ values: targetRowIds, bindingsPerValue: 1, fixedBindings: 8 });
+    let incoming: Awaited<ReturnType<typeof readIncomingChunk>>;
+    if (targetChunks.length === 1) {
+        incoming = await readIncomingChunk(targetChunks[0]!);
+    } else {
+        const merged: Awaited<ReturnType<typeof readIncomingChunk>> = [];
+        for (const chunk of targetChunks) {
+            merged.push(...await readIncomingChunk(chunk));
+        }
+        merged.sort((left, right) => (
+            left.sourceCollectionId.localeCompare(right.sourceCollectionId)
+            || left.relationId.localeCompare(right.relationId)
+            || left.sourceRowId.localeCompare(right.sourceRowId)
+            || (left.targetRowId ?? "").localeCompare(right.targetRowId ?? "")
+        ));
+        incoming = merged.slice(0, PLUGIN_COLLECTION_RELATION_DELETE_MAX_EDGES_V1 + 1);
+    }
     const restrictions: Array<Readonly<{
         sourcePluginId: string;
         sourceCollectionId: string;

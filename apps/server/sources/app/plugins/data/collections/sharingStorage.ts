@@ -110,6 +110,33 @@ export async function publishCollectionSharingChangedInTx(tx: Tx, rowDbId: strin
     await publishLoadedCollectionSharingRowChangedInTx(tx, row, additionalAccountIds, options);
 }
 
+/** Batch-loads sharing publication metadata across many row DB ids in one chunked SELECT. */
+export async function publishCollectionSharingRowIdsChangedInTx(
+    tx: Tx,
+    rowDbIds: readonly string[],
+    options?: Readonly<{ ownerAlreadyPublished: boolean }>,
+): Promise<void> {
+    const uniqueIds = [...new Set(rowDbIds)];
+    if (uniqueIds.length === 0) return;
+    if (uniqueIds.length === 1) {
+        await publishCollectionSharingChangedInTx(tx, uniqueIds[0]!, [], options);
+        return;
+    }
+    const select = collectionSharingPublishSelect();
+    const loadedById = new Map<string, NonNullable<CollectionSharingPublishRow>>();
+    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.pluginCollectionRow.findMany({
+            where: { id: { in: [...chunk] } },
+            select,
+        });
+        for (const row of rows) loadedById.set(row.id, row);
+    }
+    for (const rowDbId of uniqueIds) {
+        const row = loadedById.get(rowDbId);
+        if (row) await publishLoadedCollectionSharingRowChangedInTx(tx, row, [], options);
+    }
+}
+
 /** One metadata read per changed batch; private, unshared rows produce no audience work. */
 export async function publishCollectionSharingRowsChangedInTx(tx: Tx, input: Readonly<{
     accountId: string; pluginId: string; collectionId: string; rowIds?: readonly string[];

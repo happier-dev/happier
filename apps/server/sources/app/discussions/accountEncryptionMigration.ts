@@ -92,6 +92,8 @@ function removedAttachmentIds(attachments: readonly { blobId: string; removedByA
     return removed.length ? { removedAttachmentBlobIds: removed } : {};
 }
 
+const UTF8_DECODER = new TextDecoder();
+
 function matchesMode(content: unknown, mode: 'plain' | 'e2ee', title = false): boolean {
     const parsed = StrictSessionStoredMessageContentEnvelopeSchema.safeParse(content);
     if (!parsed.success || parsed.data.t !== (mode === 'plain' ? 'plain' : 'encrypted')) return false;
@@ -106,7 +108,7 @@ function keyMatchesMode(key: string, mode: 'plain' | 'e2ee', taskOwned: boolean,
             if (admission === 'stored') return tag !== null;
             return pqcWriterActivationEnabled ? tag === ENCRYPTED_DATA_KEY_OTHER_TAG : isLegacyEncryptedDataKeyEnvelopeV1(bytes);
         }
-        return DiscussionWrappedTaskKeyV1Schema.safeParse(new TextDecoder().decode(bytes)).success;
+        return DiscussionWrappedTaskKeyV1Schema.safeParse(UTF8_DECODER.decode(bytes)).success;
     }
     catch { return false; }
 }
