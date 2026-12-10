@@ -14,7 +14,7 @@ import { readCliHasAfterActionAutomationsV1 } from '@/api/actionAutomations';
 import { prepareServiceLaunchEnvironments } from './lifecycle/contributions/targetServiceLaunchEnvironments';
 import { deploymentUnavailableDiagnostic } from '@/deployments/deploymentFailure';
 import { createAccountMachineSourceDeclarationReader } from './invocation/actions/accountMachineSourceDeclarations';
-import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import { createProductionPluginSettingsHostFactory } from './invocation/services/settingsHost';
 import { createPluginInvocationHostEventsService, createStablePluginEventsBroker } from './invocation/services/events';
 import { resolveAgentAccountSettingsApplicationContext } from './agentPluginSettings';
@@ -4121,16 +4121,18 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'account_automation' } });
             },
             readAccountSettings: async signal => {
+                signal.throwIfAborted();
                 const credentials = await readHealthCheckCredentials();
                 if (!credentials) throw new PluginError({ code: 'account_settings_unavailable', message: 'Account settings are unavailable' });
                 const accountId = readAccountIdFromToken(credentials.token);
-                const snapshot = await runWithServerHttpBaseUrl(notificationServerHttpBaseUrl, () => bootstrapAccountSettingsContext({
-                    credentials, signal, mode: 'blocking', publication: 'invocation', refresh: 'force', honorAccountSettingsModeEnv: false,
+                if (!accountId) throw new PluginError({ code: 'account_settings_unavailable', message: 'Account settings are unavailable' });
+                const settings = await runWithServerHttpBaseUrl(notificationServerHttpBaseUrl, () => resolveAvailableAccountSettings({
+                    credentials, publication: 'invocation', signal,
                 }));
-                if (!accountId || snapshot.source === 'none' || snapshot.scopeKey !== resolveAccountSettingsScopeKey(credentials)) {
+                if (!settings) {
                     throw new PluginError({ code: 'account_settings_unavailable', message: 'Account settings are unavailable' });
                 }
-                return { accountId, settings: snapshot.settings };
+                return { accountId, settings };
             },
             enrollHeartbeat: heartbeatClient.enroll,
             readHeartbeatReceipt: heartbeatClient.read,

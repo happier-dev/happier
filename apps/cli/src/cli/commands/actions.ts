@@ -3,8 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { definitionList, fail, renderHelpPage, sectionTitle } from '@happier-dev/cli-common/output';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { loadSignedRootActionSpecAsync, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -13,7 +11,6 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ActionDefinitionV1, ActionExecuteResult, ActionSpec, SignedRootActionId } from '@happier-dev/protocol';
 import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { throwCliActionFailure as throwActionFailure } from './session/shared/cliActionFailureError';
-import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS, readActionCliExecutionTarget } from '@/cli/actions/executionTarget';
 import { finiteActionExitCode, supportsFiniteActionOutcome, readFiniteActionOperationAddress, readFiniteActionOutcome } from '@/cli/actions/finiteOutcome';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -24,7 +21,7 @@ import {
 } from '@/cli/actions/adapters/savedSecretsInput';
 
 import type { compileActionCliFields } from '@/cli/actions/compileSingleCommand';
-import { compileActionCliFieldsFromJsonSchema } from '@/cli/actions/fieldCompiler';
+import type { compileActionCliFieldsFromJsonSchema } from '@/cli/actions/fieldCompiler';
 import type { ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
 import {
   ACTION_CLI_HELP_FLAGS,
@@ -39,7 +36,7 @@ import {
   stripCliOwnedFlags,
   withOptionalTopLevelField,
 } from '@/cli/actions/parseCommandInput';
-import { resolveAdmittedActionCliCommand, type CommandContext } from '@/cli/commandRegistry';
+import type { CommandContext } from '@/cli/commandRegistry';
 import { assertCommandArguments, argvBeforeOptionTerminator, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { readStoredCredentials, readStoredCredentialsForServerId } from '@/persistence';
@@ -192,7 +189,8 @@ export function resolveInvokeActionInput(
   return Object.freeze({ ...(parsed.canonicalBase ?? {}), ...parsed.callerOverlay });
 }
 
-function compileDiscoveredActionFields(definition: ActionDefinitionV1): InvokeCompiledFields {
+async function compileDiscoveredActionFields(definition: ActionDefinitionV1): Promise<InvokeCompiledFields> {
+  const { compileActionCliFieldsFromJsonSchema } = await import('@/cli/actions/fieldCompiler');
   return Object.freeze({
     kind: 'definition',
     fields: compileActionCliFieldsFromJsonSchema({
@@ -239,7 +237,11 @@ export async function resolveActionDefinitionForCliCompletion(
   }
 }
 
-function validateDiscoveredActionInput(definition: ActionDefinitionV1, input: unknown): void {
+async function validateDiscoveredActionInput(definition: ActionDefinitionV1, input: unknown): Promise<void> {
+  const [{ compilePluginJsonSchema }, { isValidPluginJsonSchemaValue }] = await Promise.all([
+    import('@happier-dev/protocol/plugins/actions/json-schema-validation'),
+    import('@happier-dev/protocol/plugins/actions/protocol-composable-schema'),
+  ]);
   let validate: ReturnType<typeof compilePluginJsonSchema>;
   try {
     validate = compilePluginJsonSchema(definition.inputSchema);
@@ -399,15 +401,17 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     ? resolveInvokeActionInput(args, localInvocation.invokeFields, { deferTransportServerId: !sessionMcp })
     : undefined;
 
-  const localPath = (flag: string) => {
+  const localPath = async (flag: string) => {
     const options = argvBeforeOptionTerminator(args);
     const occurrences = options.filter(value => value === flag || value.startsWith(`${flag}=`));
     if (occurrences.length > 1) invalidInvokeArguments(`Provide ${flag} once.`, supportsWait);
     const value = readRawFlagValue(options, flag);
-    return value === null ? null : expandHomeDirPath(value);
+    if (value === null) return null;
+    const { expandHomeDirPath } = await import('@/utils/path/expandHomeDirPath');
+    return expandHomeDirPath(value);
   };
-  const sourcePath = localPath(ACTION_CLI_SOURCE_PATH_FLAG);
-  const destinationPath = localPath(ACTION_CLI_DESTINATION_PATH_FLAG);
+  const sourcePath = await localPath(ACTION_CLI_SOURCE_PATH_FLAG);
+  const destinationPath = await localPath(ACTION_CLI_DESTINATION_PATH_FLAG);
   const isUpload = localInvocation?.actionId === 'daemon.filesystem.upload';
   const isDownload = localInvocation?.actionId === 'daemon.filesystem.download';
   if (sourcePath !== null && !isUpload) invalidInvokeArguments(`${ACTION_CLI_SOURCE_PATH_FLAG} is only valid for filesystem upload.`, supportsWait);
@@ -540,7 +544,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
           : await executeAction('action.spec.get', input, discoveryContext)),
       });
       contributedExecutionPlacement = definition.executionPlacement;
-      compiled = compileDiscoveredActionFields(definition);
+      compiled = await compileDiscoveredActionFields(definition);
       if (hasInvokeOption(args, ...ACTION_CLI_HELP_FLAGS)) {
         await renderInvokeDefinitionHelp(definition, compiled);
         return;
@@ -551,7 +555,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
         input: input as Readonly<Record<string, unknown>>, secretInput: definition, signal,
         execute: (actionId, readInput) => executeAction(actionId, readInput, { ...context, actionRequestId: randomUUID() }),
       });
-      validateDiscoveredActionInput(definition, input);
+      await validateDiscoveredActionInput(definition, input);
     }
     invocation = {
       actionId: 'action.invoke',
@@ -725,6 +729,7 @@ export async function handleActionsCommand(
 ): Promise<void> {
   const subcommand = args[0];
   if (subcommand === 'search' || subcommand === 'get' && !isDeploymentCiStepCommand(['actions', ...args])) {
+    const { resolveAdmittedActionCliCommand } = await import('@/cli/commandRegistry');
     const command = await resolveAdmittedActionCliCommand(['actions', subcommand]);
     if (!command) throw new Error(`Missing compiled actions ${subcommand} command.`);
     const { runCompiledActionCliCommand } = await import('@/cli/actions/executeCommand');
