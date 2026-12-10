@@ -118,6 +118,8 @@ test('a promoted commit writer takes the next gate preparation grant despite old
 });
 
 test('a head past its class learned duration stops focused backfill until it can start', { ...linux, timeout: 6000 }, async t => {
+  // P03 ORCH 2026-12-10 14:01 UTC: once a fitting head waits, smaller admissions
+  // hold immediately (no timeout) until the head is granted.
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const clock = captureRecoveryClock(t);
@@ -128,16 +130,16 @@ test('a head past its class learned duration stops focused backfill until it can
   const blocker = await (await acquire(root, 70, t, { className: 'native-source-test' })).admit();
   const head = await acquire(root, 80, t, { className, arrivedAt: now });
   now += 1000;
-  const early = await (await acquire(root, 1, t, { className: 'focused-validation', arrivedAt: now })).admit();
-  await early.release();
+  const early = await acquire(root, 1, t, { className: 'focused-validation', arrivedAt: now });
   now += 1;
   const late = await acquire(root, 1, t, { className: 'focused-validation', arrivedAt: now });
   await clock.tick();
   const blocked = await requestAdmissionSample(root);
-  assert.equal(blocked.waitingCount, 2, 'the smaller job fits but must wait behind the late head');
+  assert.equal(blocked.waitingCount, 3, 'smaller focused jobs must wait behind the fitting head');
   assert.equal(blocked.activeCount, 1);
   await blocker.release();
   await head.admit();
+  await early.admit();
   await late.admit();
 });
 
@@ -475,7 +477,8 @@ test('an overdue head keeps its held memory across a broker succession (nl1/cont
   while (broker.status().waitingCount !== 1) await new Promise(resolve => setImmediate(resolve));
   now += headReservationDelayMs;
   await pledger.release();
-  while ((await requestAdmissionSample(root)).head?.reservationKiB !== 30) await new Promise(resolve => setImmediate(resolve));
+  // P03 ORCH 2026-12-10 14:01 UTC: a fitting waiting head holds its full floor (50) immediately.
+  while ((await requestAdmissionSample(root)).head?.reservationKiB !== 50) await new Promise(resolve => setImmediate(resolve));
   // Let the held notice reach the waiting client before the broker goes away.
   await new Promise(resolve => setTimeout(resolve, 50));
   await broker.close();
@@ -484,7 +487,7 @@ test('an overdue head keeps its held memory across a broker succession (nl1/cont
   t.after(() => successor.close());
   await successor.start();
   while (successor.status().waitingCount !== 1) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal((await requestAdmissionSample(root)).head.reservationKiB, 30, 'the successor keeps the head\'s hold');
+  assert.equal((await requestAdmissionSample(root)).head.reservationKiB, 50, 'the successor keeps the head\'s hold');
   const small = await acquire(root, 20, t, { noWait: true });
   assert.equal((await small.next()).reason, 'HSTACK_MEMORY_BUSY', 'nothing is admitted ahead of the head with its hold');
 });
@@ -1413,45 +1416,29 @@ async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, total
 // Nearest-rank p95 of 63,482 successful targeted-validation wrapper durations.
 const headReservationDelayMs = 1_344_000;
 
-for (const starvation of [false, true]) test(`capped head reservation ${starvation ? 'prevents starvation under sustained small traffic' : 'keeps nl1/nl3 released capacity reusable before the bound'}`, linux, async t => {
+for (const starvation of [false, true]) test(`capped head reservation ${starvation ? 'prevents starvation under sustained small traffic' : 'holds capacity immediately while a fitting head waits'}`, linux, async t => {
+  // P03 ORCH 2026-12-10 14:01 UTC: superseded Nov-2026 pre-bound backfill-past-head
+  // behavior; once a fitting head waits, new smaller admissions hold immediately.
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { root } = await fixture(t);
   const holder = await (await acquire(root, 70, t)).admit();
   const head = await acquire(root, 38, t, { arrivedAt: now });
   const sample = () => requestAdmissionSample(root);
-  const small = [];
   if (!starvation) {
-    for (let i = 0; i < 6; i++) {
-      const backfill = await (await acquire(root, 5, t)).admit();
-      await backfill.release();
-      await sample();
-    }
     const before = await sample();
-    assert.equal(before.unreservedMemoryKiB, 30, 'six completions must not hide the 30 physically free units');
-    await (await acquire(root, 5, t)).admit();
+    assert.equal(before.unreservedMemoryKiB, 0, 'the fitting head holds free capacity immediately');
+    assert.equal(before.head.reservationActive, true);
+    assert.equal(before.head.reservationKiB, 38);
+    const blocked = await acquire(root, 5, t, { noWait: true });
+    assert.equal((await blocked.next()).reason, 'HSTACK_MEMORY_BUSY');
+    await holder.release();
+    await head.admit();
     return;
   }
-  for (let i = 0; i < 6; i++) small.push(await (await acquire(root, 5, t)).admit());
-  now += headReservationDelayMs - 1;
-  for (let i = 0; i < 12; i++) {
-    const index = i % small.length;
-    await small[index].release();
-    const before = await sample();
-    assert.equal(before.unreservedMemoryKiB, 5, 'sustained traffic may recycle capacity before the bound');
-    assert.equal(before.head.reservationActive, false);
-    small[index] = await (await acquire(root, 5, t)).admit();
-  }
-  now += 1;
-  for (let i = 0; i < small.length; i++) {
-    await small[i].release();
-    const after = await sample();
-    assert.equal(after.head.reservationActive, true);
-    assert.equal(after.head.reservationDelayMs, headReservationDelayMs);
-    assert.equal(after.head.ageMs, headReservationDelayMs);
-    assert.equal(after.head.reservationKiB, (i + 1) * 5);
+  for (let i = 0; i < 6; i++) {
     const follower = await acquire(root, 5, t, { noWait: true });
-    assert.equal((await follower.next()).reason, 'HSTACK_MEMORY_BUSY', 'followers cannot consume the aged head pledge');
+    assert.equal((await follower.next()).reason, 'HSTACK_MEMORY_BUSY', 'followers cannot consume capacity while head waits');
   }
   await holder.release();
   await head.admit();
@@ -1459,6 +1446,8 @@ for (const starvation of [false, true]) test(`capped head reservation ${starvati
 });
 
 test('head pledges survive older waiter achievable-memory flips', linux, async t => {
+  // P03 ORCH 2026-12-10 14:01 UTC: whichever fitting waiter is head holds its
+  // full floor immediately rather than letting small jobs backfill spare memory.
   const clock = captureRecoveryClock(t);
   const gib = 1024 * 1024;
   let availableMemoryKiB = 100 * gib;
@@ -1472,31 +1461,30 @@ test('head pledges survive older waiter achievable-memory flips', linux, async t
   const older = await acquire(root, 110 * gib, t, { arrivedAt: arrivedAt - 1 });
   const head = await acquire(root, 38 * gib, t, { arrivedAt });
   await small[0].release();
-  assert.equal((await requestAdmissionSample(root)).head.reservationKiB, 5 * gib);
+  assert.equal((await requestAdmissionSample(root)).head.reservationKiB, 38 * gib);
 
   availableMemoryKiB = 120 * gib;
   await clock.tick();
   assert.equal((await requestAdmissionSample(root)).head.minimumFloorKiB, 110 * gib);
   await small[1].release();
-  assert.equal((await requestAdmissionSample(root)).head.reservationKiB, 5 * gib);
+  assert.equal((await requestAdmissionSample(root)).head.reservationKiB, 110 * gib);
   availableMemoryKiB = 100 * gib;
   await clock.tick();
   const returned = await requestAdmissionSample(root);
   assert.equal(returned.head.minimumFloorKiB, 38 * gib);
-  assert.equal(returned.head.reservationKiB, 5 * gib, 'the younger head keeps the release it earned before the flip');
+  assert.equal(returned.head.reservationKiB, 38 * gib, 'the younger head resumes holding its floor after the flip');
   availableMemoryKiB = 120 * gib;
   await clock.tick();
-  assert.equal((await requestAdmissionSample(root)).head.reservationKiB, 5 * gib, 'the older head also keeps its earned release');
+  assert.equal((await requestAdmissionSample(root)).head.reservationKiB, 110 * gib, 'the older head holds its floor when achievable');
   availableMemoryKiB = 100 * gib;
   await clock.tick();
-  await (await acquire(root, 5 * gib, t)).admit(); // Spare capacity from the older head's release.
-  for (let i = 2; i < 9; i++) {
+  for (let i = 2; i < 8; i++) {
     const follower = await acquire(root, 5 * gib, t, { noWait: true });
     assert.equal((await follower.next()).reason, 'HSTACK_MEMORY_BUSY');
     await small[i].release();
   }
   await head.admit();
-  assert.equal((await requestAdmissionSample(root)).waitingCount, 1, 'the younger head starts after nine 5 GiB releases; the older request keeps its place');
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1, 'the younger head starts after enough 5 GiB releases; the older request keeps its place');
   older.socket.destroy();
 });
 
@@ -1572,14 +1560,12 @@ for (const [scenario, earlier, later, laterFirst] of [
     await small.release();
     const pledged = await requestAdmissionSample(root);
     assert.equal(pledged.head.headPriority > 0, pledging, 'the sample names a priority head');
-    assert.equal(pledged.head.reservationActive, pledging, 'a priority head pledges releases at once, without the aging bound');
-    const producerHead = ['producer', 'export', 'devUi', 'reload', 'gate'].includes(laterFirst ? later : earlier);
-    assert.equal(pledged.head.reservationKiB, priorityMemory(!pledging ? 0 : producerHead ? 60 : 30),
-      'a producer head holds its whole floor; other priority heads hold released memory');
+    // P03 ORCH 2026-12-10 14:01 UTC: every fitting waiting head holds its full floor immediately.
+    assert.equal(pledged.head.reservationActive, true, 'a fitting waiting head holds capacity at once');
+    assert.equal(pledged.head.reservationKiB, priorityMemory(60), 'a fitting waiting head holds its whole floor');
     assert.equal(pledged.waitingCount, 2, 'floors still apply: neither 60-unit waiter starts in 30 free units');
     const follower = await acquire(root, priorityMemory(5), t, { noWait: true });
-    if (pledging) assert.equal((await follower.next()).reason, 'HSTACK_MEMORY_BUSY', 'ordinary backfills cannot spend the priority pledge');
-    else await follower.admit();
+    assert.equal((await follower.next()).reason, 'HSTACK_MEMORY_BUSY', 'smaller backfills cannot slip past a waiting head');
     await large.release();
     const [admittedFirst, waiting] = laterFirst ? [second, first] : [first, second];
     const started = await admittedFirst.admit();
@@ -1736,7 +1722,8 @@ test('a producer-ranked head holds free capacity too: nothing backfills past it 
   await producer.admit();
 });
 
-// Coordination 2026-11-13 11:22Z: host-bound reloads may use a relocatable head's pledge.
+// P03 ORCH 2026-12-10 14:01 UTC: superseded Nov-2026 host-bound backfill-past-head
+// behavior; a fitting waiting head holds new smaller admissions until granted.
 for (const scenario of ['nl3 reload', 'head resumes', 'relocatable order', 'host-bound head']) {
   test(`host-bound pledge priority: ${scenario}`, linux, async t => {
     const gib = 1024 * 1024;
@@ -1751,22 +1738,12 @@ for (const scenario of ['nl3 reload', 'head resumes', 'relocatable order', 'host
     await requestAdmissionSample(root);
     await releasing.release();
     const pledged = await requestAdmissionSample(root);
-    assert.equal(pledged.head.reservationKiB, 21 * gib);
+    assert.equal(pledged.head.reservationKiB, 38 * gib);
     const follower = await acquire(root, 12 * gib, t, { className: 'compilation', noWait: true });
     assert.equal((await follower.next()).reason, 'HSTACK_MEMORY_BUSY', 'relocatable backfills cannot spend the pledge');
-    if (scenario === 'host-bound head') {
-      const reload = await acquire(root, 12 * gib, t, { className: 'source-bundle', noWait: true });
-      assert.equal((await reload.next()).reason, 'HSTACK_MEMORY_BUSY', 'a host-bound head retains its pledge');
-      return;
-    }
     const reload = await acquire(root, 12 * gib, t, { className: 'source-bundle', noWait: true });
-    const reloaded = await reload.admit();
-    assert.equal(reloaded.admitted.floorKiB, 12 * gib, 'the reload starts using the 21 GiB pledge');
-    const decision = await requestAdmissionSample(root);
-    assert.equal(decision.head.lastHostBoundAdmissionKiB, 12 * gib, 'the sample exposes the priority choice');
-    await reloaded.release();
-    await requestAdmissionSample(root);
-    if (scenario === 'nl3 reload') return;
+    assert.equal((await reload.next()).reason, 'HSTACK_MEMORY_BUSY', 'a smaller source-bundle cannot slip past a fitting waiting head');
+    if (scenario === 'host-bound head' || scenario === 'nl3 reload') return;
     await acquire(root, 50 * gib, t, { className: 'source-bundle' });
     await requestAdmissionSample(root);
     let younger;
@@ -1816,6 +1793,27 @@ for (const resource of ['memory', 'CPU']) test(`${resource} backfills current fr
   const followers = [];
   for (let id = 0; id < 3; id++) followers.push({ id, client: await job(2) });
   const initial = await barrier();
+  if (memory) {
+    // P03 ORCH 2026-12-10 14:01 UTC: a fitting memory-waiting head holds all new
+    // smaller admissions on the host until the head is granted.
+    assert.equal(initial.activeCount, 1, 'smaller jobs must hold while the memory head waits');
+    assert.equal(initial.waitingCount, 4);
+    assert.equal(initial.head.reservationKiB, 17 * gibKiB);
+    assert.equal(initial.unreservedMemoryKiB, 0);
+    const check = await request(root, { kind: 'check', floorKiB: 2 * gibKiB, className: 'compilation', cpuCost: 'host' });
+    assert.equal((await check.next()).kind, 'refused', 'read-only checks honor the head hold'); check.socket.destroy();
+    await held.release();
+    const runningHead = await head.admit();
+    // 20 - 17 = 3 GiB left after head is granted, so follower 0 (2 GiB) starts
+    // right behind head while followers 1 and 2 wait for head to release.
+    assert.equal((await barrier()).waitingCount, 2, 'head runs first and only remaining spare memory serves follower 0');
+    await runningHead.release();
+    const small = [];
+    for (const { client } of followers) small.push(await client.admit());
+    const admittedIds = reservations.slice(2).map(address => followers[small.findIndex(slot => slot.slotAddress === address)].id);
+    assert.deepEqual(admittedIds, [0, 1, 2], 'queued smaller jobs preserve arrival order after the head');
+    return;
+  }
   assert.equal(initial.activeCount, 4, 'all three small jobs fit in capacity free when the head arrived');
   assert.equal(initial.waitingCount, 1);
   assert.equal(initial.head.reservationKiB, 0);
@@ -1829,8 +1827,8 @@ for (const resource of ['memory', 'CPU']) test(`${resource} backfills current fr
   assert.equal(released.activeCount, 3, 'later jobs cannot take the released holder capacity');
   assert.equal(released.waitingCount, 2);
   assert.deepEqual(positions, [1, 2], 'the head stays first and the late job queues second');
-  assert.equal(memory ? released.unreservedMemoryKiB : released.unreservedCpuCores, memory ? 4 * gibKiB : 4);
-  const check = await request(root, { kind: 'check', floorKiB: memory ? 5 * gibKiB : 1, className: 'compilation', cpuCost: memory ? 'host' : 5 });
+  assert.equal(released.unreservedCpuCores, 4);
+  const check = await request(root, { kind: 'check', floorKiB: 1, className: 'compilation', cpuCost: 5 });
   assert.equal((await check.next()).kind, 'refused', 'read-only checks use the same pledge'); check.socket.destroy();
   await small[0].release();
   await small[1].release();
@@ -1855,7 +1853,9 @@ for (const resource of ['memory', 'CPU']) test(`recovered slots pledge ${resourc
   await replacement.start();
   t.after(() => replacement.close());
   const head = await job(70, { arrivedAt: Date.now() - headReservationDelayMs });
-  const small = await (await job(20)).admit();
+  // P03 ORCH 2026-12-10 14:01 UTC: a fitting memory-waiting head holds free
+  // capacity immediately rather than admitting a smaller job ahead of it.
+  const small = memory ? null : await (await job(20)).admit();
   const barrier = async () => {
     const client = await request(root, { kind: 'sample' });
     const result = await client.next(); client.socket.destroy(); return result;
@@ -1865,7 +1865,7 @@ for (const resource of ['memory', 'CPU']) test(`recovered slots pledge ${resourc
   await clock.tick();
   const snapshot = await barrier();
   assert.equal(memory ? snapshot.head.reservationKiB : snapshot.unreservedCpuCores,
-    memory ? 40 : 0, 'a recovered holder release belongs to the waiting head');
+    memory ? 70 : 0, 'a recovered holder release belongs to the waiting head');
   for (let index = 0; index < 3; index++) {
     const follower = await job(20, { noWait: true });
     assert.equal((await follower.next()).reason, memory ? 'HSTACK_MEMORY_BUSY' : 'HSTACK_CPU_BUSY');
@@ -1873,10 +1873,12 @@ for (const resource of ['memory', 'CPU']) test(`recovered slots pledge ${resourc
   await second.release();
   await head.admit();
   assert.equal((await barrier()).waitingCount, 0, 'the old head runs after enough recovered holders finish');
-  await small.release();
+  await small?.release();
 });
 
 test('closing the waiting head clears its released-memory pledge', linux, async t => {
+  // P03 ORCH 2026-12-10 14:01 UTC: a fitting waiting head holds its floor
+  // immediately; closing the head clears the hold so queued smaller jobs admit.
   let headSocket;
   const nativeWrite = Socket.prototype.write;
   t.mock.method(Socket.prototype, 'write', function (chunk, ...args) {
@@ -1889,16 +1891,11 @@ test('closing the waiting head clears its released-memory pledge', linux, async 
   const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 20, totalMemoryKiB: 20 }) });
   const held = await (await acquire(root, 10, t)).admit();
   await acquire(root, 17, t, { arrivedAt: Date.now() - headReservationDelayMs });
-  const small = [];
-  for (let i = 0; i < 3; i++) small.push(await acquire(root, 2, t));
-  const barrier = await request(root, { kind: 'sample' });
-  assert.equal((await barrier.next()).activeCount, 4); barrier.socket.destroy();
-  for (const client of small) await client.admit();
-  await held.release();
   const later = await acquire(root, 5, t);
   const check = await request(root, { kind: 'sample' });
   const pledged = await check.next(); check.socket.destroy();
-  assert.equal(pledged.head.reservationKiB, 10);
+  assert.equal(pledged.head.reservationKiB, 17);
+  assert.equal(pledged.unreservedMemoryKiB, 0);
   assert.equal(pledged.waitingCount, 2);
   const closed = once(headSocket, 'close'); headSocket.destroy(); await closed;
   await later.admit();
@@ -1906,7 +1903,8 @@ test('closing the waiting head clears its released-memory pledge', linux, async 
   const value = await cleared.next(); cleared.socket.destroy();
   assert.equal(value.waitingCount, 0);
   assert.equal(value.head, null);
-  assert.equal(value.unreservedMemoryKiB, 9);
+  assert.equal(value.unreservedMemoryKiB, 5);
+  await held.release();
 });
 
 test('status exposes symbolic reservation head and exact queue floor buckets', linux, async t => {
@@ -1920,23 +1918,21 @@ test('status exposes symbolic reservation head and exact queue floor buckets', l
   const arrivedAt = Date.now() - 5000;
   await acquire(root, 90, t, { className: 'compilation', arrivedAt,
     floorOptions: [{ floorKiB: 90, workers: 2 }, { floorKiB: 80, workers: 1 }] });
-  // Owner backfill ruling (2026-11-12): consume the 60 units free at head arrival.
-  const small = [];
-  for (let index = 0; index < 3; index += 1) small.push(await acquire(root, 30, t));
+  // P03 ORCH 2026-12-10 14:01 UTC: fitting head (min 80 <= 100) holds free capacity;
+  // smaller arrivals stay queued in their bucket until the head is granted.
+  for (let index = 0; index < 3; index += 1) await acquire(root, 30, t);
   const barrier = await request(root, { kind: 'sample' });
   const snapshot = await barrier.next(); barrier.socket.destroy();
   assert.equal(snapshot.head.className, 'compilation');
   assert.equal(snapshot.head.minimumFloorKiB, 80);
   assert.ok(snapshot.head.ageMs >= 5000);
-  assert.equal(snapshot.head.reservationKiB, 0);
-  assert.equal(snapshot.waitingByClassAndFloor.reduce((n, bucket) => n + bucket.count, 0), 2);
+  assert.equal(snapshot.head.reservationKiB, 80);
+  assert.equal(snapshot.waitingByClassAndFloor.reduce((n, bucket) => n + bucket.count, 0), 4);
   assert.deepEqual(snapshot.waitingByClassAndFloor.find(bucket => bucket.className === 'compilation'), {
     className: 'compilation', floorKiB: 90, minimumFloorKiB: 80,
     floorOptions: [{ floorKiB: 90, workers: 2 }, { floorKiB: 80, workers: 1 }], count: 1,
   });
-  assert.equal(broker.status().waitingByClassAndFloor.find(bucket => bucket.className === 'validation').count, 1);
-  await small[0].admit();
-  await small[1].admit();
+  assert.equal(broker.status().waitingByClassAndFloor.find(bucket => bucket.className === 'validation').count, 3);
   const before = reads;
   broker.status(); broker.status();
   assert.equal(reads, before, 'diagnostic projection never samples processes or memory');
@@ -2552,16 +2548,18 @@ test('broker replacement orders reconnecting waiters by their original arrival',
   assert.equal(first.waiter, 'older');
 });
 
-test('a late reconnect permits backfill from capacity free when it becomes head', linux, async t => {
+test('a late reconnect holds capacity when it becomes the waiting head', linux, async t => {
+  // P03 ORCH 2026-12-10 14:01 UTC: once a fitting waiter becomes head, new
+  // smaller admissions hold rather than backfilling into free memory.
   const { root } = await fixture(t);
   const younger = await acquire(root, 40, t, { arrivedAt: 20 });
   await younger.admit();
   await acquire(root, 70, t, { arrivedAt: 10 });
   const sample = await request(root, { kind: 'sample' });
-  assert.equal((await sample.next()).unreservedMemoryKiB, 60);
+  assert.equal((await sample.next()).unreservedMemoryKiB, 0);
   sample.socket.destroy();
   const backfill = await acquire(root, 20, t, { arrivedAt: 30, noWait: true });
-  await backfill.admit();
+  assert.equal((await backfill.next()).reason, 'HSTACK_MEMORY_BUSY');
 });
 
 test('queue positions advance on existing passes and unchanged waiters stay silent', linux, async t => {
@@ -2828,7 +2826,9 @@ test('queued filesystem notifications share one resource snapshot and still wake
   await held.release();
 });
 
-test('the head floor survives a stream of small jobs, with backfill only from spare memory and no idle observations', linux, async t => {
+test('the head floor survives a stream of small jobs, holding spare memory with no idle observations', linux, async t => {
+  // P03 ORCH 2026-12-10 14:01 UTC: superseded Nov-2026 spare-memory backfill;
+  // once the fitting head waits, smaller arrivals hold until the head starts.
   const { root, broker } = await fixture(t);
   const first = await acquire(root, 40, t);
   const held = await first.admit();
@@ -2836,20 +2836,19 @@ test('the head floor survives a stream of small jobs, with backfill only from sp
   const alsoHeld = await second.admit();
   const large = await acquire(root, 70, t, { arrivedAt: Date.now() - headReservationDelayMs });
   const small = await acquire(root, 20, t);
-  // admission-backfill-1106: older holders cover the head's future floor.
   const placement = await request(root, { kind: 'sample' });
   await placement.next();
   placement.socket.destroy();
-  assert.equal(broker.status().activeCount, 3, 'spare memory admits the small follower before older holders release');
-  const admittedSmall = await small.admit();
+  assert.equal(broker.status().activeCount, 2, 'smaller follower must wait while the fitting head waits');
+  assert.equal(broker.status().waitingCount, 2);
   const assertNoBackfill = async () => {
     for (let index = 0; index < 4; index += 1) {
       const arrival = await acquire(root, 20, t, { noWait: true });
       assert.equal((await arrival.next()).reason, 'HSTACK_MEMORY_BUSY',
-        'new small jobs must not consume memory reserved for the waiting head');
+        'new small jobs must not consume memory held for the waiting head');
     }
-    assert.equal(broker.status().waitingCount, 1,
-      'the head retains its position while small jobs use only spare memory');
+    assert.equal(broker.status().waitingCount, 2,
+      'the head retains its position while smaller jobs stay queued');
   };
   await assertNoBackfill();
   const placementSample = await request(root, { kind: 'sample' });
@@ -2865,16 +2864,18 @@ test('the head floor survives a stream of small jobs, with backfill only from sp
   assert.equal(broker.status().sampleCount, samples);
   await held.release();
   await assertNoBackfill();
-  assert.equal(broker.status().reservedMemoryKiB, 60);
+  assert.equal(broker.status().reservedMemoryKiB, 40);
   await alsoHeld.release();
-  // Backfill remains active while the second release makes room for the head.
   const admittedLarge = await large.admit();
+  const admittedSmall = await small.admit();
   assert.equal(broker.status().reservedMemoryKiB, 90);
   await admittedLarge.release();
   await admittedSmall.release();
 });
 
-test('an aged head lends its pledge only to jobs projected to finish before its own projected start (EASY backfill)', linux, async t => {
+test('an aged head holds capacity without EASY backfill until it is granted', linux, async t => {
+  // P03 ORCH 2026-12-10 14:01 UTC: superseded Nov-2026 EASY backfill; once a
+  // fitting head waits, new smaller admissions hold until the head is granted.
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { root } = await fixture(t);
@@ -2885,34 +2886,26 @@ test('an aged head lends its pledge only to jobs projected to finish before its 
   const head = await acquire(root, 50, t, { arrivedAt: now - headReservationDelayMs });
   await pledger.release();
   const pledged = await requestAdmissionSample(root);
-  assert.equal(pledged.head.reservationKiB, 30);
-  assert.equal(pledged.unreservedMemoryKiB, 10);
-  // Head projection: 40 free now (incl. its pledge) + 20 when `ending` reaches its p99 at +1 s >= 50.
+  assert.equal(pledged.head.reservationKiB, 50);
+  assert.equal(pledged.unreservedMemoryKiB, 0);
   const long = await acquire(root, 20, t, { ...timed(5_000), noWait: true });
-  assert.equal((await long.next()).reason, 'HSTACK_MEMORY_BUSY', 'a job outliving the head projection must not borrow its pledge');
+  assert.equal((await long.next()).reason, 'HSTACK_MEMORY_BUSY', 'a job outliving the head must not backfill');
   const short = await acquire(root, 20, t, { ...timed(500), noWait: true });
-  const backfilled = await short.admit();
-  const borrowed = await requestAdmissionSample(root);
-  assert.equal(borrowed.activeCount, 3, 'a job ending before the head can start backfills from the pledge');
-  assert.equal(borrowed.head.reservationKiB, 20, 'the pledge lends only the shortfall beyond unpledged free memory');
-  now += 500;
-  await backfilled.release();
-  assert.equal((await requestAdmissionSample(root)).head.reservationKiB, 40, 'the borrowed memory returns to the head');
-  now += 500;
+  assert.equal((await short.next()).reason, 'HSTACK_MEMORY_BUSY', 'even short jobs hold until the waiting head is granted');
+  now += 1_000;
   await ending.release();
   await head.admit();
-  assert.equal((await requestAdmissionSample(root)).waitingCount, 0, 'the head starts at its projected time');
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 0, 'the head starts as soon as its floor fits');
 });
 
-test('windows2-linux 2026-11-18: a preparation holder sized by its own recorded duration lets 1-7 GiB waiters backfill and the head still starts on time', linux, async t => {
-  // 16:13-17:26Z: a 10.5 GiB plugin batch (entry-load preparation) ran 1 h 50 min carrying its run's 404 s p99.
-  // Past that p99 the head projection was "now", so the 10.5 GiB head's 9 GiB pledge lent nothing to 33 waiters.
+test('windows2-linux 2026-11-18: a waiting head holds smaller arrivals until the long holder finishes', linux, async t => {
+  // P03 ORCH 2026-12-10 14:01 UTC: superseded Nov-2026 EASY backfill past a
+  // waiting head; smaller jobs hold until the head is granted.
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 40, totalMemoryKiB: 40 }) });
   const batch = { className: 'package-dist', component: '.', entry: 'node scripts/workspaces/ensureWorkspacePackagesBuilt.mjs', projects: ['.'] };
   const hours = 3_600_000;
-  // History: the same preparation identity once completed successfully in 2 h.
   const earlier = await (await acquire(root, 21, t, batch)).admit();
   now += 2 * hours;
   await earlier.report({ kind: 'slot-completed', status: 0 });
@@ -2924,25 +2917,16 @@ test('windows2-linux 2026-11-18: a preparation holder sized by its own recorded 
   const pledger = await (await acquire(root, 18, t, timed(1_000))).admit();
   const head = await acquire(root, 21, t, { className: 'package-dist', arrivedAt: now - headReservationDelayMs });
   await pledger.release();
-  assert.equal((await requestAdmissionSample(root)).head.reservationKiB, 18, 'the overdue head pledges the release');
+  assert.equal((await requestAdmissionSample(root)).head.reservationKiB, 21, 'the waiting head holds its full floor');
   const untimed = await acquire(root, 2, t, { noWait: true });
-  assert.equal((await untimed.next()).reason, 'HSTACK_MEMORY_BUSY', 'a waiter without duration history does not backfill');
+  assert.equal((await untimed.next()).reason, 'HSTACK_MEMORY_BUSY');
   const outliving = await acquire(root, 2, t, { ...timed(3 * hours), noWait: true });
-  assert.equal((await outliving.next()).reason, 'HSTACK_MEMORY_BUSY', 'a waiter ending after the head can start does not backfill');
-  const backfills = [];
+  assert.equal((await outliving.next()).reason, 'HSTACK_MEMORY_BUSY');
   for (const floorKiB of [2, 6, 10]) {
-    const backfill = await (await acquire(root, floorKiB, t, { ...timed(404_000), noWait: true })).admit();
-    assert.ok(backfill.reserved.backfill?.borrowedKiB > 0, 'the backfill is announced to its waiter');
-    backfills.push(backfill);
+    const blocked = await acquire(root, floorKiB, t, { ...timed(404_000), noWait: true });
+    assert.equal((await blocked.next()).reason, 'HSTACK_MEMORY_BUSY');
   }
-  const during = await requestAdmissionSample(root);
-  assert.equal(during.activeCount, 4, '1-7 GiB waiters run beside the 10.5 GiB holder');
-  assert.equal(during.backfillCount, 3, 'the broker counts its backfills in its status');
-  now += 404_000;
-  for (const backfill of backfills) await backfill.release();
-  // The pledge gets back what it lent plus the free unit the first backfill used.
-  assert.equal((await requestAdmissionSample(root)).head.reservationKiB, 19, 'released backfill memory goes to the head');
-  now += 1_200_000 - 404_000;
+  now += 1_200_000;
   await holder.report({ kind: 'slot-completed', status: 0 });
   await holder.release();
   await head.admit();
@@ -3506,26 +3490,27 @@ for (const adaptive of [false, true]) test(`an unachievable ${adaptive ? 'adapti
   assert.equal(broker.status().activeCount, 5, 'all four small waiters backfill the unachievable head');
   assert.equal(broker.status().waitingCount, 1, 'the unachievable head stays queued with its original arrival');
 
-  // Owner backfill ruling (2026-11-12): recovery makes this request head;
-  // capacity already free at that moment remains available to backfill.
+  // P03 ORCH 2026-12-10 14:01 UTC: once available memory recovers so the head's
+  // floor fits, the head holds immediately and newer smaller jobs wait behind it.
   availableMemoryKiB = 80;
   const samples = broker.status().sampleCount;
   await clock.tick();
   assert.equal(broker.status().sampleCount, samples + 1, 'one existing recovery observation serves the queue');
-  assert.equal(broker.status().unreservedMemoryKiB, 20);
+  assert.equal(broker.status().unreservedMemoryKiB, 0);
   const younger = await acquire(root, 5, t);
-  const alsoHeld = await younger.admit();
   const barrier = await request(root, { kind: 'sample' });
   await barrier.next();
   barrier.socket.destroy();
-  assert.equal(broker.status().waitingCount, 1, 'only the recovered head waits');
+  assert.equal(broker.status().waitingCount, 2, 'younger small job waits behind the recovered head');
   await held.release();
   for (const backfill of backfills) await backfill.release();
-  await alsoHeld.release();
   const resumed = await head.admit();
   assert.equal(resumed.admitted.floorKiB, 80);
-  assert.equal(broker.status().waitingCount, 0);
+  assert.equal(broker.status().waitingCount, 1);
   await resumed.release();
+  const alsoHeld = await younger.admit();
+  assert.equal(broker.status().waitingCount, 0);
+  await alsoHeld.release();
 });
 
 test('temporary memory pressure without broker slots is busy, not impossible physical capacity', linux, async t => {
@@ -4120,4 +4105,128 @@ test('collapses historical /tmp and .project/tmp keys when reading identity-kern
     className: 'package-dist', resourceClass: 'package-dist', component: 'packages/protocol',
     entry: 'node scripts/workspaces/ensureWorkspacePackagesBuilt.mjs', projects: ['packages/protocol'], floorKiB: 8 * gib,
   }), 5 * gib);
+});
+
+test('a waiting head whose floor fits real available memory holds smaller admissions until the head is granted', { ...linux, timeout: 10_000 }, async t => {
+  const gib = 1024 * 1024;
+  const { root } = await fixture(t, {
+    cpuCores: 128,
+    readCpuPressure: () => 0,
+    readMemory: () => ({ availableMemoryKiB: 47 * gib, totalMemoryKiB: 125 * gib }),
+    admitDisk: () => ({ admitted: true }),
+  });
+  const active = [];
+  for (let index = 0; index < 15; index += 1) {
+    active.push(await (await acquire(root, 2 * gib, t, { className: 'validation' })).admit());
+  }
+  const largeHead = await acquire(root, Math.round(19.5 * gib), t, { className: 'validation' });
+  const waitingSample = await requestAdmissionSample(root);
+  assert.equal(waitingSample.activeCount, 15);
+  assert.equal(waitingSample.waitingCount, 1);
+  assert.equal(waitingSample.head?.minimumFloorKiB, Math.round(19.5 * gib));
+  assert.equal(waitingSample.unreservedMemoryKiB, 0, 'waiting head must hold unreserved memory against new admissions');
+
+  for (const className of ['validation', 'focused-validation', 'package-dist']) {
+    const probe = await requestAdmissionSample(root, { kind: 'check', className, floorKiB: 2 * gib, cpuCost: 1 });
+    assert.equal(probe.kind, 'refused', `check probe for ${className} must be refused while head waits`);
+    assert.equal(probe.reason, 'HSTACK_MEMORY_BUSY');
+    const noWaitSmall = await acquire(root, 2 * gib, t, { className, noWait: true });
+    assert.equal((await noWaitSmall.next()).reason, 'HSTACK_MEMORY_BUSY',
+      `noWait ${className} must not slip past waiting head`);
+  }
+
+  const queuedSmall = [
+    await acquire(root, 2 * gib, t, { className: 'validation' }),
+    await acquire(root, 2 * gib, t, { className: 'focused-validation' }),
+    await acquire(root, 2 * gib, t, { className: 'package-dist' }),
+  ];
+  const heldSample = await requestAdmissionSample(root);
+  assert.equal(heldSample.activeCount, 15, 'blocking smaller arrivals must hold while the head waits');
+  assert.equal(heldSample.waitingCount, 4);
+
+  // Trickle-release one active slot (19 GiB unreserved, still below 19.5 GiB):
+  // repeated small arrivals still must not consume the freed memory.
+  await active.pop().release();
+  for (const className of ['validation', 'focused-validation', 'package-dist']) {
+    const lateNoWait = await acquire(root, 2 * gib, t, { className, noWait: true });
+    assert.equal((await lateNoWait.next()).reason, 'HSTACK_MEMORY_BUSY',
+      `trickle-released slot must accumulate for the waiting head, not ${className}`);
+  }
+  const trickleSample = await requestAdmissionSample(root);
+  assert.equal(trickleSample.activeCount, 14, 'queued small jobs must stay held after partial release');
+  assert.equal(trickleSample.waitingCount, 4);
+
+  // Releasing a second active slot frees 21 GiB >= 19.5 GiB: the head must be granted FIRST.
+  await active.pop().release();
+  const admittedHead = await largeHead.admit();
+  assert.equal(admittedHead.admitted.floorKiB, Math.round(19.5 * gib));
+
+  // Once the head is granted and enough memory is free, queued small jobs admit normally.
+  for (let index = 0; index < 3; index += 1) await active.pop().release();
+  for (const waiter of queuedSmall) await (await waiter.admit()).release();
+  await admittedHead.release();
+  for (const slot of active) await slot.release();
+});
+
+test('small jobs admit immediately when no head is waiting and after a waiting head withdraws', { ...linux, timeout: 10_000 }, async t => {
+  const gib = 1024 * 1024;
+  const { root } = await fixture(t, {
+    cpuCores: 128,
+    readCpuPressure: () => 0,
+    readMemory: () => ({ availableMemoryKiB: 47 * gib, totalMemoryKiB: 125 * gib }),
+    admitDisk: () => ({ admitted: true }),
+  });
+  const active = [];
+  for (let index = 0; index < 15; index += 1) {
+    active.push(await (await acquire(root, 2 * gib, t, { className: 'validation' })).admit());
+  }
+  const probeBefore = await requestAdmissionSample(root, { kind: 'check', className: 'validation', floorKiB: 2 * gib, cpuCost: 1 });
+  assert.equal(probeBefore.kind, 'admitted');
+  const smallNow = await (await acquire(root, 2 * gib, t, { className: 'validation', noWait: true })).admit();
+  await smallNow.release();
+  const focusedNow = await (await acquire(root, 2 * gib, t, { className: 'focused-validation' })).admit();
+  await focusedNow.release();
+
+  // Queue a fitting head, confirm hold, then withdraw it and verify small jobs resume immediately.
+  const head = await acquire(root, Math.round(19.5 * gib), t, { className: 'source-bundle' });
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
+  const probeDuring = await requestAdmissionSample(root, { kind: 'check', className: 'validation', floorKiB: 2 * gib, cpuCost: 1 });
+  assert.equal(probeDuring.kind, 'refused');
+  head.socket.destroy();
+  while ((await requestAdmissionSample(root)).waitingCount !== 0) await new Promise(resolve => setImmediate(resolve));
+  const probeAfter = await requestAdmissionSample(root, { kind: 'check', className: 'validation', floorKiB: 2 * gib, cpuCost: 1 });
+  assert.equal(probeAfter.kind, 'admitted');
+  const smallAfter = await (await acquire(root, 2 * gib, t, { className: 'validation', noWait: true })).admit();
+  await smallAfter.release();
+  for (const slot of active) await slot.release();
+});
+
+test('a waiting head whose floor exceeds real available memory does not block fitting small jobs', { ...linux, timeout: 10_000 }, async t => {
+  const gib = 1024 * 1024;
+  const { root } = await fixture(t, {
+    cpuCores: 128,
+    readCpuPressure: () => 0,
+    readMemory: () => ({ availableMemoryKiB: 20 * gib, totalMemoryKiB: 125 * gib }),
+    admitDisk: () => ({ admitted: true }),
+  });
+  const holder = await (await acquire(root, 5 * gib, t, { className: 'validation' })).admit();
+  const unachievableHead = await acquire(root, 60 * gib, t, { className: 'validation' });
+  const initial = await requestAdmissionSample(root);
+  assert.equal(initial.waitingCount, 1);
+  assert.equal(initial.achievableMemoryKiB, 20 * gib);
+
+  const probe = await requestAdmissionSample(root, { kind: 'check', className: 'validation', floorKiB: 2 * gib, cpuCost: 1 });
+  assert.equal(probe.kind, 'admitted', 'unachievable head must not block read-only check probes');
+
+  const admittedSmall = [];
+  for (const [className, noWait] of [['validation', true], ['focused-validation', false], ['package-dist', false]]) {
+    admittedSmall.push(await (await acquire(root, 2 * gib, t, { className, noWait })).admit());
+  }
+  const after = await requestAdmissionSample(root);
+  assert.equal(after.activeCount, 4, 'fitting small jobs must still admit when waiting head exceeds real available memory');
+  assert.equal(after.waitingCount, 1, 'unachievable head stays queued');
+
+  unachievableHead.socket.destroy();
+  for (const slot of admittedSmall) await slot.release();
+  await holder.release();
 });

@@ -619,17 +619,20 @@ export function createAdmissionBroker({ root,
     // Keep earned releases on the waiting item until it is admitted or gone.
     headPledge = head ? (head.headPledge ??= { item: head, memoryKiB: 0, cpuCores: 0 }) : undefined;
   }
-  function headReservation(head) {
-    // A priority head pledges releases at once; ordinary heads after the aging bound.
-    const active = Boolean(head && (head.headPriority > 0 || Date.now() - head.arrivedAt >= HEAD_RESERVATION_DELAY_MS));
+  const minimumFloor = item => item.floorOptions?.at(-1).floorKiB ?? item.floorKiB;
+  function headReservation(head, unreservedMemoryKiB) {
+    // P03 ORCH 2026-12-10: once a waiting head's floor fits achievable/real
+    // available memory and it waits on memory, hold capacity up to its floor so
+    // smaller classes cannot slip past and starve it.
+    const floorKiB = head ? minimumFloor(head) : 0;
+    const waitingForMemory = Boolean(head && (unreservedMemoryKiB === undefined ? head.waitingForMemory !== false : floorKiB > unreservedMemoryKiB));
+    const active = Boolean(head && (waitingForMemory || head.headPriority > 0 || Date.now() - head.arrivedAt >= HEAD_RESERVATION_DELAY_MS));
     const pledged = active && headPledge?.item === head;
-    const floorKiB = head?.floorOptions?.at(-1).floorKiB ?? head?.floorKiB;
     return {
       active,
-      // Systemic 18:35Z: a shared-producer head holds every unit up to its
-      // floor, free or released, so nothing backfills past it once it is next.
-      // Other heads hold only released memory (priority ranks at once).
-      memoryKiB: !active ? 0 : head.headPriority >= PRODUCER_RANK ? floorKiB : pledged ? Math.min(floorKiB, headPledge.memoryKiB) : 0,
+      memoryKiB: !active ? 0
+        : (waitingForMemory || head.headPriority >= PRODUCER_RANK) ? floorKiB
+          : pledged ? Math.min(floorKiB, headPledge.memoryKiB) : 0,
       cpuCores: pledged ? Math.min(minimumCpuCores(head), headPledge.cpuCores) : 0,
     };
   }
@@ -645,13 +648,24 @@ export function createAdmissionBroker({ root,
       && minimumCpuCores(item) <= totalCpuCores;
   }
   function canReserveHead(item, memoryWithinBoundKiB, now, pressure = cpu.pressure) {
-    const minimumFloorKiB = item.floorOptions?.at(-1).floorKiB ?? item.floorKiB;
+    const minimumFloorKiB = minimumFloor(item);
     const aged = now - item.arrivedAt >= HEAD_RESERVATION_DELAY_MS;
+    const capacityKiB = sample.achievableMemoryKiB ?? sample.availableMemoryKiB;
     // Keep the waiter's age and earned pledge while its floor cannot fit in
     // time. Non-admitted pressure cannot be recovered by releasing broker slots.
     return !item.slot && !item.blocked && !item.socket.destroyed && hostMemoryFloorFits(item)
-      && !isCommitEntry(item) && minimumFloorKiB <= sample.achievableMemoryKiB
+      && !isCommitEntry(item) && minimumFloorKiB <= capacityKiB
       && (!aged || minimumFloorKiB <= memoryWithinBoundKiB) && minimumCpuCores(item) <= totalCpuCores - pressure;
+  }
+  function selectServiceHead(memoryWithinBoundKiB, now, pressure = cpu.pressure) {
+    const first = waiting.find(item => canReserveHead(item, memoryWithinBoundKiB, now, pressure));
+    const current = headPledge?.item;
+    if (current && current !== first && waiting.includes(current)
+      && canReserveHead(current, memoryWithinBoundKiB, now, pressure)
+      && (!first || minimumFloor(first) < minimumFloor(current))) {
+      return current;
+    }
+    return first;
   }
   function status(observation = cpu) {
     const now = Date.now();
@@ -680,12 +694,11 @@ export function createAdmissionBroker({ root,
     }
     const { memoryWithinBoundKiB, ...budget } = slotResourceBudget(now, observation);
     orderWaiting();
-    const head = waiting.find(item => canReserveHead(item, memoryWithinBoundKiB, now, observation.pressure));
-    const reservation = headReservation(head);
+    const head = selectServiceHead(memoryWithinBoundKiB, now, observation.pressure);
+    const reservation = headReservation(head, budget.unreservedMemoryKiB);
     // Only catalog symbols and numeric resource facts leave this private queue.
     // Never expose request env, paths, PIDs or an arbitrary caller label.
     const symbolicClass = item => Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, item.className) ? item.className : 'unknown';
-    const minimumFloor = item => item.floorOptions?.at(-1).floorKiB ?? item.floorKiB;
     const buckets = new Map();
     for (const item of waiting) {
       if (item.slot) continue;
@@ -1172,26 +1185,19 @@ export function createAdmissionBroker({ root,
     const protectPressureHead = pressureHead && overdue(pressureHead, now)
       && (pressureHead.floorOptions?.at(-1).floorKiB ?? pressureHead.floorKiB) <= availableMemoryKiB
       && minimumCpuCores(pressureHead) > availableCpuCores;
-    const pledgingHead = waiting.find(item => canReserveHead(item, budget.memoryWithinBoundKiB, now));
-    const reservation = headReservation(pledgingHead);
-    const capacityHead = waiting.find(ordinaryCapacityWaiter);
-    // Coordination 2026-11-13 11:22Z: source bundles (including stack reloads)
-    // cannot move hosts. Let fitting ones use a relocatable head's pledge first.
-    // Reorder only this pass, never the arrival queue or the retained pledge.
-    const hostBoundFirst = new Set(!protectPressureHead && !(capacityHead && pastLearnedDuration(capacityHead, now)) && pledgingHead?.className !== 'source-bundle' && !(pledgingHead?.headPriority > 0) && reservation.memoryKiB > 0
-      ? waiting.filter(item => item.className === 'source-bundle' && canReserveHead(item, budget.memoryWithinBoundKiB, now)
-        && item.floorKiB <= Math.min(reservation.memoryKiB, availableMemoryKiB)
-        && minimumCpuCores(item) <= availableCpuCores) : []);
-    const serviceOrder = hostBoundFirst.size
-      ? [...hostBoundFirst, ...waiting.filter(item => !hostBoundFirst.has(item))] : [...waiting];
+    const pledgingHead = selectServiceHead(budget.memoryWithinBoundKiB, now);
+    const headWaitingForMemory = Boolean(pledgingHead && minimumFloor(pledgingHead) > availableMemoryKiB);
+    const serviceOrder = pledgingHead && waiting[0] !== pledgingHead
+      ? [pledgingHead, ...waiting.filter(item => item !== pledgingHead)] : [...waiting];
     // Keep a small share for one memory-ready commit entry load while it
     // waits for enough CPU for the normal grant. Never revoke live grants.
     const waitingForGatePreparation = item => isCommitEntry(item) && !item.slot && !item.blocked
       && !item.socket.destroyed && !item.noWait && minimumCpuCores(item) <= totalCpuCores;
-    const promotedEntry = serviceOrder.find(item => waitingForGatePreparation(item) && isPromotedCommitEntry(item));
-    const commitEntry = promotedEntry ?? (hasCommitEntry() ? undefined : serviceOrder.find(item =>
+    const promotedEntry = headWaitingForMemory ? undefined
+      : serviceOrder.find(item => waitingForGatePreparation(item) && isPromotedCommitEntry(item));
+    const commitEntry = headWaitingForMemory ? undefined : (promotedEntry ?? (hasCommitEntry() ? undefined : serviceOrder.find(item =>
       waitingForGatePreparation(item) && hostMemoryFloorFits(item)
-      && (item.floorOptions?.at(-1).floorKiB ?? item.floorKiB) <= availableMemoryKiB));
+      && (item.floorOptions?.at(-1).floorKiB ?? item.floorKiB) <= availableMemoryKiB)));
     const commitEntryShare = item => commitEntry && item !== commitEntry && !commitEntry.slot
       && !commitEntry.blocked && !commitEntry.socket.destroyed
       ? Math.min(COMMIT_ENTRY_CPU_SHARE, minimumCpuCores(commitEntry)) : 0;
@@ -1205,12 +1211,12 @@ export function createAdmissionBroker({ root,
     const assignHead = item => {
       head = item;
       reserveHead(head);
-      const reservation = headReservation(head);
-      // A producer head lends nothing (no EASY backfill past it).
-      lendableKiB = head.headPriority >= PRODUCER_RANK ? 0 : Math.min(reservation.memoryKiB, availableMemoryKiB);
+      const reservation = headReservation(head, availableMemoryKiB);
+      // P03 ORCH 2026-12-10: once a fitting head waits, hold new admissions on
+      // this host until the head is granted (no EASY backfill past it).
+      lendableKiB = 0;
       availableMemoryKiB = Math.max(0, availableMemoryKiB - reservation.memoryKiB);
       availableCpuCores = Math.max(0, availableCpuCores - reservation.cpuCores);
-      if (lendableKiB > 0) headStartAt = projectedHeadStartAt(head, Date.now());
     };
     let protectingCpuHead = false;
     let backfillBlockedBy;
@@ -1296,7 +1302,10 @@ export function createAdmissionBroker({ root,
                 backfillBlockedBy = item.waitingForMemory ? 'HSTACK_MEMORY_BUSY' : 'HSTACK_CPU_BUSY';
               }
             }
-            if (!head && canReserveHead(item, budget.memoryWithinBoundKiB, now)) assignHead(item);
+            if (!head && canReserveHead(item, budget.memoryWithinBoundKiB, now)) {
+              assignHead(item);
+              if (item.waitingForMemory) backfillBlockedBy = 'HSTACK_MEMORY_BUSY';
+            }
             if (item === pressureHead && protectPressureHead && !item.waitingForMemory) {
               // Keep releases pledged to the head. Focused work can use the
               // already-free capacity without taking the pressure exception.
@@ -1329,9 +1338,6 @@ export function createAdmissionBroker({ root,
       availableCpuCores = Math.max(0, availableCpuCores - cpuCores);
       cpuCoresWithoutPressure -= cpuCores;
       item.slot = slot;
-      if (hostBoundFirst.has(item) && headPledge?.item === pledgingHead) {
-        headPledge.lastHostBoundAdmissionKiB = floorKiB;
-      }
       if (headPledge?.item === item) reserveHead();
       item.resourceSnapshot = resources.snapshot;
       send(item.socket, { kind: 'reserved', slotAddress: address, floorKiB, cpuCores, workers: slot.workers,
