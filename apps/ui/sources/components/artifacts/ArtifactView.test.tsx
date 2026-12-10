@@ -1631,7 +1631,7 @@ describe('Artifact composed view reads', () => {
         'opens $kind (warm=$warm) through one authenticated head and renders its private preview', async ({ kind, warm }) => {
         const { served } = await setup(kind, undefined, warm);
         const screen = await renderScreen(<OpenView id="document" />);
-        await vi.waitFor(() => expect(kind === 'image' ? screen.findByTestId('artifact:viewerBody') : screen.findHostByTestId('artifact:htmlPreview-navigation-shell')).not.toBeNull());
+        await vi.waitFor(() => expect(kind === 'image' ? screen.findByTestId('artifact:viewerBody') : screen.findHostByTestId('artifact:htmlPreview')).not.toBeNull());
         const heads = served.requests.filter(request => request.path === '/v1/artifacts/document');
         console.info('Artifact view measurement', { kind, warm, heads: heads.length,
             blobs: served.requests.filter(request => request.path.includes('/blobs/')).length,
@@ -1679,10 +1679,10 @@ describe('Artifact composed view reads', () => {
     it('reopens an HTML frame retry through fresh Account authority without repeating a head within either operation', async () => {
         const { served } = await setup('html');
         const screen = await renderScreen(<OpenView id="document" />);
-        await vi.waitFor(() => expect(screen.findHostByTestId('artifact:htmlPreview-navigation-shell')).not.toBeNull());
-        await act(async () => { screen.findHostByTestId('artifact:htmlPreview-navigation-shell')!.props.onError(); });
+        await vi.waitFor(() => expect(screen.findHostByTestId('artifact:htmlPreview')).not.toBeNull());
+        await act(async () => { screen.findHostByTestId('artifact:htmlPreview')!.props.onError(); });
         await screen.pressByTestIdAsync('artifact:htmlPreviewRetry');
-        await vi.waitFor(() => expect(screen.findHostByTestId('artifact:htmlPreview-navigation-shell')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.findHostByTestId('artifact:htmlPreview')).not.toBeNull());
         expect(served.requests.filter(request => request.path === '/v1/artifacts/document')).toHaveLength(2);
         expect(served.requests.filter(request => request.path.endsWith('/html-preview'))).toHaveLength(0);
         await screen.unmount();
