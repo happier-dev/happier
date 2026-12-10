@@ -753,15 +753,20 @@ async function restoreTransportToActiveServer(
         await ensureIrohHomeTunnelForActiveSwitch(snapshot, credentials, publicationTarget, admission.onCarrier, captureHandoffLease);
         const initialTarget = capturePreparedSyncTarget(snapshot);
         if (!initialTarget || admission.retired()) throw new ServerScopedTransportUnavailableError();
-        const descriptor = getServerProfileById(snapshot.serverId)?.homeConnectionDescriptor;
-        if (descriptor && initialTarget.carrier === 'https' && !discovery.signal.aborted) {
-            // Discovery can replace the verified descriptor and revoke this carrier. Do
-            // that before starting any Account reads against a generation it may retire.
+        const profile = getServerProfileById(snapshot.serverId);
+        const descriptor = profile?.homeConnectionDescriptor;
+        const expectedIdentity = descriptor?.homeServerIdentityId ?? profile?.serverIdentityId;
+        // A saved Home can have a verified identity and an HTTPS address before it has
+        // ever observed the exact descriptor. That first observation can also retire Sync's target.
+        const firstHttpsDiscovery = Boolean(expectedIdentity) && !descriptor && initialTarget.carrier === undefined
+            && new URL(initialTarget.runtimeOrigin ?? initialTarget.serverUrl).protocol === 'https:';
+        if (expectedIdentity && (initialTarget.carrier === 'https' || firstHttpsDiscovery) && !discovery.signal.aborted) {
+            // Complete exact descriptor discovery before reading Account data on a generation it can retire.
             const retire = () => discovery.abort();
             const nextDescriptorGeneration = (current: ReturnType<typeof getActiveServerSnapshot>) =>
                 current.serverId === snapshot.serverId && current.serverUrl === snapshot.serverUrl
                 && current.generation === snapshot.generation + 1
-                && (getServerProfileById(current.serverId)?.homeConnectionDescriptor?.revision ?? 0) > descriptor.revision;
+                && (getServerProfileById(current.serverId)?.homeConnectionDescriptor?.revision ?? 0) > (descriptor?.revision ?? 0);
             const unsubscribe = subscribeActiveServer(current => {
                 if (current.generation !== snapshot.generation && !nextDescriptorGeneration(current)) retire();
             });
@@ -786,7 +791,7 @@ async function restoreTransportToActiveServer(
                 const observed = features.status === 'ready' ? features.features.homeConnectionDescriptor : undefined;
                 const selected = getServerProfileById(current.serverId)?.homeConnectionDescriptor;
                 if (admission.retired() || !nextDescriptorGeneration(current) || !observed
-                    || observed.homeServerIdentityId !== descriptor.homeServerIdentityId
+                    || observed.homeServerIdentityId !== expectedIdentity
                     || (observed !== selected && !sameStrictJsonValue(observed, selected, { omitUndefinedObjectMembers: true }))
                     || coldRestore?.admission !== admission
                     || coldRestore.carrierEligibility !== readHomeApplicationCarrierEligibility()) {
@@ -800,7 +805,7 @@ async function restoreTransportToActiveServer(
                 coldRestore.admission = admission;
                 // A revision-only update can keep this attempt's already admitted
                 // HTTPS origin. Carrier leases and changed routing require fresh admission.
-                const sameDescriptor = sameStrictJsonValue({ ...descriptor, revision: observed.revision }, selected, { omitUndefinedObjectMembers: true });
+                const sameDescriptor = descriptor && sameStrictJsonValue({ ...descriptor, revision: observed.revision }, selected, { omitUndefinedObjectMembers: true });
                 const verifiedHttpsOrigin = sameDescriptor ? initialTarget.runtimeOrigin : undefined;
                 await ensureIrohHomeTunnelForActiveSwitch(snapshot, credentials, publicationTarget,
                     admission.onCarrier, captureHandoffLease, verifiedHttpsOrigin);

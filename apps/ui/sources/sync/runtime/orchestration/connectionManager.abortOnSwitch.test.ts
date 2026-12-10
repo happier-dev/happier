@@ -308,51 +308,61 @@ describe('switchConnectionToActiveServer', () => {
         expect((await outcomes).map(outcome => outcome.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled']);
     });
 
-    it('defers cold Account reads until authenticated feature discovery has resolved the Home descriptor', async () => {
-        const home = await addHome('cold-descriptor-home');
-        if (!home.credentials) throw new Error('The Home needs a signed-in Account');
-        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
-        const descriptor = {
-            v: 1 as const, homeServerIdentityId: 'srv_cold_descriptor_home',
-            canonicalServerUrl: home.serverUrl, revision: 1,
-            endpoints: [{ kind: 'https' as const, url: home.serverUrl }],
-        };
-        await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation', descriptor });
-        const features = createRootLayoutFeaturesResponse({
-            capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
-        });
-        homes.answer(home.serverId, '/v1/features', { body: features });
-        const entered = createDeferred<void>();
-        const releaseFeatures = createDeferred<void>();
-        releases.add(() => releaseFeatures.resolve());
-        homes.answer(home.serverId, '/v1/features/authenticated', {
-            select: async () => {
-                entered.resolve();
-                await releaseFeatures.promise;
-                return { body: { ...features, homeConnectionDescriptor: { ...descriptor, revision: 2 } } };
-            },
-        });
-        homes.answer(home.serverId, '/v1/machines', { body: [] });
+    it.each(['revision update', 'first adoption'] as const)(
+        'defers cold Account reads until authenticated feature discovery resolves a descriptor %s',
+        async (scenario) => {
+            const home = await addHome(scenario === 'first adoption' ? 'cold-first-descriptor' : 'cold-descriptor-home');
+            if (!home.credentials) throw new Error('The Home needs a signed-in Account');
+            const { adoptHomeProfile, getServerProfileById, setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+            const descriptor = {
+                v: 1 as const, homeServerIdentityId: scenario === 'first adoption' ? 'srv_cold_first_descriptor' : 'srv_cold_descriptor_home',
+                canonicalServerUrl: home.serverUrl, revision: 1,
+                endpoints: [{ kind: 'https' as const, url: home.serverUrl }],
+            };
+            if (scenario === 'revision update') {
+                await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation', descriptor });
+            } else {
+                const identified = await setServerProfileIdentityForUrl(home.serverUrl, descriptor.homeServerIdentityId);
+                expect(identified?.serverIdentityId).toBe(descriptor.homeServerIdentityId);
+                expect(identified?.homeConnectionDescriptor).toBeUndefined();
+            }
+            const features = createRootLayoutFeaturesResponse({
+                capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
+            });
+            homes.answer(home.serverId, '/v1/features', { body: features });
+            let discoveryEntered = false;
+            const releaseFeatures = createDeferred<void>();
+            releases.add(() => releaseFeatures.resolve());
+            homes.answer(home.serverId, '/v1/features/authenticated', {
+                select: async () => {
+                    discoveryEntered = true;
+                    await releaseFeatures.promise;
+                    return { body: { ...features, homeConnectionDescriptor: { ...descriptor, revision: scenario === 'first adoption' ? 1 : 2 } } };
+                },
+            });
+            homes.answer(home.serverId, '/v1/machines', { body: [] });
 
-        await selectHome(home);
-        const restore = connection.restoreConnectionToActiveServer(home.credentials);
-        const outcome = restore.then(() => 'restored', () => 'failed');
-        try {
-            await entered.promise;
-            await flushHookEffects();
-            const bootPaths = ['/v1/account/encryption/currentness', '/v2/cursor',
-                '/v1/account/profile?includeDeploymentArrival=1&includeRepairCandidates=1', '/v2/account/settings'];
-            const counts = () => bootPaths.map(path => homes.requests.filter(request => request.path === path).length);
-            expect(counts()).toEqual([0, 0, 0, 0]);
-            releaseFeatures.resolve();
-            await expect(outcome).resolves.toBe('restored');
-            await expect(connection.switchConnectionToActiveServer()).resolves.toEqual(home.credentials);
-            await vi.waitFor(() => expect(counts()).toEqual([1, 1, 1, 1]));
-        } finally {
-            releaseFeatures.resolve();
-            await outcome;
-        }
-    });
+            await selectHome(home);
+            const restore = connection.restoreConnectionToActiveServer(home.credentials);
+            const outcome = restore.then(() => 'restored', () => 'failed');
+            try {
+                const bootPaths = ['/v1/account/encryption/currentness', '/v2/cursor',
+                    '/v1/account/profile?includeDeploymentArrival=1&includeRepairCandidates=1', '/v2/account/settings'];
+                const counts = () => bootPaths.map(path => homes.requests.filter(request => request.path === path).length);
+                await vi.waitFor(() => expect(discoveryEntered || counts().some(Boolean)).toBe(true));
+                await flushHookEffects();
+                expect(counts()).toEqual([0, 0, 0, 0]);
+                releaseFeatures.resolve();
+                await expect(outcome).resolves.toBe('restored');
+                expect(getServerProfileById(home.serverId)?.homeConnectionDescriptor?.revision).toBe(scenario === 'first adoption' ? 1 : 2);
+                await expect(connection.switchConnectionToActiveServer()).resolves.toEqual(home.credentials);
+                await vi.waitFor(() => expect(counts()).toEqual([1, 1, 1, 1]));
+            } finally {
+                releaseFeatures.resolve();
+                await outcome;
+            }
+        },
+    );
 
     it('settles both concurrent cold restores when the only currentness request fails', async () => {
         const home = await addHomeWithFailedAdmission('concurrent-failed-personal-home');
