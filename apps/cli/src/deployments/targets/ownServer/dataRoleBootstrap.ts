@@ -6,7 +6,13 @@ import { assertOwnServerDataQuerySupportedEngine, ownServerMysqlWriteRolePrivile
 import { postgresqlWriteRoleGuardSql } from '@happier-dev/deployment-protocol';
 
 const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
-const mysqlIdentifier = (value: string) => `\`${value.replaceAll('`', '``')}\``;
+
+async function readMysqlRoleGrant(run: (sql: string) => Promise<string>, role: 'happier_ro' | 'happier_rw', database: string) {
+    const [existing, partialRevokes] = (await run(`SELECT IF(EXISTS(SELECT 1 FROM mysql.user WHERE User='${role}' AND Host='127.0.0.1'),'exists','absent'), @@GLOBAL.partial_revokes;`)).split('\t');
+    if ((existing !== 'exists' && existing !== 'absent') || (partialRevokes !== '0' && partialRevokes !== '1')) return null;
+    const grantDatabase = mysqlGrantDatabaseName(database, partialRevokes === '1');
+    return { existing, grantDatabase, grantIdentifier: quoteMysqlIdentifier(grantDatabase) };
+}
 
 function runOwnServerPostgresqlAdmin(input: Readonly<{ database: string; port?: number; signal: AbortSignal }>,
     sql: string, native: OwnServerDataQueryNative, loopback?: true) {
@@ -104,10 +110,11 @@ ${proof}HAPPIER_PROOF
         if (ready.exitCode !== 0 || ready.stdoutTruncated || ready.stdout.trim() !== '1') return refuse('read_role_unavailable');
     } else {
         const account = "'happier_ro'@'127.0.0.1'";
-        const exists = await run(`SELECT IF(EXISTS(SELECT 1 FROM mysql.user WHERE User='happier_ro' AND Host='127.0.0.1'),'exists','absent');`);
-        if (exists !== 'exists' && exists !== 'absent') return refuse('read_role_unavailable');
+        const grant = await readMysqlRoleGrant(run, 'happier_ro', input.database);
+        if (!grant) return refuse('read_role_unavailable');
+        const { existing: exists, grantDatabase, grantIdentifier } = grant;
         const verifyRole = async () => {
-            const authorized = await run(`${ownServerReadOnlyRoleGuardSql(engine, { mysqlGrantee: account, database: input.database })}\nSELECT @happier_query_authorized;`);
+            const authorized = await run(`${ownServerReadOnlyRoleGuardSql(engine, { mysqlGrantee: account, database: grantDatabase })}\nSELECT @happier_query_authorized;`);
             if (authorized !== '1') return refuse('read_role_unavailable');
         };
         if (exists === 'exists') await verifyRole();
@@ -118,7 +125,7 @@ SET @role_statement=CONCAT('${exists === 'exists' ? 'ALTER' : 'CREATE'} USER ${a
 PREPARE happier_role_setup FROM @role_statement;
 EXECUTE happier_role_setup;
 DEALLOCATE PREPARE happier_role_setup;
-${exists === 'absent' ? `GRANT SELECT, SHOW VIEW ON ${mysqlIdentifier(input.database)}.* TO ${account};` : ''}
+${exists === 'absent' ? `GRANT SELECT, SHOW VIEW ON ${grantIdentifier}.* TO ${account};` : ''}
 `);
         if (exists === 'absent') {
             // MySQL account DDL is not transactional. Refused setup must leave
@@ -220,9 +227,9 @@ async function bootstrapMysqlWriteRole(input: Readonly<{ engine: 'mysql'; databa
         return result.stdout.trim();
     };
     const account = "'happier_rw'@'127.0.0.1'";
-    const [exists, partialRevokes] = (await run(`SELECT IF(EXISTS(SELECT 1 FROM mysql.user WHERE User='happier_rw' AND Host='127.0.0.1'),'exists','absent'), @@GLOBAL.partial_revokes;`)).split('\t');
-    if ((exists !== 'exists' && exists !== 'absent') || (partialRevokes !== '0' && partialRevokes !== '1')) return refuse('write_role_unavailable');
-    const grantDatabase = mysqlGrantDatabaseName(input.database, partialRevokes === '1');
+    const grant = await readMysqlRoleGrant(run, 'happier_rw', input.database);
+    if (!grant) return refuse('write_role_unavailable');
+    const { existing: exists, grantDatabase, grantIdentifier } = grant;
     const verifyRole = async (beforeGrant?: true) => {
         const authorized = await run(`${ownServerWriteRoleGuardSql('mysql', { database: grantDatabase, beforeGrant })}\nSELECT @happier_query_authorized;`);
         if (authorized !== '1') return refuse('write_role_unavailable');
@@ -235,7 +242,7 @@ SET @role_statement=CONCAT('${exists === 'exists' ? 'ALTER' : 'CREATE'} USER ${a
 PREPARE happier_role_setup FROM @role_statement;
 EXECUTE happier_role_setup;
 DEALLOCATE PREPARE happier_role_setup;
-GRANT ${ownServerMysqlWriteRolePrivileges.join(', ')} ON ${quoteMysqlIdentifier(grantDatabase)}.* TO ${account};
+GRANT ${ownServerMysqlWriteRolePrivileges.join(', ')} ON ${grantIdentifier}.* TO ${account};
 `);
     if (exists === 'absent') {
         await verifyRole();

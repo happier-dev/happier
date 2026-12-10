@@ -73,7 +73,7 @@ describe('reviewed database read-role setup', () => {
         const requests: Parameters<OwnServerDataQueryNative['run']>[0][] = [];
         const native: OwnServerDataQueryNative = { async run(request) {
             requests.push(request);
-            return { exitCode: 0, stdout: requests.length === 1 ? 'exists\n' : '0\n', stdoutTruncated: false };
+            return { exitCode: 0, stdout: requests.length === 1 ? 'exists\t0\n' : '0\n', stdoutTruncated: false };
         } };
         await expect(bootstrapOwnServerReadOnlyDataRoleForHost(input, native))
             .rejects.toMatchObject({ code: 'read_role_unavailable' });
@@ -88,7 +88,7 @@ describe('reviewed database read-role setup', () => {
         const native: OwnServerDataQueryNative = { async run(request) {
             const sql = Buffer.from(request.stdin).toString();
             if (request.argv[0] === 'sh') return { exitCode: 0,
-                stdout: sql.includes('SELECT IF(EXISTS') ? 'absent\n' : sql.includes('SELECT @happier_query_authorized') ? '1\n' : '', stdoutTruncated: false };
+                stdout: sql.includes('SELECT IF(EXISTS') ? 'absent\t0\n' : sql.includes('SELECT @happier_query_authorized') ? '1\n' : '', stdoutTruncated: false };
             rolePassword = request.env.MYSQL_PWD;
             return { exitCode: 0, stdout: '1\n', stdoutTruncated: false };
         } };
@@ -97,14 +97,21 @@ describe('reviewed database read-role setup', () => {
     });
 
     it.each(['postgresql', 'mysql'] as const)('requires the dedicated %s login to return its readiness value', async engine => {
+        let attemptedRoleLogin = false;
         const native: OwnServerDataQueryNative = { async run(request) {
             const sql = Buffer.from(request.stdin).toString();
-            if (request.argv[0] === 'sh') return { exitCode: 0, stdout: sql.includes('SELECT IF(EXISTS') ? 'absent\n'
+            if (engine === 'postgresql') {
+                attemptedRoleLogin = request.argv[0] === 'sh' && sql.includes('--username=happier_ro');
+                return { exitCode: 0, stdout: '', stdoutTruncated: false };
+            }
+            if (request.argv[0] === 'sh') return { exitCode: 0, stdout: sql.includes('SELECT IF(EXISTS') ? 'absent\t0\n'
                 : sql.includes('SELECT @happier_query_authorized') ? '1\n' : '', stdoutTruncated: false };
+            attemptedRoleLogin = true;
             return { exitCode: 0, stdout: '', stdoutTruncated: false };
         } };
         await expect(bootstrapOwnServerReadOnlyDataRoleForHost({ ...input, engine }, native))
             .rejects.toMatchObject({ code: 'read_role_unavailable' });
+        expect(attemptedRoleLogin).toBe(true);
     });
 
     it('keeps a new role with inherited server privileges locked when setup refuses', async () => {
@@ -117,7 +124,7 @@ describe('reviewed database read-role setup', () => {
                 // leaving the real bootstrap SQL and grant policy unmocked.
                 if (sql.includes('CREATE') && sql.includes('USER')) accountLocked = sql.includes('ACCOUNT LOCK');
                 if (sql.includes('ACCOUNT UNLOCK')) accountLocked = false;
-                return { exitCode: 0, stdout: sql.includes('SELECT IF(EXISTS') ? 'absent\n'
+                return { exitCode: 0, stdout: sql.includes('SELECT IF(EXISTS') ? 'absent\t0\n'
                     : sql.includes('SELECT @happier_query_authorized') ? '0\n' : '', stdoutTruncated: false };
             }
             readRoleLogin = true;
