@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { watch } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, watch as watchFiles, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { dirname, join, sep } from 'node:path';
@@ -1061,13 +1061,32 @@ for (const target of ['compiler leaf', 'outer heartbeat']) {
       },
     }));
     const pnpm = resolvePnpmCommandInvocation(['--silent', 'run', 'root-suite']);
+    const pidFiles = target === 'outer heartbeat' ? [setup.pidFile, setup.workerPidFile] : [setup.pidFile];
+    const watchController = new AbortController();
+    const watcher = watchFiles(setup.root, { signal: watchController.signal });
+    const ready = (async () => {
+      for await (const event of watcher) {
+        if (!event.filename || !pidFiles.includes(join(setup.root, event.filename))) continue;
+        const pids = await Promise.all(pidFiles.map(async file => {
+          try { return Number(await readFile(file, 'utf8')); }
+          catch (error) { if (error.code === 'ENOENT') return 0; throw error; }
+        }));
+        if (pids.every(pid => Number.isInteger(pid) && pid > 0)) return pids;
+      }
+    })();
     const { child, stderr } = setup.start([heartbeatRunner, '--', pnpm.command, ...pnpm.args], { env: directCompilerEnv });
-    // The marker belongs only to the substituted compiler, before any signal is sent.
-    await waitUntil(() => readFile(setup.pidFile).then(() => true, () => false), () => `fake compiler did not start: ${stderr()}`);
+    const exited = once(child, 'close');
+    let pids;
+    try {
+      pids = await Promise.race([ready, exited.then(([status, signal]) => {
+        assert.fail(`root suite exited before compiler readiness (${status ?? signal}): ${stderr()}`);
+      })]);
+    } finally {
+      watchController.abort();
+    }
+    const [compilerPid, workerPid] = pids;
     assert.equal(JSON.parse(await readFile(suiteStartedFile, 'utf8')).pnpm.split(' ')[0],
       repositoryPackageManager.replace('pnpm@', 'pnpm/').split('+')[0]);
-    const compilerPid = Number(await readFile(setup.pidFile, 'utf8'));
-    const exited = once(child, 'exit');
     if (target === 'compiler leaf') {
       process.kill(compilerPid, 'SIGTERM');
       assert.deepEqual(await exited, [1, null], stderr());
@@ -1075,8 +1094,6 @@ for (const target of ['compiler leaf', 'outer heartbeat']) {
       assert.equal(await readFile(sentinelFile, 'utf8'), 'attempted');
       assert.match(stderr(), /^Root typecheck suite failures:\n- compiler-leaf: exited with status 143$/m);
     } else {
-      await waitUntil(() => readFile(setup.workerPidFile).then(() => true, () => false), 'native worker did not start');
-      const workerPid = Number(await readFile(setup.workerPidFile, 'utf8'));
       child.kill('SIGTERM');
       await waitUntil(() => !alive(compilerPid) && !alive(workerPid), 'compiler or native worker survived outer cancellation');
       assert.deepEqual(await exited, [null, 'SIGTERM'], stderr());
