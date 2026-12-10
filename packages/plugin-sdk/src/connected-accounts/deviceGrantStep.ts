@@ -1,6 +1,9 @@
 import type { HttpService } from '../services/io.js';
 import type { PluginConnectedAccountDevicePollResult as ConnectedAccountDevicePollResult } from '../services/connectedAccounts.js';
 
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+
 export type DeviceGrantStepInput<T> = Readonly<{
   http: Pick<HttpService, 'request'>;
   url: string;
@@ -26,7 +29,7 @@ export async function requestDeviceGrantStep<T>(
     response = await input.http.request({
       url: input.url, method: 'POST', redirect: 'error',
       headers: { ...input.headers, Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new TextEncoder().encode(new URLSearchParams(input.fields).toString()),
+      body: UTF8_ENCODER.encode(new URLSearchParams(input.fields).toString()),
     }, options);
   } catch (error) {
     if (options?.signal?.aborted) throw error;
@@ -34,7 +37,7 @@ export async function requestDeviceGrantStep<T>(
   }
   options?.signal?.throwIfAborted();
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(response.body)); } catch {
+  try { body = JSON.parse(UTF8_DECODER.decode(response.body)); } catch {
     return failure('unavailable', 'device_grant_response_invalid', 'The device authorization token endpoint returned an invalid response.');
   }
   const error = body !== null && typeof body === 'object' && !Array.isArray(body)

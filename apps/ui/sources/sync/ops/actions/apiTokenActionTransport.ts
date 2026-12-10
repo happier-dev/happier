@@ -1,9 +1,10 @@
 import { projectExternalActionHttpFailureV1, ExternalActionHttpErrorSchema, ExternalActionRequestEnvelopeV1Schema, parseExternalActionResponseEnvelopeV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { PUBLIC_ACTION_INPUT_SCHEMAS, PUBLIC_ACTION_OUTPUT_SCHEMAS, PublicActionIdSchema, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
+import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
+import type { ActionSpec } from '@happier-dev/protocol/actions/specs/definition';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ServerFetch } from '@/sync/http/client';
 import { safeParse, type core } from 'zod/mini';
 export type ApiTokenActionTransport = Readonly<{
@@ -11,14 +12,39 @@ export type ApiTokenActionTransport = Readonly<{
     target?: ExternalActionTargetV1;
     onActionAcknowledged?: (actionId: ActionId, result: unknown) => void;
 }>;
+type PublicApiActionSpec = ActionSpec & Readonly<{ outputSchema: NonNullable<ActionSpec['outputSchema']> }>;
+async function loadPublicApiActionSpec(actionId: ActionId): Promise<PublicApiActionSpec | undefined> {
+    let spec = await loadActionSpecAsync(actionId);
+    if (!spec && ActionIdSchema.safeParse(actionId).success) {
+        const { findActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+        spec = findActionSpec(actionId);
+    }
+    return spec !== undefined && spec.surfaces.api === true && spec.outputSchema !== undefined
+        ? spec as PublicApiActionSpec
+        : undefined;
+}
+function readPublicApiInputSchema(spec: PublicApiActionSpec): core.$ZodType<unknown> {
+    const apiBinding = spec.surfaceBindings?.api;
+    return (apiBinding && 'inputSchema' in apiBinding && apiBinding.inputSchema
+        ? apiBinding.inputSchema
+        : spec.inputSchema) as unknown as core.$ZodType<unknown>;
+}
+function readPublicApiOutputSchema(spec: PublicApiActionSpec): core.$ZodType<unknown> {
+    const apiBinding = spec.surfaceBindings?.api;
+    return (apiBinding && 'outputSchema' in apiBinding && apiBinding.outputSchema
+        ? apiBinding.outputSchema
+        : spec.outputSchema) as unknown as core.$ZodType<unknown>;
+}
 export async function executeApiTokenAction(transport: ApiTokenActionTransport, actionId: ActionId, input: unknown, context?: ActionExecutorContext): Promise<ActionExecuteResult> {
     const refused = (code: string): ActionExecuteFailure => ({ ok: false, errorCode: code, error: code });
-    const publicId = PublicActionIdSchema.safeParse(actionId);
-    if (!publicId.success) return refused('unsupported_action');
+    const spec = await loadPublicApiActionSpec(actionId);
+    if (!spec) return refused('unsupported_action');
     let body: unknown;
     try {
-        const projection = actionId === 'session.spawn_new' ? projectSessionSpawnNewApiRequest(input) : { input, target: transport.target };
-        const inputSchema: core.$ZodType<unknown> = PUBLIC_ACTION_INPUT_SCHEMAS[publicId.data];
+        const projection = actionId === 'session.spawn_new'
+            ? (await import('@happier-dev/protocol/actions/specs/session/lifecycle')).projectSessionSpawnNewApiRequest(input)
+            : { input, target: transport.target };
+        const inputSchema = readPublicApiInputSchema(spec);
         const parsedInput = safeParse(inputSchema, projection.input);
         if (!parsedInput.success) return actionInputValidationFailure(parsedInput.error);
         const validatedInput = parsedInput.data;
@@ -45,7 +71,7 @@ export async function executeApiTokenAction(transport: ApiTokenActionTransport, 
     if (!parsed || parsed.actionId !== actionId || parsed.requestId !== undefined) return refused('invalid_action_output');
     if (!parsed.execution.ok) return parsed.execution;
     // This generic transport returns unknown; each Action's schema still validates its payload.
-    const outputSchema: core.$ZodType<unknown> = PUBLIC_ACTION_OUTPUT_SCHEMAS[publicId.data];
+    const outputSchema = readPublicApiOutputSchema(spec);
     const output = safeParse(outputSchema, parsed.execution.result);
     context?.signal?.throwIfAborted();
     if (output.success) transport.onActionAcknowledged?.(actionId, output.data);

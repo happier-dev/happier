@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
@@ -247,7 +248,7 @@ function readFastToolBrowserResultMedia(value: unknown): readonly BrowserScreens
       const parsed = BrowserScreenshotMediaReferenceV1Schema.safeParse(record);
       if (!parsed.success) throw new BrowserMediaUnavailableError();
       const existing = references.get(parsed.data.mediaId);
-      if (existing && JSON.stringify(existing) !== JSON.stringify(parsed.data)) throw new BrowserMediaUnavailableError();
+      if (existing && !isDeepStrictEqual(existing, parsed.data)) throw new BrowserMediaUnavailableError();
       references.set(parsed.data.mediaId, parsed.data);
       return;
     }

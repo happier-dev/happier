@@ -1,3 +1,4 @@
+const UTF8_ENCODER = new TextEncoder();
 import { PluginError } from '../errors.js';
 import { PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '../collections.js';
 import type { JsonValue } from '../identity.js';
@@ -337,7 +338,7 @@ export function createInMemoryAccountCollection<TDefinition extends PluginAccoun
                 throw invalidValueError('Collection batch measurement requires at least one operation');
             }
             const encodedBytes = (value: unknown): number => (
-                new TextEncoder().encode(JSON.stringify(value)).byteLength
+                UTF8_ENCODER.encode(JSON.stringify(value)).byteLength
             );
             return {
                 overheadEncodedBytes: encodedBytes({ pluginId, collectionId: definition.id, operations: [] }),

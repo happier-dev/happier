@@ -2,6 +2,8 @@ import type { HttpResponse } from '../services/io.js';
 import { ConnectedServiceQuotaFetchError } from './auth.js';
 import { parseRetryAfterHeader } from './quotaTiming.js';
 
+const UTF8_DECODER = new TextDecoder();
+
 /**
  * Read a quota document while preserving the original HTTP refusal or cancellation.
  * @realm daemon
@@ -36,7 +38,7 @@ export async function readConnectedAccountQuotaHttp(input: Readonly<{
         });
     }
     try {
-        return JSON.parse(new TextDecoder().decode(response.body)) as unknown;
+        return JSON.parse(UTF8_DECODER.decode(response.body)) as unknown;
     } catch {
         throw new ConnectedServiceQuotaFetchError(`${input.serviceName} quota response is malformed`, { quotaFetchErrorCode: 'malformed' });
     }

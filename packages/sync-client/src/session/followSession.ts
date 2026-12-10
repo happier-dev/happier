@@ -6,6 +6,46 @@ import { drainSessionMessagesAfter } from '../messages/drainSessionMessagesAfter
 import { repairSessionMessagesTargets, type SessionMessageRepairTarget } from '../messages/repairSessionMessagesTargets.js';
 import { throwIfAborted } from '../abortSignal.js';
 
+const IGNORED_UPDATE_BODY_TYPES: ReadonlySet<string> = new Set([
+  'new-session',
+  'delete-session',
+  'pending-changed',
+  'automation-upsert',
+  'automation-delete',
+  'automation-run-updated',
+  'automation-run-state-changed',
+  'automation-assignment-updated',
+  'automation-source-status-updated',
+  'account-change',
+  'update-account',
+  'account-settings-changed',
+  'new-machine',
+  'update-machine',
+  'new-artifact',
+  'update-artifact',
+  'delete-artifact',
+  'relationship-updated',
+  'new-feed-post',
+  'kv-batch-update',
+  'session-shared',
+  'session-share-updated',
+  'session-share-revoked',
+  'public-share-created',
+  'public-share-updated',
+  'public-share-deleted',
+]);
+const IGNORED_EPHEMERAL_TYPES: ReadonlySet<string> = new Set([
+  'activity',
+  'machine-activity',
+  'machine-status',
+  'machine-work-summary-changed',
+  'execution-run-updated',
+  'session-personal-event',
+  'local-service-public-preview-changed',
+  'usage',
+  'team-credential-usage-changed',
+]);
+
 export type OpenedSessionMessage = Readonly<SessionMessageV1 & { opened: OpenSessionStoredContentResult }>;
 export type SessionUpdateBody = Extract<UpdateBody, { t: 'update-session' }>;
 export type TranscriptStreamSegmentEphemeralMessage = Extract<EphemeralUpdate, { type: 'transcript-stream-segment' }>;
@@ -87,23 +127,41 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
           if (gapTarget !== null && lastSeq >= gapTarget) gapTarget = null;
           if (needsDrain) continue;
         }
-        for (const seq of messages.keys()) if (seq <= lastSeq) messages.delete(seq);
-        let nextSeq: number | null = null;
-        for (const seq of messages.keys()) if (nextSeq === null || seq < nextSeq) nextSeq = seq;
-        if (nextSeq !== null) {
-          if (nextSeq !== lastSeq + 1 && nextSeq !== gapTarget) {
-            gapTarget = nextSeq;
-            needsDrain = true;
+        if (messages.size > 0) {
+          const expectedSeq = lastSeq + 1;
+          const nextInOrder = messages.get(expectedSeq);
+          if (nextInOrder !== undefined) {
+            messages.delete(expectedSeq);
+            const row = await opened(nextInOrder);
+            throwIfAborted(controller.signal);
+            lastSeq = row.seq;
+            gapTarget = null;
+            emit({ kind: 'messages', messages: [row], source: 'live' });
             continue;
           }
-          const message = messages.get(nextSeq)!;
-          messages.delete(nextSeq);
-          const row = await opened(message);
-          throwIfAborted(controller.signal);
-          lastSeq = row.seq;
-          gapTarget = null;
-          emit({ kind: 'messages', messages: [row], source: 'live' });
-          continue;
+          let nextSeq: number | null = null;
+          for (const seq of messages.keys()) {
+            if (seq <= lastSeq) {
+              messages.delete(seq);
+            } else if (nextSeq === null || seq < nextSeq) {
+              nextSeq = seq;
+            }
+          }
+          if (nextSeq !== null) {
+            if (nextSeq !== expectedSeq && nextSeq !== gapTarget) {
+              gapTarget = nextSeq;
+              needsDrain = true;
+              continue;
+            }
+            const message = messages.get(nextSeq)!;
+            messages.delete(nextSeq);
+            const row = await opened(message);
+            throwIfAborted(controller.signal);
+            lastSeq = row.seq;
+            gapTarget = null;
+            emit({ kind: 'messages', messages: [row], source: 'live' });
+            continue;
+          }
         }
         if (revisionsHead < revisions.length) {
           if (revisionsDirty) {
@@ -176,6 +234,7 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
       if (data && typeof data === 'object' && 'body' in data) {
         const body = data.body;
         if (body && typeof body === 'object' && 't' in body) {
+          if (typeof body.t === 'string' && IGNORED_UPDATE_BODY_TYPES.has(body.t)) return;
           const id = (body.t === 'new-message' || body.t === 'message-updated') && 'sid' in body ? body.sid
             : body.t === 'update-session' && 'id' in body ? body.id : undefined;
           if (typeof id === 'string' && id !== params.sessionId) return;
@@ -198,9 +257,12 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
       wake();
     }));
     detach.push(params.connection.on('ephemeral', (data) => {
-      if (data && typeof data === 'object' && 'type' in data && 'sessionId' in data
-        && (data.type === 'transcript-stream-segment' || data.type === 'transcript-stream-segment-delta')
-        && typeof data.sessionId === 'string' && data.sessionId !== params.sessionId) return;
+      if (data && typeof data === 'object' && 'type' in data) {
+        if (typeof data.type === 'string' && IGNORED_EPHEMERAL_TYPES.has(data.type)) return;
+        if ('sessionId' in data
+          && (data.type === 'transcript-stream-segment' || data.type === 'transcript-stream-segment-delta')
+          && typeof data.sessionId === 'string' && data.sessionId !== params.sessionId) return;
+      }
       const parsed = EphemeralUpdateSchema.safeParse(data);
       if (!parsed.success) { fail(parsed.error); return; }
       const event = parsed.data;

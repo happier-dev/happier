@@ -35,6 +35,7 @@ export type ManualTokenConnectedAccountDefinition = Readonly<{
   }>;
 }>;
 
+const UTF8_DECODER = new TextDecoder();
 const validToken = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && !/[\r\n]/u.test(value);
 const operationSignal = (context: { signal: AbortSignal }, signal?: AbortSignal) => signal ? AbortSignal.any([context.signal, signal]) : context.signal;
 export const formatManualTokenAuthorization = (binding: ManualTokenHeaderBinding, token: string) => typeof binding.scheme === 'function'
@@ -98,7 +99,7 @@ export function createManualTokenConnectedAccount(definition: ManualTokenConnect
     if (response.finalUrl !== request.url || response.status >= 300 && response.status < 400) return unexpected();
     // A refusal needs no decodable body; a malformed 401 still says the key was refused.
     let value: unknown;
-    try { value = JSON.parse(new TextDecoder().decode(response.body)); } catch { value = undefined; }
+    try { value = JSON.parse(UTF8_DECODER.decode(response.body)); } catch { value = undefined; }
     const rejection = definition.probe.rejection?.(response.status, value);
     if (rejection) return rejection;
     if (response.status === 401 || response.status === 403) return refused();

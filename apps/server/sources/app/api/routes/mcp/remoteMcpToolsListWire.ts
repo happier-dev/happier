@@ -40,6 +40,7 @@ export interface RemoteMcpToolsListCatalog {
     getCompactGzipTail(): RemoteMcpGzipTail;
     getBrotliPrefix(resultPrefixUtf8: Buffer): Promise<Buffer>;
     getCompactBrotliPrefix(resultPrefixUtf8: Buffer): Promise<Buffer>;
+    getSearchHaystacks(): readonly string[];
 }
 
 /**
@@ -454,6 +455,7 @@ export function createRemoteMcpToolsListCatalog(
     let cachedCompactUtf8Buffer: Buffer | null = null;
     let cachedCompactGzipTail: RemoteMcpGzipTail | null = null;
     let cachedCompactBrotliPrefixLoader: ((resultPrefixUtf8: Buffer) => Promise<Buffer>) | null = null;
+    let cachedSearchHaystacks: readonly string[] | null = null;
     const loadFullBrotliPrefix = createBrotliPrefixCache(wireToolsUtf8Buffer);
 
     const getCompactTools = (): readonly RemoteMcpWireTool[] => {
@@ -504,6 +506,12 @@ export function createRemoteMcpToolsListCatalog(
         getCompactBrotliPrefix(resultPrefixUtf8: Buffer): Promise<Buffer> {
             cachedCompactBrotliPrefixLoader ??= createBrotliPrefixCache(getCompactUtf8Buffer());
             return cachedCompactBrotliPrefixLoader(resultPrefixUtf8);
+        },
+        getSearchHaystacks(): readonly string[] {
+            cachedSearchHaystacks ??= Object.freeze(
+                wireTools.map((tool) => `${tool.name} ${tool.description} ${tool.annotations.title ?? ""}`.toLowerCase()),
+            );
+            return cachedSearchHaystacks;
         },
     });
 }
@@ -604,16 +612,28 @@ function parseRemoteMcpToolsListParams(rawParams: unknown): ParsedToolsListOptio
 
 function filterToolsByQuery(
     tools: readonly RemoteMcpWireTool[],
+    searchHaystacks: readonly string[],
     query: string,
 ): readonly RemoteMcpWireTool[] {
     const tokens = query.toLowerCase().split(/\s+/u).filter(Boolean);
     if (tokens.length === 0) {
         return tools;
     }
-    return tools.filter((tool) => {
-        const haystack = `${tool.name} ${tool.description} ${tool.annotations.title ?? ""}`.toLowerCase();
-        return tokens.every((token) => haystack.includes(token));
-    });
+    const matched: RemoteMcpWireTool[] = [];
+    for (let i = 0; i < tools.length; i += 1) {
+        const haystack = searchHaystacks[i]!;
+        let allMatch = true;
+        for (let t = 0; t < tokens.length; t += 1) {
+            if (!haystack.includes(tokens[t]!)) {
+                allMatch = false;
+                break;
+            }
+        }
+        if (allMatch) {
+            matched.push(tools[i]!);
+        }
+    }
+    return matched;
 }
 
 function sendEncodedToolsListReply(
@@ -694,7 +714,7 @@ export async function sendRemoteMcpToolsListResponse(input: Readonly<{
 
     // Paginated and/or query-filtered path.
     const baseTools = parsed.compact ? catalog.compactWireTools : catalog.wireTools;
-    const matched = parsed.query.length > 0 ? filterToolsByQuery(baseTools, parsed.query) : baseTools;
+    const matched = parsed.query.length > 0 ? filterToolsByQuery(baseTools, catalog.getSearchHaystacks(), parsed.query) : baseTools;
 
     const offset = parsed.decodedCursor?.o ?? 0;
     if (offset > 0 && offset >= matched.length) {

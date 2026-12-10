@@ -2,7 +2,7 @@ import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTIO
 import { CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { TEAM_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/teams';
 import { MACHINE_PROVISIONERS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
@@ -21,7 +21,7 @@ export function isManagedProvisionerCatalogHttpPurpose(
             && path === '/v4/connect/qualified/accounts' && pairs.size === 1 && pairs.has('service');
     }
     if (effectActionId !== TEAM_LIST_ACTION_ID_V1 && effectActionId !== TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1) return false;
-    const transport = getActionSpec(effectActionId).serverTransport;
+    const transport = TEAM_ACTION_SPECS.find((spec) => spec.id === effectActionId)?.serverTransport;
     if (proof.method.toUpperCase() !== 'POST' || proof.path !== transport?.path) return false;
     if (effectActionId === TEAM_LIST_ACTION_ID_V1) {
         const request = TeamsListInputV1Schema.safeParse(proof.body);

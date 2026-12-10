@@ -1,8 +1,8 @@
 import { DeploymentDomainAddAdmissionInputV1Schema, DeploymentDomainRemoveAdmissionInputV1Schema,
-    DeploymentDomainTransitionInputV1Schema, DeploymentDomainPreparedContentInputV1Schema, isDeploymentDomainChildActionIdV1,
+    DeploymentDomainTransitionInputV1Schema, DeploymentDomainPreparedContentInputV1Schema,
     type DeploymentDomainAddAdmissionInputV1, type DeploymentDomainRemoveAdmissionInputV1,
-    type DeploymentDomainTransitionInputV1, type DeploymentDomainPreparedContentInputV1,
-    deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol';
+    type DeploymentDomainTransitionInputV1, type DeploymentDomainPreparedContentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { deploymentChildEffectActionIdForRootV1, isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { ExternalActionExecutionAuthorizationBindingV1, ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectDeploymentNativeAdmissionV1, isDeploymentDomainNativeAdmissionV1,
     matchesDeploymentDomainPreparedInputV1 } from '@happier-dev/protocol/actions/externalActionApi';

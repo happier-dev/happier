@@ -1,6 +1,7 @@
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { isBackendTargetDisabledByAccountSettings, type AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { decodeScmDiffSummaryModelOverride, encodeScmDiffSummaryModelOverride, type ScmDiffSummaryCatalogMutationServicesV1,
     type ScmDiffSummaryCatalogUnavailableTargetV1 } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -158,7 +159,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
             && readCurrentContributionRegistry() === registry
             && accountIsCurrent(lifetime)
             && (!acpCatalog || readAccountSnapshot()?.acpCatalog === acpCatalog)
-            && JSON.stringify(current.backendEnabledByTargetKey) === JSON.stringify(settings.backendEnabledByTargetKey) };
+            && sameStrictJsonValue(current.backendEnabledByTargetKey, settings.backendEnabledByTargetKey, { omitUndefinedObjectMembers: true }) };
     };
     const services: CliSettingsCatalogServicesV1 = {
         isCurrent: async () => {
@@ -195,7 +196,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
             }));
             if (selectedValue && resolveVoiceAgentCatalogSelectionV1(bundledEntries, selectedValue)) {
                 return { entries: bundledEntries, isCurrent: latest => !params.signal?.aborted
-                    && JSON.stringify(latest.backendEnabledByTargetKey) === JSON.stringify(settings.backendEnabledByTargetKey) };
+                    && sameStrictJsonValue(latest.backendEnabledByTargetKey, settings.backendEnabledByTargetKey, { omitUndefinedObjectMembers: true }) };
             }
             // Automatic Voice selection is UI-local (sticky/preferred computer), not this process.
             // Fixed computers use exact machine evidence; native fallback is admitted only for this computer.
@@ -249,8 +250,8 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                 && (!registry || readCurrentContributionRegistry() === registry && pluginReloadController.getState().generation === generation)
                 && getActiveAccountSettingsSnapshotLifetimeToken() === lifetime && (!catalog || readActiveAcpCatalog() === catalog)
                 && params.voiceOwner?.voiceSettingsParse(latest.voice).providerId === voice.providerId
-                && JSON.stringify(params.voiceOwner?.voiceSettingsParse(latest.voice).executionMachine) === JSON.stringify(voice.executionMachine)
-                && JSON.stringify(latest.backendEnabledByTargetKey) === JSON.stringify(settings.backendEnabledByTargetKey),
+                && sameStrictJsonValue(params.voiceOwner?.voiceSettingsParse(latest.voice).executionMachine, voice.executionMachine, { omitUndefinedObjectMembers: true })
+                && sameStrictJsonValue(latest.backendEnabledByTargetKey, settings.backendEnabledByTargetKey, { omitUndefinedObjectMembers: true }),
             };
         },
         readScmDiffSummaryCatalog: async (settings, storedValue, options) => {
@@ -405,7 +406,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                         && readCurrentContributionRegistry() === registry
                         && accountIsCurrent(lifetime)
                         && (purposeCatalog?.status !== 'ready' || readAccountSnapshot()?.connectedPurposeCatalog === purposeCatalog)
-                        && JSON.stringify(current.backendEnabledByTargetKey) === JSON.stringify(settings.backendEnabledByTargetKey) };
+                        && sameStrictJsonValue(current.backendEnabledByTargetKey, settings.backendEnabledByTargetKey, { omitUndefinedObjectMembers: true }) };
                 }));
             }
             return readSelectedSummaryCatalog(settings, storedValue);

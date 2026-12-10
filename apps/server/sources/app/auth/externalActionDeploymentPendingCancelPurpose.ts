@@ -1,4 +1,4 @@
-import { DeploymentEnvironmentGetInputV1Schema, DeploymentPendingCancelInputV1Schema } from '@happier-dev/protocol';
+import { DeploymentEnvironmentGetInputV1Schema, DeploymentPendingCancelInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { DEPLOYMENT_PENDING_OPERATION_CANCEL_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentPendingAdmissionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';

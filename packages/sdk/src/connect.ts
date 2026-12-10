@@ -2,8 +2,6 @@ import type { z } from 'zod/mini';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionApprovalRequestCreatedResult, ActionSpec } from '@happier-dev/protocol/actions';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
-import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
-import { ExternalSessionTranscriptReadAfterRequestSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionRequestId';
 import type { AccountApiTokenChildCreateRequestV1, AccountApiTokenSelfV1, AccountApiTokensCreateActionOutputV1, AccountApiTokensRevokeActionOutputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
@@ -159,6 +157,12 @@ let privateLabelV1ModulePromise: Promise<typeof import('@happier-dev/protocol/cr
 function loadPrivateLabelV1Module() {
   privateLabelV1ModulePromise ??= import('@happier-dev/protocol/crypto/privateLabelV1');
   return privateLabelV1ModulePromise;
+}
+
+let externalSessionDaemonRpcPromise: Promise<typeof import('@happier-dev/protocol/sessions/external/daemonRpcV1')> | undefined;
+function loadExternalSessionDaemonRpc() {
+  externalSessionDaemonRpcPromise ??= import('@happier-dev/protocol/sessions/external/daemonRpcV1');
+  return externalSessionDaemonRpcPromise;
 }
 
 const utf8Decoder = new TextDecoder();
@@ -1087,8 +1091,10 @@ function createClient(
       const envelope = protectedInvocation?.request ?? requestBody;
       // The Home sees the linked Session, but the native source is private Action input.
       // Carry its selected receiver in the existing linked-Session request wrapper.
-      const linkedTranscript = actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID
-        && envelope.target?.kind === 'session' ? ExternalSessionTranscriptReadAfterRequestSchema.safeParse(requestInput) : undefined;
+      const linkedTranscript = actionId === 'sessions.external.transcript.readAfter'
+        && envelope.target?.kind === 'session'
+        ? (await loadExternalSessionDaemonRpc()).ExternalSessionTranscriptReadAfterRequestSchema.safeParse(requestInput)
+        : undefined;
       const transportBody = linkedTranscript?.success
         ? { v: 1, machineId: linkedTranscript.data.machineId, envelope } : envelope;
       let body: unknown;
@@ -1352,8 +1358,11 @@ function createClient(
         await executeRequest('execution.run.stream.cancel', input, { target: defaultTarget }, true);
       },
     });
+    let cachedMachineActions: HappierMachineActions | undefined;
     return Object.freeze({
-      actions: createMachineActions(machineRawExecute),
+      get actions() {
+        return (cachedMachineActions ??= createMachineActions(machineRawExecute));
+      },
       apiTokens,
       machines,
       sessions,
@@ -1363,7 +1372,6 @@ function createClient(
     });
   }
 
-  const actions = createActions(rawExecute);
   const sessionTarget = (sessionId: string): ActionTarget => ({ kind: 'session', sessionId });
   const followTranscript = createFollowTranscript(execute, sessionTarget);
   const sessions = createSessions({
@@ -1408,8 +1416,11 @@ function createClient(
     },
   });
 
+  let cachedActions: HappierActions | undefined;
   return Object.freeze({
-    actions,
+    get actions() {
+      return (cachedActions ??= createActions(rawExecute));
+    },
     apiTokens,
     embed,
     machines,

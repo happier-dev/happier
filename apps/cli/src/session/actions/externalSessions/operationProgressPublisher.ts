@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
   clearSessionStateFieldFromMetadata,
   writeSessionStateFieldToMetadata,
@@ -1257,9 +1258,11 @@ export async function publishExternalSessionOperationProgress(input: Readonly<{
       if (
         !current
         || current.request.sessionId !== input.sessionId
-        || JSON.stringify(
+        || !sameStrictJsonValue(
           projectExternalSessionOperationProgressV1(current),
-        ) !== JSON.stringify(selectedProgress)
+          selectedProgress,
+          { omitUndefinedObjectMembers: true },
+        )
       ) {
         throw new Error(
           'external_session_operation_projection_stale_private_record',
@@ -1302,7 +1305,7 @@ export async function publishExternalSessionOperationProgress(input: Readonly<{
       }
       const latestProgress =
         projectExternalSessionOperationProgressV1(latest);
-      if (JSON.stringify(latestProgress) !== JSON.stringify(selectedProgress)) {
+      if (!sameStrictJsonValue(latestProgress, selectedProgress, { omitUndefinedObjectMembers: true })) {
         privateRecordChangedDuringPublish = true;
         selectedProgress = latestProgress;
         allowDifferentTerminalReplacement = false;

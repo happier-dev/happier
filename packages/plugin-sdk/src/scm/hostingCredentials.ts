@@ -1,6 +1,8 @@
 /** @moduleRealm any */
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
+const UTF8_DECODER = new TextDecoder();
+
 function readAuthorization(headers: Readonly<Record<string, string>>): string | null {
   return Object.entries(headers).find(([name]) => name.toLowerCase() === 'authorization')?.[1]?.trim() || null;
 }
@@ -14,7 +16,7 @@ export function readScmHostingBearerToken(headers: Readonly<Record<string, strin
 export function readScmHostingBasicCredentials(headers: Readonly<Record<string, string>>): Readonly<{ username: string; password: string }> | null {
   const encoded = readAuthorization(headers)?.match(/^Basic\s+([A-Za-z0-9+/]+={0,2})$/iu)?.[1];
   if (!encoded) return null;
-  const decoded = new TextDecoder().decode(decodeBase64(encoded));
+  const decoded = UTF8_DECODER.decode(decodeBase64(encoded));
   const separator = decoded.indexOf(':');
   if (separator <= 0) return null;
   const username = decoded.slice(0, separator).trim();
