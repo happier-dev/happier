@@ -110,6 +110,8 @@ const daemonRequests = installSessionActionRpcBoundary(request => request.method
         } },
     }));
 await loadSyncSingletonForTests();
+// Settle the real Action graph before exercising menu callbacks that return void.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { storage } = await import('@/sync/domains/state/storage');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const {
