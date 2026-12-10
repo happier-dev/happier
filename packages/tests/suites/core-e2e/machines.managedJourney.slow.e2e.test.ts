@@ -183,10 +183,13 @@ it(nativeDockerTest, async () => {
       if (!canceled.ok) throw new Error(`Could not cancel the bound guest (${canceled.errorCode})`);
       assert.equal(ManagedCancelOutputV1Schema.parse(canceled.result).machine.creationState, 'canceled');
     };
+    const rawJourneyTimeoutMs = Number(process.env.HAPPIER_E2E_MANAGED_JOURNEY_TIMEOUT_MS);
+    const dockerJourneyTimeoutMs = Number.isSafeInteger(rawJourneyTimeoutMs) && rawJourneyTimeoutMs > 0 ? rawJourneyTimeoutMs : 180_000;
     const result = await runManagedMachineJourney({ fixture, account, controller, ui, testDir,
       provider: { pluginId: 'happier.devcontainer', localId: 'devcontainer' }, selectors, selection: {},
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       guestDirectory: '/workspace', enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
+      deadlineAt: Date.now() + dockerJourneyTimeoutMs,
       requireSshTrust: false, sessionEnvironment: { HAPPIER_CLAUDE_PATH: '/usr/local/bin/journey-claude' },
       ...(cancelLateEnrollment ? { async assertLateEnrollmentRefused() {
         await waitFor(() => lateRegistrationStatus !== undefined, { context: 'late native Machine registration response' });

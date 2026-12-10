@@ -83,8 +83,10 @@ describe('Home runtime Action parity', () => {
   it('exposes machines.maintenance.get and machines.maintenance.set across UI, CLI, and Agent surfaces with approval on set', () => {
     const getSpec = getActionSpec(MACHINE_MAINTENANCE_GET_ACTION_ID_V1);
     const setSpec = getActionSpec(MACHINE_MAINTENANCE_SET_ACTION_ID_V1);
-    expect(getSpec.surfaces).toMatchObject({ ui: true, cli: true, agent: true });
+    expect(getSpec.surfaces).toMatchObject({ ui: true, cli: true, agent: true, mcp: true });
     expect(setSpec.surfaces).toMatchObject({ ui: true, cli: true, agent: true });
+    expect(getSpec.bindings?.mcpToolName).toBe('machines_maintenance_get');
+    expect(listActionSpecMcpToolBindings()).toContainEqual(['machines_maintenance_get', MACHINE_MAINTENANCE_GET_ACTION_ID_V1]);
     expect(getSpec.cli?.commands[0]?.path).toEqual(['machines', 'maintenance', 'get']);
     expect(setSpec.cli?.commands[0]?.path).toEqual(['machines', 'maintenance', 'set']);
     expect(homeDomainActionTransportV1(MACHINE_MAINTENANCE_GET_ACTION_ID_V1)).toEqual({
@@ -109,8 +111,18 @@ describe('Home runtime Action parity', () => {
     const accountGet = getActionSpec(ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1);
     const accountSet = getActionSpec(ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1);
 
+    const expectedMcpTools = new Map<string, string>([
+      [MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, 'machines_drive_reach_get'],
+      [MACHINE_DRIVE_REACH_SET_ACTION_ID_V1, 'machines_drive_reach_set'],
+      [ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, 'account_machine_drive_reach_get'],
+      [ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1, 'account_machine_drive_reach_set'],
+    ]);
+    const mcpBindings = listActionSpecMcpToolBindings();
     for (const spec of [machineGet, machineSet, accountGet, accountSet]) {
+      const expectedToolName = expectedMcpTools.get(spec.id);
       expect(spec.surfaces, spec.id).toMatchObject({ ui: true, cli: true, agent: true, mcp: true, api: true });
+      expect(spec.bindings?.mcpToolName, spec.id).toBe(expectedToolName);
+      expect(mcpBindings, spec.id).toContainEqual([expectedToolName, spec.id]);
       expect(PublicActionIdSchema.safeParse(spec.id).success, spec.id).toBe(true);
       expect(isActionDiscoverableOnToolSurface(spec, 'agent'), spec.id).toBe(true);
       expect(isActionDiscoverableOnToolSurface(spec, 'mcp'), spec.id).toBe(true);
