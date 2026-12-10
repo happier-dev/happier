@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { AccountSettingsSchema } from '../account/settings/accountSettings.js';
 import { encodeBase64 } from '../crypto/base64.js';
+import { randomBytes } from 'node:crypto';
+import { createAccountRecoveryRotationPossessionSigningInputV1 } from '../auth/accountRecoveryRotation.js';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '../crypto/accountMlDsa65.js';
+import { deriveEd25519KeyPair } from '../crypto/ed25519.js';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '../crypto/keyDerivation.js';
 import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
+import { resolveVerifiedResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import {
   projectWorkflowMaterializationLaunchFacts,
   readArmedWorkflowRunMaterialV1,
@@ -58,9 +64,29 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       homeId: 'srv_arm-test', accountId: 'account-1', automationId: 'automation-1',
       templateVersion: 4, armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae', presetId: 'preset-1',
     };
-    const publicKey = await deriveAccountXWingDraft11PublicKey(new Uint8Array(32).fill(17));
-    const ownerWriteRecipient = { kind: 'other' as const, publicKey: encodeBase64(publicKey),
-      bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) };
+    const recoverySecret = new Uint8Array(32).fill(17);
+    const locator = deriveEd25519KeyPair(new Uint8Array(32).fill(16));
+    const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const binding = {
+      v: 2 as const, homeId: scope.homeId, accountId: scope.accountId,
+      ed25519Pk: encodeBase64(locator.publicKey, 'base64url'),
+      mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
+      xWingDraft11Pk: encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot), 'base64url'),
+      previousBindingDigest: encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
+      historyDigest: encodeBase64(new Uint8Array(32).fill(4), 'base64url'),
+      expectedPasswordRevision: null, passwordEnvelopeDigest: null,
+    };
+    const possessionSignature = encodeBase64(await signAccountMlDsa65(
+      createAccountRecoveryRotationPossessionSigningInputV1(binding), signingSeed, randomBytes,
+    ), 'base64url');
+    const recipient = await resolveVerifiedResourceRecipientV1({
+      homeId: scope.homeId, accountId: scope.accountId, recipientEd25519Pk: binding.ed25519Pk,
+      signedXWingRecipient: { binding, possessionSignature },
+    });
+    if (!recipient) throw new Error('Expected the signed Account binding to verify');
+    const ownerWriteRecipient = { kind: 'other' as const, publicKey: encodeBase64(recipient.publicKey),
+      bindingFingerprint: recipient.bindingFingerprint };
     const material = {
       v: 1 as const, scope, definition: recipe.workflow.v,
       launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
@@ -72,15 +98,22 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
         content: { v: 1 as const, name: 'Hosted job preset', setup: { scripts: [{ body: 'echo setup', affects: 'none' as const }] } } },
     };
     const bytes = serializeArmedWorkflowRunMaterialV1(material);
-    expect(readArmedWorkflowRunMaterialV1(bytes, scope)).toEqual(material);
+    expect(readArmedWorkflowRunMaterialV1(bytes, scope, recipient)).toEqual(material);
+    const rawKeyFingerprint = computeContentPublicKeyFingerprint(recipient.publicKey);
+    expect(rawKeyFingerprint).not.toBe(recipient.bindingFingerprint);
+    const stale = serializeArmedWorkflowRunMaterialV1({
+      ...material, runKeyCensus: { ...material.runKeyCensus,
+        ownerWriteRecipient: { ...ownerWriteRecipient, bindingFingerprint: rawKeyFingerprint } },
+    });
+    expect(readArmedWorkflowRunMaterialV1(stale, scope, recipient)).toBeNull();
     expect(() => serializeArmedWorkflowRunMaterialV1({ ...material,
       scopedPreset: { ...material.scopedPreset, copyDataKey: encodeBase64(new Uint8Array(31)) },
     })).toThrow();
     const { copyDataKey: _copyDataKey, ...previousPreset } = material.scopedPreset;
     const previousMaterial = { ...material, scopedPreset: previousPreset };
-    expect(readArmedWorkflowRunMaterialV1(serializeArmedWorkflowRunMaterialV1(previousMaterial), scope)).toEqual(previousMaterial);
-    expect(readArmedWorkflowRunMaterialV1(bytes, { ...scope, presetId: 'other-preset' })).toBeNull();
-    expect(readArmedWorkflowRunMaterialV1(bytes, { ...scope, templateVersion: 5 })).toBeNull();
+    expect(readArmedWorkflowRunMaterialV1(serializeArmedWorkflowRunMaterialV1(previousMaterial), scope, recipient)).toEqual(previousMaterial);
+    expect(readArmedWorkflowRunMaterialV1(bytes, { ...scope, presetId: 'other-preset' }, recipient)).toBeNull();
+    expect(readArmedWorkflowRunMaterialV1(bytes, { ...scope, templateVersion: 5 }, recipient)).toBeNull();
     expect(() => serializeArmedWorkflowRunMaterialV1({
       ...material, runKeyCensus: { ...material.runKeyCensus, ownerAccountId: 'other-account' },
     })).toThrow();

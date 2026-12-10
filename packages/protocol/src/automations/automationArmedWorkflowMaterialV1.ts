@@ -7,9 +7,9 @@ import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } fr
 import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
 import { MachineSessionSecretGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
-import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { ManagedMachinePresetContentV1Schema } from '../machines/managed/managedMachinePresetContentSchemaV1.js';
 import { ManagedMachinePresetRevisionV1Schema } from '../machines/managed/managedMachinePresetV1.js';
+import type { VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
 import { AutomationAccountCurrentnessWitnessV1Schema } from './automationAccountCurrentnessV1.js';
 import type { MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
@@ -61,7 +61,6 @@ export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObje
   const { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient } = runKeyCensus;
   return ownerAccountId === scope.accountId && ownerAccountCurrentness.mode === 'e2ee'
     && ownerWriteRecipient?.kind === 'other'
-    && computeContentPublicKeyFingerprint(decodeBase64(ownerWriteRecipient.publicKey)) === ownerWriteRecipient.bindingFingerprint
     && (!scopedPreset || (scopedPreset.homeId === scope.homeId && scopedPreset.id === scope.presetId
       && scopedPreset.archivedAt === undefined));
 })));
@@ -83,14 +82,20 @@ export function serializeArmedWorkflowRunMaterialV1(input: z.input<typeof ArmedW
 
 /** The caller supplies the scope of the verified current arm after opening its sealed content. */
 export function readArmedWorkflowRunMaterialV1(
-  plaintext: Uint8Array, expected: ArmedWorkflowRunMaterialScopeV1,
+  plaintext: Uint8Array,
+  expected: ArmedWorkflowRunMaterialScopeV1,
+  currentOwnerRecipient: VerifiedOtherResourceRecipientV1,
 ): ArmedWorkflowRunMaterialV1 | null {
   const parsed = ArmedWorkflowRunMaterialV1Schema.safeParse(readJsonPlaintext(plaintext));
   if (!parsed.success) return null;
-  const { scope } = parsed.data;
+  const { scope, runKeyCensus: { ownerWriteRecipient } } = parsed.data;
   if (scope.homeId !== expected.homeId || scope.accountId !== expected.accountId
     || scope.automationId !== expected.automationId || scope.templateVersion !== expected.templateVersion
     || scope.armingGrantId !== expected.armingGrantId || scope.presetId !== expected.presetId) return null;
+  // The admitted census fingerprints the signed binding and supplies its exact X-Wing key.
+  if (currentOwnerRecipient.recipientAccountId !== scope.accountId || ownerWriteRecipient?.kind !== 'other'
+    || ownerWriteRecipient.bindingFingerprint !== currentOwnerRecipient.bindingFingerprint
+    || ownerWriteRecipient.publicKey !== encodeBase64(currentOwnerRecipient.publicKey)) return null;
   return parsed.data;
 }
 
