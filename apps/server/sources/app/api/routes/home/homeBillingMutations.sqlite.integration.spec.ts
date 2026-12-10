@@ -310,15 +310,21 @@ describe("Home billing mutations", () => {
                 net_amount: 1200, tax_amount: 200, refundable_amount: 1200, refundable_tax_amount: 200,
                 refunded_amount: 0, currency: "usd", created_at: "2026-12-01T00:00:00Z",
                 metadata: { reference_id: target.id }, customer: { external_id: target.id },
+                subscription_id: "polar-live", product_id: liteProduct,
+            };
+            const voicePack = { ...paidOrder, id: "separate-voice-pack", created_at: "2026-12-02T00:00:00Z",
+                subscription_id: null, product_id: "voice-pack-product",
             };
             if (path === `/v1/orders/${orderId}`) return Response.json(paidOrder);
-            if (path === "/v1/orders/") return Response.json({ items: [paidOrder], pagination: { total_count: 1, max_page: 1 } });
+            if (path === `/v1/orders/${voicePack.id}`) return Response.json(voicePack);
+            if (path === "/v1/orders/") return Response.json({ items: [voicePack, paidOrder], pagination: { total_count: 2, max_page: 1 } });
             if (path === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
             if (path === "/v1/refunds" && init?.method === "POST") {
-                if (JSON.parse(String(init.body)).amount !== 1200) {
+                const refund = JSON.parse(String(init.body));
+                if (refund.amount !== 1200) {
                     return Response.json({ detail: "Invalid refundable subtotal" }, { status: 422 });
                 }
-                return Response.json({ id: "polar-refund-last", order_id: orderId, status: "pending",
+                return Response.json({ id: "polar-refund-last", order_id: refund.order_id, status: "pending",
                     amount: 1200, tax_amount: 200, currency: "usd", created_at: "2026-12-06T00:00:00Z" }, { status: 201 });
             }
             throw new Error(`unexpected Polar call: ${path}`);
@@ -376,8 +382,9 @@ describe("Home billing mutations", () => {
             expect(await db.planGrant.findUniqueOrThrow({ where: { id: grant.id }, select: { revokedAt: true } }))
                 .toEqual({ revokedAt: null });
             expect(fetchImpl.mock.calls.filter(([input, init]) => new URL(String(input)).pathname === "/v1/refunds" && init?.method === "POST")).toHaveLength(1);
-            expect(fetchImpl.mock.calls.find(([input, init]) => new URL(String(input)).pathname === "/v1/refunds" && init?.method === "POST")?.[1]?.body)
-                .toContain('"amount":1200');
+            const refundRequest = fetchImpl.mock.calls.find(([input, init]) =>
+                new URL(String(input)).pathname === "/v1/refunds" && init?.method === "POST");
+            expect(JSON.parse(String(refundRequest?.[1]?.body))).toMatchObject({ order_id: orderId, amount: 1200 });
             for (const providerStatus of [402, 409]) {
                 rejectNextPatch = providerStatus;
                 const rejected = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",

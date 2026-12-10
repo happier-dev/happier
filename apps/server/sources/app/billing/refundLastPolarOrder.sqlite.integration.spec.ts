@@ -7,6 +7,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { createPolarClient } from "./polarClient";
 import { refundLastVerifiedPolarOrder } from "./refundLastPolarOrder";
 
+const subscriptionId = "cancelled-subscription";
+
 function orderPage(items: unknown[]): Response {
     return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
 }
@@ -24,7 +26,7 @@ describe("refund last verified Polar order", () => {
                 calls.push(new URL(String(input)).pathname);
                 return orderPage([]);
             });
-        expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toEqual({ status: "refused", reason: "no_verified_order" });
+        expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, polar })).toEqual({ status: "refused", reason: "no_verified_order" });
         expect(calls).toEqual(["/v1/orders/"]);
     });
 
@@ -33,12 +35,13 @@ describe("refund last verified Polar order", () => {
         const makeOrder = (created_at: string, net_amount: number) => ({
             id: randomUUID(), status: "paid", paid: true, net_amount, refundable_amount: net_amount,
             refundable_tax_amount: 0, refunded_amount: 0, currency: "usd", created_at,
-            metadata: { reference_id: account.id }, customer: { external_id: account.id },
+            subscription_id: subscriptionId, metadata: { reference_id: account.id }, customer: { external_id: account.id },
         });
         const old = makeOrder("2026-12-01T00:00:00Z", 1200);
         const newest = makeOrder("2026-12-02T00:00:00Z", 900);
         const teamOrder = { ...makeOrder("2026-12-04T00:00:00Z", 2800),
             metadata: { reference_id: account.id, team_id: randomUUID() } };
+        const otherSubscription = { ...makeOrder("2026-12-05T00:00:00Z", 2100), subscription_id: "other-subscription" };
         const unpaid = { ...makeOrder("2026-12-03T00:00:00Z", 1900), status: "pending", paid: false };
         await db.billingRevenueEntry.create({ data: {
             id: `polar:order:${old.id}`, accountId: account.id, provider: "polar", kind: "order", externalId: old.id,
@@ -50,10 +53,12 @@ describe("refund last verified Polar order", () => {
                 const url = new URL(String(input));
                 if (url.pathname === "/v1/orders/") {
                     expect(url.searchParams.get("metadata[reference_id]")).toBe(account.id);
-                    return orderPage([old, unpaid, teamOrder, newest]);
+                    expect(url.searchParams.get("subscription_id")).toBe(subscriptionId);
+                    return orderPage([old, unpaid, teamOrder, otherSubscription, newest]);
                 }
                 if (url.pathname === `/v1/orders/${old.id}`) return Response.json(old);
                 if (url.pathname === `/v1/orders/${newest.id}`) return Response.json(newest);
+                if (url.pathname === `/v1/orders/${otherSubscription.id}`) return Response.json(otherSubscription);
                 if (url.pathname === "/v1/refunds/") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
                 if (url.pathname === "/v1/refunds" && init?.method === "POST") {
                     const body = JSON.parse(String(init.body));
@@ -63,11 +68,11 @@ describe("refund last verified Polar order", () => {
                 }
                 throw new Error(`unexpected provider request ${url.pathname}`);
             });
-        expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toMatchObject({
+        expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, polar })).toMatchObject({
             status: "submitted", orderId: newest.id, amountCents: 900,
         });
         expect(posted).toEqual([{ order_id: newest.id, reason: "customer_request", amount: 900 }]);
-        expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toEqual({ status: "refused", reason: "attempt_already_started" });
+        expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, polar })).toEqual({ status: "refused", reason: "attempt_already_started" });
         expect(posted).toHaveLength(1);
     });
 
@@ -85,7 +90,7 @@ describe("refund last verified Polar order", () => {
                 const order = { id: orderId, status: "paid", paid: true,
                     net_amount: 1200, refundable_amount: 1200, refundable_tax_amount: tax,
                     refunded_amount: 0, currency: "usd", created_at: "2026-12-01T00:00:00Z",
-                    metadata: { reference_id: account.id }, customer: { external_id: account.id } };
+                    subscription_id: subscriptionId, metadata: { reference_id: account.id }, customer: { external_id: account.id } };
                 if (url.pathname === "/v1/orders/") return orderPage([order]);
                 if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order);
                 if (url.pathname === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
@@ -98,9 +103,9 @@ describe("refund last verified Polar order", () => {
                 }
                 throw new Error(`unexpected provider request ${url.pathname}`);
             });
-        expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toMatchObject({ status: "submitted", orderId, amountCents: 1200 + tax });
+        expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, polar })).toMatchObject({ status: "submitted", orderId, amountCents: 1200 + tax });
         expect(posted).toEqual([{ order_id: orderId, reason: "customer_request", amount: 1200 }]);
-        expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toEqual({ status: "refused", reason: "attempt_already_started" });
+        expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, polar })).toEqual({ status: "refused", reason: "attempt_already_started" });
         expect(posted).toHaveLength(1);
     });
 
@@ -118,15 +123,15 @@ describe("refund last verified Polar order", () => {
                 const order = { id: orderId, status: "paid", paid: true,
                     net_amount: 900, refundable_amount: 900, refundable_tax_amount: 0,
                     refunded_amount: 0, currency: "usd", created_at: "2026-12-02T00:00:00Z",
-                    metadata: { reference_id: account.id }, customer: { external_id: account.id } };
+                    subscription_id: subscriptionId, metadata: { reference_id: account.id }, customer: { external_id: account.id } };
                 if (url.pathname === "/v1/orders/") return orderPage([order]);
                 if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order);
                 if (url.pathname === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
                 if (url.pathname === "/v1/refunds" && init?.method === "POST") { writes++; throw new TypeError("network lost after send"); }
                 throw new Error(`unexpected provider request ${url.pathname}`);
             });
-        expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toEqual({ status: "outcome_unknown", orderId });
-        expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toEqual({ status: "refused", reason: "attempt_already_started" });
+        expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, polar })).toEqual({ status: "outcome_unknown", orderId });
+        expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, polar })).toEqual({ status: "refused", reason: "attempt_already_started" });
         expect(writes).toBe(1);
     });
 
@@ -144,7 +149,7 @@ describe("refund last verified Polar order", () => {
                 const order = { id: orderId, status: "paid", paid: true,
                     net_amount: 500, refundable_amount: 500, refundable_tax_amount: 0,
                     refunded_amount: 0, currency: "usd", created_at: "2026-12-03T00:00:00Z",
-                    metadata: { reference_id: account.id }, customer: { external_id: account.id } };
+                    subscription_id: subscriptionId, metadata: { reference_id: account.id }, customer: { external_id: account.id } };
                 if (url.pathname === "/v1/orders/") return orderPage([order]);
                 if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order);
                 if (url.pathname === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [{
@@ -154,7 +159,7 @@ describe("refund last verified Polar order", () => {
                 if (init?.method === "POST") writes++;
                 throw new Error(`unexpected provider request ${url.pathname}`);
             });
-        expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toEqual({ status: "refused", reason: "already_refunded" });
+        expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, polar })).toEqual({ status: "refused", reason: "already_refunded" });
         expect(writes).toBe(0);
         expect(await db.simpleCache.count({ where: { key: `billing.polar-refund-attempt.v1:${orderId}` } })).toBe(0);
     });
@@ -173,7 +178,7 @@ describe("refund last verified Polar order", () => {
                 const order = { id: orderId, status: "paid", paid: true,
                     net_amount: 500, refundable_amount: 500, refundable_tax_amount: 0,
                     refunded_amount: 0, currency: "usd", created_at: "2026-12-03T00:00:00Z",
-                    metadata: { reference_id: account.id }, customer: { external_id: account.id } };
+                    subscription_id: subscriptionId, metadata: { reference_id: account.id }, customer: { external_id: account.id } };
                 if (url.pathname === "/v1/orders/") return orderPage([order]);
                 if (url.pathname === `/v1/orders/${orderId}`) return Response.json(order);
                 if (url.pathname === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
@@ -184,10 +189,10 @@ describe("refund last verified Polar order", () => {
                 }
                 throw new Error(`unexpected provider request ${url.pathname}`);
             });
-        expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toEqual({ status: "refused", reason: "provider_rejected", providerStatus: 422 });
+        expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, polar })).toEqual({ status: "refused", reason: "provider_rejected", providerStatus: 422 });
         reject = false;
-        expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toMatchObject({ status: "submitted", orderId, amountCents: 500 });
-        expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toEqual({ status: "refused", reason: "attempt_already_started" });
+        expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, polar })).toMatchObject({ status: "submitted", orderId, amountCents: 500 });
+        expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, polar })).toEqual({ status: "refused", reason: "attempt_already_started" });
     });
 
     it("preserves a definite provider preflight refusal without recording a refund attempt", async () => {
@@ -199,7 +204,7 @@ describe("refund last verified Polar order", () => {
         } });
         const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://polar.example" },
             async () => Response.json({ detail: "Missing scope" }, { status: 403 }));
-        expect(await refundLastVerifiedPolarOrder(account.id, { polar })).toEqual({
+        expect(await refundLastVerifiedPolarOrder({ accountId: account.id, subscriptionId, polar })).toEqual({
             status: "refused", reason: "provider_rejected", providerStatus: 403,
         });
         expect(await db.simpleCache.count({ where: { key: `billing.polar-refund-attempt.v1:${orderId}` } })).toBe(0);

@@ -176,7 +176,7 @@ export type PolarReferralDiscountClient = Readonly<{
 
 export type PolarClient = Readonly<{
     listSubscriptionsForRef(ref: string, version?: "units"): Promise<PolarSubscription[]>;
-    listOrdersForRef(ref: string): Promise<PolarOrder[]>;
+    listOrdersForRef(ref: string, subscriptionId?: string): Promise<PolarOrder[]>;
     listOrderPaidEventsForRef?(ref: string): Promise<PolarOrderPaidEvent[]>;
     listDisputesForOrders?(orderIds: readonly string[]): Promise<PolarDispute[]>;
     revokeSubscription?(subscriptionId: string): Promise<void>;
@@ -303,7 +303,11 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
     return {
         listSubscriptionsForRef: async (ref, version) => await listAll("/v1/subscriptions/", [["metadata[reference_id]", ref]], PolarSubscriptionSchema,
             version === "units" ? POLAR_API_VERSION : undefined),
-        listOrdersForRef: async (ref) => await listAll("/v1/orders/", [["metadata[reference_id]", ref]], PolarOrderSchema),
+        async listOrdersForRef(ref, subscriptionId) {
+            const filter: [string, string][] = [["metadata[reference_id]", ref]];
+            if (subscriptionId !== undefined) filter.push(["subscription_id", subscriptionId]);
+            return await listAll("/v1/orders/", filter, PolarOrderSchema);
+        },
         listOrderPaidEventsForRef: async (ref) => await listAll('/v1/events/', [
             ['external_customer_id', ref], ['name', 'order.paid'], ['source', 'system'],
         ], PolarOrderPaidEventSchema, POLAR_API_VERSION),

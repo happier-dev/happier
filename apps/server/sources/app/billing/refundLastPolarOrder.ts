@@ -10,22 +10,24 @@ export type PolarLastOrderRefundResult =
     | Readonly<{ status: "refused"; reason: "provider_rejected"; providerStatus: number }>
     | Readonly<{ status: "outcome_unknown"; orderId: string }>;
 
-function belongsToPersonalCustomer(order: PolarOrder, accountId: string): boolean {
+function belongsToSubscription(order: PolarOrder, accountId: string, subscriptionId: string): boolean {
     return order.metadata?.reference_id === accountId && order.customer?.external_id === accountId
-        && order.metadata.team_id == null;
+        && order.metadata.team_id == null && order.subscription_id === subscriptionId;
 }
 
 /** A refund is a single outward financial write. The per-order key prevents a repeated POST after an uncertain result. */
-export async function refundLastVerifiedPolarOrder(accountId: string, deps: Readonly<{
+export async function refundLastVerifiedPolarOrder({ accountId, subscriptionId, polar }: Readonly<{
+    accountId: string;
+    subscriptionId: string;
     polar: PolarRefundClient;
 }>): Promise<PolarLastOrderRefundResult> {
     let order: PolarOrder;
     let providerOrder: PolarOrder;
     let refunds: Awaited<ReturnType<PolarRefundClient["listRefundsForOrder"]>>;
     try {
-        const orders = await deps.polar.listOrdersForRef(accountId);
+        const orders = await polar.listOrdersForRef(accountId, subscriptionId);
         const newest = orders
-            .filter(candidate => belongsToPersonalCustomer(candidate, accountId)
+            .filter(candidate => belongsToSubscription(candidate, accountId, subscriptionId)
                 && isPolarSettledOrderStatus(candidate.status)
                 && (candidate.net_amount ?? 0) > 0)
             .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id.localeCompare(a.id))[0];
@@ -42,13 +44,13 @@ export async function refundLastVerifiedPolarOrder(accountId: string, deps: Read
 
     try {
         [providerOrder, refunds] = await Promise.all([
-            deps.polar.getOrder(order.id), deps.polar.listRefundsForOrder(order.id),
+            polar.getOrder(order.id), polar.listRefundsForOrder(order.id),
         ]);
     } catch (error) {
         return refundPreflightRefusal(error);
     }
     const currency = order.currency?.toLowerCase();
-    if (providerOrder.id !== order.id || !belongsToPersonalCustomer(providerOrder, accountId)
+    if (providerOrder.id !== order.id || !belongsToSubscription(providerOrder, accountId, subscriptionId)
         || !Number.isFinite(Date.parse(order.created_at)) || order.net_amount === undefined
         || providerOrder.net_amount !== order.net_amount || !currency || providerOrder.currency?.toLowerCase() !== currency) {
         return { status: "refused", reason: "provider_mismatch" };
@@ -76,7 +78,7 @@ export async function refundLastVerifiedPolarOrder(accountId: string, deps: Read
 
     try {
         // Polar computes tax from the requested subtotal. The Home result includes that tax.
-        const refund = await deps.polar.createRefund({ orderId: order.id, amountCents: refundableNet });
+        const refund = await polar.createRefund({ orderId: order.id, amountCents: refundableNet });
         if (refund.order_id !== order.id || refund.amount !== refundableNet
             || refund.currency.toLowerCase() !== currency
             || (refund.status !== "pending" && refund.status !== "succeeded")) {
