@@ -2195,11 +2195,14 @@ function SessionComposerSlot({ renderComposer }: Readonly<{ renderComposer?: Ses
 }
 
 /** Composer state updates its own slot, not the transcript/pane layout. */
-function SessionViewLoadedContent(props: Omit<React.ComponentProps<typeof SessionViewLoadedFrame>, keyof SessionComposerView>) {
+function SessionViewLoadedContent({ ownsComposerSeat, ...props }: Omit<React.ComponentProps<typeof SessionViewLoadedFrame>, keyof SessionComposerView> & {
+    ownsComposerSeat: boolean;
+}) {
     // The composer acts on this surface's focus and presentation by subscription: a tab switch renders
     // neither the controller nor the loaded frame.
     const presence = useSessionSurfacePresenceSignal();
-    const { composer, view } = useSessionComposerController({ ...props, presence });
+    const seat = React.useContext(SessionComposerSeatContext);
+    const { composer, view } = useSessionComposerController({ ...props, presence, ownsComposerSeat, readComposerSeatCurrent: seat.get });
     return <SessionComposerModelContext.Provider value={composer}>
         <PermissionComposerPlacementContext.Provider value={composer.permissionComposer ?? NO_PERMISSION_COMPOSER}>
             <SessionManagedRunContext.Provider value={composer.managedRun ?? null}>

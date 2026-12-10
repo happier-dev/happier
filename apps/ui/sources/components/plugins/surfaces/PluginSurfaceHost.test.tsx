@@ -16322,6 +16322,7 @@ describe('Composer physical surface mount', () => {
         }
         const composerViews: Array<{ shouldShowInput: boolean }> = [];
         const PRESENTED_FOCUSED_SURFACE = createConstantSessionSurfacePresenceSignal({ focused: true, visible: true, routeAnchor: true, paneUrlSyncRouteActive: true, presented: true });
+        const ownsStandaloneComposerSeat = () => true;
         function SessionComposer({ accountBinding }: Readonly<{ accountBinding: import('@/sync/domains/scope/useServerCredentialAccountScopes').ServerCredentialAccountScopeBinding }>) {
             const pane = useAppPaneScope('session:responsive-composer-session');
             const externalSessionRuntime = useExternalSessionRuntime({ sessionId: session.id, serverId, metadata: session.metadata, enabled: false });
@@ -16329,6 +16330,7 @@ describe('Composer physical surface mount', () => {
                 machineReachable: true, pendingMessages: [], pendingLoaded: true });
             const controller = useSessionComposerController({ sessionId: session.id, routeServerId: serverId, accountBinding, session, pane,
                 authSurfaceState: null, embedded: null, isMachineReachable: true, machineReachability: 'reachable',
+                ownsComposerSeat: true, readComposerSeatCurrent: ownsStandaloneComposerSeat,
                 presence: PRESENTED_FOCUSED_SURFACE, isEncryptedSessionLocked: false, executionRunsEnabled: false, participantTargets: [], approvalRequests: [],
                 initialAttachmentDrafts: null, attachmentsUploadsEnabled: false, attachmentsUploadsAvailable: false,
                 browserContextStateForComposer: null, browserContextComposerContext: null, pendingMessages: [], managedWakePresentation,

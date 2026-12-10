@@ -581,6 +581,10 @@ export type SessionComposerControllerOptions = Readonly<{
     machineReachability: ReturnType<typeof useSessionViewBootstrap>['machineReachability'];
     /** This surface's focus and presentation, read when acting and followed by subscription (never a render input). */
     presence: SessionSurfacePresenceSignal;
+    /** This presentation owns the Session's composer seat (the elected one of the route and the panes showing it). */
+    ownsComposerSeat: boolean;
+    /** The seat's election read when acting, never a render input. */
+    readComposerSeatCurrent: () => boolean;
     isEncryptedSessionLocked: boolean;
     executionRunsEnabled: boolean;
     participantTargets: readonly SessionParticipantTarget[];
@@ -621,6 +625,8 @@ export function useSessionComposerController({
     isMachineReachable,
     machineReachability,
     presence,
+    ownsComposerSeat,
+    readComposerSeatCurrent,
     isEncryptedSessionLocked,
     executionRunsEnabled,
     participantTargets,
@@ -4985,7 +4991,7 @@ export function useSessionComposerController({
     // An embedded arm that cannot send but may change the model keeps the composer's controls only:
     // no text field or send that could never succeed.
     const embeddedComposerControlsOnly = embedded !== null && isReadOnly && canSelectModel;
-    const shouldShowInput = inactiveUi.shouldShowInput
+    const shouldShowInput = ownsComposerSeat && inactiveUi.shouldShowInput
         && !sessionMachineAccessRemoved
         && !isEncryptedSessionLocked
         // Register only the input presentation that the render branch actually mounts.
@@ -5215,7 +5221,7 @@ export function useSessionComposerController({
         createAttachmentInstanceId: randomUUID,
         setComposerDecorations: composerInputEffects.setComposerDecorations,
         acquireComposerInputLock: composerInputEffects.acquireComposerInputLock,
-        isCurrent: () => shouldShowInput && isActiveComposerPresentationCurrent(),
+        isCurrent: () => shouldShowInput && readComposerSeatCurrent() && isActiveComposerPresentationCurrent(),
         // A retained hidden surface stays registered but yields command targeting to a presented one.
         isPresented: () => composerFocusAvailable && readSurfacePresented(),
         focusComposer: () => {
@@ -5297,6 +5303,7 @@ export function useSessionComposerController({
         isCurrent: () => (
             composerPresentationMountedRef.current
             && shouldShowInput
+            && readComposerSeatCurrent()
             && composerPresentationAccountLifetime !== null
             && composerPresentationAccountLifetime.isCurrent()
         ),

@@ -2498,6 +2498,30 @@ describe('SessionView (direct sessions)', () => {
     expect(router.replace).not.toHaveBeenCalled();
   });
 
+  it('seats exactly one composer for a Session open as the focused route and as a pane, and hands it to the pane when the route leaves', async () => {
+    const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+    await prepareSessionDraftPersistenceStorage();
+    applyDirectSessionFixtures();
+    const routeServerId = (storageState.sessions as Record<string, any>).s1?.serverId as string | undefined;
+    const tree = (routeMounted: boolean) => (
+      <InjectedAuthProvider credentials={accountConnection!.credentials}>
+        <AppPaneProvider>
+          {routeMounted ? <SessionView id="s1" routeServerId={routeServerId} surfaceFocusedOverride surfaceVisibleOverride /> : null}
+          <SessionView id="s1" routeServerId={routeServerId} presentation={{ kind: 'embedded', composer: 'auto', panePlacement: 'peek' }}
+            surfaceFocusedOverride={!routeMounted} surfaceVisibleOverride />
+        </AppPaneProvider>
+      </InjectedAuthProvider>
+    );
+    const screen = await renderScreen(tree(true));
+    await settleDirectSessionView();
+    const inputs = () => screen.tree.findAllByType('AgentInput' as never);
+    expect(inputs()).toHaveLength(1);
+    await act(async () => { await screen.update(tree(false)); });
+    await settleDirectSessionView();
+    expect(inputs()).toHaveLength(1);
+    await act(async () => { await screen.unmount(); });
+  });
+
   it('binds empty-queue person Resume to the existing present-user Session open action', async () => {
     // This shell harness inherits presentation/reachability stubs. The companion real-owner
     // selection test proves those policies; this case only proves the actual composer binding.
