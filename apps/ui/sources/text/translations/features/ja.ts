@@ -14126,6 +14126,7 @@ const pluginSettingsPresentationTranslations = { ja: {
             runOnAutoHint: '自動で選択',
             machineCapabilityUnavailable: ({ machine }: { machine: string }) => `${machine} ではこの操作を利用できません。再接続するか、「実行先」で別のマシンを選んでください。`,
             noMachineRunsPlugin: ({ plugin }: { plugin: string }) => `${plugin} を実行しているマシンはまだありません。いずれかのマシンにインストールすると、ここで使えます。`,
+            noMachineOnline: ({ plugin }: { plugin: string }) => `オンラインのマシンがありません。いずれかのマシンで Happier を起動すると、ここで ${plugin} を使えます。`,
             pluginCouldNotStart: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} は ${machine} で起動できませんでした。そちらで Happier を再起動するか、「実行先」で別のマシンを選んでください。`,
             pluginMachineUnreachable: ({ plugin, machine }: { plugin: string; machine: string }) => `${machine} に接続できないため、いま ${plugin} を実行できません。再接続するか、「実行先」で別のマシンを選んでください。`,
             pluginNotReady: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} は ${machine} にインストールされていますが、そこでは実行できる状態ではありません。`,

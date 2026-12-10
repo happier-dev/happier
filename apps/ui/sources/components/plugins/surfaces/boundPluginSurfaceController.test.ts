@@ -1200,6 +1200,32 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         } finally { controller.dispose(); }
     });
 
+    it('names the unreachable Machine when an Account-mounted page calls its own daemon Action while no Machine projects it', async () => {
+        const { scope } = CURRENT_ACCOUNT_LIFETIME;
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: FACTS.pluginId,
+            version: '1.0.0', displayName: 'Browser', runtime: { apiVersion: 1 }, contributes: {} });
+        const restoreBundle = installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id,
+            pluginVersion: manifest.version, displayName: resolvePluginLocalizedStringV2Text(manifest.displayName), packageName: '@happier-dev/plugins-browser',
+            normalizedManifest: manifest, entriesById: {} }]);
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
+        } });
+        onTestFinished(() => { clearPluginAccountAvailabilityProjection(); restoreBundle(); });
+        const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(FACTS.pluginId);
+        if (custody.kind !== 'available') throw new Error(`Browser Account fixture unavailable: ${custody.code}`);
+        const controller = createBoundPluginSurfaceController({ facts: { ...FACTS, occurrenceId: custody.custodyId,
+            accountExecutionOrigin: { ...scope, custodyId: custody.custodyId, sourceCustody: custody.sourceCustody },
+            machineId: null, executionOrigin: null, daemonInteractionEnabled: false, machineDisplayName: 'Studio Mac',
+            resolveContributedAction: () => null,
+        } });
+        try {
+            const invocation = request('executeAction', { action: 'refresh-index', input: {} });
+            await expect(settlePluginSurfaceHostApiRequest(invocation, () => controller.hostApi.handleRequest(invocation)))
+                .resolves.toMatchObject({ kind: 'error', payload: { code: 'unavailable', diagnostics: ['plugin_surface_action_projection_unavailable'],
+                    message: t('settingsPlugins.surfaces.machineCapabilityUnavailable', { machine: 'Studio Mac' }) } });
+        } finally { controller.dispose(); }
+    });
+
     it('lends the Machine sentence it gave a refusal to the enclosing widget frame, and withdraws it when the mount ends', async () => {
         const lend = vi.fn();
         const hook = await renderHook(() => useBoundPluginSurfaceController({ facts: {
@@ -1269,6 +1295,20 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         const describe = lend.mock.calls[0]![0] as WidgetFrameBodyNoticeSource;
         expect(describe()).toEqual({ sentence: t('settingsPlugins.surfaces.noMachineRunsPlugin', { plugin: 'PRs & Issues' }), managePluginId: FACTS.pluginId });
         await hook.unmount();
+    });
+
+    it('says the Home’s machines are offline, not that none runs the plugin, when no machine is online', async () => {
+        const controller = createBoundPluginSurfaceController({ facts: {
+            ...FACTS, machineId: null, machineDisplayName: null, occurrenceId: null, executionOrigin: null,
+            daemonInteractionEnabled: false, executionOriginSelectionKind: 'unavailable',
+            homeHasMachines: true, homeHasOnlineMachine: false, pluginDisplayName: 'Database', resolveContributedAction: () => null,
+        } });
+        try {
+            const invocation = request('executeAction', { action: 'refresh-index', input: {} });
+            await expect(settlePluginSurfaceHostApiRequest(invocation, () => controller.hostApi.handleRequest(invocation)))
+                .resolves.toMatchObject({ kind: 'error', payload: { code: 'unavailable',
+                    message: t('settingsPlugins.surfaces.noMachineOnline', { plugin: 'Database' }) } });
+        } finally { controller.dispose(); }
     });
 
     it('names the plugin and Machine behind a refused Collection write, and leads to the plugin to update it', async () => {

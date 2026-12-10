@@ -14206,6 +14206,7 @@ const pluginSettingsPresentationTranslations = { pl: {
             runOnAutoHint: 'Wybrana automatycznie',
             machineCapabilityUnavailable: ({ machine }: { machine: string }) => `Ta operacja jest niedostępna na ${machine}. Połącz maszynę ponownie lub wybierz inną w „Uruchom na”.`,
             noMachineRunsPlugin: ({ plugin }: { plugin: string }) => `Żadna z Twoich maszyn nie uruchamia jeszcze ${plugin}. Zainstaluj go na jednej, aby używać go tutaj.`,
+            noMachineOnline: ({ plugin }: { plugin: string }) => `Żadna z Twoich maszyn nie jest online. Uruchom Happier na jednej, aby używać tu ${plugin}.`,
             pluginCouldNotStart: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} nie mógł się uruchomić na ${machine}. Zrestartuj tam Happier lub wybierz inną maszynę w „Uruchom na”.`,
             pluginMachineUnreachable: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} nie może teraz działać na ${machine}, bo maszyna jest nieosiągalna. Połącz ją ponownie lub wybierz inną w „Uruchom na”.`,
             pluginNotReady: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} jest zainstalowany na ${machine}, ale nie jest tam gotowy do działania.`,

@@ -14216,6 +14216,7 @@ const pluginSettingsPresentationTranslations = { ru: {
             runOnAutoHint: 'Выбрана автоматически',
             machineCapabilityUnavailable: ({ machine }: { machine: string }) => `Эта операция недоступна на ${machine}. Подключите машину снова или выберите другую в поле «Запускать на».`,
             noMachineRunsPlugin: ({ plugin }: { plugin: string }) => `Ни на одной из ваших машин ещё не запущен ${plugin}. Установите его на одной из них, чтобы использовать здесь.`,
+            noMachineOnline: ({ plugin }: { plugin: string }) => `Ни одна из ваших машин не в сети. Запустите Happier на одной из них, чтобы использовать здесь ${plugin}.`,
             pluginCouldNotStart: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} не удалось запустить на ${machine}. Перезапустите там Happier или выберите другую машину в поле «Запускать на».`,
             pluginMachineUnreachable: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} сейчас не может работать на ${machine}: машина недоступна. Подключите её снова или выберите другую в поле «Запускать на».`,
             pluginNotReady: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} установлен на ${machine}, но там не готов к запуску.`,

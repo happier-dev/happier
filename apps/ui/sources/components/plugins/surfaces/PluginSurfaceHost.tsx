@@ -148,7 +148,7 @@ import {
     type PluginSurfacePresentationState,
 } from '@/sync/domains/surfaces/copy';
 import { getPreferredLanguage, t } from '@/text';
-import { useActiveServerAccountScopeLifetime, useHomeHasMachines, useMachineDisplayNamesById, useServerScopedMachine } from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime, useHomeHasMachines, useHomeHasOnlineMachine, useMachineDisplayNamesById, useServerScopedMachine } from '@/sync/store/hooks';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { resolvePluginDisplayString } from '@/components/plugins/surfaces/resolvePluginDisplayString';
@@ -2200,6 +2200,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     ], [machineId, refusingMachineIds]);
     const machineDisplayNamesById = useMachineDisplayNamesById(machineDisplayIds);
     const homeHasMachines = useHomeHasMachines();
+    const homeHasOnlineMachine = useHomeHasOnlineMachine();
     const machineDisplayName = typeof machineId === 'string'
         ? machineDisplayNamesById[machineId] ?? null
         : null;
@@ -2806,6 +2807,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             machineId,
             machineDisplayName,
             homeHasMachines,
+            homeHasOnlineMachine,
             pluginDisplayName: installedPackagesById?.[mountedPluginId]?.displayName ?? null,
             serverId,
             occurrenceId: accountExecutionOrigin?.custodyId ?? mountedTarget?.occurrenceId ?? null,

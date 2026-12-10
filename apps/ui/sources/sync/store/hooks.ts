@@ -245,6 +245,7 @@ import { readManagedControllerCandidateIds } from './domains/machines/machineInv
 import { machineInventoryPresentation, type MachineInventoryPresentationPurpose } from './machineInventoryPresentation';
 import { linkMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { isMachineVisibleForSelection, isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
 import type { SessionsDomainSlice, StorageState } from './types';
 import { retainDeep } from '../domains/state/structuralSharing';
 import { createFriendRequestCountSelector } from './friendRequestCount';
@@ -2732,6 +2733,16 @@ export function useHomeHasMachines(): boolean {
   return useStorage(
     (state) => resolveVisibleMachinesForActiveServerFromState(state, { serverId: scope?.serverId })
       .some(isMachineVisibleForLaunchSelection),
+    MACHINE_INVENTORY_SCOPE,
+  );
+}
+
+/** Whether a visible machine of this Home may be online; an unanswered presence is not offline. */
+export function useHomeHasOnlineMachine(): boolean {
+  const scope = useActiveServerAccountScope();
+  return useStorage(
+    (state) => resolveVisibleMachinesForActiveServerFromState(state, { serverId: scope?.serverId })
+      .some((machine) => isMachineVisibleForLaunchSelection(machine) && isMachineOnline(machine) !== false),
     MACHINE_INVENTORY_SCOPE,
   );
 }

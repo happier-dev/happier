@@ -14174,6 +14174,7 @@ const pluginSettingsPresentationTranslations = { ca: {
             runOnAutoHint: 'Triada per tu',
             machineCapabilityUnavailable: ({ machine }: { machine: string }) => `Aquesta operació no està disponible a ${machine}. Torna-la a connectar o tria una altra màquina amb Executa a.`,
             noMachineRunsPlugin: ({ plugin }: { plugin: string }) => `Cap de les teves màquines executa encara ${plugin}. Instal·la’l en una per fer-lo servir aquí.`,
+            noMachineOnline: ({ plugin }: { plugin: string }) => `Cap de les teves màquines està en línia. Inicia Happier en una per fer servir ${plugin} aquí.`,
             pluginCouldNotStart: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} no s’ha pogut iniciar a ${machine}. Reinicia Happier allà o tria una altra màquina amb Executa a.`,
             pluginMachineUnreachable: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} no es pot executar a ${machine} ara mateix perquè no es pot arribar a la màquina. Torna-la a connectar o tria una altra màquina amb Executa a.`,
             pluginNotReady: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} està instal·lat a ${machine}, però no hi està a punt per executar-se.`,

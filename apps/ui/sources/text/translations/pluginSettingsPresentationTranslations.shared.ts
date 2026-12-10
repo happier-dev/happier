@@ -144,6 +144,7 @@ export const english = {
         runOnAutoHint: 'Picked for you',
         machineCapabilityUnavailable: ({ machine }: { machine: string }) => `This operation is unavailable on ${machine}. Reconnect it or choose another machine with Run on.`,
         noMachineRunsPlugin: ({ plugin }: { plugin: string }) => `None of your machines runs ${plugin} yet. Install it on one to use it here.`,
+        noMachineOnline: ({ plugin }: { plugin: string }) => `None of your machines is online. Start Happier on one to use ${plugin} here.`,
         pluginCouldNotStart: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} couldn’t start on ${machine}. Restart Happier there, or choose another machine with Run on.`,
         pluginMachineUnreachable: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} can’t run on ${machine} right now because it can’t be reached. Reconnect it, or choose another machine with Run on.`,
         pluginNotReady: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} is installed on ${machine} but isn’t ready to run there.`,

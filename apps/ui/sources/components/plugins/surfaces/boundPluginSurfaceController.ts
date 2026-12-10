@@ -235,6 +235,8 @@ export type BoundPluginSurfaceFacts = Readonly<{
     machineDisplayName?: string | null;
     /** Whether this Home has any machine at all, so "none can run it" is not worded as "add a machine". */
     homeHasMachines?: boolean;
+    /** False when this Home's machines are all known offline, so that is the cause named, not a missing install. */
+    homeHasOnlineMachine?: boolean;
     /** The plugin's display name, for sentences that name it. */
     pluginDisplayName?: string | null;
     /** Presentation consumes Administration's decision; absence of a pin is not a decision. */
@@ -1572,6 +1574,10 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             // readiness is not their lifecycle.
             const payload = PluginUiExecuteActionRequestV1Schema.safeParse(request.payload);
             if (payload.success && PluginInvocableActionIdSchema.safeParse(payload.data.action).success) return false;
+            // The page's own Action is not executable while its Machine cannot answer: unprojected, or a daemon Action
+            // projected unavailable. A client Action's projected refusal is its own, not the Machine's.
+            const identity = diagnostics.includes('plugin_surface_action_projection_unavailable') ? readRequestedAction(request) : null;
+            if (identity && input.facts.resolveContributedAction?.(identity)?.execution.target !== 'client') return true;
         }
         return diagnostics.includes('plugin_mounted_caller_unavailable')
             || diagnostics.includes('plugin_surface_contributed_action_unavailable')
@@ -1660,6 +1666,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             // Machines exist but none runs this plugin: name that and lead to the plugin, not to adding a machine.
             const plugin = input.facts.pluginDisplayName?.trim();
             if (kind === 'unavailable' && input.facts.homeHasMachines === true && plugin) {
+                if (input.facts.homeHasOnlineMachine === false) return { sentence: t('settingsPlugins.surfaces.noMachineOnline', { plugin }) };
                 return { sentence: t('settingsPlugins.surfaces.noMachineRunsPlugin', { plugin }), managePluginId: input.facts.pluginId };
             }
             // No Machine can run it at all: say what to do, and lead to doing it, not "this machine" cannot.

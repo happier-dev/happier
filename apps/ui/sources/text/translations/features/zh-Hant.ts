@@ -14086,6 +14086,7 @@ const pluginSettingsPresentationTranslations = { 'zh-Hant': {
             runOnAutoHint: '已為你選擇',
             machineCapabilityUnavailable: ({ machine }: { machine: string }) => `此操作在 ${machine} 上無法使用。請重新連線，或透過「執行於」選擇另一台機器。`,
             noMachineRunsPlugin: ({ plugin }: { plugin: string }) => `你的機器上都還沒有執行 ${plugin}。在其中一台安裝後即可在此使用。`,
+            noMachineOnline: ({ plugin }: { plugin: string }) => `你的機器都不在線上。在其中一台啟動 Happier 後即可在此使用 ${plugin}。`,
             pluginCouldNotStart: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} 無法在 ${machine} 上啟動。請在該機器上重新啟動 Happier，或透過「執行於」選擇另一台機器。`,
             pluginMachineUnreachable: ({ plugin, machine }: { plugin: string; machine: string }) => `${machine} 目前無法連線，因此 ${plugin} 暫時無法在其上執行。請重新連線，或透過「執行於」選擇另一台機器。`,
             pluginNotReady: ({ plugin, machine }: { plugin: string; machine: string }) => `${plugin} 已安裝在 ${machine} 上，但在那裡尚未準備好執行。`,
