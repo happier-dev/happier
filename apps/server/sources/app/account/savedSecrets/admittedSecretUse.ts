@@ -369,37 +369,174 @@ export async function mintDataViewSecretUseInTx(
     });
 }
 
-/** Open a Telegram credential only for the current consented, leased View occurrence. */
-export async function acquireHostedChannelsDelivery(input: Readonly<{ claim: CloudDataViewClaim; workerId: string }>) {
+type HostedChannelsDeliveryDestination = import('@happier-dev/channels-protocol/v1').ConversationNotificationDestinationV1;
+type HostedChannelsDeliveryRequest = Readonly<{
+    destination: HostedChannelsDeliveryDestination;
+    resultId: string;
+    signal: AbortSignal;
+}>;
+const hostedChannelsCustodyRequired = { kind: 'refused', code: 'offline_delivery_requires_home_custody' } as const;
+const hostedChannelsDestinationMismatch = { kind: 'refused', code: 'offline_delivery_destination_mismatch' } as const;
+
+/** Scope the Channels delivery store and credential use to one running View occurrence. */
+export async function acquireHostedChannelsDelivery(
+    input: Readonly<{ claim: CloudDataViewClaim; workerId: string }>,
+    request: HostedChannelsDeliveryRequest,
+) {
     const { claim, workerId } = input;
-    const [{ readActiveCloudDataViewLeaseInTx }, { readCurrentHostedChannelsArmInTx },
-        { acquireWorkflowPublicationLocksInTx }, { readHostedWorkerSavedSecretInTx }] = await Promise.all([
+    const { requesterAccountId: accountId, automationId, runId, dataViewId, dataViewRevision } = claim;
+    const { resultId, signal } = request;
+    const [
+        { ConversationNotificationDestinationV1Schema },
+        { createCanonicalJsonSigningInput },
+        { computeSha256HexDigest },
+        { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 },
+        { TELEGRAM_CHANNEL_PLUGIN_ID },
+        channels,
+        { createHostedChannelsDeliveryCollection, readHostedChannelsLogicalRowInTx },
+        { readActiveCloudDataViewLeaseInTx },
+        { readCurrentHostedChannelsArmInTx, readCurrentHostedChannelsConnectionPinInTx },
+        { readHostedDataViewDeliveryBindingInTx },
+        { acquireAccountEncryptionTransitionFenceInTx },
+        { acquireWorkflowPublicationLocksInTx },
+        { readHostedWorkerSavedSecretInTx },
+        { PluginError },
+    ] = await Promise.all([
+        import('@happier-dev/channels-protocol/v1'),
+        import('@happier-dev/protocol/crypto/canonicalJson'),
+        import('@happier-dev/protocol/crypto/canonicalDigest'),
+        import('@happier-dev/protocol/actions/channelManagementActionIdsV1'),
+        import('@happier-dev/plugins-channel-telegram/hosted'),
+        import('@happier-dev/plugins-channels'),
+        import('@/app/automations/hostedChannelsDeliveryStorage'),
         import('@/app/automations/automationCloudClaimService'),
         import('@/app/automations/automationArmingGrant'),
+        import('@/app/dataViews/hostedDataViewPublication'),
+        import('@/app/encryption/accountEncryptionTransition'),
         import('@/app/workflows/acquireWorkflowPublicationLocksInTx'),
         import('./savedSecretResourceService'),
+        import('@happier-dev/plugin-sdk/errors'),
     ]);
-    return await inTx(async tx => {
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: claim.requesterAccountId,
-            automationIds: [claim.automationId], runIds: [claim.runId] });
+    const parsed = ConversationNotificationDestinationV1Schema.safeParse(request.destination);
+    if (!parsed.success) return hostedChannelsDestinationMismatch;
+    const destination = parsed.data;
+    const destinationDigest = computeSha256HexDigest(createCanonicalJsonSigningInput(destination));
+    const source = { kind: 'automationResult', resultDelivery: 'finalResult', automationRunId: runId, automationId, resultId } as const;
+    const selectCustodyRow = (routingIdentityKey: string, connectionId: string) =>
+        channels.deriveConversationOutwardDeliveryCustodyId({ routingIdentityKey, obligation: { connectionId, source } });
+
+    async function readScope(tx: Tx) {
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [automationId], runIds: [runId] });
         const now = new Date();
         const leaseExpiresAt = await readActiveCloudDataViewLeaseInTx(tx, { claim, workerId, now });
-        if (!leaseExpiresAt) return null;
-        const arm = await readCurrentHostedChannelsArmInTx(tx, {
-            accountId: claim.requesterAccountId, automationId: claim.automationId,
-            dataViewId: claim.dataViewId, dataViewRevision: claim.dataViewRevision, now,
+        if (!leaseExpiresAt) return hostedChannelsCustodyRequired;
+        const binding = await readHostedDataViewDeliveryBindingInTx(tx, { accountId, dataViewId, dataViewRevision });
+        if (!binding) return hostedChannelsCustodyRequired;
+        if (binding.destinationDigest !== destinationDigest || binding.connectionId !== destination.connectionId) {
+            return hostedChannelsDestinationMismatch;
+        }
+        const { connectionId, connectionRevision, credentialResourceId: resourceId, credentialRevision: expectedRevision } = binding;
+        const account = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'serializing', { includeSettings: true });
+        if (account.status !== 'ready' || account.account.status !== 'active') return hostedChannelsCustodyRequired;
+        if (account.account.currentness.encryptionMode === 'e2ee') {
+            const arm = await readCurrentHostedChannelsArmInTx(tx, {
+                accountId, automationId, dataViewId, dataViewRevision, now, selectCustodyRow,
+            });
+            if (!arm?.scopedCustody) return hostedChannelsCustodyRequired;
+            return {
+                kind: 'current' as const, identity: arm.armIdentity, connection: arm.connection, connectionId, connectionRevision,
+                outboundTextLimit: arm.custody?.outboundTextLimit, ...arm.scopedCustody, resourceId, expectedRevision,
+                expiresAt: arm.armExpiresAt < leaseExpiresAt ? arm.armExpiresAt : leaseExpiresAt,
+            };
+        }
+
+        const pin = await readCurrentHostedChannelsConnectionPinInTx(tx, accountId, binding);
+        if (!pin) return hostedChannelsCustodyRequired;
+        const { row } = await readHostedChannelsLogicalRowInTx(tx, {
+            accountId, rowId: connectionId,
+            ref: { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, collectionId: CHANNEL_STATE_COLLECTION_ID, ...pin },
         });
-        if (!arm) return null;
-        const { connection, destination, armExpiresAt, ...credential } = arm;
-        const admitted = createAdmittedSecretUse({
-            ...credential, domainOwner: 'data_view', requesterAccountId: claim.requesterAccountId,
-            service: 'always_on', purpose: 'telegram_automation_result', jobId: claim.runId,
-            bindingId: claim.dataViewId, workerIdentity: workerId, now: new Date(),
-            expiresAt: armExpiresAt < leaseExpiresAt ? armExpiresAt : leaseExpiresAt,
-        });
-        if (!admitted.ok) return null;
-        const secret = await readHostedWorkerSavedSecretInTx(tx, admitted.value);
-        if (!secret.ok) return null;
-        return { connection, destination, secretValue: secret.value.secretValue };
-    }, { transactionClass: 'hosted-channels-delivery-credential' });
+        if (!row) return hostedChannelsCustodyRequired;
+        const connection = channels.projectHostedChannelsDeliveryConnection(row, { connectionId, connectionRevision, providerPluginId: TELEGRAM_CHANNEL_PLUGIN_ID });
+        const custody = connection && await channels.projectHostedChannelsConnectionCustody(row);
+        if (!connection || !custody) return hostedChannelsCustodyRequired;
+        const rowId = await selectCustodyRow(custody.routingIdentityKey, connectionId);
+        if (!rowId) return hostedChannelsCustodyRequired;
+        return {
+            kind: 'current' as const, identity: null, connection, connectionId, connectionRevision, rowId, ...custody,
+            resourceDataKey: undefined, resourceId, expectedRevision, expiresAt: leaseExpiresAt,
+        };
+    }
+
+    const initial = await inTx(readScope, { transactionClass: 'hosted-channels-delivery', signal });
+    if (initial.kind === 'refused') return initial;
+    initial.resourceDataKey?.fill(0);
+    const { connection, connectionId, connectionRevision, identity, routingIdentityKey, outboundTextLimit, rowId } = initial;
+    type Scope = Extract<Awaited<ReturnType<typeof readScope>>, { kind: 'current' }>;
+    const useCurrentScope = <T>(operation: (tx: Tx, scope: Scope) => Promise<T>, operationSignal?: AbortSignal) =>
+        inTx(async tx => {
+            const current = await readScope(tx);
+            if (current.kind === 'refused') throw new PluginError({ code: current.code });
+            try {
+                if (current.identity !== identity || current.rowId !== rowId || current.connectionRevision !== connectionRevision) {
+                    throw new PluginError({ code: hostedChannelsCustodyRequired.code });
+                }
+                return await operation(tx, current);
+            } finally {
+                current.resourceDataKey?.fill(0);
+            }
+        }, { transactionClass: 'hosted-channels-delivery', signal: operationSignal ?? signal });
+
+    const matchesDestination = (obligation: Readonly<{
+        connectionId: string;
+        endpoint: HostedChannelsDeliveryDestination['endpoint'];
+        bindingId?: string;
+        replyContext?: unknown;
+        newThread?: unknown;
+        source: import('@happier-dev/plugins-channels').ConversationOutwardDeliveryObligation['source'];
+    }>) =>
+        obligation.bindingId === undefined && obligation.replyContext === undefined && obligation.newThread === undefined
+        && createCanonicalJsonSigningInput(obligation.source) === createCanonicalJsonSigningInput(source)
+        && computeSha256HexDigest(createCanonicalJsonSigningInput({
+            connectionId: obligation.connectionId, endpoint: obligation.endpoint,
+        })) === destinationDigest;
+
+    const store = channels.createConversationOutwardDeliveryCollectionStore({
+        selectedConnection: { connectionId, routingIdentityKey, accepts: matchesDestination },
+        deliveriesCollection: createHostedChannelsDeliveryCollection({
+            accountId, collectionId: channels.CHANNEL_DELIVERIES_COLLECTION.id, useCurrentScope,
+        }),
+        signal,
+    });
+    const authority: import('@happier-dev/plugins-channels').ConversationOutwardDeliveryAuthority = {
+        async checkCurrentness(check) {
+            if (!matchesDestination(check.record.obligation) || check.record.custodyId !== rowId) {
+                return { kind: 'suppressed', reason: 'currentnessUnavailable' };
+            }
+            try {
+                return await useCurrentScope(async () => ({ kind: 'current' as const }), check.signal);
+            } catch (error) {
+                if (check.signal.aborted) return { kind: 'suppressed', reason: 'cancelled' };
+                if (error instanceof PluginError && (error.code === hostedChannelsCustodyRequired.code
+                    || error.code === hostedChannelsDestinationMismatch.code)) {
+                    return { kind: 'suppressed', reason: 'currentnessUnavailable' };
+                }
+                return { kind: 'unavailable', reason: 'stateUnavailable' };
+            }
+        },
+    };
+
+    return {
+        kind: 'admitted' as const, connection, destination, connectionRevision, outboundTextLimit, store, authority,
+        openCredential: () => useCurrentScope(async (tx, current) => {
+            const admitted = createAdmittedSecretUse({
+                resourceId: current.resourceId, expectedRevision: current.expectedRevision,
+                domainOwner: 'data_view', requesterAccountId: accountId, service: 'always_on', purpose: 'telegram_automation_result',
+                jobId: runId, bindingId: dataViewId, workerIdentity: workerId, expiresAt: current.expiresAt, now: new Date(),
+            });
+            if (!admitted.ok) return null;
+            const secret = await readHostedWorkerSavedSecretInTx(tx, admitted.value);
+            return secret.ok ? secret.value.secretValue : null;
+        }),
+    };
 }

@@ -488,6 +488,17 @@ export type ConversationOutwardDeliveryCollectionStoreInput = Readonly<{
   now?: () => number;
 }>;
 
+type SelectedConversationDeliveryCollectionStoreInput = Readonly<{
+  selectedConnection: Readonly<{
+    connectionId: string;
+    routingIdentityKey: string;
+    accepts: (obligation: ConversationOutwardDeliveryObligation) => boolean;
+  }>;
+  deliveriesCollection: Pick<ChannelDeliveriesCollection, 'batch' | 'get' | 'put'>;
+  signal: AbortSignal;
+  now?: () => number;
+}>;
+
 /** Read-only companion to the one custody store; it introduces no queue or row shape. */
 export type ConversationOutwardDeliveryCollectionScannerInput = Readonly<{
   deliveriesCollection: ChannelDeliveriesCollection;
@@ -626,7 +637,7 @@ function decodeBase64Url(value: string): Uint8Array | null {
 
 export async function deriveConversationOutwardDeliveryCustodyId(input: Readonly<{
   routingIdentityKey: string;
-  obligation: ConversationOutwardDeliveryObligation;
+  obligation: Pick<ConversationOutwardDeliveryObligation, 'connectionId' | 'bindingId' | 'source'>;
 }>): Promise<string | null> {
   const keyMaterial = decodeBase64Url(input.routingIdentityKey);
   const subtle = globalThis.crypto?.subtle;
@@ -1242,7 +1253,13 @@ export async function resolveConversationOutwardDeliveryCustodyInAccountCollecti
  * destination facts remain exclusively in the Collection envelope.
  */
 export function createConversationOutwardDeliveryCollectionStore(
+  input: SelectedConversationDeliveryCollectionStoreInput,
+): ConversationOutwardDeliveryStore;
+export function createConversationOutwardDeliveryCollectionStore(
   input: ConversationOutwardDeliveryCollectionStoreInput,
+): ConversationOutwardDeliveryStore;
+export function createConversationOutwardDeliveryCollectionStore(
+  input: ConversationOutwardDeliveryCollectionStoreInput | SelectedConversationDeliveryCollectionStoreInput,
 ): ConversationOutwardDeliveryStore {
   const now = input.now ?? Date.now;
   const readDelivery = async (readInput: Readonly<{
@@ -1302,6 +1319,7 @@ export function createConversationOutwardDeliveryCollectionStore(
     | Exclude<ConversationOutwardDeliveryLookup, Readonly<{ kind: 'absent' }>>
     | Readonly<{ kind: 'absent' }>
   > => {
+    if ('selectedConnection' in input) return { kind: 'unavailable', reason: 'connectionUnavailable' };
     let cursor: string | undefined;
     do {
       if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
@@ -1380,30 +1398,28 @@ export function createConversationOutwardDeliveryCollectionStore(
       })) {
       return { kind: 'invalid', reason: 'invalidRow' };
     }
-    let connection: StoredCollectionRow | null;
-    try {
-      connection = await input.stateCollection.get(
-        obligation.connectionId,
-        { signal: input.signal },
-      ) as unknown as StoredCollectionRow | null;
-    } catch (error) {
-      if (isPluginError(error) && !isPluginCollectionConflict(error)) throw error;
-      return {
-        kind: 'unavailable',
-        reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable',
-      };
+    let routingIdentityKey: string;
+    if ('selectedConnection' in input) {
+      if (obligation.connectionId !== input.selectedConnection.connectionId || obligation.bindingId !== undefined
+        || !input.selectedConnection.accepts(obligation)) {
+        return { kind: 'invalid', reason: 'invalidRow' };
+      }
+      routingIdentityKey = input.selectedConnection.routingIdentityKey;
+    } else {
+      let connection: StoredCollectionRow | null;
+      try {
+        connection = await input.stateCollection.get(obligation.connectionId, { signal: input.signal });
+      } catch (error) {
+        if (isPluginError(error) && !isPluginCollectionConflict(error)) throw error;
+        return { kind: 'unavailable', reason: input.signal.aborted ? 'cancelled' : 'storageUnavailable' };
+      }
+      if (connection === null) return await resolveExistingWithoutLiveConnection(obligation, collections);
+      const connectionFacts = readConnectionFacts({ accountLocalBindingPolicy, row: connection, connectionId: obligation.connectionId });
+      if (connectionFacts === null) return { kind: 'unavailable', reason: 'connectionCorrupt' };
+      routingIdentityKey = connectionFacts.routingIdentityKey;
     }
-    if (connection === null) {
-      return await resolveExistingWithoutLiveConnection(obligation, collections);
-    }
-    const connectionFacts = readConnectionFacts({
-      accountLocalBindingPolicy,
-      row: connection,
-      connectionId: obligation.connectionId,
-    });
-    if (connectionFacts === null) return { kind: 'unavailable', reason: 'connectionCorrupt' };
     const custodyId = await deriveConversationOutwardDeliveryCustodyId({
-      routingIdentityKey: connectionFacts.routingIdentityKey,
+      routingIdentityKey,
       obligation,
     });
     if (custodyId === null) return { kind: 'unavailable', reason: 'connectionCorrupt' };
@@ -1557,6 +1573,7 @@ export function createConversationOutwardDeliveryCollectionStore(
     },
     async retireSelected(retireInput) {
       if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
+      if ('selectedConnection' in input) return { kind: 'unavailable', reason: 'storageUnavailable' };
       try {
         for (const selected of retireInput.records) {
           await input.deliveriesCollection.forget(selected.custodyId, {
@@ -2458,6 +2475,17 @@ export function readConnectionFacts(input: Readonly<{
       providerConfigVersion: providerConnection.data.providerConfigVersion,
       providerConfig: providerConnection.data.providerConfig,
     },
+  };
+}
+
+/** Projects the custody facts Home needs from the same retained-connection reader. */
+export async function projectHostedChannelsConnectionCustody(row: StoredCollectionRow) {
+  const accountLocalBindingPolicy = await loadConversationAccountLocalBindingPolicyModule();
+  const facts = readConnectionFacts({ accountLocalBindingPolicy, row, connectionId: row.rowId });
+  if (!facts || !facts.enabled || facts.deletionState !== 'none') return null;
+  return {
+    routingIdentityKey: facts.routingIdentityKey,
+    ...(facts.outboundTextLimit === undefined ? {} : { outboundTextLimit: facts.outboundTextLimit }),
   };
 }
 

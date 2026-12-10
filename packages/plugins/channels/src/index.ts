@@ -1,5 +1,14 @@
 export { activate } from './activate.js';
 export { projectHostedChannelsDeliveryConnection } from './reconciliation.js';
+export { CHANNEL_DELIVERIES_COLLECTION } from './collections.js';
+export {
+  createConversationOutwardDeliveryCollectionStore,
+  deliverConversationOutwardDelivery,
+  deriveConversationOutwardDeliveryCustodyId,
+  projectHostedChannelsConnectionCustody,
+  type ConversationOutwardDeliveryObligation,
+  type ConversationOutwardDeliveryAuthority,
+} from './outwardDelivery.js';
 export {
   CHANNELS_PLUGIN,
   PLUGIN_MANIFEST,

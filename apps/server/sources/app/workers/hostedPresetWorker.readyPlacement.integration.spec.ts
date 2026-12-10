@@ -1,3 +1,15 @@
+import { CHANNEL_DELIVERIES_COLLECTION, PLUGIN_MANIFEST as CHANNELS_MANIFEST,
+    type ConversationOutwardDeliveryObligation } from '@happier-dev/plugins-channels';
+import { materializePluginCollectionContractsFromManifestTx,
+    preparePluginCollectionWritableContractsTx, readMaterializedPluginCollectionContract } from '@/app/plugins/data/collections/contracts';
+import { createPluginCollectionContractValidators, mutatePluginCollectionInTx } from '@/app/plugins/data/collections/mutation';
+import { preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
+import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
+import { TELEGRAM_CHANNEL_PLUGIN_ID } from '@happier-dev/plugins-channel-telegram/hosted';
+import { backfillPluginCollectionUsageTotalsInTx } from '@/app/plugins/data/collections/usageTotals';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openPluginCollectionPrivatePayloadV1, PluginCollectionContentEnvelopeV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { randomBytes, randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -173,16 +185,18 @@ function buildWorkflowRecipe(presetId: string, templateVersion: number, controll
 }
 
 describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Machine reuse, and shared reconciliation', () => {
-    it('binds a scheduled Channels arm and active lease to the exact consented destination', async () => {
+    it.each(['e2ee', 'plain'] as const)('binds a scheduled Channels arm and active lease to the exact consented destination (%s)', async mode => {
         writerSelection.enabled = true;
         await initEncrypt('test-only-legacy-key', {
             active: { id: 'channels-arm-fixture', secret: 'test-only-home-escrow-key' }, previous: [],
         }, {});
         const accountSeed = 42;
-        const { accountId } = await createRotatedE2eeAccount({ seed: accountSeed });
-        await db.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: new Date() } });
-        const binding = await inTx(tx => readCurrentAccountPqBindingInTx(tx, accountId));
-        if (!binding) throw new Error('Expected the current Account binding');
+        const rotated = mode === 'e2ee' ? await createRotatedE2eeAccount({ seed: accountSeed }) : null;
+        const accountId = rotated?.accountId ?? (await db.account.create({
+            data: { publicKey: randomBytes(32).toString('hex'), encryptionMode: 'plain' },
+        })).id;
+        if (rotated) await db.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: new Date() } });
+        const binding = rotated && await inTx(tx => readCurrentAccountPqBindingInTx(tx, accountId));
 
         const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId, kind: 'fixture', bodyVersion: 1,
             header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
@@ -199,104 +213,244 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         }));
         if (!resource.ok) throw new Error(resource.error);
         const connectionId = 'selected-connection';
-        const destination = { connectionId, endpoint: { kind: 'direct', audience: 'direct', id: '12345' } };
+        const destination = { connectionId, endpoint: { kind: 'direct', audience: 'direct', id: '12345' } } as const;
         const destinationDigest = computeSha256HexDigest(createCanonicalJsonSigningInput(destination));
         const connection = { v: 1, connectionId, providerConnectionKey: 'telegram-bot:123',
             providerConfigVersion: 1, providerConfig: {}, credentialRef: null };
-        const contract = await db.pluginCollectionContract.create({ data: {
-            pluginId: 'happier.channels', collectionId: 'channel-state', schemaVersion: 33,
-            contractDigest: encodeBase64(randomBytes(32), 'base64url'),
-            normalizedSchema: {}, indexes: [], relations: [], privacyProjection: {},
+        const refs = await inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest: CHANNELS_MANIFEST }));
+        await db.accountPluginIntent.create({ data: {
+            accountId, pluginId: CHANNELS_MANIFEST.id, desiredVersion: CHANNELS_MANIFEST.version, enabled: true,
+            offlineUiHosting: 'disabled', writableCollections: [...refs],
         } });
-        const connectionRow = await db.pluginCollectionRow.create({ data: {
+        await db.accountPluginRelease.create({ data: {
+            accountId, pluginId: CHANNELS_MANIFEST.id, version: CHANNELS_MANIFEST.version,
+            archiveDigestSha256: `sha256:${'a'.repeat(64)}`, normalizedManifest: CHANNELS_MANIFEST,
+            collectionContracts: [...refs], uiSlots: [],
+        } });
+        await inTx(async tx => {
+            await preparePluginCollectionWritableContractsTx({ tx, accountId, pluginId: CHANNELS_MANIFEST.id, contracts: refs });
+            await backfillPluginCollectionUsageTotalsInTx({ tx, accountId });
+        });
+        const contract = await db.pluginCollectionContract.findFirstOrThrow({
+            where: { pluginId: CHANNELS_MANIFEST.id, collectionId: 'channel-state' },
+        });
+        const routingIdentityKey = encodeBase64(randomBytes(32), 'base64url');
+        if (mode === 'plain') {
+            const materialized = readMaterializedPluginCollectionContract(contract);
+            const validate = createPluginCollectionContractValidators(materialized).logicalRowValidator();
+            const { connectionId: _connectionId, v: _v, ...providerFields } = connection;
+            const state = preparePluginCollectionLogicalMutationRequestV1({
+                contract: materialized, encryptionMode: 'plain', material: null, writePolicy: null, randomBytes, absenceEpoch: 0,
+                isValidLogicalValue: (value: PluginCollectionLogicalValueV1): value is PluginCollectionLogicalValueV1 =>
+                    isValidPluginJsonSchemaValue(validate, value),
+                operations: [{ kind: 'put', expectedRevision: 'absent', value: {
+                    id: connectionId, 'connection-id': connectionId, 'record-kind': 'connection', v: 1,
+                    'created-at': 1, 'updated-at': 1,
+                    payload: {
+                        ...providerFields, providerPluginId: TELEGRAM_CHANNEL_PLUGIN_ID, providerContributionSelection: { contributionId: 'bot' },
+                        providerSetupInput: {}, configurationRevision: 1, transportOrigin: { serverIdentityId: homeId, machineId: randomUUID() },
+                        transport: { kind: 'checkpointedPull' }, overlapSafety: 'safe', replayContinuity: 'checkpointed',
+                        outboundTextLimit: { maximum: 4096, unit: 'unicodeCodePoints' }, routingIdentityKey,
+                        integrationPrincipal: { id: 'telegram:fixture' }, authorityEpoch: 1, enabled: true, deletionState: 'none',
+                        pendingOldTransportStop: null, historyGap: null, providerReadiness: null, pollFailure: null,
+                    },
+                } }],
+            });
+            if (state.status !== 'prepared') throw new Error(`Invalid Channels state fixture: ${state.reason}`);
+            const result = await inTx(tx => mutatePluginCollectionInTx({
+                tx, accountId, request: state.request, authentication: undefined,
+                deployment: readPluginsFeatureEnv(process.env).collectionLimits,
+            }));
+            expect(result.status).toBe('updated');
+        }
+        const connectionRow = mode === 'plain'
+            ? await db.pluginCollectionRow.findFirstOrThrow({ where: { accountId, contractId: contract.id, rowId: connectionId } })
+            : await db.pluginCollectionRow.create({ data: {
             accountId, pluginId: contract.pluginId, collectionId: contract.collectionId, rowId: connectionId,
             schemaVersion: contract.schemaVersion, revision: 1, contractId: contract.id,
             contractDigest: contract.contractDigest, contentEnvelope: { t: 'encrypted', c: 'fixture' },
         } });
-        const scope = { homeId, accountId, automationId: randomUUID(), templateVersion: 1, armingGrantId: randomUUID() };
-        const delegateSigningSeed = randomBytes(32);
-        const recipientSeed = randomBytes(32);
-        const recipient = await createXWingDraft11Recipient(recipientSeed);
-        recipient.secretKey.fill(0);
-        const sealedContent = await sealMachineSecretGrantBoxV1({
-            plaintext: new TextEncoder().encode(JSON.stringify({ connection, destination })), recipientXWingPublicKey: recipient.publicKey,
-            context: automationArmingGrantXWingContextV1(scope), randomBytes,
-        });
-        const resources = [{ kind: 'savedSecret' as const, ownerAccountId: accountId, resourceId, resourceRevision: resource.value.revision }];
-        const armingDelegation = await signRestrictedArmingDelegationV1({
-            scope: { v: 1, ...scope, resources, expiresAtMs: Date.now() + 60 * 60 * 1000,
-                capability: 'scheduledChannelsDelivery',
-                dataViewId: view.id, dataViewRevision: view.revision, connectionId, connectionRevision: connectionRow.revision,
-                destinationDigest, sealedContentDigest: computeSha256HexDigest(sealedContent),
-                delegate: { kind: 'home', keyId: scope.armingGrantId,
-                    mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(delegateSigningSeed), 'base64url') } },
-            accountMlDsa65Pk: binding.binding.mlDsa65Pk, recoverySecret: new Uint8Array(32).fill(accountSeed + 12), randomBytes,
-        });
-        if (!armingDelegation) throw new Error('Expected the signed Channels arm');
-        const { accountId: _accountId, ...armScope } = scope;
-        const restrictedArmingGrant = {
-            v: 1, ...armScope, issuerMode: 'hosted_escrow', resources, sealedContent,
-            armingDelegation,
-            hostedEscrowKeys: { delegateSigningSeed: encodeBase64(delegateSigningSeed, 'base64url'),
-                recipientSeed: encodeBase64(recipientSeed, 'base64url') },
-            recipientBindingDigest: computeAccountPqBindingDigestV1(binding.proof),
+        const automationId = randomUUID();
+        const buildArm = async (templateVersion: number) => {
+            if (!binding) throw new Error('Expected the current Account binding');
+            const scope = { homeId, accountId, automationId, templateVersion, armingGrantId: randomUUID() };
+            const delegateSigningSeed = randomBytes(32);
+            const recipientSeed = randomBytes(32);
+            const recipient = await createXWingDraft11Recipient(recipientSeed);
+            recipient.secretKey.fill(0);
+            const sealedContent = await sealMachineSecretGrantBoxV1({
+                plaintext: new TextEncoder().encode(JSON.stringify({
+                    connection, destination, custody: { routingIdentityKey },
+                })), recipientXWingPublicKey: recipient.publicKey,
+                context: automationArmingGrantXWingContextV1(scope), randomBytes,
+            });
+            const resources = [{ kind: 'savedSecret' as const, ownerAccountId: accountId, resourceId, resourceRevision: resource.value.revision }];
+            const armingDelegation = await signRestrictedArmingDelegationV1({
+                scope: { v: 1, ...scope, resources, expiresAtMs: Date.now() + 60 * 60 * 1000,
+                    capability: 'scheduledChannelsDelivery',
+                    dataViewId: view.id, dataViewRevision: view.revision, connectionId, connectionRevision: connectionRow.revision,
+                    destinationDigest, sealedContentDigest: computeSha256HexDigest(sealedContent),
+                    delegate: { kind: 'home', keyId: scope.armingGrantId,
+                        mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(delegateSigningSeed), 'base64url') } },
+                accountMlDsa65Pk: binding.binding.mlDsa65Pk, recoverySecret: new Uint8Array(32).fill(accountSeed + 12), randomBytes,
+            });
+            if (!armingDelegation) throw new Error('Expected the signed Channels arm');
+            const { accountId: _accountId, ...armScope } = scope;
+            const grant = {
+                v: 1 as const, ...armScope, issuerMode: 'hosted_escrow' as const, resources, sealedContent,
+                armingDelegation,
+                hostedEscrowKeys: { delegateSigningSeed: encodeBase64(delegateSigningSeed, 'base64url'),
+                    recipientSeed: encodeBase64(recipientSeed, 'base64url') },
+                recipientBindingDigest: computeAccountPqBindingDigestV1(binding.proof),
+            };
+            delegateSigningSeed.fill(0);
+            recipientSeed.fill(0);
+            return grant;
         };
-        delegateSigningSeed.fill(0);
-        recipientSeed.fill(0);
+        const restrictedArmingGrant = rotated ? await buildArm(1) : undefined;
         await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
             const triggerId = randomUUID();
             const arm = () => app.inject({ method: 'POST', url: '/v3/automations',
                 headers: { 'x-test-user-id': accountId }, payload: {
-                    automationId: scope.automationId, name: 'Fixture hosted analytics alert', enabled: true,
+                    automationId, name: 'Fixture hosted analytics alert', enabled: true,
                     cloudDataView: { dataViewId: view.id, revision: view.revision },
                     observationOnly: { kind: 'observationOnly', templateVersion: 1 },
                     triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true,
                         schedule: { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null } } }],
-                    restrictedArmingGrant,
+                    ...(restrictedArmingGrant === undefined ? {} : { restrictedArmingGrant }),
                 } });
-            const absent = await arm();
-            expect(absent.statusCode, absent.body).toBe(400);
-            expect(absent.json()).toEqual({ error: 'automation_resource_consent_required' });
             const consent = (digest: string) => db.dataView.update({ where: { id: view.id }, data: {
                 sourceRef: { kind: 'analytics_view', deliveryBinding: { connectionId, connectionRevision: connectionRow.revision,
                     destinationDigest: digest, credentialResourceId: resourceId, credentialRevision: resource.value.revision } },
             } });
-            await consent(computeSha256HexDigest('different-destination'));
-            const mismatched = await arm();
-            expect(mismatched.statusCode, mismatched.body).toBe(400);
-            expect(mismatched.json()).toEqual({ error: 'automation_resource_consent_required' });
-            expect(await db.automation.findUnique({ where: { id: scope.automationId } })).toBeNull();
+            if (rotated) {
+                const absent = await arm();
+                expect(absent.statusCode, absent.body).toBe(400);
+                expect(absent.json()).toEqual({ error: 'automation_resource_consent_required' });
+                await consent(computeSha256HexDigest('different-destination'));
+                const mismatched = await arm();
+                expect(mismatched.statusCode, mismatched.body).toBe(400);
+                expect(mismatched.json()).toEqual({ error: 'automation_resource_consent_required' });
+                expect(await db.automation.findUnique({ where: { id: automationId } })).toBeNull();
+            }
             await consent(destinationDigest);
             const armed = await arm();
             expect(armed.statusCode, armed.body).toBe(200);
             const rejoined = await arm();
             expect(rejoined.statusCode, rejoined.body).toBe(200);
-            const now = new Date();
-            const scheduledFor = now.getTime() - 1_000;
-            const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
-            const run = await db.automationRun.create({ data: {
-                accountId, automationId: scope.automationId, cloudJobKind: 'data_view_run',
-                cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
-                triggerId, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
-                causeOccurredAt: now, causeScheduledFor: new Date(scheduledFor),
-                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
-                scheduledAt: new Date(scheduledFor), dueAt: new Date(scheduledFor),
-            } });
             const workerId = randomUUID();
-            const claim = await claimNextCloudAutomationRun({ workerId });
-            if (claim?.jobKind !== 'data_view_run') throw new Error('Expected the leased View Run');
-            expect(claim.runId).toBe(run.id);
-            expect(await startCloudAutomationRun({ runId: run.id, workerId, attempt: claim.attempt })).toBe(true);
-            expect(await acquireHostedChannelsDelivery({ claim, workerId: 'other-worker' })).toBeNull();
-            expect(await acquireHostedChannelsDelivery({ claim, workerId })).toMatchObject({
-                connection, destination, secretValue: 'test-only-login',
-            });
+            const startOccurrence = async (scheduledFor: number) => {
+                const now = new Date();
+                const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+                const run = await db.automationRun.create({ data: {
+                    accountId, automationId: automationId, cloudJobKind: 'data_view_run',
+                    cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+                    triggerId, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
+                    causeOccurredAt: now, causeScheduledFor: new Date(scheduledFor),
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
+                    scheduledAt: new Date(scheduledFor), dueAt: new Date(scheduledFor),
+                } });
+                const claim = await claimNextCloudAutomationRun({ workerId });
+                if (claim?.jobKind !== 'data_view_run') throw new Error('Expected the leased View Run');
+                expect(claim.runId).toBe(run.id);
+                expect(await startCloudAutomationRun({ runId: run.id, workerId, attempt: claim.attempt })).toBe(true);
+                return claim;
+            };
+            const scheduledFor = Date.now() - 5_000;
+            const claim = await startOccurrence(scheduledFor);
+            const request = { destination, resultId: 'fixture-scheduled-result', signal: new AbortController().signal };
+            const custodyRequired = { kind: 'refused', code: 'offline_delivery_requires_home_custody' };
+            expect(await acquireHostedChannelsDelivery({ claim, workerId: 'other-worker' }, request)).toEqual(custodyRequired);
+            expect(await acquireHostedChannelsDelivery({ claim, workerId }, {
+                ...request, destination: { connectionId, endpoint: { kind: 'direct', audience: 'direct', id: '67890' } },
+            })).toEqual({ kind: 'refused', code: 'offline_delivery_destination_mismatch' });
+
+            const delivery = await acquireHostedChannelsDelivery({ claim, workerId }, request);
+            if (delivery.kind !== 'admitted') throw new Error(delivery.code);
+            expect(delivery).toMatchObject({ connection, destination, connectionRevision: connectionRow.revision });
+            expect(await delivery.openCredential()).toBe('test-only-login');
+            const obligation: ConversationOutwardDeliveryObligation = {
+                connectionId, endpoint: destination.endpoint, routeAuthority: {},
+                source: { kind: 'automationResult', resultDelivery: 'finalResult', automationRunId: claim.runId,
+                    automationId: claim.automationId, resultId: request.resultId },
+                content: { text: 'Private scheduled message' }, deliveryKey: request.resultId, linkPreviewPolicy: 'suppress',
+            };
+            expect(await delivery.store.ensure({
+                ...obligation, endpoint: { kind: 'direct', audience: 'direct', id: '67890' },
+            })).toEqual({ kind: 'invalid', reason: 'invalidRow' });
+            const saved = await delivery.store.ensure(obligation);
+            if (saved.kind !== 'created') throw new Error(JSON.stringify(saved));
+            const stored = await db.pluginCollectionRow.findFirstOrThrow({ where: {
+                accountId, collectionId: CHANNEL_DELIVERIES_COLLECTION.id, rowId: saved.record.custodyId,
+            } });
+            if (rotated) {
+                expect(stored.contentEnvelope).toMatchObject({ t: 'encrypted', k: 'collection' });
+                expect(JSON.stringify(stored.contentEnvelope)).not.toContain(obligation.content.text);
+            } else {
+                expect(stored.contentEnvelope).toMatchObject({ t: 'plain', v: { payload: { content: obligation.content } } });
+                expect(await db.pluginCollectionKeyEnvelope.count({ where: { rowDbId: stored.id } })).toBe(0);
+            }
+            expect(await delivery.store.lookup(obligation)).toMatchObject({ kind: 'rejoined', record: { obligation } });
+            expect(await delivery.authority.checkCurrentness({ record: saved.record, signal: request.signal })).toEqual({ kind: 'current' });
+
             await db.pluginCollectionRow.update({ where: { id: connectionRow.id }, data: { revision: { increment: 1 } } });
-            expect(await acquireHostedChannelsDelivery({ claim, workerId })).toBeNull();
+            expect(await acquireHostedChannelsDelivery({ claim, workerId }, request)).toEqual(custodyRequired);
             await db.pluginCollectionRow.update({ where: { id: connectionRow.id }, data: { revision: connectionRow.revision } });
+            let current = { claim, delivery, record: saved.record };
+            if (rotated) {
+                const ownerKeyFor = async (rowDbId: string) => {
+                    const envelope = await db.pluginCollectionKeyEnvelope.findFirstOrThrow({
+                        where: { rowDbId, recipientAccountId: accountId },
+                    });
+                    const key = openEncryptedDataKeyEnvelopeV1({
+                        envelope: envelope.encryptedDataKey, recipient: rotated.currentRecipient, purpose: 'collection', kem: await loadXWingDraft11(),
+                    });
+                    if (!key) throw new Error('Expected the current Account to open its collection row');
+                    return key;
+                };
+                const oldKey = await ownerKeyFor(stored.id);
+                const content = PluginCollectionContentEnvelopeV1Schema.parse(stored.contentEnvelope);
+                if (content.t !== 'encrypted') throw new Error('Expected encrypted storage');
+                expect(openPluginCollectionPrivatePayloadV1({ material: { type: 'dataKey', machineKey: oldKey }, ciphertext: content.c }))
+                    .toMatchObject({ payload: { content: obligation.content } });
+                const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+                const rearm = await app.inject({
+                    method: 'PUT', url: `/v3/automations/${automationId}`, headers: { 'x-test-user-id': accountId },
+                    payload: { expectedTemplateVersion: 1, name: 'Fixture hosted analytics alert', description: null, enabled: true,
+                        observationOnly: { kind: 'observationOnly', templateVersion: 2 },
+                        cloudDataView: { dataViewId: view.id, revision: view.revision },
+                        assignments: [], triggers: [{ kind: 'existing', triggerId, expectedRevision: trigger.revision }],
+                        removedTriggers: [], restrictedArmingGrant: await buildArm(2) },
+                });
+                expect(rearm.statusCode, rearm.body).toBe(200);
+                expect(await acquireHostedChannelsDelivery({ claim, workerId }, request)).toEqual(custodyRequired);
+                await expect(delivery.openCredential()).rejects.toMatchObject({ code: custodyRequired.code });
+
+                const nextClaim = await startOccurrence(scheduledFor + 1_000);
+                const renewed = await acquireHostedChannelsDelivery({ claim: nextClaim, workerId }, request);
+                if (renewed.kind !== 'admitted') throw new Error(renewed.code);
+                expect(await renewed.store.lookup(obligation)).toEqual({ kind: 'invalid', reason: 'invalidRow' });
+                const renewedRow = await renewed.store.ensure({
+                    ...obligation,
+                    source: { kind: 'automationResult', resultDelivery: 'finalResult', automationRunId: nextClaim.runId,
+                        automationId: nextClaim.automationId, resultId: request.resultId },
+                });
+                if (renewedRow.kind !== 'created') throw new Error(JSON.stringify(renewedRow));
+                const nextStored = await db.pluginCollectionRow.findFirstOrThrow({
+                    where: { accountId, collectionId: CHANNEL_DELIVERIES_COLLECTION.id, rowId: renewedRow.record.custodyId },
+                });
+                const renewedKey = await ownerKeyFor(nextStored.id);
+                expect(renewedKey).not.toEqual(oldKey);
+                expect(openPluginCollectionPrivatePayloadV1({ material: { type: 'dataKey', machineKey: renewedKey }, ciphertext: content.c })).toBeNull();
+                expect(await ownerKeyFor(stored.id)).toEqual(oldKey);
+                current = { claim: nextClaim, delivery: renewed, record: renewedRow.record };
+            }
             expect(await invalidateHostedDataView({ requesterAccountId: accountId, hostedDataViewId: view.id, viewRevision: 2 }))
                 .toEqual({ ok: true, status: 'invalidated' });
-            expect(await acquireHostedChannelsDelivery({ claim, workerId })).toBeNull();
+            expect(await acquireHostedChannelsDelivery({ claim: current.claim, workerId }, request)).toEqual(custodyRequired);
+            expect(await current.delivery.authority.checkCurrentness({ record: current.record, signal: request.signal }))
+                .toEqual({ kind: 'suppressed', reason: 'currentnessUnavailable' });
+            await expect(current.delivery.openCredential()).rejects.toMatchObject({ code: custodyRequired.code });
         });
     });
 

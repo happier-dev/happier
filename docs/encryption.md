@@ -4526,12 +4526,21 @@ brokered Team Credential share. Home rechecks that consent before the next start
 
 For the planned scheduled Telegram delivery, the existing hosted View publication
 records consent for the exact View revision, destination and owned Saved Secret
-revision. The existing Automation write verifies a signed Channels subject for that
-consent. Its Home-keyring-protected escrow holds the selected connection projection
-and route. Before opening the credential, Home rechecks the active Cloud Run lease,
-the View consent, the arm and the current connection row revision. Withdrawing
-consent or the arm refuses further delivery acquisitions, and a new View revision
-requires fresh consent. The delivery material is accessible to the Home server.
+revision. For E2EE Accounts, the existing Automation write verifies a signed
+Channels subject for that consent. Its Home-keyring-protected escrow holds the
+selected connection, destination and minimum custody inputs. Home rechecks the
+active Cloud Run lease, the View consent, the arm and the current connection
+revision before using custody or opening the credential. Withdrawal stops further
+acquisitions, and a new View revision requires fresh consent.
+
+The delivery uses the Channels supervisor's ordinary Account Collection. For
+E2EE, Home derives only the key for the exact scheduled custody row. The first
+write commits that row and a wrap to the current Account recipient together.
+Re-arming changes the key, leaving rows from previous arms readable by the
+Account. The Account content key and conversation rows stay outside the arm.
+Home can read the scheduled content it is authorized to deliver. Plain Accounts
+use the same adapter and the Plain collection codec. In both Account modes the
+requested destination must match the consent digest.
 
 Terminal pairings that advertise support in the authenticated installation candidate can
 receive an Account ML-DSA-65 public key inside the sealed terminal provisioning response.

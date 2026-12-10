@@ -1125,6 +1125,9 @@ importers:
       '@happier-dev/plugins-channel-telegram':
         specifier: 0.0.0
         version: link:../../packages/plugins/channel-telegram
+      '@happier-dev/plugins-channels':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/channels
       '@happier-dev/plugins-deploy-cloudflare':
         specifier: 0.0.0
         version: link:../../packages/plugins/deploy-cloudflare

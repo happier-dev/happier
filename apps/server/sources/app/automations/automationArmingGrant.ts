@@ -2,11 +2,13 @@ import { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@ha
 import { HostedTelegramDeliveryMaterialV1Schema } from '@happier-dev/plugins-channel-telegram/hosted';
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openMachineSecretGrantBoxV1, verifyRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { readArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -91,12 +93,18 @@ async function readCurrentHostedDeliveryBindingInTx(tx: Tx, delegation: HostedDe
     if (delegation.resources.length !== 1 || credential?.kind !== 'savedSecret'
         || credential.ownerAccountId !== delegation.accountId || credential.resourceId !== binding.credentialResourceId
         || credential.resourceRevision !== binding.credentialRevision) return null;
-    const row = await tx.pluginCollectionRow.findFirst({ where: {
-        accountId: delegation.accountId, pluginId: CONVERSATION_CORE_PLUGIN_ID_V1,
+    return await readCurrentHostedChannelsConnectionPinInTx(tx, delegation.accountId, binding) ? binding : null;
+}
+
+export async function readCurrentHostedChannelsConnectionPinInTx(tx: Tx, accountId: string, binding: Readonly<{
+    connectionId: string;
+    connectionRevision: number;
+}>) {
+    return await tx.pluginCollectionRow.findFirst({ where: {
+        accountId, pluginId: CONVERSATION_CORE_PLUGIN_ID_V1,
         collectionId: CHANNEL_STATE_COLLECTION_ID, rowId: binding.connectionId,
         revision: binding.connectionRevision, deletedAt: null,
-    }, select: { id: true } });
-    return row ? binding : null;
+    }, select: { contractDigest: true, schemaVersion: true } });
 }
 
 function hostedEscrowStoragePath(arm: Pick<HostedEscrowArm,
@@ -139,6 +147,20 @@ async function readHostedDeliveryMaterial(arm: HostedEscrowArm, delegation: Host
     }
 }
 
+/**
+ * The escrow seed is exclusive to this arm. Bind the key to both the signed
+ * arm and the selected custody row, keeping the Channels row identity stable.
+ */
+async function deriveHostedChannelsRowKey(arm: HostedEscrowArm, armIdentity: string, custodyId: string) {
+    const keys = decryptBytes(hostedEscrowStoragePath(arm), decodeBase64(arm.hostedEscrowSealedKeys));
+    try {
+        if (keys.length !== 64) return null;
+        return deriveKey(keys.subarray(32), 'Happier Hosted Channels Delivery Row', [armIdentity, custodyId]);
+    } finally {
+        keys.fill(0);
+    }
+}
+
 /** Re-read the consented revision and sealed subject for the active Cloud delivery attempt. */
 export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
     accountId: string;
@@ -146,6 +168,7 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
     dataViewId: string;
     dataViewRevision: number;
     now: Date;
+    selectCustodyRow?: (routingIdentityKey: string, connectionId: string) => Promise<string | null>;
 }>) {
     if (!pqcWriterActivationEnabled) return null;
     const { accountId, automationId, dataViewId, dataViewRevision, now } = input;
@@ -167,8 +190,20 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
     const binding = await readCurrentHostedDeliveryBindingInTx(tx, delegation);
     if (!binding) return null;
     const material = await readHostedDeliveryMaterial(arm, delegation);
-    return material && { ...material, resourceId: binding.credentialResourceId,
-        expectedRevision: binding.credentialRevision, armExpiresAt: new Date(delegation.expiresAtMs) };
+    if (!material) return null;
+    const armIdentity = computeSha256HexDigest(createCanonicalJsonSigningInput(delegation));
+    let scopedCustody: { rowId: string; resourceDataKey: Uint8Array; routingIdentityKey: string } | undefined;
+    if (input.selectCustodyRow && material.custody) {
+        const { routingIdentityKey } = material.custody;
+        const rowId = await input.selectCustodyRow(routingIdentityKey, binding.connectionId);
+        if (!rowId) return null;
+        const resourceDataKey = await deriveHostedChannelsRowKey(arm, armIdentity, rowId);
+        if (!resourceDataKey) return null;
+        scopedCustody = { rowId, resourceDataKey, routingIdentityKey };
+    }
+    return { ...material, resourceId: binding.credentialResourceId, connectionRevision: binding.connectionRevision,
+        expectedRevision: binding.credentialRevision, armExpiresAt: new Date(delegation.expiresAtMs),
+        armIdentity, scopedCustody };
 }
 
 async function prepareHostedEscrowKeys(

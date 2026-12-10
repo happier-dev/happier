@@ -1938,10 +1938,11 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
             const parsedContent = JSON.parse(encodedContent) as Prisma.InputJsonValue;
             const rowDbId = existing ? existing.id : randomBytes(16).toString('base64url');
             if (firstWriteKey) {
+                const content = operation.content;
                 const recipient = await readAccountSealRecipientInTx(input.tx, input.accountId);
-                if (!nextResource || (recipient.kind !== 'legacy' && recipient.kind !== 'other')
+                if (content.t !== 'encrypted' || (recipient.kind !== 'legacy' && recipient.kind !== 'other')
                     || !openPluginCollectionPrivatePayloadV1({ material: { type: 'dataKey', machineKey: firstWriteKey },
-                        ciphertext: operation.content.c })) {
+                        ciphertext: content.c })) {
                     throw new PluginCollectionMutationOperationError('collection_content_mode_mismatch');
                 }
                 firstWriteEnvelope = { rowDbId, envelope: {

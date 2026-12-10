@@ -15,6 +15,10 @@ export const serverWorkspacePackageSourcesPlugin = createWorkspacePackageSources
         packageSourceRoot: resolve(repoRoot, 'packages', 'channels-protocol', 'src'),
     },
     {
+        packageName: '@happier-dev/plugins-channels',
+        packageSourceRoot: resolve(repoRoot, 'packages', 'plugins', 'channels', 'src'),
+    },
+    {
         packageName: '@happier-dev/sdk',
         packageSourceRoot: resolve(repoRoot, 'packages', 'sdk', 'src'),
     },

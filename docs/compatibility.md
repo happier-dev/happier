@@ -12120,7 +12120,13 @@ Issuance requires an exact matching hosted View consent. The subject pins the
 View and Channels connection revisions, destination digest, Saved Secret
 revision, and the digest of the sealed delivery material. Existing
 Restricted Workflow readers keep their original subject. Hosts and writers
-must use matching Protocol builds to use the new arm.
+must use matching Protocol builds to use the new arm. The sealed
+material accepts an optional custody projection. A scheduled E2EE delivery without
+that projection requires re-arming with a matching writer and returns
+`offline_delivery_requires_home_custody` until then. Account clients use the
+existing marked Collection-row codec and recipient wrap to read scheduled rows.
+Plain scheduled rows use the ordinary Plain codec. A requested route with a
+different consent digest returns `offline_delivery_destination_mismatch`.
 
 The unreleased 0.3 Analytics Views hosted-consent Action takes a closed request
 with the Artifact's exact `viewRef`, explicit Cloud source and database-login

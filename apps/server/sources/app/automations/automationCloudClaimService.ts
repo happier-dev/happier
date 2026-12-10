@@ -389,6 +389,8 @@ export async function readActiveCloudDataViewLeaseInTx(tx: Tx, input: Readonly<{
             causeTriggerRevision: claim.causeTriggerRevision, causeScheduledFor: new Date(claim.causeScheduledFor),
             occurrenceKey: claim.occurrenceKey, attempt: claim.attempt, claimedByWorkerId: workerId,
             state: 'running', leaseExpiresAt: workerLeaseActiveWhere(now),
+            automation: { is: { enabled: true, deletedAt: null, cloudJobKind: claim.jobKind,
+                cloudDataViewId: claim.dataViewId, cloudDataViewRevision: claim.dataViewRevision } },
         },
         select: { leaseExpiresAt: true },
     });
