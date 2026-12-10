@@ -10,11 +10,12 @@ import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { setSavedSecretGrantAutomationScopeInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
 import { getMachineInstallationSocketRoom } from '@/app/api/socketRooms';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { db } from '@/storage/db';
-import { inReadSnapshot } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { forwardManagedInstallationResponse } from './forwardManagedInstallationResponse';
@@ -30,7 +31,7 @@ describe('Team Workflow controller arming key request', () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it('authenticates the exact Full installation for a current Team grant and refuses after revocation', async () => {
+    it('requires both the exact Full installation grant and current Team Saved Secret consent', async () => {
         const owner = await createRotatedE2eeAccount({ seed: 68 });
         const actor = await createRotatedE2eeAccount({ seed: 69 });
         const recipients = await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.accountId, actor.accountId]));
@@ -61,8 +62,20 @@ describe('Team Workflow controller arming key request', () => {
             machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
             recipientContentPublicKeyFingerprint: actorSeal.recipientContentPublicKeyFingerprint } });
 
+        const saved = await db.savedSecretResource.create({ data: {
+            ownerAccountId: owner.accountId, displayName: 'Team resource', kind: 'value',
+            encryptionMode: 'e2ee', storedContent: 'opaque-value',
+            teamGrants: { create: { teamId: team.id, createdByAccountId: owner.accountId } },
+        } });
+        const setConsent = (allowed: boolean) => inTx(tx => setSavedSecretGrantAutomationScopeInTx(tx, {
+            accountId: owner.accountId, authentication: { authenticationAuthority: 'present_user' },
+            resourceId: saved.id, expectedRevision: saved.revision,
+            automationScope: { grant: { kind: 'team', teamId: team.id }, allowed },
+        }));
+        const resources = [{ kind: 'savedSecret' as const, ownerAccountId: owner.accountId,
+            resourceId: saved.id, resourceRevision: saved.revision }];
         const scope = { v: 1 as const, homeId, accountId: actor.accountId, automationId: randomUUID(), templateVersion: 1,
-            armingGrantId: randomUUID(), presetId: randomUUID(), resources: [], expiresAtMs: Date.now() + 60_000,
+            armingGrantId: randomUUID(), presetId: randomUUID(), resources, expiresAtMs: Date.now() + 60_000,
             capability: 'restrictedEnrollmentAndFirstRun' as const, delegate: { kind: 'teamController' as const, ...installation } };
         const issued = await attestTeamControllerArmingKeyV1({ scope, installationSecretKey: signer.secretKey });
         const method = `${machine.id}:${RPC_METHODS.CAPABILITIES_INVOKE}`;
@@ -81,6 +94,9 @@ describe('Team Workflow controller arming key request', () => {
 
         await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'team', teamId: team.id,
             accessLevel: 'view', createdByAccountId: owner.accountId } });
+        await expect(call()).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        expect(receiver).not.toHaveBeenCalled();
+        await expect(setConsent(true)).resolves.toMatchObject({ ok: true });
         const response = await call();
         expect(response).toMatchObject({ ok: true, result: { ok: true, result: { installation: binding, ...issued } } });
         expect(receiver).toHaveBeenCalledOnce();
@@ -91,6 +107,10 @@ describe('Team Workflow controller arming key request', () => {
 
         await expect(call({ ...scope, delegate: { ...scope.delegate, installationId: randomUUID() } }))
             .resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        await expect(setConsent(false)).resolves.toMatchObject({ ok: true });
+        await expect(call()).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        expect(receiver).toHaveBeenCalledOnce();
+        await expect(setConsent(true)).resolves.toMatchObject({ ok: true });
         await db.machineGrant.deleteMany({ where: { machineId: machine.id } });
         await expect(call()).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
         expect(receiver).toHaveBeenCalledOnce();
