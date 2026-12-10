@@ -9563,20 +9563,12 @@ class Sync {
               isCurrent, acceptsProfile: true, ready: profileReady.catch(() => undefined), changes: {},
           };
           this.bootstrapEnvelopeRepairProfile = repairProfile;
-          const coreFirstAttempts = await Promise.allSettled([settingsReady, profileReady]);
-          repairProfile.acceptsProfile = false;
-          if (!isCurrent()) return;
-          // A failed Settings attempt must not make core ready before Profile's
-          // own first attempt settles. Preserve the existing visible error path.
-          for (const attempt of coreFirstAttempts) {
-              if (attempt.status === 'rejected') this.reportSyncError(attempt.reason);
-          }
-          storage.getState().applyReady();
 
           // Workspace restoration admits the route that demands its exact
-          // Session. The Account inventory must neither delay that admission
-          // nor compete with Settings/Profile before it. Its existing queue
-          // still owns recovery, including a failed Settings first attempt.
+          // Session. Sessions depends on Settings (client encryption requirement
+          // and legacy organization import) and the demanded route, not Profile —
+          // start it in parallel with Profile as soon as Settings settles. Its
+          // existing queue still owns recovery, including a failed Settings first attempt.
           const sessionsFirstAttempt = (async () => {
               try {
                   await settingsReady;
@@ -9597,6 +9589,16 @@ class Sync {
               tag: 'Sync.bootstrapSessions',
               onError: (error) => { if (isCurrent()) this.reportSyncError(error); },
           });
+
+          const coreFirstAttempts = await Promise.allSettled([settingsReady, profileReady]);
+          repairProfile.acceptsProfile = false;
+          if (!isCurrent()) return;
+          // A failed Settings attempt must not make core ready before Profile's
+          // own first attempt settles. Preserve the existing visible error path.
+          for (const attempt of coreFirstAttempts) {
+              if (attempt.status === 'rejected') this.reportSyncError(attempt.reason);
+          }
+          storage.getState().applyReady();
 
           // The route's key and content must not queue behind unrelated Machine,
           // draft, or list crypto after its transport responds. Core readiness

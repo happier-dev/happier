@@ -43,7 +43,7 @@ import { t } from '@/text';
 import { useWindowFoldMetrics } from '@/utils/platform/useWindowFoldMetrics';
 import { NavigatorSafeAreaBleed, useHorizontalSafeArea } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { renderAppStackScreen } from '@/components/navigation/appStackScreenLayout';
-import { MobileBottomChromePortal } from '@/components/navigation/mobile/chrome/MobileBottomChromePortal';
+import { DeferredMobileBottomChromeShellPortal } from '@/components/navigation/mobile/chrome/DeferredMobileBottomChromeShellPortal';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { RetainedActivity } from '@/components/ui/presentation/RetainedActivity';
 
@@ -462,7 +462,7 @@ const SidebarNavigatorShellFrame = React.memo(function SidebarNavigatorShellFram
             {routeStack}
             {routeStackPresented ? null : <WorkspaceShell catalog={chrome.catalog} />}
             {/* The phone bar's one host mounts with whatever paints the page (the site rule is the portal's own). */}
-            <MobileBottomChromePortal site="shell" />
+            <DeferredMobileBottomChromeShellPortal showSidebar={showSidebar} />
         </AppShellMaterialFrame>
         </NavigatorSafeAreaBleed>
         </InboxSummaryProvider>

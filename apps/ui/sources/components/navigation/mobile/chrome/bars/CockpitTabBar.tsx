@@ -11,7 +11,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { Text } from '@/components/ui/text/Text';
-import { FloatingTabBarSurface, resolveFloatingTabBarHeight } from '@/components/ui/navigation/FloatingTabBarSurface';
+import { FloatingTabBarSurface } from '@/components/ui/navigation/FloatingTabBarSurface';
 import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
 import { TabBarSelectionPill } from '@/components/ui/navigation/TabBarSelectionPill';
 import { resolveTabBarMetrics, type TabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
@@ -164,35 +164,7 @@ export function CockpitTabBar<TSurface extends string>(props: CockpitTabBarProps
     return <CockpitTabBarView {...props} bottomInset={insets.bottom} metrics={props.metrics ?? settingsMetrics} />;
 }
 
-/**
- * The height this bar draws at, known before it draws: a tab's padding and glyph, and its label when labels show,
- * in the floating surface. The chrome host reserves it where a Session's bar will stand but has not drawn yet.
- */
-export function useCockpitTabBarHeight(): number {
-    const insets = useChromeSafeAreaInsets();
-    const metrics = resolveTabBarMetrics(useSetting('tabBarSize'), useSetting('tabBarShowLabels'));
-    const { theme } = useUnistyles();
-    return resolveCockpitTabBarHeight({ metrics, bottomInset: insets.bottom, platformOS: Platform.OS, theme });
-}
-
-/**
- * The bar's drawn height: its row (a tab's padding and glyph, and its label when labels show), the floating surface
- * around it, and the glass edge its capsule draws (`GlassPanel`: one line above and below on dark, none on light).
- * A browser draws a border of a pixel or more at whole CSS pixels (dark's 1.5 px edge draws 1 px), so on web the
- * edge counts as drawn.
- */
-export function resolveCockpitTabBarHeight(input: Readonly<{
-    metrics: Readonly<{ tabPaddingVertical: number; iconSize: number; showLabels: boolean }>;
-    bottomInset: number;
-    platformOS: string;
-    theme: Parameters<typeof resolveGlassRimStyle>[0] & Readonly<{ space: Readonly<{ s4: number }> }>;
-}>): number {
-    const label = input.metrics.showLabels ? input.theme.space.s4 + (Typography.variant('micro').lineHeight ?? 0) : 0;
-    const rim = resolveGlassRimStyle(input.theme).borderWidth ?? 0;
-    const edge = input.platformOS === 'web' && rim >= 1 ? Math.floor(rim) : rim;
-    return resolveFloatingTabBarHeight({ rowHeight: input.metrics.tabPaddingVertical * 2 + input.metrics.iconSize + label + edge * 2,
-        bottomInset: input.bottomInset, isIos: input.platformOS === 'ios' });
-}
+export { resolveCockpitTabBarHeight, useCockpitTabBarHeight } from './cockpitTabBarHeight';
 
 function cockpitTabBarScrolls(props: Pick<CockpitTabBarProps<string>, 'layout' | 'tabs'>): boolean {
     return props.layout === 'scroll' && props.tabs.length > 1;

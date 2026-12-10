@@ -78,11 +78,12 @@ describe('W54-E root layout secondary preload graph cost contract', () => {
         ]);
         expect(reachable.has('sources/components/ui/code/blocks/CodeBlockView.web.tsx')).toBe(false);
         expect(reachable.has('sources/components/ssh/SshHostKeyTrustSheet.tsx')).toBe(false);
-        // Shell mounts MobileBottomChromePortal eagerly so cold 390px restores publish their 56px reservation on frame 1 (R42 F1).
+        // Shell defers MobileBottomChromePortal while publishing the cold 390px frame-1 reservation via DeferredMobileBottomChromeShellPortal.
         const appLayoutDirectImports = new Set(readStaticImports('sources/app/(app)/_layout.tsx'));
         expect(appLayoutDirectImports.has('sources/components/navigation/mobile/chrome/MobileBottomChromePortal.tsx')).toBe(false);
         const sidebarDirectImports = new Set(readStaticImports('sources/components/navigation/shell/SidebarNavigator.tsx'));
-        expect(sidebarDirectImports.has('sources/components/navigation/mobile/chrome/MobileBottomChromePortal.tsx')).toBe(true);
+        expect(sidebarDirectImports.has('sources/components/navigation/mobile/chrome/MobileBottomChromePortal.tsx')).toBe(false);
+        expect(reachable.has('sources/components/navigation/mobile/chrome/MobileBottomChromePortal.tsx')).toBe(false);
         expect(reachable.has('sources/components/sessions/bots/BotsPopoverContent.tsx')).toBe(false);
         expect(reachable.has('PKG:@happier-dev/protocol/embed')).toBe(false);
     });
