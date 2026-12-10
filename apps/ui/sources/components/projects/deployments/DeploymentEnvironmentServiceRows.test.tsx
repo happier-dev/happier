@@ -28,14 +28,16 @@ import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/render
 import {
   createMachineReadBatchResponseFixture,
   createPlainMachineRowFixture,
+  createHydratedPlainMachineFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
   waitForHomeGovernance,
-  type HomeDomainAnswer,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
+import { installHostResourceWatchSocket } from './resourceWatchSocket.testFixture';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -81,11 +83,11 @@ const serverIdentityId = 'srv_environment_service_rows';
 const machineId = 'machine-a';
 let serverId: string;
 type Envelope = ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>;
-type Request = Parameters<NonNullable<HomeDomainAnswer['select']>>[1];
+let servicesSocket: ReturnType<typeof installHostResourceWatchSocket> | undefined;
 
 function answerAction(
   actionId: string,
-  read: (envelope: Envelope, request: Request) => unknown | Promise<unknown>,
+  read: (envelope: Envelope) => unknown,
 ) {
   const path = `/v1/actions/${actionId}`;
   homes.answer(serverId, `${path}/execution-authorization`, {
@@ -116,7 +118,7 @@ function answerAction(
     },
   });
   homes.answer(serverId, path, {
-    select: async (body, request) => {
+    select: (body) => {
       const authorized =
         ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(
@@ -127,7 +129,7 @@ function answerAction(
           v: 1,
           actionId,
           requestId: envelope.requestId,
-          execution: { ok: true, result: await read(envelope, request) },
+          execution: { ok: true, result: read(envelope) },
         },
       };
     },
@@ -148,35 +150,27 @@ async function pressServiceRowAction(screen: RenderedScreen, service: string, id
   await act(async () => serviceRowMenu(screen, service)!.onSecondaryAction(id));
 }
 
-function answerServices(value: unknown, forInput?: (input: unknown) => unknown) {
-  const bytes = Buffer.from(JSON.stringify(value));
-  const content = {
-    contentType: 'application/json',
-    bytesBase64: bytes.toString('base64'),
-    digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
-  };
-  answerAction('machines.services.list', (envelope, request) => {
+function answerServices(value: unknown, forInput: (input: unknown) => unknown = () => value) {
+  function contentFor(input: unknown) {
+    const bytes = Buffer.from(JSON.stringify(forInput(input)));
+    return {
+      contentType: 'application/json',
+      bytesBase64: bytes.toString('base64'),
+      digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` as const,
+    };
+  }
+  const actionId = 'machines.services.list';
+  answerAction(actionId, envelope => {
     const continuation = envelope.resourceContinuation;
-    if (!continuation) return forInput ? forInput(envelope.input) : value;
-    if (continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)
-      return { ok: true, resource: continuation.params.resource, ...content };
-    if (
-      continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN
-    )
-      return {
-        ok: true,
-        subscriptionId: continuation.params.subscriptionId,
-        digest: content.digest,
-      };
-    if (
-      continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE
-    )
-      return { ok: true, closed: true };
-    return new Promise((resolve) => {
-      const idle = () => resolve({ ok: true, status: 'idle' });
-      request.signal?.addEventListener('abort', idle, { once: true });
-      if (request.signal?.aborted) idle();
-    });
+    if (!continuation) return forInput(envelope.input);
+    if (continuation.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) throw new Error('Expected a finite Services resource read');
+    const { resource } = continuation.params;
+    return { ok: true, resource, ...contentFor(resource.input) };
+  });
+  servicesSocket = installHostResourceWatchSocket(resource => {
+    expect(resource.hostRead).toBe(actionId);
+    const content = contentFor(resource.input);
+    return { actionId, digest: () => content.digest, baseline: () => [content] };
   });
 }
 
@@ -192,10 +186,10 @@ beforeEach(async () => {
     currentAccount: true,
     active: true,
   });
-  const machine = {
-    ...createPlainMachineRowFixture({ id: machineId, accountId }),
-    installationId: 'installation-a',
-  };
+  const hydrated = createHydratedPlainMachineFixture({ id: machineId, accountId,
+    machine: { activeAt: Date.now(), installationId: 'installation-a', presenceProtocolVersion: 1 } });
+  const machine = createPlainMachineRowFixture({ id: machineId, accountId, machine: hydrated });
+  homes.answer(serverId, 'GET /v1/machines', { body: [machine] });
   homes.answer(serverId, 'POST /v1/machines/read-batch', {
     select: async (input) => ({
       body: await createMachineReadBatchResponseFixture(input, (id) =>
@@ -203,13 +197,16 @@ beforeEach(async () => {
       ).json(),
     }),
   });
+  await publishMachineInventoryForTest({ serverId, accountId }, [hydrated]);
 });
 afterEach(async () => {
   const { Modal } = await import('@/modal');
   await act(async () => {
     Modal.hideAll();
   });
-  await standardCleanup();
+  standardCleanup();
+  servicesSocket?.mockRestore();
+  servicesSocket = undefined;
   await homes.reset();
 });
 
