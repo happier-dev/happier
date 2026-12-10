@@ -317,7 +317,7 @@ const toolsHTML = () => `<div class="xt" data-xt>
     <ul class="xt__facts">
       <li><b>From a plugin</b><span><code>mcp.servers</code> brings hosted or managed servers, and <code>mcp.discoverySources</code> finds more while Happier runs. Inline MCP Apps use the Session’s tool permissions.</span></li>
       <li><b>From your editor</b><span><code>happier mcp serve</code> lists the Actions you enable in Settings → Actions. Your approval rules stay as they are.</span></li>
-      <li><b>From your own app</b><span>Call <code>POST /v1/actions/:actionId</code> with a scoped API key, or embed a Session with its composer and approvals.</span></li>
+      <li><b>From your own app</b><span>Call <code>POST /v1/actions/:actionId</code> with a scoped API key, or embed a scoped Conversation on an allowed origin with its authorized controls.</span></li>
     </ul>
     <p class="xt__links">${go('/features/cli-sdk', 'CLI, API and SDK')}${go('/features/plugins', 'MCP servers and the Store')}${go(`${DOCS}/extending/embed`, 'Embed a Session')}</p>
   </div>
@@ -830,7 +830,7 @@ const SPECIMEN = `<div class="aui aui--sheet xd" aria-hidden="true"><div class="
     <li><span class="xd__t3">Body text for reading</span><code>Inter 15 / 450</code></li>
   </ul></div>
   <div class="xd__block"><p class="xd__k">Spacing</p><ul class="xd__sp">${[4, 8, 12, 16, 24, 32].map((v) => `<li><i style="--v:${v}"></i><code>${v}</code></li>`).join('')}</ul></div>
-  <div class="xd__modes"><span class="ed-seg aui-seg"><span data-on>Light</span><span>Dark</span></span><small>Token modes kept from Figma</small></div>
+  <div class="xd__modes"><span class="ed-seg aui-seg"><span data-on>Light</span><span>Dark</span></span><small>Style modes kept from Figma</small></div>
 </div></div>`;
 
 /* ── 7. Publish what you build (#publish) ────────────────────────────────────────────────────────────────────────── */
@@ -1173,14 +1173,14 @@ export default {
           flip: true,
           eyebrow: 'Design systems',
           title: 'Hand your agents a design system',
-          text: 'Pick a DESIGN.md system from a catalog such as Open Design or Awesome Design MD, or import Figma data with its token modes. Happier Design reads its colors, type and spacing, and agents in the project design inside it. <a class="ed-inline-link" href="/features/design">Happier Design →</a>',
+          text: 'Pick a DESIGN.md system from a catalog such as Open Design or Awesome Design MD, or import Figma data with its style modes. Happier Design reads its colors, type and spacing, and agents in the project follow your brand rules. Export your design system as DESIGN.md or CSS variables. <a class="ed-inline-link" href="/features/design">Happier Design →</a>',
           points: [
             'Browse design systems in the Store, under their own kind',
             'Add another DESIGN.md catalog as a registry',
-            'Saved to the project as <code>DESIGN.md</code> and <code>tokens.css</code>',
+            'Export your design system as <code>DESIGN.md</code> or CSS variables (<code>tokens.css</code>)',
           ],
           pic: { html: SPECIMEN, ar: 1.08, w: 520, alt: 'A design system read from DESIGN.md: five colors, three type styles, a spacing ramp and light and dark modes.' },
-          cap: 'A DESIGN.md system, read into the tokens your agents design with.',
+          cap: 'A DESIGN.md system, read into the design system your agents build with.',
         },
       ],
     },
@@ -1230,7 +1230,7 @@ export default {
         ],
         [
           'Can I put a Happier session inside my own app?',
-          'Yes. Embed a real conversation, with its composer and approvals, in a trusted host app. Your backend issues a short-lived token for it, and you choose which sites may frame it. See <a href="https://docs.happier.dev/extending/embed">Embed sessions in your app</a>.',
+          'Yes. Embed a scoped Conversation on an allowed origin, with the controls authorized for that view. Your backend issues a short-lived token for it, and you choose which origins may frame it. See <a href="https://docs.happier.dev/extending/embed">Embed a scoped Conversation</a>.',
         ],
         [
           'How do I start a plugin?',

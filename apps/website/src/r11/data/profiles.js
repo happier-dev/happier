@@ -594,7 +594,7 @@ function mountEmbeds(sec) {
    import sheet with Use in Happier. Every item is opt-in; nothing private appears. Static until a card is clicked. */
 const PPD_ITEMS = [
   { id: 'pricing', t: 'Pricing table', k: 'Design template', lic: 'CC BY 4.0', n: '3 frames · Desktop and phone' },
-  { id: 'docs', t: 'Docs starter system', k: 'Design system', lic: 'MIT', n: '42 tokens · 18 components' },
+  { id: 'docs', t: 'Docs starter system', k: 'Design system', lic: 'MIT', n: '42 style values · 18 components' },
 ];
 const ppdThumb = (id) =>
   id === 'pricing'

@@ -261,7 +261,7 @@ export const planFacts = (analytics: CloudAnalyticsAllowances): readonly PlanFac
   {
     id: 'servers',
     label: 'Managed servers',
-    sub: 'Run and watched by Happier',
+    sub: 'Managed on your provider account',
     core: true,
     value: (c) =>
       c.managedServers > 0
@@ -274,15 +274,15 @@ export const planFacts = (analytics: CloudAnalyticsAllowances): readonly PlanFac
   {
     id: 'voice',
     label: 'Happier Voice',
-    sub: 'No keys, no setup',
+    sub: 'Dictation or your own Voice setup on any plan',
     core: true,
     value: (c) =>
       c.voiceIncluded
         ? {
-            value: 'Included',
-            sub: c.perMember ? 'For each member' : 'Then voice packs (valid 12 months)',
+            value: `${count(c.perMember ? CATALOG.team.voiceMinutesPerMemberPerMonth : c.limits.voiceMinutesPerMonth!)} min / month`,
+            sub: c.perMember ? 'Per member · then voice packs' : 'Then voice packs (valid 12 months)',
           }
-        : { value: 'Local or own key' },
+        : { value: 'Dictation or own setup' },
   },
   {
     id: 'subagents',
@@ -327,7 +327,7 @@ export const planFacts = (analytics: CloudAnalyticsAllowances): readonly PlanFac
   },
   {
     id: 'analytics',
-    label: 'Hosted analytics (Preview)',
+    label: 'Hosted product analytics',
     core: false,
     value: (c) => {
       const allowance = analytics[c.id];

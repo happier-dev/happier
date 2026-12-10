@@ -552,15 +552,15 @@ const STORAGE_POLICIES = [
     featured: false,
     title: 'Each account chooses',
     meta: 'Per account',
-    body: 'People pick encrypted or plain for their own account. Switching moves their data over explicitly.',
+    body: 'Accounts choose encrypted or plain mode when the operator enables opt-out. Changing mode applies to new sessions without rewriting older ones.',
   },
   {
     id: 'plaintext_only',
     icon: 'search',
     featured: false,
     title: 'Plain and searchable',
-    meta: 'Fast search',
-    body: 'Turns on server-side search. Credentials and sensitive settings stay sealed at rest.',
+    meta: 'Optional plaintext',
+    body: 'Optional local or server plaintext where you manage encryption at the infrastructure layer. Credentials and sensitive settings stay sealed at rest.',
   },
 ];
 
@@ -755,7 +755,7 @@ export default {
           label: 'People & roles',
           icon: 'team',
           title: 'Bring people in safely. Offboard them cleanly.',
-          text: 'Hand out admin roles, then sign someone out everywhere, disable, or delete an account in a tap. Ownership transfers are checked first.',
+          text: 'Hand out admin roles, sign a device out or sign out everywhere, withdraw delegated sign-in for future sign-ins, or disable an account. Ownership transfers are checked first.',
           pic: {
             ...HC_PEOPLE,
             alt: 'Account detail sheet on a phone with Sign out everywhere, Disable, and Delete.',
@@ -794,7 +794,7 @@ export default {
           label: 'Features & activity',
           icon: 'gauge',
           title: 'Switch features on or off, and see who changed what',
-          text: 'Every feature and limit lives in one list, with a clear reason when something is unavailable. Activity records each admin action.',
+          text: 'Every feature and limit lives in one list, with a clear reason when something is unavailable. Home Activity records admitted Team and operator events with actor, resource, action and outcome.',
           pic: {
             ...HC_FEATURES,
             alt: 'Feature switches in Home administration.',
@@ -945,8 +945,8 @@ export default {
         {
           title: 'Laptop policy file',
           claim:
-            'The desktop app, CLI, and daemon read one policy file at startup. A broken file locks down rather than opening up.',
-          body: 'The desktop app, CLI, and daemon read one policy file at startup. A broken file locks down rather than opening up.',
+            'Install policy.json on managed computers using your device management tools or your deployment process. Desktop, CLI and daemon read it at startup; a broken file fails closed.',
+          body: 'Install policy.json on managed computers using your device management tools or your deployment process. Desktop, CLI and daemon read it at startup; a broken file fails closed.',
           specs: [
             [
               'macOS',
@@ -985,7 +985,7 @@ export default {
         ],
         [
           'How do backups and moving to a new server work?',
-          '<code>happier home backup</code> writes a verified archive, <code>happier home restore</code> rolls back if anything fails, and <code>happier home relocate</code> moves your Home to a new server. Personal Home data and backups aren’t encrypted at rest, so local search works. Keep them somewhere safe.',
+          '<code>happier home backup</code> writes a verified archive, <code>happier home restore</code> rolls back if anything fails, and <code>happier home relocate</code> moves your Home to a new server. Personal Home local data can stay unencrypted on disk for local search; for encrypted off-site backups with customer-held recovery material, see <a href="/plans#addons">Backup Vault</a>.',
         ],
         [
           'Which sign-in providers work?',
@@ -997,7 +997,7 @@ export default {
         ],
         [
           'Can I lock company laptops to our Home?',
-          'Yes. Ship one <code>policy.json</code> with Jamf, Intune, or Ansible to pin your Home, block personal Homes, turn off features, and set read-only agent defaults. It covers the desktop app, CLI, and daemon.',
+          'Yes. Install <code>policy.json</code> on managed computers using your device management tools or your deployment process. Desktop, CLI and daemon read it at startup to pin your Home, block personal Homes, turn off features, and set defaults.',
         ],
         [
           'What license is the server under?',
@@ -1009,9 +1009,9 @@ export default {
 
   close: {
     title: 'Own your Home. Keep the workflow.',
-    text: 'Start with one command today, or run it on Docker and Kubernetes for your whole team.',
+    text: 'Start with one command on a single machine, or run plain Kubernetes manifests for your whole team.',
     gaTitle: 'Own your Home. Keep the workflow.',
     gaText:
-      'Start with one command today, or run it on Docker and Kubernetes for your whole team.',
+      'Start with one command on a single machine, or run plain Kubernetes manifests for your whole team.',
   },
 };

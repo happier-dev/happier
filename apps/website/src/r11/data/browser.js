@@ -243,7 +243,7 @@ export default {
         { icon: 'browser', href: '#how-it-works', title: 'A browser your agent drives', text: 'Its own verified Chrome, separate from yours, that no other app can connect to.' },
         { icon: 'pointer', href: '#take-control', title: 'Watch live, take control, and hand back', text: 'Watch the agent\'s cursor live, tap Take control to pause it for 2FA or a click, then Hand back.' },
         { icon: 'devices', href: '#take-control', title: 'Floating viewer on desktop and phone', text: 'Float the live browser over chat on desktop or dock it above the thumb bar on your phone.' },
-        { icon: 'palette', href: '#mark-up', title: 'Attach page and markup', text: 'Pick the exact element, number the steps, draw, crop and blur, then attach it to your message.' },
+        { icon: 'palette', href: '#mark-up', title: 'Attach page and markup', text: 'Pick the exact element, number the steps, draw, crop and blur, or use the browser extension to send a tab, selected element, or console error to a chosen Session or Side Chat on demand.' },
         { icon: 'search', href: '#power-tabs', title: 'DevTools built in', text: 'Console, network, elements, storage and performance, and send a summary straight to chat.' },
         { icon: 'devices', href: '#power-tabs', title: 'Phone and laptop sizes', text: 'Switch between Pixel 7, Galaxy S5, Galaxy Tab S4, MacBook Air 13", Full HD, or Fit viewer.' },
         { icon: 'key', href: '#power-tabs', title: 'Saved logins', text: 'Bring your sign-ins over from Chrome, Firefox, Edge or Brave so the agent starts signed in.' },
@@ -311,8 +311,9 @@ export default {
           text: 'Tap Mark up to freeze the page, then pick the exact element, number the steps, add notes, draw arrows and boxes, crop, and blur anything private before you attach it.',
           points: [
             '<b>The agent knows what you picked.</b> Point at a button and it gets the exact element and component, plus a crop.',
+            '<b>On-demand browser extension capture.</b> Send a tab, selected element, or console error from your browser to a chosen Session or Side Chat under your capture policy.',
             '<b>Blur that stays blurred.</b> Hide emails or tokens before the image leaves your device.',
-            '<b>Works with your agents.</b> Claude Code, Codex, OpenCode and Antigravity get the picture and your notes.',
+            '<b>Works with your agents.</b> Claude Code, Codex, OpenCode and Antigravity get the picture and your notes. <a href="/use-cases/design-to-code">See Browser Preview in Design-to-Code →</a>',
           ],
           pic: {
             ...MARK_UP,
@@ -360,7 +361,7 @@ export default {
           label: 'Extensions and device sizes',
           icon: 'apps',
           title: 'Bring your extensions, and test at real device sizes',
-          text: 'Install extensions from the Store, paste a Chrome Web Store link, or load an unpacked folder from your machine into a saved profile. You review the permissions before an install or an update that asks for more, and extension popups open right inside Browser. Switch the page to a phone, tablet or laptop size in one tap.',
+          text: 'Install extensions from the Store, paste a Chrome Web Store link, or load an unpacked folder from your machine into a saved profile. Use the Happier browser extension to start in a Session tab group or explicitly attach an existing tab, then send a tab, selected element, or console error on demand under your capture policy. You review permissions before an install or update, and switch device sizes in one tap.',
           pic: { html: EXT_PANEL, ar: 1.15, w: 640, alt: 'A browser profile with React Developer Tools, axe DevTools and an unpacked extension, its permission review, and the device size menu with Pixel 7, Galaxy S5, Galaxy Tab S4, MacBook Air 13 inch and Full HD.' },
         },
         {

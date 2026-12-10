@@ -13,7 +13,7 @@ const SIDE_CHAT = `<div class="mk ed--design uc-sc">
     <div class="uc-sc__chat" aria-hidden="true">
       <p class="uc-sc__h">${mark('claude', 14)}<b>Side Chat</b><small>Winter launch</small></p>
       <div class="uc-sc__feed">
-        ${you('Make the Regular plan the obvious pick on both widths. Stay on our tokens.')}
+        ${you('Make the Regular plan the obvious pick on both widths. Follow our brand rules.')}
         <p class="uc-sc__tool">${I.check}<span>Selected</span><b>Regular card</b><small>2 frames</small></p>
         <p class="uc-sc__tool">${I.check}<span>Border</span><b>accent</b></p>
         ${say('Done on desktop and phone. Regular now carries the <code>accent</code> border and the badge. Undo puts it back.')}
@@ -85,7 +85,7 @@ const CLIENT_REFRESH = linkCard({
     ['Expires', seg(['7 days', '30 days', 'Never'], '7 days')],
     ['Allow comments', SWITCH_ON],
   ],
-  foot: '<span class="bda-mini">Turn off</span><small>Ana opens the same link and sees the new revision.</small>',
+  foot: '<span class="bda-mini">Turn off</span><small>Ana opens the same link and sees revision 10.</small>',
 });
 
 const CLIENT_REPLY = `<div class="bas bx-glass">

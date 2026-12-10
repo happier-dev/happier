@@ -41,8 +41,8 @@ const dotMark = (id, size) => `<canvas data-mark="${id}" data-size="${size}" ari
    The two ready in 0.3 carry a quiet tag; the rest are preview plugins (said once in the label). ──────────────────── */
 const PROVIDERS_LABEL = `${PROVIDER_COUNT} local runtimes, cloud sandboxes and server provisioners`;
 const providersHTML = () => `<div class="ed-eco ed-eco--wall" data-quiet>
-  <p class="ed-eco__label">${PROVIDERS_LABEL} · preview plugins unless marked ready</p>
-  <ul class="ed-eco__wall ms-brands">${PROVIDERS.map((p) => `<li class="ed-eco__fig">${dotMark(p.mark, 48)}<span>${esc(p.name)}</span>${p.ready ? '<small>Ready in 0.3</small>' : ''}</li>`).join('')}</ul>
+  <p class="ed-eco__label">${PROVIDERS_LABEL}</p>
+  <ul class="ed-eco__wall ms-brands">${PROVIDERS.map((p) => `<li class="ed-eco__fig">${dotMark(p.mark, 48)}<span>${esc(p.name)}</span></li>`).join('')}</ul>
 </div>`;
 
 /* ── Shared line icons for the bespoke blocks (inherit currentColor; crisp in dark and pure-white light) ───────────── */
@@ -73,8 +73,8 @@ const PICK_ROWS = [
     out: 'Runs directly on maya-mbp, with your own tools and Git setup' },
   { id: 'devbox', group: 'Yours', icon: 'server', name: 'devbox', sub: 'Online · Ubuntu · new sessions run in a fresh Node 22 sandbox', on: true,
     out: 'Runs in a fresh <b>Node 22</b> sandbox on devbox' },
-  { id: 'pool', group: 'This Home · Machine pools', icon: 'layers', name: 'ci-pool', sub: '3 machines · picks the least busy',
-    out: 'Runs on whichever of the 3 machines in ci-pool is least busy' },
+  { id: 'pool', group: 'This Home · Machine pools', icon: 'layers', name: 'ci-pool', sub: '3 enrolled machines + preset · Least busy',
+    out: 'Runs on the least busy eligible machine in ci-pool, or starts preset capacity when needed' },
   { id: 'hetzner', group: 'Shared with you · Acme', icon: 'server', name: 'build-01', sub: 'Online · Mara’s · Linux', on: true,
     out: 'Runs on build-01, the server Mara shares with Acme' },
   { id: 'lima', group: 'New machine', icon: 'sandbox', text: 'Lima', name: 'Ubuntu VM', sub: 'Lima on maya-mbp · 8 CPU · 16 GB',
@@ -171,7 +171,7 @@ const PLACES = [
   {
     id: 'compute', icon: 'server', title: 'Cloud machines', short: 'Always-on servers your team shares',
     text: 'Connect always-on cloud servers and build boxes. Teammates share them without ever seeing your cloud keys.',
-    facts: ['Hetzner, DigitalOcean or your own VPC', 'Machine Pools pick a free box per job', 'Members create from approved presets'],
+    facts: ['Hetzner, DigitalOcean or your own VPC', 'Machine Pools route by Least busy or Fill one first', 'Members create from approved presets'],
     host: { mark: 'hetzner', name: 'team-build', sub: 'Hetzner CX42 · always on' },
     sessions: [['Ana', 'Run the end-to-end suite', 'Running'], ['Ben', 'Upgrade to React 19', 'Running'], ['Workflow', 'Nightly dependency check', 'At 02:00']],
     where: 'Runs on team-build · Hetzner', href: '#topology', pick: 'team', more: 'See a shared server on the map',
@@ -478,7 +478,7 @@ const handoffHTML = () => `<div class="ms-ho" data-ho data-at="mac" data-files="
   <ul class="ms-ho__facts">
     <li><b>Nothing restarts</b><span>Same session and every message. Links, approvals and history still point at it.</span></li>
     <li><b>Your laptop can sleep</b><span>Once it runs on the server, close the lid. Check in from your phone.</span></li>
-    <li><b>Hand it back later</b><span>Bring it home to your laptop the same way. Works with Claude and OpenCode; Codex is experimental.</span></li>
+    <li><b>Hand it back later</b><span>Bring it home to your laptop the same way. Works with Claude, OpenCode, and supported Codex sessions.</span></li>
   </ul>
   <p class="ms-ho__note">Files go straight from one computer to the other when they can reach each other, and through the encrypted relay when they can’t. Want them to keep matching afterwards? Choose Keep updated in the handoff sheet.</p>
 </div>`;
@@ -791,7 +791,7 @@ export default {
           icon: 'pulse',
           href: '#handoff',
           title: 'Move sessions, watch every machine',
-          text: 'Hand a live session to another machine, open Coder and SSH folders with nothing to install, and keep an eye on CPU, memory and storage.',
+          text: 'Hand a live session to another machine, open supported Linux SSH and Coder folders with a temporary helper, and keep an eye on CPU, memory and storage.',
         },
       ],
     },
@@ -931,15 +931,15 @@ export default {
     {
       type: 'spotlights',
       id: 'remote-workspaces',
-      eyebrow: 'ZERO-INSTALL REMOTE WORKSPACES',
-      title: 'Open existing Coder and SSH folders without installing a daemon',
+      eyebrow: 'REMOTE WORKSPACES',
+      title: 'Open supported Linux SSH and Coder folders without a persistent daemon',
       items: [
         {
           id: 'remote-attach',
           flip: true,
-          eyebrow: 'NO DAEMON TO INSTALL',
+          eyebrow: 'NO PERSISTENT DAEMON',
           title: 'Turn a Coder workspace or Linux SSH folder into a full Project',
-          text: 'Pick an existing Coder workspace or a saved Linux SSH host, choose a folder, and it opens as a Project: browse files, search, see Git changes and open a Terminal right away. A small helper runs only while a panel or session is open; close the Project and nothing is left running on the server.',
+          text: 'Open a supported Linux SSH folder or Coder workspace as a Project. Happier uses a temporary helper on supported SSH hosts. No persistent Happier daemon is required. Browse files, search, see Git changes and open a Terminal right away; close the Project and the helper exits.',
           points: [
             'Run the agent right in the folder, or on your own machine in a copy you review before it goes back',
             'A sleeping Coder workspace keeps its files on screen, with a Start button to wake it',
@@ -1000,7 +1000,7 @@ export default {
           label: 'Team access & pools',
           icon: 'team',
           title: 'Share machines and accounts without handing out keys',
-          text: 'On a shared machine, teammates see where their work will run, and only the owner and people who can manage it change that. Accounts the sandboxes use, like a private Docker Hub login, stay the owner’s: they pull images on that machine and can’t be seen or used anywhere else. Group computers into pools so each job lands on the least busy one, and let teammates create sandboxes from a team preset within the limits you set.',
+          text: 'On a shared machine, teammates see where their work will run, and only the owner and people who can manage it change that. Accounts the sandboxes use, like a private Docker Hub login, stay the owner’s: they pull images on that machine and can’t be seen or used anywhere else. Group enrolled or shared machines with eligible local, personal-key, Team, or Cloud presets into Machine Pools using Least busy or Fill one first placement based on live load and Session headroom. Reuse a running Cloud Machine with room or start fresh capacity when needed; Keep ready starts at zero and consumes Machine hours when raised.',
           pic: {
             ...TEAMS_MEMBER,
             alt: 'A teammate’s view of devbox Isolation: only Mara (owner) and people who can manage devbox can change where work runs; sessions you start get a fresh Node 22 sandbox, sessions started by messages share a kept Python 3.12 sandbox, and workflows run directly on devbox.',
@@ -1032,7 +1032,7 @@ export default {
           icon: 'sessions',
           href: '#handoff',
           title: 'Live session handoff',
-          text: 'Move a running Claude or OpenCode session between machines or into a new preset, keeping the same session and every message. Codex handoff is experimental.',
+          text: 'Move a running Claude, OpenCode, or supported Codex session between machines or into a new preset, keeping the same session and every message.',
         },
         {
           icon: 'devices',
@@ -1084,14 +1084,14 @@ export default {
       type: 'ledger',
       id: 'under-hood',
       eyebrow: 'UNDER THE HOOD',
-      title: 'What is ready today, how isolation is enforced, and how to script it',
+      title: 'Providers, how isolation is enforced, and how to script it',
       rows: [
         {
           title: 'Every provider in one menu',
           claim: `${PROVIDER_COUNT} machine providers, all picked from the same menu`,
-          body: 'Lima VMs and Docker or Dev container sandboxes are ready in 0.3. Lume macOS VMs, Docker Sandboxes and the cloud sandboxes ship as preview plugins, and each shows its price, stopped-billing rule and how long it keeps data before you confirm.',
+          body: 'Lima VMs, Docker and Dev container sandboxes, Lume macOS VMs, Docker Sandboxes and cloud sandboxes are all picked from the same menu, and each shows its price, stopped-billing rule and how long it keeps data before you confirm.',
           specs: [
-            ['Ready in 0.3', 'Lima VMs, Docker &amp; Dev containers, Copy once'],
+            ['Local &amp; cloud', 'Lima VMs, Docker &amp; Dev containers, Lume, Copy once, and cloud sandboxes'],
             ['From a phone or browser', listNames(providerNames((p) => p.browser))],
             ['Before you confirm', 'Price, stopped billing and data retention, per provider'],
             ['Cua', 'Local Cua and Cua on your own cloud account'],
@@ -1120,9 +1120,9 @@ export default {
             ['Stop and kill', 'Checks it is still the same process first'],
             ['Storage', '7-day trash per disk, with Undo'],
             ['Linux sessions', 'A memory ceiling per session'],
-            ['Keep awake', 'While working is available in 0.3 development builds'],
-            ['Simulator picker', 'Local and pooled devices from installed providers in 0.3 development builds'],
-            ['Machine pools', 'Priority tiers, one machine picked per job'],
+            ['Keep awake', 'Keep your machine awake while working'],
+            ['Simulator picker', 'Local and pooled devices from installed providers'],
+            ['Machine pools', 'Enrolled machines & presets · Least busy or Fill one first · Keep ready (starts at 0)'],
           ],
           pic: { ...MACHINES_HEALTH, alt: 'The Machines table and the Machine health card with CPU, memory, disk and Guard.' },
           cap: 'Every machine at a glance, with health for the one you pick.',
@@ -1150,8 +1150,8 @@ export default {
       title: 'Questions about machines and sandboxes',
       items: [
         [
-          'Which sandboxes are ready in 0.3 versus in preview?',
-          'Lima Linux VMs and Docker or Dev container sandboxes are ready in 0.3, along with Copy once and prepared Hetzner images. Lume macOS VMs, Docker Sandboxes and the cloud sandbox providers ship as preview plugins.',
+          'Which sandboxes and machine providers are supported?',
+          'Lima Linux VMs, Docker and Dev container sandboxes, Lume macOS VMs, Docker Sandboxes, Copy once, prepared Hetzner images, and cloud sandbox providers.',
         ],
         [
           'How do I see what ran on my machines, and keep a package from updating?',
@@ -1167,7 +1167,7 @@ export default {
         ],
         [
           'Can I spin up a cloud sandbox from my phone or browser without a laptop online?',
-          `Yes for ${listNames(providerNames((p) => p.browser))} today. Providers that are set up over SSH, like Hetzner, DigitalOcean, Fly and Boat, need the desktop or mobile app, or one of your machines online, to finish the setup.`,
+          `Yes for ${listNames(providerNames((p) => p.browser))}. Providers that are set up over SSH, like Hetzner, DigitalOcean, Fly and Boat, need the desktop or mobile app, or one of your machines online, to finish the setup.`,
         ],
         [
           'What does Remote Workspaces install on my Coder box or SSH server?',
@@ -1183,7 +1183,7 @@ export default {
         ],
         [
           'How does Session Handoff handle my files when moving between machines?',
-          "Moving the session and moving files are separate choices in the same handoff sheet. The session keeps its ID and every message (Claude and OpenCode; Codex is experimental), and for files you choose Keep updated, Copy once, Mirror exactly, Keep both in sync, or Don't move files.",
+          "Moving the session and moving files are separate choices in the same handoff sheet. The session keeps its ID and every message (Claude, OpenCode, and supported Codex sessions), and for files you choose Keep updated, Copy once, Mirror exactly, Keep both in sync, or Don't move files.",
         ],
       ],
     },

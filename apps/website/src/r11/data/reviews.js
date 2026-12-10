@@ -85,8 +85,8 @@ const REVIEWERS_B = [
   { id: 'bot', kind: 'bots', icon: 'bot', name: 'PR Reviewer', sub: 'Bot', app: true },
   { id: 'maya', kind: 'people', person: 'maya', name: 'Maya Reyes', sub: 'Required · reviews in Happier', app: true, on: true },
   { id: 'ari', kind: 'people', person: 'ari', name: 'Ari Novak', sub: 'Optional · reviews in Happier', app: true },
-  { id: 'coderabbit', kind: 'engines', mark: 'coderabbit', name: 'CodeRabbit', sub: 'Experimental', engine: 'coderabbit', not: { repo: 'Reviews changes, not the whole repository.' } },
-  { id: 'deepsec', kind: 'engines', mark: 'deepsec', name: 'DeepSec', sub: 'Security review · experimental', repoSub: 'Repository security audit', engine: 'deepsec' },
+  { id: 'coderabbit', kind: 'engines', mark: 'coderabbit', name: 'CodeRabbit', sub: 'Change review', engine: 'coderabbit', not: { repo: 'Reviews changes, not the whole repository.' } },
+  { id: 'deepsec', kind: 'engines', mark: 'deepsec', name: 'DeepSec', sub: 'Security review', repoSub: 'Repository security audit', engine: 'deepsec' },
   { id: 'roborev', kind: 'engines', mark: 'roborev', name: 'RoboRev', sub: 'Panel: security-pair', engine: 'roborev' },
   { id: 'clawpatch', kind: 'engines', mark: 'clawpatch', name: 'Clawpatch', sub: 'Repository Hunt', engine: 'clawpatch', only: 'repo', onlyWhy: 'Whole repository only. Start it from a Hunt.' },
 ];

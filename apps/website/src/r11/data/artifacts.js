@@ -815,7 +815,7 @@ export default {
       type: 'custom',
       id: 'public-link',
       label: 'Public previews where clients comment without signing up',
-      html: `<div class="ed-spot ed-spot--flip bpl-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">PUBLIC LINKS</p><h3 id="public-link-h">Public links clients comment on, no sign-up</h3><p>Share a Design, Workflow map or Markdown document as a public link. Clients comment on the work without an account; you reply in Happier or ask an agent to draft a revision, and every change stays yours to make. Links can expire, cap opens, ask for consent and turn off in one click, served from your Home or Happier Cloud.</p><ul class="ed-spot__pts"><li>Works for Designs (frozen snapshots), Workflow maps, and Markdown documents</li><li>Clients comment without signing up; your replies appear on the same link</li><li>Expiry (7 days, 30 days, or never), open limits, consent gates, and one-click revocation</li></ul><a class="ed-quiet" href="/features/design#reviews">See Design client previews <span class="arrow" aria-hidden="true">→</span></a></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage" data-palette="glacier" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas><div class="ed-spot__pic">${PUBLIC_LINK_TABS}</div></div><figcaption class="ed-cap"><span>A client comments on a Markdown spec without an account; the owner’s Share sheet is one tap away.</span></figcaption></figure></div>`,
+      html: `<div class="ed-spot ed-spot--flip bpl-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">PUBLIC LINKS</p><h3 id="public-link-h">Public links clients comment on, no sign-up</h3><p>Share an eligible Design, Workflow map, Markdown document, HTML bundle or file as a public link. When link comments are enabled, clients comment and react without an account; Design comments pin a point, Markdown comments attach to text, and Workflow, HTML and file feedback is link-scoped. You reply in Happier or ask an agent to draft a revision, and every change stays yours to make. Links can expire, cap opens, ask for consent and turn off in one click, served from your Home or Happier Cloud.</p><ul class="ed-spot__pts"><li>Works for Designs (frozen snapshots with same-link republish), Workflow maps, Markdown documents, HTML and files</li><li>When enabled on the link, clients comment and react without signing up; your replies appear on the same link</li><li>Expiry (7 days, 30 days, or never), open limits, consent gates, and one-click revocation</li></ul><a class="ed-quiet" href="/features/design#reviews">See Design client previews <span class="arrow" aria-hidden="true">→</span></a></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage" data-palette="glacier" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas><div class="ed-spot__pic">${PUBLIC_LINK_TABS}</div></div><figcaption class="ed-cap"><span>A client comments on a Markdown spec without an account; the owner’s Share sheet is one tap away.</span></figcaption></figure></div>`,
       mount: mountPublicLink,
     },
     {
@@ -850,6 +850,12 @@ export default {
           icon: 'clock',
           title: 'Nothing is lost',
           text: 'Every save is a version. Restoring adds a new version on top, and two people saving at once get a clear notice instead of an overwrite.',
+        },
+        {
+          icon: 'bookmark',
+          title: 'Attach to Project Context',
+          text: 'Attach an eligible document to Project Context. Its existing access rules still apply.',
+          href: '/features/sessions',
         },
         {
           icon: 'check',

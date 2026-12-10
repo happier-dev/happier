@@ -383,7 +383,7 @@ export default {
           label: 'AI gateways',
           icon: 'cloud',
           title: 'Vercel in one sign-in, Cloudflare private by default',
-          text: 'Sign in with Vercel, pick the team you granted and, if you like, a project. That one account then serves AI Gateway models, deployments and sandboxes, shows your credit balance, and asks you to reconnect only when Vercel needs new permissions. An API key still works too. Cloudflare AI Gateway connects with request logging and caching switched off until you turn them on.',
+          text: 'Sign in with Vercel, pick the team you granted and, if you like, a project. That one account then serves AI Gateway models, deployments and sandboxes, shows your credit balance, and asks you to reconnect only when Vercel needs new permissions. An API key still works too. Cloudflare AI Gateway connects with request logging and caching switched off until you turn them on. Browse Cloudflare account Chat models, set your preferred upstream providers or use Auto Router in OpenCode with model and provider filters. You can also route Kilo to OpenRouter using separate Saved Secrets.',
           pic: { html: VERCEL_SHEET, ar: 1.05, w: 520, alt: 'Vercel account signed in for Acme Team: team and Sandboxes project, used for AI Gateway with $41.80 left, deployments and sandboxes, and a Reconnect button.' },
         },
         {
@@ -424,7 +424,7 @@ export default {
           label: 'Keys and balances',
           icon: 'key',
           title: 'Live balances, end-to-end encrypted keys',
-          text: 'Check OpenRouter, Vercel, DeepSeek and Moonshot balances whenever you look. Keys stay end-to-end encrypted in Happier or in 1Password, and are never written into your agents’ own config files. <a class="ed-inline-link" href="/features/secrets">Explore Credentials &amp; Secrets →</a>',
+          text: 'Check OpenRouter, Vercel, DeepSeek and Moonshot balances, and see when your OpenCode Go allowances reset. Keys stay end-to-end encrypted in Happier or in 1Password, and are never written into your agents’ own config files. <a class="ed-inline-link" href="/features/secrets">Explore Credentials &amp; Secrets →</a>',
           pic: {
             ...SECRET_DETAIL,
             crop: [600, 0, 2280, 1500],

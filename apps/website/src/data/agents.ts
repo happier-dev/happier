@@ -399,7 +399,7 @@ export const UPCOMING_AGENTS: ReadonlyArray<UpcomingAgent> = [
         // The trailing clause here used to read "and we would rather say that
         // than let a search result imply otherwise" — our editorial reasoning,
         // addressed to the reader. The fact stands on its own.
-        note: 'Happier 0.2 already has experimental Antigravity support under the agy command. The separate antigravity integration being developed for v0.3 is not in the current build; see the current Happier docs for agy setup.',
+        note: 'Happier 0.2 already has experimental Antigravity support under the agy command. The separate v0.3 integration adds support for Google Cloud Application Default Credentials and Gemini service accounts. See the Happier docs for setup by version.',
     },
     {
         availability: 'upcoming',
@@ -470,6 +470,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         whatItDoes: [
             'Claude Code is Anthropic’s terminal coding agent: you run `claude` in a repository and it reads files, edits them and runs commands. Happier does not change any of that. `happier claude` starts the same binary, in the same directory, under the same login, and mirrors the conversation to every device you are signed in on.',
             'What it buys you is the walk away. Start a refactor at your desk, read the diff on your phone on the way to lunch, answer the permission request it stopped on, and pick the session back up in your terminal when you sit down again. The repository stays on the computer it was already on.',
+            'Change the model or reasoning effort while the session is working in the Agent SDK and in unified terminal sessions with a supported Claude Code version.',
             'Steering and interrupting are not the same move, and Claude Unified is about the first one. Interrupting stops the turn and starts another; steering adds to the turn that is running. Anthropic documents the Agent SDK’s streaming input as queued messages that process sequentially, with the option to interrupt — which is the default runtime here, and it is the right one for most sessions. Claude Code’s own terminal takes the other kind: type while it is working and the instruction joins the work in progress. Unified drives that terminal, so the app can do it from a phone.',
             'It is one Claude Code process either way. In unified mode the terminal and the app are both live at once — you can be typing in the TUI on the computer while the session is answered from a phone, and neither of you is locked out. That is what “unified” means here: one process, one transcript, two places you can type into it.',
         ],
@@ -541,7 +542,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Which account does it use?',
-                a: 'Whichever one `codex` is already signed in with on that computer — a ChatGPT subscription or an API key. Happier does not proxy the model call and never stores those credentials on a server.',
+                a: 'Use the ChatGPT subscription or API key already signed in on your computer. You can also select a connected Codex workspace access token from an eligible ChatGPT Enterprise workspace when starting a local Session.',
             },
             {
                 q: 'Can I run Codex and another agent at the same time?',
@@ -635,6 +636,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         whatItDoes: [
             'Cursor’s command-line agent is a separate binary from the editor: `cursor-agent`, which drives a repository from a terminal and therefore runs perfectly well on a box with no GUI. `happier cursor` starts it under your own Cursor account.',
             'If the reason you are here is "I pay for Cursor and I am not at my desk", that is the whole feature. The agent runs where your repository is; you read it, approve it and steer it from whichever device you are holding.',
+            'Open External Sessions and select a Cursor API-key Connected Account to find and read the cloud conversations that account can access.',
         ],
         faq: [
             {
@@ -681,8 +683,9 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         standfirst:
             'The Copilot command-line agent, running on your own computer or your own build box, with the session in your pocket.',
         lead: [
-            'Copilot is the agent where the identity question is worth asking before you start, and it is a question about the computer rather than about Happier. The CLI resolves whichever GitHub identity that box already has — a `gh auth login` someone did months ago, or a token exported for CI — and that is the identity the agent acts as when it touches a repository. Happier does not hold a GitHub identity of its own for it and does not substitute one.',
-            'That is not a guess, it is how the check is implemented. Happier reads `COPILOT_GITHUB_TOKEN`, then `GH_TOKEN`, then `GITHUB_TOKEN`, and if none of them is set it asks the GitHub CLI for a token — so the answer on the provider page is the answer Copilot will get. It is deliberately per-computer, and GitHub’s own documentation is the reason: signing in on your laptop does not sign you in on the build box, and the page says which one it is talking about. GitHub also puts an active Copilot subscription in the prerequisites for the CLI, so if the agent stops with a subscription error, that is the vendor’s gate and not ours.',
+            'Copilot can use the GitHub login on its machine or a GitHub Connected Account you select in Happier. You can also select your own model Provider and keep that GitHub account for features such as code search and the GitHub MCP server.',
+            'Machine-local sign-in follows the CLI on the computer running the Session. The CLI checks `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` before falling back to a stored login or the GitHub CLI. Check the chosen machine when you use its local login.',
+            'Enable account status for your selected GitHub account to see its Copilot allowance during a running Session.',
             'The thing that is easy to miss, and the thing worth having on a phone: your skills come with it. SKILL.md bundles under `.github/skills` in the repository and `~/.copilot/skills` on that computer are discovered as prompt assets, so the instructions you wrote for Copilot at your desk are in force in a session you started from a train. Tools go the other way — Copilot does not take MCP servers directly, so the ones you defined in Happier reach it through the `happier tools` shell bridge, as commands rather than as inventory, and the app shows you which surface a session got before it starts.',
         ],
         whatItDoes: [
@@ -696,7 +699,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Which GitHub identity does it act as?',
-                a: 'Whichever one the CLI resolves on that computer. On a server that already ran `gh auth login`, or that exports a GitHub token for CI, that is the identity the agent acts as — worth checking before you point it at a production repository.',
+                a: 'In a Happier Session you can select a GitHub Connected Account. With machine-local sign-in, Copilot uses the GitHub identity its CLI resolves on the machine running the Session.',
             },
             {
                 q: 'Can I run it on a server and use it from my laptop?',
@@ -913,12 +916,14 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         lead: [
             'Kiro is the one agent on this list Happier has no install path for at all. There is no managed package, no release binary and no vendor recipe it can offer to run — you install `kiro-cli` the way AWS documents and Happier picks it up from your PATH afterwards.',
             'It is also a built-in Agent Client Protocol provider, launched as `kiro-cli acp` on a transport profile written for it. That distinction matters more than it sounds: Happier has a generic door for any CLI that speaks the protocol, and Kiro does not go through it. The built-in entry declares up front that this CLI can load an existing session, that it advertises real modes and models, and that it will take images in a prompt — so the app renders those controls because the integration says they exist, not because it hopes. Kiro turns up in the ACP backends screen for the same reason, and you can safely leave it alone there; the provider page is the one to use.',
-            'Everything about identity stays with AWS. Happier holds no AWS credential for this one, launches the CLI as a subprocess, and lets it resolve your identity exactly as it does when you run it yourself; the provider page can start `kiro-cli login` on the computer you picked, which is a convenience rather than a broker. MCP servers you defined in Happier reach it as native tools rather than through the shell bridge, and resume is offered as experimental — a session identity Happier stored and can ask the CLI to pick up again, rather than a promise that it always will.',
+            'Happier launches Kiro CLI on your Machine with its native sign-in. You can also import the current sign-in from a Linux Machine in Connected Accounts and select that account when starting a Kiro Session. Kiro CLI keeps the refresh grant. MCP servers you define in Happier reach Kiro as native tools, and you can resume its Sessions.',
         ],
         whatItDoes: [
             'Kiro is AWS’s agentic development CLI, and its documentation is explicitly about the Agent Client Protocol — convenient, because that is the protocol Happier speaks to it over. `happier kiro` runs the `kiro-cli` binary in the repository you point it at.',
             'Everything about your AWS identity stays where it already was. Happier starts the process on your own computer, carries the conversation to your other devices encrypted, and gets out of the way. There is no gateway between the CLI and AWS, and nothing about your account is copied anywhere.',
             'The computer running it does not have to be the one in front of you. A development box, an EC2 instance or a machine in a cupboard is fine — install the Happier CLI there, start the session, and read it from a phone.',
+            'Use device-code sign-in from Kiro settings when the machine running Kiro has no browser.',
+            'Open External Sessions to browse and import saved Kiro CLI conversations from the Machine that ran them.',
         ],
         faq: [
             {
@@ -1097,6 +1102,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         ],
         whatItDoes: [
             'Grok Build is xAI’s coding CLI. `happier grok` runs the `grok` binary in your repository over the Agent Client Protocol, under whichever xAI credentials that computer already has.',
+            'Happier 0.3 development supports changing a compatible Grok Build session between Build, Plan, and Ask for the next prompt.',
             'This integration is experimental, and these are the limits: session listing, forking, rewind and vendor-state handoff are not supported for Grok today. The Happier docs page linked below is the one to read before you plan a workflow around it.',
         ],
         faq: [

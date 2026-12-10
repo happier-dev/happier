@@ -226,8 +226,8 @@ const PLACE = {
   },
   sandbox: {
     start: 'Asked Hetzner for a sandbox',
-    up: 'Sandbox created for this run',
-    upSub: 'node-22 preset · fathom/web',
+    up: 'Sandbox created and authenticated',
+    upSub: 'node-22 preset · stops per retention policy',
     note: 'Posted “Starting a sandbox” in the chat',
     stay: 'Code and transcript stay in the sandbox',
   },
@@ -286,7 +286,7 @@ const PLACE_HTML = `<div class="ao-place" data-ao-place data-kind="machine">
       ])}
     </div>
   </div>
-  <p class="ao-bill">${icon('tag', 14)}<span>Hetzner bills the compute to your account. Happier adds no markup on servers or tokens.</span></p>
+  <p class="ao-bill">${icon('tag', 14)}<span>You see who pays at admission. On your own cloud account, Hetzner bills you directly with no markup.</span></p>
 </div>`;
 
 function mountPlace(sec) {
@@ -508,7 +508,7 @@ export default {
       type: 'custom',
       id: 'wake',
       label: 'Wake a machine or start a sandbox',
-      html: `<div class="ed-spot ao-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">YOUR OWN COMPUTE</p><h3 id="wake-h">Wake a machine or start a sandbox on your own cloud account</h3><p>When a message or webhook targets a stopped cloud machine or ephemeral sandbox, Happier triggers your cloud provider (such as DigitalOcean or Hetzner) to bring it online. Once the daemon connects, your agent runs the turn in your environment and sends the reply straight back to your channel. You pay your cloud provider directly for compute, with no markup on servers or tokens.</p><ul class="ed-spot__pts"><li>Each channel or trigger names its target: a machine, a pool or a sandbox preset</li><li>Your daemon runs the agent and writes the reply</li><li>A closed personal laptop is never woken; a trigger aimed at it says it is offline</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage ao-stage" data-palette="indigo" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${PLACE_HTML}</div></figure></div>`,
+      html: `<div class="ed-spot ao-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">YOUR OWN COMPUTE</p><h3 id="wake-h">Wake a machine or start a fresh sandbox for incoming work</h3><p>When a message, webhook, or schedule targets a stopped cloud machine or fresh sandbox preset, Happier wakes the retained target or acquires a fresh sandbox, waits for its authenticated daemon to connect, runs the job, and reports the result and stop/retention lifecycle. You see who pays at admission, whether Happier Cloud, a Team provider, or your own cloud account.</p><ul class="ed-spot__pts"><li>Each channel or trigger names its target: an enrolled machine, a pool, or a sandbox preset</li><li>SSH remote hosts join Machines with power control following their real capabilities, separate from cloud compute provisioning</li><li>A closed personal laptop is never woken; a trigger aimed at it says it is offline</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage ao-stage" data-palette="indigo" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${PLACE_HTML}</div></figure></div>`,
       mount: mountPlace,
     },
     {
@@ -552,7 +552,7 @@ export default {
         ],
         [
           'Who pays for the cloud machine or sandbox compute?',
-          'You do, directly on your own cloud provider account. Happier does not resell or mark up your compute or AI tokens.',
+          'You see the payer at admission: Happier Cloud included or purchased Machine hours, an eligible Team provider, or your own cloud provider account directly. Compute settles when a funded sandbox stops, and Happier adds no markup on your own cloud account or AI model usage.',
         ],
         [
           'Can Always-On wake my personal laptop while the lid is closed?',

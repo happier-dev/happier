@@ -42,7 +42,7 @@ const DEVICES_SHEET = `<div class="aui sec-sheet"><div class="aui-body">
   })}
   ${auiGroup({
     title: 'New sign-in',
-    rows: [auiRow({ g: 'terminal', title: 'Linux terminal signed in', sub: 'Today, 09:41 · also sent to your phone', right: auiBtn('Sign out', 'danger') })],
+    rows: [auiRow({ g: 'terminal', title: 'Linux terminal signed in', sub: '09:41 · also sent to your phone', right: auiBtn('Sign out', 'danger') })],
   })}
 </div></div>`;
 
@@ -59,7 +59,7 @@ const ONEPASSWORD_SHEET = `<div class="aui sec-sheet"><div class="aui-body">
   ${auiGroup({
     title: 'Opened with',
     rows: [
-      auiRow({ g: 'laptop', title: 'MacBook Pro', sub: 'Touch ID when you are there', meta: 'Today' }),
+      auiRow({ g: 'laptop', title: 'MacBook Pro', sub: 'Touch ID when you are there', meta: 'Active' }),
       auiRow({ g: 'terminal', title: 'build-box', sub: 'Service account, no one at the keyboard', meta: '2 h ago' }),
     ],
   })}
@@ -71,7 +71,7 @@ const TOKENS_SHEET = `<div class="aui sec-sheet"><div class="aui-body">
     desc: 'Shown once when you create them. Only people can create these, never agents.',
     rows: [
       auiRow({ g: 'key', title: 'Release scripts', sub: 'Full access · end-to-end encrypted', meta: 'Used 3 h ago' }),
-      auiRow({ g: 'key', title: 'Laptop CLI', sub: 'Full access', meta: 'Used today' }),
+      auiRow({ g: 'key', title: 'Laptop CLI', sub: 'Full access', meta: 'Used recently' }),
     ],
   })}
   ${auiGroup({
@@ -587,7 +587,7 @@ export default {
           flip: false,
           eyebrow: 'Saved secrets',
           title: 'Save a key once and use it wherever it is needed',
-          text: 'A saved secret holds one value, a token, a password or a key, encrypted on your devices. Use it in launch profiles, deploys and model sources, or pick it when an agent asks for one. Replace it once and the next launch or deploy uses the new value; before you rotate or delete it, the secret shows everything that depends on it.',
+          text: 'Bind the saved credential to the Project runtime or Environment that uses it. Saved secrets are stored as encrypted Account records on E2EE Accounts, while deploy bindings are sealed to the exact Machine installation and shared Team model accounts run through the broker. Replace a value once and the next launch or deploy uses it.',
           points: [
             'End-to-end encrypted by default, or Home-managed when a server must read it without you',
             'Hidden values always show the same number of dots, so even the length stays private',
@@ -601,7 +601,7 @@ export default {
           eyebrow: 'Masked approvals',
           title:
             'Answer a missing secret in a masked field. The agent only hears it worked.',
-          text: 'When a deploy, an Action or a browser sign-in needs a token or password, Happier pauses and asks you in a masked field. Type it for this one time, pick a saved secret, or save it for next time. The value goes straight to what needs it and never enters the chat, the transcript or the approval history.',
+          text: 'When a deploy, an Action or a browser sign-in needs a token or password, Happier pauses and asks you in a masked field. Type it for this one time, pick a saved secret, or save it for next time. When the request is for Session commands, the composer and Inbox show which variable the commands can read before you confirm private delivery.',
           points: [
             'A value echoed by accident is blanked out in text, tool output, runs and voice',
             'The CLI only takes secrets from a hidden prompt or a pipe, never as a typed argument',
@@ -624,6 +624,7 @@ export default {
           points: [
             'Nothing is cached: the value is read at the moment something uses it',
             'Sharing a 1Password item shares where it lives; each teammate opens it with their own 1Password',
+            'Test the linked vault connection on the selected machine from Saved Secrets',
             'If 1Password needs installing or unlocking, Happier says so and how to fix it',
           ],
           pic: { html: ONEPASSWORD_SHEET, ar: 1.15, w: 520, alt: 'An OpenRouter key linked from 1Password: no copy kept in Happier, opened with Touch ID on a Mac and a service account on a build box.' },
@@ -822,6 +823,12 @@ export default {
           text: 'A plugin request that gets redirected to another site does not carry its secret along.',
         },
         {
+          icon: 'terminal',
+          href: '/features/terminal',
+          title: 'Restricted per-Machine terminal grants',
+          text: 'Grant terminal access per Machine rather than account-wide, so a restricted Machine cannot open shells elsewhere.',
+        },
+        {
           icon: 'machines',
           href: '/features/machines',
           title: 'Sandboxes start with no keys',
@@ -915,7 +922,7 @@ export default {
         {
           title: 'Plugin Secrets SDK & external vaults',
           claim:
-            '1Password ships bundled in 0.3; any other vault plugs in through one secret-source contract.',
+            '1Password ships bundled; any other vault plugs in through one secret-source contract.',
           body: 'A third-party vault registers a secret source with a required <code>acquire</code> and optional <code>list</code> and <code>store</code>. Plugins save values through the Secrets service with revision checks (never returning bytes to the agent) and read them back with automatic redaction.',
           specs: [
             [
@@ -937,7 +944,7 @@ export default {
   },
 });`,
           },
-          cap: '1Password bundled in 0.3; third-party vaults plug in through the public Plugin SDK.',
+          cap: '1Password ships bundled; third-party vaults plug in through the public Plugin SDK.',
         },
       ],
     },
@@ -966,8 +973,8 @@ export default {
           'Team credentials for Connected Accounts, Pools, and Providers default to the Happier broker ("Let them use it") so teammates use them under spend limits without holding the key. Sharing a Saved Secret explicitly gives recipients the value ("Give them the value"). Removing access stops future retrieval, but cannot recall copies already disclosed.',
         ],
         [
-          'Which external secret managers are bundled in 0.3?',
-          '1Password ships bundled in 0.3 and reads values on demand with no local copy. Bitwarden, HashiCorp Vault, AWS/GCP Secrets Manager, Infisical, and Doppler are not bundled; they can be added as third-party plugins through the public Plugin SDK.',
+          'Which external secret managers are bundled?',
+          '1Password ships bundled and reads values on demand with no local copy. Bitwarden, HashiCorp Vault, AWS/GCP Secrets Manager, Infisical, and Doppler are not bundled; they can be added as third-party plugins through the public Plugin SDK.',
         ],
         [
           'Do my 1Password secrets get copied into Happier?',
@@ -975,7 +982,7 @@ export default {
         ],
         [
           'Can agents autofill passwords in native desktop apps?',
-          'Not in 0.3. Native desktop autofill is not available yet because desktop field verification is not supported. Use managed Browser confidential fill for web logins, or take direct control of the desktop window yourself.',
+          'No. Native desktop autofill is not supported because desktop field verification is not available. Use managed Browser confidential fill for web logins, or take direct control of the desktop window yourself.',
         ],
         [
           'How does CI deploy to an E2EE account without exposing secrets to the server?',

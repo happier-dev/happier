@@ -40,6 +40,7 @@ const plus = paidColumn('plus')?.limits ?? BASE_CATALOG.config.plans.find(p => p
 const pro = paidColumn('pro') ?? { managedServers: 0 };
 const team = CATALOG.team;
 const seat = money(team.seatPriceMinor);
+const monitorPack = CATALOG.addOns.extraServerMonitors;
 const planPrice = (id: 'lite' | 'plus' | 'pro') => money(paidColumn(id)?.priceMinor
     ?? BASE_CATALOG.config.plans.find(p => p.id === id)!.prices.find(p => p.interval === 'month')!.amountMinor);
 
@@ -118,13 +119,18 @@ const RUNS = [
     }] : []),
     ...(paidColumn('pro') ? [{
         name: 'Always-On', href: '/features/always-on', price: planPrice('pro'), per: `a month on ${PRO_PLAN_NAME}`,
-        cloud: `Webhooks, chat, email and schedules answered while your laptop sleeps, a machine or sandbox woken on your own provider account, and ${proServers} managed servers watched around the clock.`,
+        cloud: `Webhooks, chat, email and schedules answered while your laptop sleeps, enrolled targets or fresh sandboxes on your own provider account, and management and monitoring for ${proServers} servers on your provider account.`,
         self: 'Run your own always-on computer, home server or VPS.',
+    }] : []),
+    ...(paidColumn('pro') ? [{
+        name: 'Hosted product analytics', href: '/features/insights', price: planPrice('pro'), per: `a month on ${PRO_PLAN_NAME}`,
+        cloud: `${CATALOG.analytics.pro.eventsPerMonth.toLocaleString('en-US')} events a month (${retention(CATALOG.analytics.pro.retentionDays)} retention) on ${PRO_PLAN_NAME}, or ${CATALOG.analytics.team.eventsPerMonthPooled.toLocaleString('en-US')} pooled events on Team.`,
+        self: 'Run product analytics on your own self-hosted collector and storage.',
     }] : []),
     ...(paidColumn('pro') || CATALOG.config.teams ? [{
         name: 'Happier Voice', href: '/features/voice#pipeline', per: `Comes with ${PRO_PLAN_NAME}${CATALOG.config.teams ? ' and Team' : ''}`,
-        cloud: `A voice engine run by Happier, with no keys to configure.${PUBLISHED_ADD_ONS.voicePack ? ' Voice packs top it up and stop at zero.' : ''}`,
-        self: 'Run a fully local Hear, Think and Speak pipeline on your device, or bring your own provider keys.',
+        cloud: `Happier Voice with ${CATALOG.team.voiceMinutesPerMemberPerMonth} included minutes a month (dictation counts at half rate).${PUBLISHED_ADD_ONS.voicePack ? ' Voice packs top it up and stop at zero.' : ''}`,
+        self: 'Use dictation or configure your own Voice setup on your device with your own provider keys.',
     }] : []),
 ];
 const RUNS_HTML = RUNS.map((r) => `<div class="run" role="row">
@@ -140,8 +146,13 @@ const RUNS_HTML = RUNS.map((r) => `<div class="run" role="row">
 const ADDONS = [
     {
         id: 'extra-server', icon: 'server', name: 'Extra managed servers',
-        desc: `Another server Happier runs and watches, beyond the ${proServers} in <span class="nw">${PRO_PLAN_NAME}</span>. Your connected machines never count.`,
+        desc: `Management and monitoring for an extra server on your provider account, beyond the ${proServers} in <span class="nw">${PRO_PLAN_NAME}</span>. Your connected machines never count.`,
         price: `+${EXTRA_SERVER}`, per: 'a month each',
+    },
+    {
+        id: 'extra-monitors', icon: 'server', name: 'Server monitor packs',
+        desc: `${monitorPack.unitsPerPack} extra monitors for the servers you watch with Always-On.`,
+        price: money(monitorPack.amountMinor), per: 'a month per pack',
     },
     {
         id: 'voice-pack', icon: 'voice', name: 'Voice packs',
@@ -150,8 +161,9 @@ const ADDONS = [
     },
     {
         id: 'backup-vault', icon: 'lock', name: 'Backup Vault',
-        desc: 'Encrypted off-site backups for any Home, yours included. Happier can’t read them.',
+        desc: 'Back up eligible data to an encrypted off-site vault with customer-held recovery material. Happier can’t read it. <a class="ul" href="/security#architecture">Recovery &amp; keys</a>.',
         price: BACKUP_VAULT.map((t) => `${t.price} for ${t.storage}`).join(' · '), per: 'a month',
+        href: WEB_PLAN_URL, linkLabel: 'See Backup Vault options',
     },
     {
         id: 'company-sponsors', icon: 'team', name: 'Company sponsors',
@@ -161,17 +173,18 @@ const ADDONS = [
 ];
 const ADDONS_HTML = ADDONS.filter(a => a.id === 'company-sponsors'
     || (a.id === 'extra-server' && PUBLISHED_ADD_ONS.extraManagedServer)
+    || (a.id === 'extra-monitors' && PUBLISHED_ADD_ONS.extraServerMonitors)
     || (a.id === 'voice-pack' && PUBLISHED_ADD_ONS.voicePack)
     || (a.id === 'backup-vault' && BACKUP_VAULT.length > 0)).map((a) => `<li class="addon" data-addon="${a.id}">
       <canvas data-dot-icon="${a.icon}" data-size="24" aria-hidden="true"></canvas>
       <div class="addon__t"><h3>${a.name}</h3><p>${a.desc}</p></div>
-      <p class="addon__price">${a.price ? `<b>${a.price}</b>` : ''}${a.href ? `<a class="ul" href="${a.href}"${ext(a.href)}>${a.per}</a>` : `<small>${a.per}</small>`}</p>
+      <p class="addon__price">${a.price ? `<b>${a.price}</b>` : ''}${!a.href || a.linkLabel ? `<small>${a.per}</small>` : ''}${a.href ? `<a class="ul" href="${a.href}"${ext(a.href)}>${a.linkLabel ?? a.per}</a>` : ''}</p>
     </li>`).join('');
 
 /* ── Questions ── */
 const FAQ: ReadonlyArray<readonly [string, string]> = [
-    ['What is free, and what do paid plans cover?', 'Happier does not sell permission to use software. Every software capability is MIT-licensed and free to run on your own infrastructure. Paid plans cover only what Happier Cloud operates for you: longer Cloud history and storage, Always-On connections and managed servers, and Happier Voice. Every option keeps an equal path you can run yourself.'],
-    ['What happens when I reach a limit?', `Metered features stop at your limit; you are never billed past your plan. Requests running at the same moment can go slightly over a usage limit.${PUBLISHED_ADD_ONS.voicePack || PUBLISHED_ADD_ONS.extraManagedServer ? ' Available add-ons are separate purchases you choose.' : ''}`],
+    ['What is free, and what do paid plans cover?', 'Happier does not sell permission to use software. Every software capability is MIT-licensed and free to run on your own infrastructure. Paid plans cover Team seats and what Happier Cloud operates for you: longer Cloud history and storage, Always-On connections, management and monitoring for servers on your provider account, hosted product analytics, Backup Vault, and Happier Voice. Model subscriptions, API keys, and cloud providers you connect are supplied and billed separately. Every option keeps an equal path you can run yourself.'],
+    ['What happens when I reach a limit?', `Metered features stop at your limit; you are never billed past your plan. Requests running at the same moment can go slightly over a usage limit.${PUBLISHED_ADD_ONS.voicePack || PUBLISHED_ADD_ONS.extraManagedServer || PUBLISHED_ADD_ONS.extraServerMonitors ? ' Available add-ons are separate purchases you choose.' : ''}`],
     ...(paidColumn('lite') ? [['What’s the difference between Lite and the Supporter Pack?', `Lite keeps more on Happier Cloud: sessions ${retention(lite.sessionRetentionDays)} after their last activity, ${lite.pinnedSessions} pins and subagent transcripts for ${retention(lite.subagentRetentionDays)}. The Supporter Pack changes no limits. It’s a thank-you anyone can buy, on any server, self-hosted included.`] as const] : []),
     [`What happens when a session reaches ${retention(free.sessionRetentionDays)}?`, 'The app shows eligible sessions in Keep or let go during the notice window, 30 days by default. A session leaves Happier Cloud only after your Account receives the current policy notice and that window has passed. Pin it or keep working in it and it stays. After it leaves, the session stays in your list under External, where you can keep reading it from your agent’s log while that log exists and its machine is online. We can’t bring our copy back, because it’s encrypted to your devices. You can export any session as Markdown or JSON first.'],
     ['What happens if I cancel?', `Your subscription ends after the period you paid for. You keep your paid history limits for another ${CATALOG.config.graceDays} days, then Free limits apply. Pins above ${free.pinnedSessions} stay pinned.`],
@@ -201,7 +214,7 @@ export function renderPlans(analytics: CloudAnalyticsAllowances): string {
     return `
   <div class="wrap plainhero plainhero--center" data-sky="dawn" data-quiet>
     <h1>All the software, free. <span class="soft">Pay only for what we run for you.</span></h1>
-    <p class="lede">Set your own limits on a self-hosted server, or use Happier Cloud for free. Paid plans keep more of your history and run Always-On, managed servers and Happier Voice for you. The Supporter Pack is for anyone, on any server.</p>
+    <p class="lede">Set your own limits on a self-hosted server, or use Happier Cloud for free. Paid plans cover Team seats, longer Cloud history, Always-On, server management and monitoring, hosted product analytics and Happier Voice. The Supporter Pack is for anyone, on any server.</p>
     <p class="lede plainhero__note"><span>MIT-licensed, with no lock-in.</span> <span>Built in Switzerland · Happier Cloud hosted in the EU.</span></p>
   </div>
 
@@ -251,7 +264,7 @@ export function renderPlans(analytics: CloudAnalyticsAllowances): string {
       </div>
       <div class="runs__rows">${RUNS_HTML}</div>
     </div>
-    <p class="runs__note">All plans are monthly only, with no annual lock-in and no paywalls on software features.</p>
+    <p class="runs__note">All plans are monthly only, with no annual lock-in. Your model and provider accounts stay billed directly by their providers.</p>
   </div></section>
 
   <section class="s" id="addons" data-sky="calm" aria-labelledby="addons-h"><div class="page">
@@ -270,7 +283,7 @@ export function renderPlans(analytics: CloudAnalyticsAllowances): string {
     <div class="ribbons sheet">
       ${RIBBONS}
       <div class="rib__foot">
-        <div class="rib__axis" aria-hidden="true"><span>A year ago</span><span>6 months</span><span>Today</span></div>
+        <div class="rib__axis" aria-hidden="true"><span>A year ago</span><span>6 months</span><span>Now</span></div>
         <ul class="rib__legend">
           <li><i class="k k--on"></i>On Happier Cloud</li>
           <li><i class="k k--pin"></i>Pinned, stays</li>
@@ -284,7 +297,7 @@ export function renderPlans(analytics: CloudAnalyticsAllowances): string {
     <div class="teams">
       <div data-quiet>
         <h2 class="h2" id="teams-h">Teams.</h2>
-        <p class="lede">Team Free covers up to ${team.freeMaxMembers} people, including guests. Paid Teams bill active owners, admins and members at ${seat} a month per seat; guests are free, up to ${TEAM_GUESTS_PER_SEAT} per seat. Each paid seat gets <span class="nw">${TEAM_LIMITS_PLAN_NAME}</span>.</p>
+        <p class="lede">Team Free covers up to ${team.freeMaxMembers} people, including guests. Paid Teams bill active owners, admins and members at ${seat} a month per seat; guests are free, up to ${TEAM_GUESTS_PER_SEAT} per seat (the Guest role is separate from read-only public links). Each paid seat gets <span class="nw">${TEAM_LIMITS_PLAN_NAME}</span>.</p>
       </div>
       <div>
         <div class="seats sheet" data-seats data-seat-price-minor="${team.seatPriceMinor}" data-free-members="${team.freeMaxMembers}" data-guests-per-seat="${TEAM_GUESTS_PER_SEAT}" data-seat-label="${seat} a seat" data-paid-plan="${TEAM_LIMITS_PLAN_NAME}">

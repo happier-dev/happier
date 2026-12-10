@@ -781,7 +781,7 @@ function mountMobileSimulator(sec) {
 export default {
   hero: {
     layout: 'center',
-    title: 'Your agents keep shipping when you leave your desk.',
+    title: 'Run, review, and ship code from your phone.',
     lede: 'Approve a command from your lock screen, read the diff and answer the agent with one thumb. On iPad, the chat, the review and a terminal share one screen.',
     desk: { real: 'session-view.hero', alt: 'Happier on a computer with the Dashboard auth skeleton session open beside the My work list' },
     phone: { phone: 'session-view.phone', alt: 'The same Dashboard auth skeleton session on a phone' },
@@ -917,8 +917,8 @@ export default {
         {
           id: 'mobile-review',
           title: 'Read the diff and leave line comments from the train.',
-          text: 'Open a session’s changed files on your phone, read each hunk, leave draft comments on the lines that matter, and send them back to Claude Code, Codex, Antigravity or OpenCode.',
-          fact: '<a class="ed-quiet" href="/features/reviews">More on reviews <svg class="arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>',
+          text: 'Open a session’s changed files on your phone, read each hunk, edit with reload-safe local drafts (compare and apply safely if an agent edits the same file), send a file to another online device, and leave draft comments on the lines that matter for Claude Code, Codex, Antigravity or OpenCode.',
+          fact: '<a class="ed-quiet" href="/features/reviews">More on reviews <svg class="arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a> · <a class="ed-quiet" href="/features/files#conflict-safe">Local drafts &amp; transfers <svg class="arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>',
           pic: { phone: 'review.detail-phone', alt: 'Happier review on a phone: one changed file with two draft line comments' },
         },
         {
@@ -949,10 +949,11 @@ export default {
         {
           title: 'Lock-screen answers',
           claim: 'Allow, Deny, choices and replies without opening the app',
-          body: 'Permission requests carry Allow and Deny, with Deny in red. Agent questions carry numbered choices and a Reply field. On iPhone, the system asks you to unlock before an answer is sent. On Android, Happier sends it in the background. Anything you have not answered waits under Needs you.',
+          body: 'Verify delivery with a connection and push test in notification settings. Permission requests carry Allow and Deny, with Deny in red. Agent questions carry numbered choices and a Reply field. On iPhone, the system asks you to unlock before an answer is sent. On Android, Happier sends it in the background. Anything you have not answered waits under Needs you.',
           specs: [
             ['iPhone', 'Unlock required before an answer is sent'],
             ['Android', 'Answers sent in the background'],
+            ['Verification', 'Connection and push test in notification settings'],
             ['Machine Guard', 'Keep running or Stop, right from the alert'],
           ],
           cap: 'My work on a phone: one session waiting under Needs you, three working.',
@@ -978,7 +979,7 @@ export default {
           specs: [
             ['Code', 'One Home, a few minutes, renews while open'],
             ['Other way round', 'Start on the phone instead'],
-            ['Get the app', 'iPhone and iPad on the App Store, Android on Google Play or as an APK'],
+            ['Get the app', 'iPhone and iPad on the App Store, Android as a direct APK'],
           ],
           cap: 'Your Home on a phone once it has joined.',
           pic: { phone: 'home.phone', alt: 'Happier Home on a phone: 2 sessions working and 1 waiting in the Inbox' },
@@ -992,7 +993,7 @@ export default {
       items: [
         [
           'Where do I get Happier for iPhone, iPad and Android?',
-          'Happier for iPhone and iPad is one download on the App Store. On Android, install it from Google Play or download the Android APK from GitHub Releases, no Google account needed.',
+          'Happier for iPhone and iPad is one download on the App Store. On Android, download the Android APK from GitHub Releases, no Google account needed.',
         ],
         [
           'Do Allow and Deny work without opening the app?',
@@ -1022,12 +1023,16 @@ export default {
           'Do I have to type anything to add my phone?',
           'No. Scan the QR code your computer shows and your phone joins that Home. The code lasts a few minutes, renews while the panel is open, and you can cancel it at any time.',
         ],
+        [
+          'How do I share diagnostics when reporting an issue?',
+          'Choose which diagnostics to include and review them before you send. Nothing is uploaded without your review.',
+        ],
       ],
     },
   ],
 
   close: {
     title: 'Keep every agent within reach.',
-    text: 'Happier for iPhone and iPad on the App Store, and for Android on Google Play or as an APK.',
+    text: 'Happier for iPhone and iPad on the App Store, and for Android as a direct APK.',
   },
 };

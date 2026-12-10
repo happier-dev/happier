@@ -293,7 +293,7 @@ export function R11SecurityPage() {
                                     <span>Run your own relay</span> Self-hosting →
                                 </a>
                                 <a className="ed-quiet" href={localeHref('/enterprise')}>
-                                    <span>For compliance &amp; teams</span> Enterprise →
+                                    <span>For organisations &amp; teams</span> Enterprise →
                                 </a>
                             </div>
                         </div>
@@ -592,7 +592,12 @@ export function R11SecurityPage() {
                                     <p>
                                         No. If every signed-in device is gone and the secret key is gone with them, encrypted sessions cannot be
                                         recovered by us or by anyone else. A relay or Home that could hand them back would be one that could read
-                                        them.
+                                        them. Re-pairing an existing Machine preserves its identity separately from device sign-out, and eligible
+                                        Homes can add{' '}
+                                        <a href="/plans#addons" style={{ color: 'var(--fg)', textDecoration: 'underline' }}>
+                                            Backup Vault
+                                        </a>{' '}
+                                        with customer-held recovery material.
                                     </p>
                                 </div>
                             </details>

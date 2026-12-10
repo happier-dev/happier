@@ -102,10 +102,10 @@ function variantsHTML() {
   const card = (v, i) =>
     `<button type="button" class="jf-var" data-jf-pick="${v.id}" aria-pressed="${v.id === 'b'}"><span class="jf-var__art">${nwFrame(v.kind)}</span><span class="jf-var__cap"><b>${String.fromCharCode(65 + i)} · ${esc(v.name)}</b><i>${esc(v.say)}</i></span></button>`;
   return `<div class="jf jf--variants" data-jf="variants" data-jf-chosen="b" role="group" aria-label="Three checkout layouts drafted by an agent in Design; choose one">
-    ${bar('pen', 'Checkout variants', 'Northwind tokens · 1440 and 390')}
+    ${bar('pen', 'Checkout variants', 'Northwind design system · 1440 and 390')}
     <div class="jf__seg" role="group" aria-label="Variant">${VARIANTS.map((v, i) => `<button type="button" data-jf-pick="${v.id}" aria-pressed="${v.id === 'b'}">${String.fromCharCode(65 + i)}</button>`).join('')}</div>
     <div class="jf-vars">${VARIANTS.map(card).join('')}</div>
-    <div class="jf__foot"><span class="jf__note">Drafted by an agent from your Project’s tokens</span><span class="jf__btn jf__btn--solid">Use <span data-jf-pickname>B · Summary beside</span></span></div>
+    <div class="jf__foot"><span class="jf__note">Drafted by an agent using your brand rules</span><span class="jf__btn jf__btn--solid">Use <span data-jf-pickname>B · Summary beside</span></span></div>
   </div>`;
 }
 
@@ -147,7 +147,7 @@ function buildHTML() {
     ${bar('diff', 'Build checkout B', 'northwind-web · worktree checkout-b')}
     <div class="jf-build">
       <div class="jf-build__ctx">
-        <div class="jf-build__from"><span class="jf-build__frame">${nwFrame('split')}</span><span class="jf-build__cap"><i>From Design</i><b>Checkout · B</b><i>Frame and tokens attached</i></span></div>
+        <div class="jf-build__from"><span class="jf-build__frame">${nwFrame('split')}</span><span class="jf-build__cap"><i>From Design</i><b>Checkout · B</b><i>Frame and design system attached</i></span></div>
       </div>
       <div class="jf-build__diff">
         <ul class="jf-build__subs" aria-label="Subagents">${SUBS.map(([t, a, st]) => `<li><span><b>${t}</b><i>${a}</i></span><em>${svg(G.check, 12)}${st}</em></li>`).join('')}</ul>
@@ -162,7 +162,7 @@ function buildHTML() {
 
 /* ── 3 · From a Design template to a Social draft ──────────────────────────────────────────────────────────────────── */
 const graphic = (cls = '') =>
-  `<span class="jf-gfx ${cls}" aria-hidden="true"><i class="jf-gfx__k">New checkout</i><b>Cart to coffee in three taps.</b><i class="jf-gfx__u">northwind.coffee</i><span class="jf-gfx__cup"></span></span>`;
+  `<span class="jf-gfx ${cls}" aria-hidden="true"><i class="jf-gfx__k">Faster checkout</i><b>Cart to coffee in three taps.</b><i class="jf-gfx__u">northwind.coffee</i><span class="jf-gfx__cup"></span></span>`;
 function socialHTML() {
   return `<div class="jf jf--social" data-jf="social" role="group" aria-label="A launch graphic made from a Design template, waiting as a Social draft for your approval">
     <div class="jf-soc">
@@ -170,7 +170,7 @@ function socialHTML() {
       <span class="jf-soc__to" aria-hidden="true">${svg(G.arrow, 18)}</span>
       <div class="jf-soc__draft">
         <div class="jf-soc__who"><span class="jf-soc__av">N</span><span><b>Northwind</b><i>Social draft</i></span><span class="jf-soc__ch"><i>LinkedIn</i><i>X</i></span></div>
-        <p>Our new checkout is live: from cart to coffee in three taps. Try it on your phone.</p>
+        <p>Our updated checkout is live: from cart to coffee in three taps. Try it on your phone.</p>
         ${graphic('jf-gfx--thumb')}
         <div class="jf-soc__st"><span class="jf__needs"><i></i>Waiting for your approval</span><span class="jf-soc__btns"><span class="jf__btn">Schedule</span><span class="jf__btn jf__btn--solid">Approve</span></span></div>
       </div>

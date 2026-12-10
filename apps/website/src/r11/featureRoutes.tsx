@@ -187,7 +187,7 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'teams',
         title: 'Teams & sharing — sessions, machines & keys | Happier',
         description:
-            'Share live coding sessions, machines, and scoped credentials with teammates under end-to-end encryption and instant revocation.',
+            'Share live coding sessions, machines, and scoped credentials with teammates under end-to-end encryption and role-scoped access controls.',
         ogTitle: 'Share sessions, machines and credentials without sharing keys',
         ogDescription:
             'Collaborate across your team with E2EE sharing, role-scoped access, and clear audit trails.',
@@ -257,8 +257,8 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'remote-workspaces',
         title: 'Remote workspaces — SSH, Coder & worker pools | Happier',
         description:
-            'Open folders over zero-install SSH or Coder, sync local workspaces continuously, and offload builds and tests to remote worker pools.',
-        ogTitle: 'Zero-install remote workspaces, live sync and worker pools',
+            'Open supported Linux SSH folders or Coder workspaces as Projects, sync local workspaces continuously, and offload builds and tests to remote worker pools.',
+        ogTitle: 'Remote workspaces over SSH and Coder, live sync and worker pools',
         ogDescription:
             'Keep editing locally while heavy builds, tests, and agents run on fast remote machines.',
         data: remoteWorkspacesData,
@@ -300,7 +300,7 @@ const NEW_FEATURES: FeatureMeta[] = [
             `Extend Happier with ${BUNDLED_PLUGIN_COUNT} built-in plugins, Model Context Protocol (MCP) servers, and reusable $ skills configured once per workspace.`,
         ogTitle: `${BUNDLED_PLUGIN_COUNT} built-in plugins, MCP servers and reusable skills`,
         ogDescription:
-            'Configure MCP tools, plugins, and workspace skills once and share them across every coding agent.',
+            'Set up MCP tools, plugins, and workspace skills once and choose which compatible sessions get them.',
         data: pluginsData,
     },
     {
@@ -347,7 +347,7 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'insights',
         title: 'Insights — product analytics tied to deploys | Happier',
         description:
-            'Cookieless pageviews, sources and one funnel per Environment, kept on your own Home beside your traces, with each deploy compared before and after.',
+            'Cookieless pageviews, sources and named funnels per Environment, kept on your own Home beside your traces, with each deploy compared before and after.',
         ogTitle: 'Product analytics tied to every deploy, on your own Home',
         ogDescription:
             'Cookieless pageviews and events, live traffic, click-to-filter breakdowns, funnels and automatic before-and-after deploy comparison, with agents to investigate a drop.',
@@ -425,10 +425,10 @@ const NEW_FEATURES: FeatureMeta[] = [
     },
     {
         slug: 'design',
-        title: 'Design — interfaces on your real tokens | Happier',
+        title: 'Design interfaces with your brand rules | Happier',
         description:
-            'Design responsive interfaces with your agents on your project’s real tokens: compare variants, preview every width, hand the layout to a coding agent.',
-        ogTitle: 'Design interfaces with your agents, using your real tokens',
+            'Compare responsive layouts with your agents, then hand the chosen layout and design system to a coding session.',
+        ogTitle: 'Design interfaces with your agents using your brand rules',
         ogDescription:
             'One canvas beside your sessions or in Studio, linked desktop and phone previews, variants you can mix, and team reviews where agents propose and people decide.',
         data: designData,

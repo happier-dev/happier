@@ -22,7 +22,7 @@ const theme = () => (isDark() ? 'dark' : 'light');
 export const DAY = [
   { time: '9:15 AM', st: 'Idea', t: 0.03, palette: 'sand', line: 'Checkout drops off on mobile. You brief the change in a Session and draft layout variants in Design.', stem: 'home.phone.screen', crop: [0, 0.14, 1, 0.3075], alt: 'Starting a Session from a phone' },
   { time: '10:05 AM', st: 'Design', t: 0.2, palette: 'orchid', line: 'You select the summary card on the canvas and iterate on it with an agent in Side Chat.', fig: 'side' },
-  { time: '11:20 AM', st: 'Build', t: 0.38, palette: 'daybreak', line: 'The chosen frame and tokens enter a coding Session. You review the diff and leave notes on exact lines.', stem: 'review.detail.screen', crop: [0, 0.36, 1, 0.3075], alt: 'Notes left on the exact lines of a diff' },
+  { time: '11:20 AM', st: 'Build', t: 0.38, palette: 'daybreak', line: 'The chosen frame and its design system enter a coding Session. You review the diff and leave notes on exact lines.', stem: 'review.detail.screen', crop: [0, 0.36, 1, 0.3075], alt: 'Notes left on the exact lines of a diff' },
   { time: '1:10 PM', st: 'Deploy', t: 0.54, palette: 'indigo', line: 'You approve the release and ship to your server or platform target, with the receipt and logs attached.', stem: 'deployments.hero.screen', crop: [0, 0.15, 1, 0.3075], alt: 'Deployments for the storefront' },
   { time: '2:05 PM', st: 'Market', t: 0.7, palette: 'aurora', line: 'You export a launch graphic from Design to a Social draft and check the post-deploy SEO crawl.', fig: 'social' },
   { time: '4:45 PM', st: 'Measure', t: 0.9, palette: 'lagoon', line: 'Happier Analytics compares funnels and latency before and after the deploy and opens a diagnosis Session when a threshold moves.', fig: 'ins' },

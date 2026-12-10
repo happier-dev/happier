@@ -2,7 +2,7 @@
 // Product truth: .project/plans/2026-12-02-native-analytics/PLAN.md (flows F1–F5: Product events on an Environment,
 // browser and server ingest with a cookieless daily visitor hash, the Insights rail destination and the Environment
 // Product tab, Live now over the last 30 minutes, trends with deploy markers from deployment receipts, click-to-filter
-// breakdowns, one ordered funnel per Environment, and the live release compared with the one before it on equal windows),
+// breakdowns, ordered funnels per Environment, and the live release compared with the one before it on equal windows),
 // packages/plugins/telemetry (analytics store: SQLite by default, optional single-node ClickHouse) and the UI under
 // apps/ui/sources/components/projects/deployments/productAnalytics/ (labels from deploymentTelemetryTranslations.shared.ts).
 // Approved lab: .happier/design-lab/native-analytics-1202/. Copy: R19 copy deck § 3.
@@ -989,8 +989,8 @@ export default {
       type: 'custom',
       id: 'funnel',
       eyebrow: 'Funnel',
-      title: 'One clear funnel per Environment',
-      lede: 'Define an ordered funnel of two or more events for your Environment, with optional property filters on any step. Happier calculates step counts, overall conversion from step one, drop-off at each transition, and median time to convert. Send an optional <code>actorId</code> on your events to measure unique people across steps without building a separate identity-tracking database.',
+      title: 'Track distinct journeys with named funnels',
+      lede: 'Define named funnels for journeys like signup or checkout. Each funnel has two or more ordered events, with optional property filters on any step. Happier calculates step counts, overall conversion from step one, drop-off at each transition, and median time to convert. Send an optional <code>actorId</code> on your events to measure unique people across steps without building a separate identity-tracking database.',
       html: FUNNEL_HTML,
       mount: mountFunnel,
     },
@@ -1050,8 +1050,8 @@ export default {
       html: spot({
         id: 'storage',
         eyebrow: 'Where events live',
-        title: 'Self-hosted by default, ready to scale when you are',
-        text: 'Product events are stored in a dedicated SQLite database on your collector machine, kept separate from your OTLP traces and logs so high traffic never crowds out error history. When an app grows to millions of events, you can point the same store interface at a single-node self-hosted ClickHouse instance, and if you already use PostHog or Sentry, they stay first-class right beside Insights.',
+        title: 'Self-run collector storage or hosted Cloud Environments',
+        text: 'By default, Product events stay in a dedicated SQLite database on your collector machine—kept separate from OTLP traces and logs—with optional single-node self-hosted ClickHouse for higher-volume apps. Prefer not to run a collector? Opt a supported Environment into hosted product analytics on Happier Cloud with included catalog allowances (250,000 events/month on Pro and 500,000 pooled on paid Team, 90-day retention; see <a href="/plans">Plans</a>). PostHog and Sentry stay first-class alongside Insights.',
         fig: STORE_HTML,
       }),
       mount: mountStore,
@@ -1068,11 +1068,11 @@ export default {
         ],
         [
           'Does Insights require cookies or a third-party analytics account?',
-          'No. Pageviews use a cookieless daily-rotating hash, and events are collected directly on your own Home or collector machine.',
+          'No. Pageviews use a cookieless daily-rotating hash, and events are collected on your own Home or collector machine—or in a supported Happier Cloud Environment when you opt in.',
         ],
         [
-          'Can I send events from both the browser and my backend?',
-          'Yes. Browsers use an events-only public write key scoped to your Environment domains with <code>sendBeacon</code> support, while backend services use a Bearer token. Browser keys can never write to your OTLP traces or error endpoints.',
+          'Can I send events from a browser, a React Native app, and my backend?',
+          'Browsers use an events-only public write key scoped to your Environment domains, and React Native apps can use the same key with the example in Telemetry setup. Backend services use the server-side Bearer token. The public write key is scoped to product events.',
         ],
         [
           'Does Insights replace PostHog or record session replays?',

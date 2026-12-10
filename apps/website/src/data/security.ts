@@ -114,7 +114,7 @@ export const SECURITY_HOPS: ReadonlyArray<SecurityHop> = [
         id: 'device',
         label: 'Your phone',
         verb: 'Sealed here',
-        body: 'The message is encrypted on the device you typed it on, under a key that belongs to that session and nothing else: 32 random bytes drawn when the session is created, AES-256-GCM, a fresh nonce per message. The session key is then sealed to your account’s own key with a hybrid key exchange, classical and post-quantum at once, and it is the sealed copy the relay is handed.',
+        body: 'On an encrypted Account, the message is encrypted on the device you typed it on, under a key that belongs to that session and nothing else: 32 random bytes drawn when the session is created, AES-256-GCM, a fresh nonce per message. The session key is sealed to your account’s key, and it is the sealed copy the relay is handed.',
     },
     {
         id: 'relay',
@@ -234,6 +234,7 @@ export const SECURITY_KEYS: ReadonlyArray<string> = [
     'There is one secret at the root of your account, and it is created on a device, not issued by a server. Everything else is derived from it by a key tree: an HMAC-SHA-512 root, then one HMAC step per labelled path element. The keypair that opens sealed session keys comes out of that tree under the label "content", and so does a separate key for each other kind of stored blob, so no key is doing two jobs.',
     'This is why a brand-new browser can sign in to your account and still show you nothing from last week. Signing in proves who you are to the Home. Reading an old session needs the key, and the key is not on the Home to send. Restoring the device is the step that moves it, from a device that already has it, or from the secret key you kept.',
     'It also means the loss case is real and worth stating once: if every signed-in device is gone and the secret key is gone with them, the encrypted sessions cannot be recovered by us or by anyone. A Home that could hand them back would be a Home that could read them.',
+    'Re-pairing an existing Machine preserves its Machine identity and session history without creating a duplicate. Signing out a device is a separate action that refuses its next request to your Home without deleting what is already on that device. For eligible off-site backups, you can add Backup Vault with customer-held recovery material.',
 ];
 
 /** Pairing: direct QR possession and optional Home-owned approval are distinct. */

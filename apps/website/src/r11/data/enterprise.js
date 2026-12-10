@@ -16,7 +16,7 @@ const ROLE_CODE = A.sheet('Team sessions', 'Northstar Checkout · shared work yo
 const ROLE_DESIGN = A.sheet('Checkout redesign', 'Design · Northstar Checkout', `
   ${A.group({ title: 'Client preview', desc: 'A frozen copy at a stable link. Comments need no sign-up.', rows: [
     A.row({ g: 'globe', title: 'Preview v3', sub: 'Frozen · opened 14 times', right: A.btn('Copy link') }),
-    A.row({ g: 'chat', title: '4 client comments', sub: '“Keep the total visible on phones.”', meta: 'New' }),
+    A.row({ g: 'chat', title: '4 client comments', sub: '“Keep the total visible on phones.”', meta: 'Unread' }),
   ] })}
   ${A.group({ title: 'Hand off', rows: [A.row({ g: 'terminal', title: 'Send 2 frames to a session', sub: 'Fix checkout layout · Jules Chen', chev: true })] })}`);
 const ROLE_GROWTH = A.sheet('Checkout is faster now', 'Social draft · from Checkout hero v3', `
@@ -25,7 +25,7 @@ const ROLE_GROWTH = A.sheet('Checkout is faster now', 'Social draft · from Chec
     A.row({ g: 'shield', title: 'Waiting for approval', sub: 'Maya Park' }),
   ] })}
   ${A.group({ title: 'After the deploy', rows: [
-    A.row({ g: 'search', title: 'SEO crawl', sub: '2 new issues on /checkout', chev: true }),
+    A.row({ g: 'search', title: 'SEO crawl', sub: '2 findings on /checkout', chev: true }),
     A.row({ g: 'chart', title: 'Search Console', sub: 'Checkout clicks this week', meta: '+12%' }),
   ] })}`);
 const ROLE_DEPLOY = A.sheet('Release 2.4', 'Northstar Checkout · deployed to shop-prod', `

@@ -67,7 +67,7 @@ const ENGINES = [
     stages: [
       {
         stage: 'Hear → Think → Speak',
-        text: 'Happier Cloud runs the voice engine for you. There is nothing to install, no provider account to create, and no key to paste. Included with Pro and paid Team plans, with prepaid packs when you want extra time.',
+        text: 'Happier Cloud runs the voice engine for you. There is nothing to install, no provider account to create, and no key to paste. Included with Pro and paid Team plans, with remaining minutes tracked in Plans and prepaid packs when you want extra time.',
         chips: [{ icon: 'check', label: 'Nothing to install' }, { icon: 'key', label: 'No keys' }, { icon: 'clock', label: 'Included in Pro & Team' }],
       },
     ],
@@ -710,7 +710,7 @@ function mountScreenAware(sec) {
 }
 
 const SCREEN_POINTS = [
-  { icon: 'capture', title: 'Structured context, never screen scraping', text: 'Turn Current UI context to On demand or Automatic in Voice settings. Voice reads the route, active record, and selection that the Happier screen publishes—never pixels and never other apps.' },
+  { icon: 'capture', title: 'Structured context, never screen scraping', text: 'Turn Current UI context to On demand or Automatic in Voice settings. Voice reads the context available from the active Happier screen—route, active record, and selection, never pixels and never other apps. Capture depends on device permissions and host support.' },
   { icon: 'workflow', title: 'Act where you are working', text: 'Supported screens—Design Studio, the Workflow editor, text Artifacts, and scheduled Social posts—expose their own commands, such as revising a selected layer or workflow step. Every command follows your normal Action approval rules and editor Undo.' },
   { icon: 'target', title: 'Stay pinned when you browse', text: 'Start Voice from a specific session and it stays bound to that task even while you open another page, until you ask it to switch.' },
 ];
@@ -776,7 +776,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'Talk through the work with an agent that knows your sessions',
-    lede: 'A colleague you talk things through with while your coding sessions run. It tells you when a session you follow needs you, sees the Happier screen you have open, and acts under your normal approvals.',
+    lede: 'Dictate a prompt or start a voice conversation using your configured setup. Voice tells you when a session you follow needs you, reads the context available from the active Happier screen, and acts under your normal approvals.',
     desk: { ...ISLAND, crop: CROP_HERO_ISLAND, alt: 'Happier desktop session with the floating Voice Island active in the top right, showing live spoken status and the Daybreak dot mark.' },
     // Phones: the same desktop moment, cut just below the floating Island, so the Companion and the Island both stay in view.
     narrow: { ...ISLAND, crop: CROP_HERO_ISLAND_NARROW, alt: 'Happier desktop session: the Companion speaking in the side panel and the floating Voice Island in the bottom right.' },
@@ -881,7 +881,7 @@ export default {
       id: 'screen-aware',
       eyebrow: 'Screen context',
       title: 'Knows which screen you are on, and can act there',
-      lede: 'Happier screens publish structured context and scoped commands to the same context layer used by Side Chat and Voice. Ask about what is open, or have Voice run a command that screen exposes.',
+      lede: 'Voice reads the context available from the active Happier screen, using the same structured context layer as Side Chat. Capture depends on device permissions and host support. Ask about what is open, or have Voice run a command that screen exposes.',
       html: `${screenAwareHTML()}${screenPointsHTML()}`,
       mount: mountScreenAware,
     },

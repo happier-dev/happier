@@ -562,7 +562,7 @@ const POST_HTML = `<div class="gr-post" data-gr-post data-state="ask">
         <button type="button" class="gr-btn gr-btn--solid" data-gr-pub>Publish 2 posts</button>
       </div>
       <div class="gr-approve__done" aria-live="polite">
-        <p>${icon('circleCheck', 15)}<span><b>Published 2 posts on X</b><small>Today at 10:14 · from the text you approved</small></span></p>
+        <p>${icon('circleCheck', 15)}<span><b>Published 2 posts on X</b><small>10:14 · from the text you approved</small></span></p>
         <button type="button" class="gr-btn gr-btn--quiet" data-gr-again>Show again</button>
       </div>
     </div>
@@ -776,7 +776,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'Catch SEO regressions after every deploy and publish with approval',
-    lede: 'Crawl your site automatically on each release, track Search Console history against deploys, and let agents draft social posts that publish only after you say yes.',
+    lede: 'Crawl a linked site on demand, on a schedule, or after a supported deploy on your Machine or Happier Cloud. Track Search Console history against deploys, reuse saved keyword priorities in matched sessions, and approve agent-drafted social posts before they publish.',
     stage: HERO_STAGE,
     cap: 'Growth for northwind.coffee: 28 days of Search Console, the crawl after the latest deploy, and what it found.',
     disc: '0.5,0.12,1.15',
@@ -790,11 +790,11 @@ export default {
         id: 'deploy-crawls',
         eyebrow: 'AFTER EVERY DEPLOY',
         title: 'Post-deploy SEO crawls that catch mistakes early',
-        text: 'Link a site to a deployment Environment and Happier crawls your sitemap or internal links after each successful deploy. It checks status codes, accidental <code>noindex</code> tags, broken canonicals, missing titles or H1s, Open Graph cards, JSON-LD and <code>robots.txt</code> rules including AI search bots. Critical regressions land in your Inbox to inspect and hand to an agent.',
+        text: 'Crawl a linked site on demand, on a schedule, or after a supported deploy. Link a site to a deployment Environment on your Machine or choose Cloud placement so a supported deploy triggers a crawl even when your Machines are offline. Happier checks status codes, accidental <code>noindex</code> tags, broken canonicals, missing titles or H1s, Open Graph cards, JSON-LD and <code>robots.txt</code> rules including AI search bots, and submits changed URLs with IndexNow receipts.',
         points: [
-          'One page at a time, following <code>robots.txt</code>, from your own machine',
-          'Each crawl is compared with the last one, so you see what this deploy changed',
-          'The same checks run on a schedule for sites you deploy elsewhere',
+          'Crawl from your own Machine or from Happier Cloud when devices are offline, following <code>robots.txt</code>',
+          'Each crawl is compared with the last one, with IndexNow receipts for changed URLs and local history export',
+          'Critical regressions land in your Inbox to inspect, hand to an agent, or pair with our <a href="/tools">free SEO &amp; GEO tools</a>',
         ],
         fig: DIFF_HTML,
       }),
@@ -813,7 +813,7 @@ export default {
       id: 'search-console',
       eyebrow: 'SEARCH CONSOLE',
       title: 'Search Console history aligned with your releases',
-      lede: 'Connect Google Search Console with Google sign-in, or use a service account JSON key for a team or CI setup. For a Machine-placed site, Happier syncs final daily totals and top queries and pages into local SQLite history on that machine. Cloud sync requires an explicit placement choice and Hosted Worker consent for its Saved Secret. Click any deploy marker on the chart to compare page impressions before and after that release. Growth also highlights striking-distance queries close to page one, pages with high impressions and low clicks, and live indexable pages with zero search impressions.',
+      lede: 'Connect Google Search Console with Google sign-in, or use a service account JSON key for a team or CI setup. Machine-placed sites sync final daily totals, top queries and pages into local SQLite; Cloud-placed sites keep syncing while your Machines are offline once you opt in. Reuse Account keyword lists with target URLs so authorized coding Sessions receive matched SEO context, track source-level referrals, and turn on the opt-in SEO deploy-impact learning workflow to save editable takeaways after releases.',
       html: SEARCH_HTML,
       mount: mountSearch,
     },
@@ -848,6 +848,9 @@ export default {
         points: [
           'You see the exact account, text, images and alt text you are approving',
           'Press Edit to change the words; the rings count as you type',
+          'Make the image in Happier Design and Send to Social: a new post opens with the image and its alt text attached',
+          'Turn on the opt-in weekly Social learning workflow to review editable takeaways before drafting your next posts, and compare attributed traffic from published work',
+          'Instagram, Threads and Facebook images publish when the post is scheduled from Home, which gives each one a short-lived public link',
         ],
         fig: POST_HTML,
         flip: true,
@@ -880,7 +883,7 @@ export default {
       items: [
         [
           'Where is my SEO crawl and Search Console history stored?',
-          'Machine-placed sites keep history in local SQLite on the chosen machine. Cloud-placed sites keep hosted crawl and consented Search Console history in Home’s encrypted Growth store. If a history machine is offline, Happier tells you plainly rather than showing a blank chart.',
+          'Machine-placed sites keep history in local SQLite on the chosen machine with local export. Cloud-placed sites keep hosted crawl and consented Search Console history in Home’s encrypted Growth store, so crawls and Search Console reports keep running while your machines are offline, and you can export history back to a Machine when desired.',
         ],
         [
           'Which social platforms are supported and what credentials do they need?',

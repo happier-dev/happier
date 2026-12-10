@@ -547,7 +547,7 @@ export const GRID_FEATURES: ReadonlyArray<GridFeature> = [
         id: 'prompts',
         availability: 'shipped',
         title: 'Prompts, skills & templates.',
-        body: 'Reusable prompts, skills, templates, and registries — define them once and use them everywhere.',
+        body: 'Reuse prompts, skills, and templates across sessions. Review a prompt from a link alongside an unsent draft before sending.',
     },
     {
         id: 'memorySearch',
@@ -577,13 +577,13 @@ export const GRID_FEATURES: ReadonlyArray<GridFeature> = [
         id: 'editor',
         availability: 'shipped',
         title: 'Markdown that flows.',
-        body: 'Rich, incrementally-streamed markdown in the transcript — tables, code fences, formatting that never jumps — with an optional Notion-style editor for markdown files.',
+        body: 'Read streaming Markdown in the transcript and edit Markdown files in the rich editor. Copy tables as Markdown, CSV, aligned text, or HTML, and keep a long pasted log as an editable text attachment.',
     },
     {
         id: 'themes',
         availability: 'shipped',
         title: 'Make it yours.',
-        body: 'Build, import, and share custom color themes. Clone a preset and preview live as you edit. In 0.3 development, layer your own Custom CSS over any theme.',
+        body: 'Build, import, and share custom color themes. Clone a preset and preview live as you edit. Layer your own Custom CSS over any theme.',
     },
     {
         id: 'imageGen',
