@@ -712,7 +712,8 @@ test('a pinned restart releases the controller socket held by its recorded sourc
   await writeFile(envPath, `${await readFile(envPath, 'utf8')}\nHAPPIER_STACK_SERVER_PORT=${port}\n`);
   await probe();
   await stackEnvRunner.runStackScriptWithStackEnv({ rootDir, stackName, scriptPath: 'dev.mjs',
-    args: ['--restart', '--no-dev-targets', '--no-daemon', '--no-ui', '--no-browser'] });
+    args: ['--restart', '--no-dev-targets', '--no-daemon', '--no-ui', '--no-browser'],
+    extraEnv: { HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1' } });
   assert.equal(await readFile(markerPath, 'utf8'), 'started');
   assert.ok(owner.exitCode !== null || owner.signalCode !== null);
 });
@@ -728,7 +729,8 @@ test('a pinned restart leaves a recorded source restart runner for a different s
   const envPath = join(dirname(runtimeStatePath), 'env');
   await writeFile(envPath, `${await readFile(envPath, 'utf8')}\nHAPPIER_STACK_SERVER_PORT=${port}\n`);
   await assert.rejects(stackEnvRunner.runStackScriptWithStackEnv({ rootDir, stackName, scriptPath: 'dev.mjs',
-    args: ['--restart', '--no-dev-targets', '--no-daemon', '--no-ui', '--no-browser'] }),
+    args: ['--restart', '--no-dev-targets', '--no-daemon', '--no-ui', '--no-browser'],
+    extraEnv: { HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1' } }),
   /Refusing to kill listeners selected by port/);
   await probe();
   await assert.rejects(readFile(markerPath), { code: 'ENOENT' });
