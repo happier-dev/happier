@@ -1536,7 +1536,6 @@
 | `./agents/runtime` | `createAgentSessionPreAdmissionOutput` | value | daemon |
 | `./agents/runtime` | `createExecutionRunHostBackendFromConversationRuntime` | value | daemon |
 | `./agents/runtime` | `createFiniteExecutionRunHostRuntime` | value | daemon |
-| `./agents/runtime` | `createFirstTurnAttachmentRuntime` | value | any |
 | `./agents/runtime` | `estimateUsageModelCost` | value | daemon |
 | `./agents/runtime` | `extractShellCommand` | value | daemon |
 | `./agents/runtime` | `formatMcpToolWireNameV1` | value | daemon |

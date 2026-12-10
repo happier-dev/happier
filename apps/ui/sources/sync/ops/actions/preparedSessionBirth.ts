@@ -7,6 +7,7 @@ import { buildSessionCreationCorrespondence, buildSessionHostOnboardingInputV1, 
     normalizeSessionCreationOrganizationPlacementV1, sessionCreationCorrespondenceMatchesV1,
     SessionInitialAccessEnvelopeHostError, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions';
 import type { ActionExecutorDeps, SessionCreationHostContinuationV1 } from '@happier-dev/protocol/actions/executor/types';
+import { readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { SessionPendingEnqueueByMachineResponseV1Schema, SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
@@ -55,7 +56,8 @@ async function resolvePreparedBirthNativeSandbox(
     signal?: AbortSignal,
 ) {
     const explicitAgentSandbox = input.configuration?.nativeSandbox;
-    if (explicitAgentSandbox || input.configuration?.providerSessionResume || !machine.metadata) return explicitAgentSandbox;
+    const retainsNativeSandbox = readRetainedProviderSessionIdV1(input.configuration?.providerSessionResume) !== undefined;
+    if (explicitAgentSandbox || retainsNativeSandbox || !machine.metadata) return explicitAgentSandbox;
     const stored = machine.metadata;
     return withActionAccountRequestSignal(account, signal, async scopedSignal => {
         const trust = encryption ? await resolveRunnerMachineContentKeyTrustV1({ credentials: account.credentials,

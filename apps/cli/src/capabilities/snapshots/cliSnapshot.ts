@@ -67,6 +67,7 @@ export interface DetectCliRequest {
      */
     verifyVersion?: boolean;
     requestedCliNames?: readonly DetectCliName[];
+    cloudReadinessAgentIds?: ReadonlySet<DetectCliName>;
     /** Host-selected tool probes; omitted by callers requesting the full snapshot. */
     requestedTools?: readonly ('tmux' | 'windowsTerminal')[];
 }
@@ -78,6 +79,7 @@ export interface DetectCliEntry {
     /** Admitted native runtime or own CLI execution, never inferred from an installed dependency. */
     installed?: boolean;
     signIn?: MachineAgentInventoryItem['signIn'];
+    cloudSupport?: MachineAgentInventoryItem['cloudSupport'];
     platform?: MachineAgentInventoryItem['platform'];
     install?: MachineAgentInventoryItem['install'];
     dependencies?: MachineAgentInventoryItem['dependencies'];
@@ -500,7 +502,7 @@ async function detectTmuxVersion(params: { resolvedPath: string; env: NodeJS.Pro
 }
 
 /** Sign-in for detection is the same held fact the spawn path reads (P03 S4), never a second probe path. */
-async function detectCliAuthStatus(params: { name: DetectCliName; resolvedPath: string; timeoutMs: number; env: NodeJS.ProcessEnv; cwd: string; fresh: boolean }): Promise<CliAuthStatus | null> {
+async function detectCliAuthStatus(params: { name: DetectCliName; resolvedPath: string; timeoutMs: number; env: NodeJS.ProcessEnv; cwd: string; fresh: boolean; sessionSource?: 'cloud' }): Promise<CliAuthStatus | null> {
     const agent = readCurrentContributionRegistry().agentDefinitionsById.get(params.name);
     const declared = await readCurrentCatalogHook(params.name, async (entry) => ({
         nativeHome: (await entry.getConnectedServiceStateSharingDescriptor?.())?.nativeHome,
@@ -516,6 +518,7 @@ async function detectCliAuthStatus(params: { name: DetectCliName; resolvedPath: 
         ...(declared ? { authSpec: declared.authSpec } : {}),
         authEnvironmentVariables: agent?.cliMetadata?.auth.environmentVariables ?? [],
         fresh: params.fresh,
+        ...(params.sessionSource ? { sessionSource: params.sessionSource } : {}),
     });
 }
 
@@ -674,7 +677,9 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                 }).then(version => ({ version })) : Promise.resolve({ version: null }),
                 includeLoginStatus
                     ? withCliSnapshotProbeTimeout(
-                        detectCliAuthStatus({ name, resolvedPath, timeoutMs: probeTimeoutMs, env: resolutionEnvironment, cwd, fresh }),
+                        detectCliAuthStatus({ name, resolvedPath, timeoutMs: probeTimeoutMs, env: resolutionEnvironment, cwd, fresh,
+                            ...(data.cloudReadinessAgentIds?.has(name) ? { sessionSource: 'cloud' } : {}),
+                        }),
                         probeTimeoutMs,
                     )
                     : Promise.resolve(null),
@@ -717,6 +722,7 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                     loginSupport: setupFacts.signIn.loginSupport,
                     ...(typeof authStatus?.accountLabel === 'string' ? { accountLabel: authStatus.accountLabel } : {}),
                 },
+                ...(authStatus?.cloudSupport ? { cloudSupport: authStatus.cloudSupport } : {}),
                 update: { supported: update?.updateSupported ?? false, command: update?.updateCommand ?? null },
                 resolvedPath,
                 resolutionSource,

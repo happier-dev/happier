@@ -4,6 +4,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
+import { AgentSessionCloudProviderSelectionV1Schema } from '../../runtime/agentSessionConfigurationV1.js';
 
 import { RuntimeDescriptorV1Schema } from '../metadata/runtimeDescriptorV1.js';
 import { SessionModelSelectionSchema } from '../../providers/selection/v2.js';
@@ -411,6 +412,15 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
       automationExistingSession: 'hidden',
     },
     default: null,
+  },
+  providerSessionResume: {
+    schema: z.optional(AgentSessionCloudProviderSelectionV1Schema),
+    description: 'Vendor-hosted environment or retained conversation selected for the new Session.',
+    storageClass: 'template',
+    draftStorage: 'sync',
+    contexts: ['newSession'],
+    defaultSurface: 'hidden',
+    defaultEditabilityByContext: { newSession: 'editable' },
   },
   resumeSessionId: {
     schema: z.nullable(NonBlankOpaqueIdentifierSchema),

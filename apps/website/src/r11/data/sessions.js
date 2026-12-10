@@ -1823,7 +1823,7 @@ export default {
       items: [
         [
           'Can I start a session in Codex Cloud?',
-          'Choose a saved Codex Cloud environment and a connected machine with a current Codex CLI and eligible ChatGPT sign-in. Codex hosts the workspace while Happier streams the conversation and sends your follow-ups to the same thread.',
+          'In 0.3 development, choose a saved Codex Cloud environment and a connected machine with a current Codex CLI and eligible ChatGPT sign-in. Codex hosts the workspace while Happier streams the conversation and sends your follow-ups to the same thread.',
         ],
         [
           'What happens if I send a message while the agent is busy?',

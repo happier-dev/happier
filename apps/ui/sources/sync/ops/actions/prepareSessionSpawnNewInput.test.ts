@@ -82,6 +82,43 @@ describe('UI Session authoring preparation', () => {
         expect(prepared.defaults.unavailableDefaults).toEqual([failure]);
     });
 
+    it('applies the controller approval profile to fresh Cloud and preserves retained defaults', async () => {
+        const prepare = createUiPrepareSessionSpawnNewInput({
+            readSettings: async () => ({
+                ...settingsDefaults,
+                actionsSettingsV1: {
+                    ...settingsDefaults.actionsSettingsV1,
+                    machineApprovalProfiles: { [executionTarget.machineId]: 'cloud-controller-approval' },
+                },
+            }),
+            createLoader: () => ({ readSource: async () => { throw new Error('No Source was requested'); } }),
+        });
+        const base = {
+            executionTarget,
+            agentTarget: projectAgent,
+            directory: { kind: 'managed' },
+            sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } },
+            initialInput: { text: 'Start in the saved environment' },
+        } as const;
+        const configuration = {
+            mode: { value: null, updatedAtMs: 0 },
+            model: { value: null, updatedAtMs: 0 },
+            permissionIntent: { value: null, updatedAtMs: 0 },
+            options: {},
+        };
+        const selection = { kind: 'provider_session.v1', source: 'cloud' } as const;
+        const fresh = await prepare({
+            ...base, configuration: { ...configuration, providerSessionResume: { ...selection, savedEnvironmentId: 'environment-5' } },
+        }, { surface: 'ui' });
+        const retained = await prepare({
+            ...base, configuration: { ...configuration, providerSessionResume: { ...selection, providerSessionId: 'thread-8' } },
+        }, { surface: 'ui' });
+
+        expect(fresh.defaults.context.memberDefaults?.approvalProfileId).toBe('cloud-controller-approval');
+        expect(fresh.input.configuration?.providerSessionResume).toEqual({ ...selection, savedEnvironmentId: 'environment-5' });
+        expect(retained.defaults.context.memberDefaults?.approvalProfileId).toBeUndefined();
+    });
+
     it('uses native Account Agent preference for a Preset without querying its hidden controller inventory', async () => {
         const unexpectedRead = async (): Promise<never> => { throw new Error('captured defaults must not reread'); };
         const queriedTargets: unknown[] = [];

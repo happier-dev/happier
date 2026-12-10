@@ -20,6 +20,17 @@ The normal start flow takes four steps:
 
 The selected path becomes the main project context for the session. It determines the default workspace the agent sees, path-sensitive setup such as project review comments, and workspace-relative upload paths for attachments.
 
+### Start in Codex Cloud
+
+In 0.3 development, choose **Codex**, open **Where**, and select **In Codex
+Cloud**. Choose a connected Machine with a current Codex CLI and eligible native
+ChatGPT sign-in. Enter the saved environment ID from Codex in **Environment**,
+then send your first text message. The saved environment determines the
+workspace and the Machine relays live progress to Happier.
+
+Follow-up messages go to the same Cloud thread. See [Codex](/agents/codex) for
+sign-in, approvals and what happens when the Machine disconnects.
+
 ### Start from a prompt link
 
 In 0.3 development, a prompt link opens a review above the New Session composer. If you already have a draft, choose **Keep current draft**, **Append**, or **Replace**. Review any Agent, model, project, or pull request details in the composer before sending. Your current permission selection applies.

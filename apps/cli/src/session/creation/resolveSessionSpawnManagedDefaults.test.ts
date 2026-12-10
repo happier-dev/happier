@@ -148,6 +148,39 @@ describe('Session spawn defaults at admission', () => {
       choice: { kind: 'sandbox', configuredSandboxId: 'development', lifecycle: 'shared-kept' } });
   });
 
+  it('uses ordinary Machine sandbox policy for a fresh Cloud environment and retains the profile for an exact Cloud thread', async () => {
+    const executionTarget = { serverId: 'home', machineId: 'machine' };
+    const provisioner = { pluginId: 'example.sandbox', localId: 'sandbox' };
+    const configured = { provisioner, presetId: 'development-preset' };
+    const choice = { kind: 'sandbox', configuredSandboxId: 'development', lifecycle: 'shared-kept' } as const;
+    const defaults = {
+      agentId: 'codex', accountSettings: {}, organizationPolicy: { status: 'absent' as const },
+      openedMachineMetadata: { isolationPolicyV1: {
+        configuredSandboxes: { development: configured },
+        workKinds: { sessions: choice, botsChannels: choice, automationsWorkflows: choice },
+      } },
+      readTeam: async () => team(), readHome: async () => ({ homeDefaults: null }),
+    };
+    const request = {
+      executionTarget, agentTarget: target,
+      sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } },
+      directory: { kind: 'managed' }, initialInput: { text: 'Read the README' },
+    };
+    const configuration = {
+      mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+      permissionIntent: { value: null, updatedAtMs: 1 }, options: {},
+    };
+    const fresh = SessionSpawnNewInputV2Schema.parse({ ...request, configuration: {
+      ...configuration, providerSessionResume: { kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'env' },
+    } });
+    const retained = SessionSpawnNewInputV2Schema.parse({ ...request, configuration: {
+      ...configuration, providerSessionResume: { kind: 'provider_session.v1', source: 'cloud', providerSessionId: 'thread' },
+    } });
+    expect((await resolveSessionSpawnManagedDefaults(fresh, defaults)).resolveIsolation())
+      .toMatchObject({ workKind: 'sessions', choice, configuredSandbox: configured });
+    expect((await resolveSessionSpawnManagedDefaults(retained, defaults)).resolveIsolation()).toBeNull();
+  });
+
   it.each(['configured', 'missing', 'preset-mismatch', 'machine'] as const)(
     'honors an admitted Workflow selection through Machine policy (%s)', async scenario => {
     const configured = { provisioner: { pluginId: 'example.sandbox', localId: 'sandbox' }, presetId: 'development-preset' };

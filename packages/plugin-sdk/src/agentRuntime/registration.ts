@@ -6,6 +6,7 @@ import type {
   RuntimeDescriptorV1,
 } from './projections.js';
 import type { ManagedExecutableRef } from '@happier-dev/protocol';
+import type { AgentCloudSupportV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { AgentModelsProbeObservation } from '@happier-dev/protocol/capabilities';
 import type { JsonValue } from '../identity.js';
 import type { PluginJsonRpcClient } from '../services/io.js';
@@ -331,6 +332,8 @@ export type AgentCliAuthStatusV1 = Readonly<{
   accountLabel?: string | null;
   reason?: 'missing_credentials' | 'expired' | 'cli_missing' | 'probe_failed' | 'timeout' | 'unsupported' | 'interactive_blocked' | 'not_configured' | null;
   source?: 'env' | 'file' | 'command' | 'mixed' | null;
+  /** Qualification of the installed executable when Cloud was requested. */
+  cloudSupport?: AgentCloudSupportV1;
 }>;
 
 /** Bounded result from a host-owned CLI-auth probe command. */
@@ -358,6 +361,8 @@ export type AgentCliAuthContributionV1 = Readonly<{
    */
   signInState?: Readonly<{ paths: readonly string[]; platforms: readonly ('darwin' | 'linux' | 'win32')[] }>;
   detectAuthStatus(input: Readonly<{
+    /** Scope an explicit readiness check to the Agent's vendor-hosted mode. */
+    sessionSource?: 'cloud';
     runDeclaredSystemToolCommand(input: Readonly<{
       toolId: string;
       args: readonly string[];

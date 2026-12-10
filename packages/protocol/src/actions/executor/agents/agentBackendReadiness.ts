@@ -27,20 +27,13 @@ function readInventoryTarget(item: AgentBackendInventoryItem): MachineAgentInven
 
 type ReadinessDeps = Pick<ActionExecutorDeps, 'machinesAgentsList' | 'agentsConnectedDefaultRoutesRead'>;
 
-/**
- * Readiness for each Agent target on one Machine: the Machine's own inventory
- * facts (installed, platform, dependencies, native sign-in) composed with the
- * Account's connected-service default for that Agent. A connected default
- * satisfies authentication; an unreadable default leaves sign-in to the
- * executable prerequisites. A target whose probe failed is `unknown`; a target
- * the Machine does not list, or an unreadable inventory, gets no entry.
- */
-export async function readAgentTargetReadinessV1(
-  deps: ReadinessDeps,
+async function readTargetInventory(
+  deps: Pick<ReadinessDeps, 'machinesAgentsList'>,
   machineId: string,
   targets: readonly (MachineAgentInventoryTargetV1 | null)[],
   ctx: ActionExecutorContext,
-): Promise<readonly (MachineAgentExecutionStateV1 | undefined)[] | null> {
+  sessionSource?: 'cloud',
+) {
   if (!deps.machinesAgentsList) return null;
   // The existing inventory query can select one executable or configured definition.
   // Keep the ordinary batched inventory when several targets are demanded.
@@ -49,17 +42,27 @@ export async function readAgentTargetReadinessV1(
   const agentId = definitionId ? buildConfiguredAcpAgentSelectionV1(definitionId).agentId
     : target?.kind === 'agent' ? resolveBundledAgentRoutingIdV1(target.identity) ?? buildQualifiedPluginContributionKey(target.identity)
     : target?.backendId;
-  let inventory;
+  if (sessionSource && (!agentId || definitionId)) return null;
   try {
-    inventory = MachinesAgentsListOutputSchema.safeParse(await deps.machinesAgentsList({ machineId,
+    const inventory = MachinesAgentsListOutputSchema.safeParse(await deps.machinesAgentsList({ machineId,
       ...(agentId ? { agentId } : {}), ...(definitionId ? { definitionId } : {}),
-      ...(ctx.serverId ? { serverId: ctx.serverId } : {}) }, ctx));
+      ...(sessionSource ? { sessionSource } : {}), ...(ctx.serverId ? { serverId: ctx.serverId } : {}) }, ctx));
+    return inventory.success ? inventory.data : null;
   } catch {
     ctx.signal?.throwIfAborted();
     return null;
   }
-  if (!inventory.success) return null;
-  const facts = inventory.data;
+}
+
+/** Compose the Machine's inventory facts with the Account's connected default. */
+export async function readAgentTargetReadinessV1(
+  deps: ReadinessDeps,
+  machineId: string,
+  targets: readonly (MachineAgentInventoryTargetV1 | null)[],
+  ctx: ActionExecutorContext,
+): Promise<readonly (MachineAgentExecutionStateV1 | undefined)[] | null> {
+  const facts = await readTargetInventory(deps, machineId, targets, ctx);
+  if (!facts) return null;
   const rows = targets.map(target => ({ target, fact: target ? findMachineAgentInventoryItemForTargetV1(facts.items, target) : undefined }));
   const agentIds = [...new Set(rows.flatMap(row => row.fact ? [row.fact.agentId] : []))];
   let routes: Readonly<Record<string, 'connected' | 'unavailable' | 'native'>> | null = null;
@@ -90,12 +93,26 @@ export async function readAgentTargetReadinessV1(
  */
 export async function listAgentBackendsWithReadinessV1(
   deps: Pick<ActionExecutorDeps, 'agentsBackendsList'> & ReadinessDeps,
-  args: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string }>,
+  args: Parameters<NonNullable<ActionExecutorDeps['agentsBackendsList']>>[0],
   ctx: ActionExecutorContext,
 ): Promise<AgentsBackendsListOutput> {
   const listed = await deps.agentsBackendsList!(args);
-  if (!args.machineId || !Array.isArray(listed?.items) || listed.items.length === 0
-    || listed.items.every(item => item.readiness !== undefined)) return listed;
+  if (!args.machineId || !Array.isArray(listed?.items) || listed.items.length === 0) return listed;
+  if (args.cloudTargetKey) {
+    const selected = listed.items.find(item => item.targetKey === args.cloudTargetKey && item.enabled);
+    if (!selected) return listed;
+    const target = readInventoryTarget(selected);
+    const inventory = target ? await readTargetInventory(deps, args.machineId, [target], ctx, 'cloud') : null;
+    const fact = target && inventory ? findMachineAgentInventoryItemForTargetV1(inventory.items, target) : undefined;
+    const readiness = fact ? resolveMachineAgentExecutionStateV1({ ...fact, authenticationRequired: true }) : 'unknown';
+    return {
+      ...listed,
+      items: listed.items.map(item => item === selected
+        ? { ...item, readiness, ...(fact?.cloudSupport ? { cloudSupport: fact.cloudSupport } : {}) }
+        : item),
+    };
+  }
+  if (listed.items.every(item => item.readiness !== undefined)) return listed;
   // Hosts with a composed Agent inventory already own credential readiness.
   // Acquire raw prerequisites only for catalog rows whose producer has no answer.
   const readiness = await readAgentTargetReadinessV1(deps, args.machineId,

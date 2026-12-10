@@ -39,6 +39,7 @@ export type CliAuthSpec = Readonly<{
     processEnv?: NodeJS.ProcessEnv;
     cwd?: string;
     nativeExecution?: CliAuthNativeExecution;
+    sessionSource?: 'cloud';
     /** Host-owned containing probe budget; never exposed to Agent callbacks. */
     timeoutMs?: number;
   }>) => Promise<CliAuthStatusDraft>;

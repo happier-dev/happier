@@ -49,10 +49,14 @@ export function projectAcpCatalogForMachineInventory(catalog: AcpCatalogSnapshot
     reason: catalog?.status === 'partial' || catalog?.status === 'unavailable' ? catalog.reason : 'catalog-not-ready' } }) };
 }
 
+export const AgentCloudSupportV1Schema = lazyZodSchema(() => z.enum(['supported', 'agent_cli_update_required']));
+export type AgentCloudSupportV1 = z.output<typeof AgentCloudSupportV1Schema>;
+
 const MachineAgentFactsSchema = lazyZodSchema(() => z.object({
   /** Read-only cold inventory; deliberate install admission prepares this member. */
   preparation: z.optional(z.literal('member_not_prepared')),
   installed: z.boolean(),
+  cloudSupport: z.optional(AgentCloudSupportV1Schema),
   managed: z.optional(z.boolean()),
   fit: z.optional(AcpPlatformFitV1Schema),
   version: z.nullable(z.string()),
@@ -183,7 +187,12 @@ export const MachinesAgentsListInputSchema = lazyZodSchema(() => z.strictObject(
   agentId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   definitionId: z.optional(AcpBackendDefinitionV1Schema.shape.id),
   refresh: z.optional(z.boolean()),
-}));
+  sessionSource: z.optional(z.literal('cloud')),
+}).check(z.superRefine((input, ctx) => {
+  if (input.sessionSource === 'cloud' && (!input.agentId || input.definitionId)) {
+    ctx.addIssue({ code: 'custom', path: ['agentId'], message: 'Cloud readiness requires one executable Agent' });
+  }
+})));
 export type MachinesAgentsListInput = z.output<typeof MachinesAgentsListInputSchema>;
 
 export const MachinesAgentsListOutputSchema = lazyZodSchema(() => z.strictObject({
@@ -212,14 +221,16 @@ export function buildMachineAgentsDetectRequest(input: Readonly<{
   agents: readonly MachineAgentInventoryDescriptor[];
   refresh?: boolean;
   includeLatestVersion?: boolean;
+  sessionSource?: MachinesAgentsListInput['sessionSource'];
   /** Launch consumes executable facts; login and version metadata stay optional. */
   readinessOnly?: boolean;
 }> & DefinitionInventoryInput): Pick<CapabilitiesDetectRequest, 'requests' | 'bypassCache'> {
   return {
     requests: [...input.agents.filter(agent => agent.definitionId === undefined).map(({ agentId }) => ({
       id: `cli.${agentId}`,
-      params: input.readinessOnly ? { includeVersion: false }
-        : { includeLoginStatus: true, ...(input.includeLatestVersion === false ? {} : { includeLatestVersion: true }) },
+      params: input.sessionSource === 'cloud' ? { includeLoginStatus: true, sessionSource: input.sessionSource }
+        : input.readinessOnly ? { includeVersion: false }
+          : { includeLoginStatus: true, ...(input.includeLatestVersion === false ? {} : { includeLatestVersion: true }) },
     }) as const), ...(input.definitions && !input.definitionCatalog
       ? [{ id: 'tool.acpAgentInventory' as const, params: MachineAcpInventoryRequestSchema.parse({ definitions: input.definitions }) }] : [])],
     ...(input.refresh === true ? { bypassCache: true } : {}),

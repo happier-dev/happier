@@ -122,7 +122,9 @@ export function createCliMachineInventoryActionDeps(
           const definitionInventory = args.definitionId && 'definitions' in observedDefinitions
             ? { ...observedDefinitions, definitions: observedDefinitions.definitions?.filter(definition => definition.definitionId === args.definitionId) }
             : observedDefinitions;
-          const request = buildMachineAgentsDetectRequest({ agents, ...definitionInventory, refresh: args.refresh, readinessOnly });
+          const request = buildMachineAgentsDetectRequest({
+            agents, ...definitionInventory, refresh: args.refresh, readinessOnly, sessionSource: args.sessionSource,
+          });
           if (request.requests?.length === 0) return { items: [],
             ...('definitionCatalog' in definitionInventory && definitionInventory.definitionCatalog ? { definitionCatalog: definitionInventory.definitionCatalog } : {}) };
           const response = await callMachineAction({

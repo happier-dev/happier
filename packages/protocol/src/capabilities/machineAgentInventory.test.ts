@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildMachineAgentsDetectRequest,
+  MachinesAgentsListInputSchema,
   MachinesAgentsListOutputSchema,
   MachineAgentInventoryUnavailableError,
   projectMachineAgentsDetectResponse,
@@ -156,6 +157,23 @@ describe('machine Agent inventory projection', () => {
       bypassCache: true,
     });
     expect(buildMachineAgentsDetectRequest({ agents })).not.toHaveProperty('bypassCache');
+  });
+
+  it('preserves the typed Cloud update requirement for the scoped executable probe', () => {
+    const selected = [{ agentId: 'happier.agent.codex/codex', title: 'Codex' }];
+    const selection = MachinesAgentsListInputSchema.parse({
+      machineId: 'chosen-controller', agentId: selected[0].agentId, sessionSource: 'cloud',
+    });
+    expect(buildMachineAgentsDetectRequest({ agents: selected, sessionSource: selection.sessionSource })).toEqual({
+      requests: [{ id: 'cli.happier.agent.codex/codex', params: {
+        includeLoginStatus: true, sessionSource: 'cloud',
+      } }],
+    });
+    const data = { ...facts, installed: true, cloudSupport: 'agent_cli_update_required' };
+    const response = { protocolVersion: 1, results: { 'cli.happier.agent.codex/codex': { ok: true, checkedAt: 2, data } } };
+    expect(projectMachineAgentsDetectResponse({ agents: selected, response })).toMatchObject({
+      items: [{ agentId: selected[0].agentId, cloudSupport: 'agent_cli_update_required' }],
+    });
   });
 
   it('preserves own CLI absence independently of installed dependencies and strips legacy probe metadata', () => {

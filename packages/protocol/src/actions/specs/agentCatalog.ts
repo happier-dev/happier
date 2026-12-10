@@ -49,7 +49,13 @@ export const AgentsBackendsListInputSchema = lazyZodSchema(() => z.looseObject({
   includeDisabled: z.optional(z.boolean()),
   limit: z.optional(z.number().check(z.int(), z.minimum(1))),
   machineId: z.optional(z.string().check(z.minLength(1))),
-}));
+  /** Qualify native Cloud readiness for the selected executable on this Machine. */
+  cloudTargetKey: z.optional(BackendTargetKeyV2Schema),
+}).check(z.superRefine((input, ctx) => {
+  if (input.cloudTargetKey && !input.machineId) {
+    ctx.addIssue({ code: 'custom', path: ['machineId'], message: 'Cloud readiness requires a controller Machine' });
+  }
+})));
 
 export const AgentInventoryProbeInputSchema = lazyZodSchema(() => z.strictObject({
   cwd: z.optional(z.string().check(z.trim(), z.minLength(1))),

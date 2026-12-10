@@ -27,17 +27,17 @@ export type ProvidersActionInputById = {
         savedSecretId: null | string;
         displayName: null | string;
         action: 'createContribution';
+        contributionKey: string;
         connectionId: string;
         enable: boolean;
-        contributionKey: string;
         authoringReview?: undefined | {
             candidateId: null | string;
             fingerprint: string;
             revision: number;
             endpointOverrides?: ActionDtoShape_62ef66ea8ab71b8d;
         };
-        deployment?: ActionDtoShape_8a38464082810d9b;
         roleModels?: Record<string, string> | null | undefined;
+        deployment?: ActionDtoShape_8a38464082810d9b;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
     };
     readonly "providers.connections.create_custom": {
@@ -67,9 +67,9 @@ export type ProvidersActionInputById = {
         expectedRevision: number;
         displayName?: string | undefined;
         action: 'update';
-        deployment?: ActionDtoShape_8a38464082810d9b;
-        connectionId: string;
         roleModels?: Record<string, string> | null | undefined;
+        connectionId: string;
+        deployment?: ActionDtoShape_8a38464082810d9b;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         displayNameMode?: 'automatic' | 'custom' | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;

@@ -370,7 +370,7 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
     .map(({ item }) => item);
 }
 
-export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; serverId?: string; accountLifetime?: ServerAccountScopeLifetime; acpCatalogSnapshot?: AcpCatalogSnapshotV1; backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null }>): Promise<AgentsBackendsListOutput> {
+export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; cloudTargetKey?: string; serverId?: string; accountLifetime?: ServerAccountScopeLifetime; acpCatalogSnapshot?: AcpCatalogSnapshotV1; backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null }>): Promise<AgentsBackendsListOutput> {
   const includeDisabled = params.includeDisabled === true;
   const limitRaw = Number(params.limit);
   const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.max(1, Math.floor(limitRaw)) : null;
@@ -399,6 +399,13 @@ export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDi
     : null;
   const items = resolveBackendCatalogItemsForVoiceTool({ includeDisabled, daemonMergedProjectionInputs, acpCatalogSnapshot,
     backendEnabledByTargetKey: params.backendEnabledByTargetKey });
+
+  if (params.cloudTargetKey) {
+    return AgentsBackendsListOutputSchema.parse({
+      items: limit ? items.slice(0, limit) : items,
+      ...(machineId && serverId ? { executionTarget: { serverId, machineId } } : {}),
+    });
+  }
 
   // Reuse the ordinary New Session default owner; the inventory publishes its
   // exact key so plugins never reconstruct Account agent preferences.

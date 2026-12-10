@@ -57,6 +57,15 @@ over the inherited values. A host lacking this operation reports the existing
 `plugin_service_unavailable` error rather than reading another Session's
 physical process baseline.
 
+In 0.3 development, Codex Cloud uses a native Exec observer on the selected
+Session controller. Cloud placement carries a saved environment or exact
+retained thread ID through the ordinary Session configuration and Codex
+runtime descriptor. The first Send starts the Cloud thread in the saved
+environment. Later sends address the exact thread ID and inherit that thread's
+environment. The normal Session event writer records thread identity, correlated
+input custody and the observed transcript. Controller loss ends live
+observation. The vendor owns remote execution and approval state.
+
 Native skill changes use the strict `catalog-changed` Session runtime event with
 `catalog: 'skills'`. The host publishes a content-free observation token in
 `agentState.nativeCatalogChangesV1.skills`. The existing Session catalog reader

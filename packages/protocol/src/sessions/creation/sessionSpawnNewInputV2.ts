@@ -1,4 +1,5 @@
 import { VoiceConversationBirthV1Schema } from '../../voice/voiceConversationBirthV1.js';
+import { readAgentSessionCloudProviderSelectionV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import { ResolvedSessionProjectFilesV1Schema } from '../../machines/machineIsolationV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -179,18 +180,40 @@ function refineSessionPlacementSpawn(input: {
   }
 }
 
-function refineCloudResume(input: {
-  configuration?: { providerSessionResume?: { source?: 'cloud' } };
-  initialInput?: SessionSpawnNewInitialInputV1;
-  sourceContext?: unknown;
-}, context: z.core.$RefinementCtx): void {
-  if (input.configuration?.providerSessionResume?.source !== 'cloud') return;
-  const first = input.initialInput;
-  if (!first?.text?.trim() || first.attachments || first.structuredInput || first.reviewComments) {
-    context.addIssue({ code: 'custom', path: ['initialInput'], message: 'Cloud resume requires a text follow-up in the same Action' });
+type CloudSessionPlacementInput = Pick<z.infer<typeof SessionSpawnNewInputV2BaseSchema>,
+  'configuration' | 'directory' | 'sessionPlacement' | 'managedTargetPlacement' | 'sourceContext'>;
+
+function refineCloudSessionPlacement(
+  input: CloudSessionPlacementInput,
+  context: z.core.$RefinementCtx,
+): void {
+  if (!readAgentSessionCloudProviderSelectionV1(input.configuration?.providerSessionResume)) return;
+  if (input.directory.kind !== 'managed') {
+    context.addIssue({ code: 'custom', path: ['directory'], message: 'Cloud Sessions require a managed directory' });
+  }
+  const placement = input.sessionPlacement;
+  if (!placement || placement.kind === 'in_place' || placement.projectFiles?.kind !== 'none' || placement.projectFilesSource) {
+    context.addIssue({ code: 'custom', path: ['sessionPlacement'], message: 'Cloud Sessions require a controller with no Project file transfer' });
+  }
+  const sandbox = input.managedTargetPlacement;
+  if (sandbox && ((sandbox.projectFiles && sandbox.projectFiles.kind !== 'none')
+    || sandbox.projectFilesSource || sandbox.projectFilesSourceWorkspace)) {
+    context.addIssue({ code: 'custom', path: ['managedTargetPlacement'], message: 'Cloud Sessions cannot transfer Project files to a sandbox' });
   }
   if (input.sourceContext !== undefined) {
-    context.addIssue({ code: 'custom', path: ['sourceContext'], message: 'Cloud resume already selects the source conversation' });
+    context.addIssue({ code: 'custom', path: ['sourceContext'], message: 'Cloud configuration already selects the vendor source' });
+  }
+}
+
+export function refineCloudResume(
+  input: CloudSessionPlacementInput & Pick<z.infer<typeof SessionSpawnNewInputV2BaseSchema>, 'initialInput'>,
+  context: z.core.$RefinementCtx,
+): void {
+  if (!readAgentSessionCloudProviderSelectionV1(input.configuration?.providerSessionResume)) return;
+  refineCloudSessionPlacement(input, context);
+  const first = input.initialInput;
+  if (!first?.text?.trim() || first.attachments || first.structuredInput || first.reviewComments) {
+    context.addIssue({ code: 'custom', path: ['initialInput'], message: 'Cloud Sessions require a first text message in the same Action' });
   }
 }
 
@@ -323,7 +346,7 @@ export const SessionServerStartSpawnDraftV1Schema: z.ZodMiniObject<(ReturnType<t
   attestedContext: true,
   authoringOrigin: true,
   sideChatUiRouteV1: true,
-})).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudResume),
+})).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionPlacement),
   // Server Start authors a directory string instead of transporting a native selected folder.
   z.overwrite(input => input.directory.kind === 'path'
     ? { ...input, directory: { ...input.directory, path: input.directory.path.trim() } }

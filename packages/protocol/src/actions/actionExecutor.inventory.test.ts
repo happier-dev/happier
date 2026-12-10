@@ -1717,6 +1717,37 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(agentsConnectedDefaultRoutesRead.mock.calls[0]?.[0]).toMatchObject({ agentIds: ['claude', 'codex', 'gemini'] });
   });
 
+  it('qualifies only the selected Cloud Agent on the named Machine without reading connected defaults', async () => {
+    const agentsBackendsList = vi.fn(async () => ({ items: [
+      { targetKey: 'backend:claude', label: 'Claude', enabled: true },
+      { targetKey: 'backend:codex', label: 'Codex', enabled: true, readiness: 'ready' as const },
+    ] }));
+    const machinesAgentsList = vi.fn<NonNullable<ActionExecutorDeps['machinesAgentsList']>>(async () => ({ items: [{
+      agentId: 'codex', title: 'Codex', installed: true, version: '0.175.0', latestVersion: null,
+      update: { supported: true, command: null }, cloudSupport: 'agent_cli_update_required',
+      signIn: { status: 'signedOut', loginSupport: 'login_terminal' },
+      platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null },
+      dependencies: [],
+    }] }));
+    const agentsConnectedDefaultRoutesRead = vi.fn(async () => ({ codex: 'connected' as const }));
+    const executor = createActionExecutor({
+      ...createDeps(), agentsBackendsList, machinesAgentsList, agentsConnectedDefaultRoutesRead,
+    });
+
+    const listed = await executor.execute('agents.backends.list', {
+      machineId: 'chosen-controller', cloudTargetKey: 'backend:codex',
+    });
+    expect(listed).toMatchObject({ ok: true, result: { items: [
+      { targetKey: 'backend:claude' },
+      { targetKey: 'backend:codex', readiness: 'needsSignIn', cloudSupport: 'agent_cli_update_required' },
+    ] } });
+    expect(machinesAgentsList).toHaveBeenCalledTimes(1);
+    expect(machinesAgentsList.mock.calls[0]?.[0]).toMatchObject({
+      machineId: 'chosen-controller', agentId: 'codex', sessionSource: 'cloud',
+    });
+    expect(agentsConnectedDefaultRoutesRead).not.toHaveBeenCalled();
+  });
+
   it('routes agents.models.list to deps.agentsModelsList', async () => {
     const deps = createDeps();
     const executor = createActionExecutor(deps);

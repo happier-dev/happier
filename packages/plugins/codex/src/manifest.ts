@@ -13,11 +13,7 @@ import {
   codexCliSessionCommandConfig,
   resolveCodexCliSessionExtraOptions,
 } from './agent/cli/command.js';
-import {
-  CODEX_CLI_AUTH_STATUS_ARGS,
-  DEFAULT_CODEX_CLI_AUTH_PROBE_TIMEOUT_MS,
-  resolveCodexCliAuthStatus,
-} from './agent/cli/auth/spec.js';
+import { detectCodexCliAuthStatus } from './agent/cli/auth/spec.js';
 import { resolveCodexSessionRuntimePreferences } from './agent/lifecycle/runtimePreferences.js';
 import {
   augmentCodexDaemonSpawnEnv,
@@ -437,16 +433,7 @@ export const CODEX_PLUGIN = definePlugin({
         },
       },
       preflightSessionControls: CODEX_PREFLIGHT_SESSION_CONTROLS,
-      cliAuth: {
-        detectAuthStatus: async ({ runDeclaredSystemToolCommand }) =>
-          resolveCodexCliAuthStatus({
-            commandStatus: await runDeclaredSystemToolCommand({
-              toolId: 'codex-cli',
-              args: CODEX_CLI_AUTH_STATUS_ARGS,
-              timeoutMs: DEFAULT_CODEX_CLI_AUTH_PROBE_TIMEOUT_MS,
-            }),
-          }),
-      },
+      cliAuth: { detectAuthStatus: detectCodexCliAuthStatus },
       cliSessionCommand: {
         ...codexCliSessionCommandConfig,
         buildSessionOptions: (input) => {

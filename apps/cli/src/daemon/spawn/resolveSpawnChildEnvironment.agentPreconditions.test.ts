@@ -8,6 +8,7 @@ import { EventEmitter } from 'node:events';
 import { resolveAgentCliManagedCommandPathForRuntime, type AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import { PluginManifestV2Schema, ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
+import { buildCodexAgentRuntimeDescriptorV1 } from '@happier-dev/plugins-codex/protocol/runtimeDescriptorV1';
 import { PLUGIN_MANIFEST as ANTIGRAVITY_MANIFEST } from '@happier-dev/plugins-antigravity/manifest';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
@@ -266,9 +267,12 @@ describe('daemon Agent preconditions', () => {
         auth_mode: 'chatgptAuthTokens', tokens: { access_token: 'fixture-access' },
       }));
       const probe = join(home, 'native-probe.cjs');
+      const vendorCalls = join(home, 'vendor-calls.txt');
+      await writeFile(vendorCalls, '');
       // The native executable is an OS boundary: only this synthetic CLI is replaced.
       // Keep the real manifest, activation, catalog, environment and result parser.
       await writeFile(probe, `const fs = require('node:fs'); const path = require('node:path');
+if (process.argv.includes('--cloud')) { fs.appendFileSync(${JSON.stringify(vendorCalls)}, 'cloud'); process.exit(1); }
 if (process.argv.includes('--version')) { console.log('codex-cli 0.160.0'); process.exit(0); }
 try { const auth = JSON.parse(fs.readFileSync(path.join(process.env.CODEX_HOME, 'auth.json'), 'utf8'));
 process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { process.exit(1); }
@@ -301,6 +305,19 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
       await expect(resolveSpawnChildEnvironment({ ...params, allowNativeAccountCredentials: false,
         connectedServiceAuth: null, processEnv: { ...params.processEnv, CODEX_HOME: join(home, 'custodian-home') },
       })).resolves.toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED });
+      const cloud = buildCodexAgentRuntimeDescriptorV1({ backendMode: 'appServer', appServerTransport: 'cloud' });
+      await expect(resolveSpawnChildEnvironment({
+        ...params,
+        options: { ...params.options, runtimeDescriptorV1: cloud },
+        allowNativeAccountCredentials: false,
+        connectedServiceAuth: null,
+        processEnv: { ...params.processEnv, CODEX_HOME: join(home, 'custodian-home') },
+      })).resolves.toMatchObject({
+        ok: false,
+        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+        errorDetail: { kind: 'launch_error', code: 'requester_agent_credential_isolation_unavailable' },
+      });
+      expect(await readFile(vendorCalls, 'utf8')).toBe('');
       // Connected-account materialization acquires the Agent before spawn;
       // the startup catalog must not be mistaken for this activated entry.
       const entry = await fixture.registry.acquireAgentCatalogEntry?.('codex');

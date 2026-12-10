@@ -28,6 +28,28 @@ export const AgentSessionProviderResumeV1Schema = lazyZodSchema(() => z.strictOb
   providerSessionId: ProviderIdSchema,
 }));
 export type AgentSessionProviderResumeV1 = z.infer<typeof AgentSessionProviderResumeV1Schema>;
+export const AgentSessionCloudProviderSelectionV1Schema = lazyZodSchema(() => z.union([
+  z.extend(AgentSessionProviderResumeV1Schema, { source: z.literal('cloud') }),
+  z.strictObject({
+    kind: z.literal('provider_session.v1'),
+    source: z.literal('cloud'),
+    savedEnvironmentId: ProviderIdSchema,
+  }),
+]));
+const AgentSessionProviderSelectionV1Schema = lazyZodSchema(() => z.union([
+  AgentSessionProviderResumeV1Schema,
+  AgentSessionCloudProviderSelectionV1Schema,
+]));
+type AgentSessionProviderSelectionV1 = z.infer<typeof AgentSessionProviderSelectionV1Schema>;
+
+export function readAgentSessionCloudProviderSelectionV1(selection?: AgentSessionProviderSelectionV1) {
+  return selection && 'source' in selection ? selection : undefined;
+}
+
+export function readRetainedProviderSessionIdV1(selection?: AgentSessionProviderSelectionV1): string | undefined {
+  return selection && 'providerSessionId' in selection ? selection.providerSessionId : undefined;
+}
+
 export const AgentNativeSandboxChoiceV1Schema = lazyZodSchema(() => z.enum(['on', 'off']));
 
 
@@ -46,10 +68,8 @@ const AgentSessionConfigurationSnapshotCoreV1Schema = lazyZodSchema(() => z.stri
     exactString(LIMITS.hostIndexedIdMaxCodeUnits),
     TimestampedAgentValueV1Schema(AgentConfigurationScalarV1Schema),
   ),
-  /** Stable provider-owned continuation identity; never an opaque credential payload. */
-  providerSessionResume: z.optional(z.extend(AgentSessionProviderResumeV1Schema, {
-    source: z.optional(z.literal('cloud')),
-  })),
+  /** Provider-owned continuation identity or explicit Cloud environment for a fresh birth. */
+  providerSessionResume: z.optional(AgentSessionProviderSelectionV1Schema),
 }));
 
 export const AgentSessionConfigurationSnapshotV1Schema = lazyZodSchema(() => withStrictJsonInput(AgentSessionConfigurationSnapshotCoreV1Schema));

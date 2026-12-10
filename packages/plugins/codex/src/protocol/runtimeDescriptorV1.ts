@@ -39,6 +39,7 @@ type CodexAgentRuntimeDescriptorAgentPayload = Readonly<{
   providerSessionId?: string;
   appServerEndpoint?: string;
   appServerTransport?: CodexAppServerTransport;
+  savedEnvironmentId?: string;
   homePath?: string;
   home?: 'user' | 'connectedService';
   connectedServiceId?: string;
@@ -59,6 +60,7 @@ export type CanonicalCodexAgentRuntimeDescriptorV1 = Readonly<{
   providerSessionId: string | null;
   appServerEndpoint: string | null;
   appServerTransport: CodexAppServerTransport | null;
+  savedEnvironmentId?: string;
   home: 'user' | 'connectedService' | null;
   connectedServiceId: string | null;
   connectedServiceProfileId: string | null;
@@ -71,6 +73,7 @@ export type BuildCodexAgentRuntimeDescriptorParams = Readonly<{
   providerSessionId?: string | null;
   appServerEndpoint?: string | null;
   appServerTransport?: CodexAppServerTransport | null;
+  savedEnvironmentId?: string;
   home?: 'user' | 'connectedService' | null;
   connectedServiceId?: string | null;
   connectedServiceProfileId?: string | null;
@@ -109,6 +112,31 @@ function normalizeTrimmedString(value: unknown): string | null {
 export function readExactCodexProviderSessionId(value: unknown): string | null {
   if (typeof value !== 'string' || value.trim().length === 0) return null;
   return value;
+}
+
+export function readCodexCloudThreadId(value: unknown): string | null {
+  const id = readExactCodexProviderSessionId(value);
+  // Codex would otherwise interpret an invalid resume UUID as prompt text.
+  return id && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id) ? id : null;
+}
+
+export function readCodexCloudNavigation(value: unknown, publishedProviderSessionId?: string | null): Readonly<{
+  url: string;
+  threadId: string | null;
+  resumeCommand: string | null;
+}> | null {
+  const descriptor = readCanonicalCodexAgentRuntimeDescriptorV1(value);
+  if (descriptor?.appServerTransport !== 'cloud') return null;
+  const threadId = readCodexCloudThreadId(publishedProviderSessionId ?? descriptor.providerSessionId);
+  return {
+    url: 'https://chatgpt.com/codex/cloud',
+    threadId,
+    resumeCommand: threadId ? `codex resume --cloud ${threadId}` : null,
+  };
+}
+
+function readSavedEnvironmentId(transport: CodexAppServerTransport | null, value: unknown): string | undefined {
+  return transport === 'cloud' && typeof value === 'string' && value.trim() ? value : undefined;
 }
 
 function readAgentIdCompat(record: Readonly<Record<string, unknown>>): string | null {
@@ -263,6 +291,7 @@ export function buildCodexAgentRuntimeDescriptorV1(
   const providerSessionId = readExactCodexProviderSessionId(params.providerSessionId);
   const appServerEndpoint = normalizeTrimmedString(params.appServerEndpoint);
   const appServerTransport = normalizeCodexAppServerTransport(params.appServerTransport);
+  const savedEnvironmentId = readSavedEnvironmentId(appServerTransport, params.savedEnvironmentId);
   const home = normalizeCodexHome(params.home);
   const connectedServiceFields = normalizeCodexConnectedServiceFields({
     home,
@@ -280,6 +309,7 @@ export function buildCodexAgentRuntimeDescriptorV1(
       ...(providerSessionId ? { providerSessionId } : {}),
       ...(appServerEndpoint ? { appServerEndpoint } : {}),
       ...(appServerTransport ? { appServerTransport } : {}),
+      ...(savedEnvironmentId === undefined ? {} : { savedEnvironmentId }),
       ...(home ? { home } : {}),
       ...(connectedServiceFields.connectedServiceId ? { connectedServiceId: connectedServiceFields.connectedServiceId } : {}),
       ...(connectedServiceFields.connectedServiceProfileId
@@ -309,6 +339,8 @@ export function readCanonicalCodexAgentRuntimeDescriptorV1(
   if (!descriptor) return null;
   const agentExtra = readCanonicalCodexAgentExtra(descriptor.agent.agentExtra);
   const home = agentExtra?.home ?? normalizeCodexHome(descriptor.agent.home);
+  const appServerTransport = agentExtra?.appServerTransport ?? normalizeCodexAppServerTransport(descriptor.agent.appServerTransport);
+  const savedEnvironmentId = readSavedEnvironmentId(appServerTransport, descriptor.agent.savedEnvironmentId);
   const connectedServiceFields = normalizeCodexConnectedServiceFields({
     home,
     connectedServiceId: agentExtra?.connectedServiceId ?? normalizeTrimmedString(descriptor.agent.connectedServiceId),
@@ -324,8 +356,8 @@ export function readCanonicalCodexAgentRuntimeDescriptorV1(
     backendMode: agentExtra?.backendMode ?? normalizeCodexBackendMode(descriptor.agent.backendMode),
     providerSessionId: agentExtra?.providerSessionId ?? readProviderSessionIdCompat(descriptor.agent),
     appServerEndpoint: agentExtra?.appServerEndpoint ?? normalizeTrimmedString(descriptor.agent.appServerEndpoint),
-    appServerTransport:
-      agentExtra?.appServerTransport ?? normalizeCodexAppServerTransport(descriptor.agent.appServerTransport),
+    appServerTransport,
+    ...(savedEnvironmentId === undefined ? {} : { savedEnvironmentId }),
     home,
     ...connectedServiceFields,
   };
@@ -354,6 +386,7 @@ export function readStrictCanonicalCodexAgentRuntimeDescriptorV1(
         'providerSessionId',
         'appServerEndpoint',
         'appServerTransport',
+        'savedEnvironmentId',
         'vendorSessionId',
         'homePath',
         'home',
@@ -407,5 +440,6 @@ export function readStrictCanonicalCodexAgentRuntimeDescriptorV1(
       }
     }
   }
-  return readCanonicalCodexAgentRuntimeDescriptorV1(value);
+  const canonical = readCanonicalCodexAgentRuntimeDescriptorV1(value);
+  return Object.hasOwn(payload, 'savedEnvironmentId') && canonical?.savedEnvironmentId === undefined ? null : canonical;
 }

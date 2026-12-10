@@ -914,7 +914,7 @@ describe('useCreateNewSession permission seeding', () => {
             await handleCreateSession?.();
         });
 
-        expect(captured.value?.configuration?.providerSessionResume?.providerSessionId).toBe('fx/AB+cd==/01JQ');
+        expect(captured.value?.configuration?.providerSessionResume).toEqual({ kind: 'provider_session.v1', providerSessionId: 'fx/AB+cd==/01JQ' });
     });
 
     it('includes the selected model and initial message in the strict Action request', async () => {

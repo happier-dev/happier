@@ -1680,6 +1680,13 @@ export const WORKFLOW_STARTERS = [
   },
   "nodes": [
    {
+    "k": "action",
+    "g": "rocket",
+    "label": "Read pending session requests",
+    "note": "Happier Action",
+    "depth": 0
+   },
+   {
     "k": "agent",
     "g": "agent",
     "label": "Check whether the decision ask needs triage",
@@ -1722,6 +1729,13 @@ export const WORKFLOW_STARTERS = [
     "depth": 2
    },
    {
+    "k": "agent",
+    "g": "agent",
+    "label": "Abstained for human decision",
+    "note": "",
+    "depth": 2
+   },
+   {
     "k": "if",
     "g": "branch",
     "label": "Bounce incomplete ask or answer within ApprovalProfile",
@@ -1741,6 +1755,55 @@ export const WORKFLOW_STARTERS = [
     "label": "Answer within ApprovalProfile bounds",
     "note": "Happier Action",
     "depth": 3
+   }
+  ],
+  "steps": 3
+ },
+ {
+  "key": "summarize-arrived-file",
+  "title": "Summarize an arrived file",
+  "text": "Classify a settled file in a watched folder with a tool-free decision step, then summarize and notify when it needs attention.",
+  "session": false,
+  "trigger": {
+   "g": "tag",
+   "label": "A Task gets a label",
+   "note": "event"
+  },
+  "nodes": [
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Classify arrived file urgency",
+    "note": "Scout role · read-only",
+    "depth": 0
+   },
+   {
+    "k": "if",
+    "g": "branch",
+    "label": "If the file should be ignored",
+    "note": "branch",
+    "depth": 0
+   },
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Ignore arrived file",
+    "note": "",
+    "depth": 1
+   },
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Summarize the arrived file",
+    "note": "Scout role · read-only",
+    "depth": 1
+   },
+   {
+    "k": "action",
+    "g": "bell",
+    "label": "Send arrived-file summary",
+    "note": "Happier Action",
+    "depth": 1
    }
   ],
   "steps": 2

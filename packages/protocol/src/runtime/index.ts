@@ -51,6 +51,8 @@ export {
   type AgentSessionConfigurationSnapshotV1,
   type AgentSessionConfigurationUpdateV1,
   AgentSessionProviderResumeV1Schema,
+  readAgentSessionCloudProviderSelectionV1,
+  readRetainedProviderSessionIdV1,
   type AgentSessionProviderResumeV1,
   type AgentSessionConversationRollbackReconciliationResult,
   type AgentSessionConversationRollbackReconciliationResultV1,

@@ -1463,7 +1463,7 @@ function deferActionPort<T>(create: () => T): () => T {
       return execution.ok ? execution.result : execution;
     }
   };
-    type AgentsBackendsListArgs = Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string }>;
+    type AgentsBackendsListArgs = Parameters<NonNullable<ActionExecutorDeps['agentsBackendsList']>>[0];
   const resolveNativeInventoryProbeTarget = async (args: Readonly<{
     agentId?: string; machineId?: string; serverId?: string; backendTargetKey?: string; signal?: AbortSignal;
   }>): Promise<AgentInventoryProbeTarget | null> => {
@@ -4511,12 +4511,12 @@ function deferActionPort<T>(create: () => T): () => T {
         : await executePluginWebhookAction(publicEndpointActionId, input);
     },
     agentsBackendsList: async (args) => {
-      const { includeDisabled, limit, machineId } = args as AgentsBackendsListArgs;
+      const { includeDisabled, limit, machineId, cloudTargetKey } = args as AgentsBackendsListArgs;
       if (!accountContext) throw new AcpCatalogOperationError('not_authenticated');
       const preferences = settingsParse(await accountContext.readRawSettings());
       const { catalog } = await readAcpCatalogInContext(accountContext);
       accountContext.assertCurrent();
-      return listAgentBackendsForVoiceTool({ includeDisabled, limit, machineId, serverId: accountContext.serverId,
+      return listAgentBackendsForVoiceTool({ includeDisabled, limit, machineId, cloudTargetKey, serverId: accountContext.serverId,
         accountLifetime: accountContext.accountLifetime, acpCatalogSnapshot: catalog,
         backendEnabledByTargetKey: preferences.backendEnabledByTargetKey ?? null });
     },
@@ -4608,7 +4608,7 @@ function deferActionPort<T>(create: () => T): () => T {
           machineId: args.machineId,
           serverId: args.serverId,
           method: RPC_METHODS.CAPABILITIES_DETECT,
-          payload: buildMachineAgentsDetectRequest({ agents, ...inventory, refresh: args.refresh }),
+          payload: buildMachineAgentsDetectRequest({ agents, ...inventory, refresh: args.refresh, sessionSource: args.sessionSource }),
           ...(context.signal ? { signal: context.signal } : {}),
         });
         accountContext?.assertCurrent();

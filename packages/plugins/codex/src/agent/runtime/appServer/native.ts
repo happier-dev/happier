@@ -24,7 +24,6 @@ import { createSessionTaskSnapshotPublisher } from '@happier-dev/plugin-sdk/sess
 import {
   createAgentSessionPreAdmissionBuffer,
   createAgentSessionPreAdmissionOutput,
-  createFirstTurnAttachmentRuntime,
   publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -65,6 +64,7 @@ import type { CodexSessionCatalogBinder } from '../controls.js';
 import {
   buildCodexAgentRuntimeDescriptorV1,
   readCanonicalCodexAgentRuntimeDescriptorV1,
+  readCodexCloudThreadId,
   readExactCodexProviderSessionId,
 } from '../../../protocol/runtimeDescriptorV1.js';
 import {
@@ -75,7 +75,7 @@ import { readAgentStartupFailureDetails, readSessionStartupFailurePreview, sanit
 import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, listCodexAppServerMcpServerNames } from './config/overrides.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { CODEX_CODE_MODE_SETTING_KEY } from '../../../agentSettings/definition.js';
-import { createCodexCloudTurn } from './cloudExec.js';
+import { createCodexCloudSession } from './cloudExec.js';
 import { CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE } from '../../../connectedAccounts/workspaceAccessToken.js';
 
 type CodexSharedAppServer = NonNullable<Awaited<ReturnType<typeof createCodexSharedAppServer>>>;
@@ -1012,10 +1012,6 @@ export async function openCodexNativeAppServerSession(
     ? readCanonicalCodexAgentRuntimeDescriptorV1(request.runtimeDescriptorV1)
     : null;
   const cloud = runtimeDescriptor?.appServerTransport === 'cloud';
-  if (cloud && request.kind !== 'resume') {
-    throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
-      message: 'The Codex Cloud transport requires an existing Cloud thread.' });
-  }
   const appServerTransport = request.kind === 'resume'
     && runtimeDescriptor?.backendMode === 'appServer'
     && runtimeDescriptor.providerSessionId === request.providerSessionId
@@ -1031,12 +1027,24 @@ export async function openCodexNativeAppServerSession(
   }
   const processEnv = readLaunchEnvironment(request, context.services.exec);
   const selectedWorkspaceToken = request.connectedAccounts?.some(selection => selection.purpose === CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE);
-  if (request.kind === 'resume' && cloud) {
+  if (cloud) {
     if (request.providerBinding || selectedWorkspaceToken || processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV]) {
       throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
-        message: 'Codex Cloud resume requires the native Cloud login.' });
+        message: 'Codex Cloud requires the native Cloud login.' });
     }
-    return createFirstTurnAttachmentRuntime({ request, turn: createCodexCloudTurn(request, context, processEnv) }, context.signal);
+    if (request.kind === 'create' && runtimeDescriptor.savedEnvironmentId && !runtimeDescriptor.providerSessionId) {
+      return createCodexCloudSession(request, context, processEnv, {
+        kind: 'new', savedEnvironmentId: runtimeDescriptor.savedEnvironmentId,
+      });
+    }
+    if (request.kind === 'resume') {
+      const id = readCodexCloudThreadId(request.providerSessionId);
+      if (id && (!runtimeDescriptor.providerSessionId || runtimeDescriptor.providerSessionId === id)) {
+        return createCodexCloudSession(request, context, processEnv, { kind: 'retained', providerSessionId: id });
+      }
+    }
+    throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
+      message: request.kind === 'create' ? 'Codex Cloud requires a saved environment.' : 'Codex Cloud requires the original thread UUID.' });
   }
   const initialProviderBinding = parseCodexProviderBindingEngineConfigV1(
     Object.prototype.hasOwnProperty.call(request, 'providerBinding')

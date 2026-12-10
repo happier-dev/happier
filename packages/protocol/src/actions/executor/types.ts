@@ -2700,7 +2700,7 @@ export type ActionExecutorDeps = Readonly<{
     agentId: string;
     backendTargetKey: string;
   }> | null;
-  agentsBackendsList?: (args: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string }>) => Promise<AgentsBackendsListOutput>;
+  agentsBackendsList?: (args: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; cloudTargetKey?: string }>) => Promise<AgentsBackendsListOutput>;
   /** Per Agent routing id: the Account's connected-service default satisfies authentication, cannot be read, or is native. */
   agentsConnectedDefaultRoutesRead?: (args: Readonly<{ agentIds: readonly string[]; signal?: AbortSignal }>, context: ActionExecutorContext) => Promise<Readonly<Record<string, 'connected' | 'unavailable' | 'native'>>>;
   machineAgentSignInStart?: (args: MachinesAgentsSignInStartInput & { serverId?: string; signal?: AbortSignal }, context: ActionExecutorContext) => Promise<MachinesAgentsSignInStartOutput>;

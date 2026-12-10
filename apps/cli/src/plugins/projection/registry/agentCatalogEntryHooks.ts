@@ -705,13 +705,13 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
             isSafeForBackgroundChecks: isPluginAgentCliAuthBackgroundCheckSafe(params.cli),
             ...(params.cliAuth.observesLocalCredentials ? { observesLocalCredentials: true as const } : {}),
             ...(params.cliAuth.signInState ? { signInState: params.cliAuth.signInState } : {}),
-            detectAuthStatus: async ({ processEnv = sessionProcessEnvironment(), cwd, timeoutMs: probeTimeoutMs, nativeExecution }): Promise<CliAuthStatusDraft> => {
+            detectAuthStatus: async ({ processEnv = sessionProcessEnvironment(), cwd, timeoutMs: probeTimeoutMs, nativeExecution, sessionSource }): Promise<CliAuthStatusDraft> => {
                 if (!params.isCurrent()) {
                     return { state: 'unknown', reason: 'probe_failed' };
                 }
                 // Member files are private to that OS user. Only the native
                 // command may inspect them; do not read them as the daemon.
-                const staticCredential = nativeExecution ? null : staticProbe?.readPresentCredential(processEnv);
+                const staticCredential = nativeExecution || sessionSource === 'cloud' ? null : staticProbe?.readPresentCredential(processEnv);
                 // A native status command owns file/keychain readiness, including
                 // Agent-specific home overrides. Default-home file presence cannot
                 // override its result for the final launch environment.
@@ -742,6 +742,7 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
                 });
                 try {
                     const status = await params.cliAuth.detectAuthStatus({
+                        ...(sessionSource ? { sessionSource } : {}),
                         runDeclaredSystemToolCommand: async ({ toolId, args, timeoutMs }) => {
                             try {
                                 const execution = await systemToolExec.run({

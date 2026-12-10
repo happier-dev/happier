@@ -29,7 +29,7 @@ import type { CliAuthStatus } from './types';
 const heldAuthBySlot = new Map<string, Readonly<{
   binary: string;
   signInState: string | null;
-  status: Readonly<Pick<CliAuthStatus, 'state' | 'reason'>>;
+  status: Readonly<Pick<CliAuthStatus, 'state' | 'reason' | 'cloudSupport'>>;
   checkedAt: number;
 }>>();
 
@@ -53,7 +53,7 @@ export async function readHeldNativeAgentCliAuthStatus(params: Parameters<typeof
   }
   const env = params.processEnv ?? {};
   const presentAuthVariables = params.authEnvironmentVariables.filter((name) => Boolean(env[name]?.trim())).sort();
-  const slot = JSON.stringify([params.agentId, params.resolvedPath, readConfigDir(params.nativeHome, env), presentAuthVariables]);
+  const slot = JSON.stringify([params.agentId, params.resolvedPath, readConfigDir(params.nativeHome, env), presentAuthVariables, ...(params.sessionSource ? [params.sessionSource] : [])]);
   const binary = await stat(params.resolvedPath)
     .then((file) => `${file.size}:${file.mtimeMs}:${file.ino}`)
     .catch(() => null);
@@ -71,7 +71,8 @@ export async function readHeldNativeAgentCliAuthStatus(params: Parameters<typeof
     || ((status?.state === 'logged_out' || status?.state === 'unknown') && signInState !== null);
   if (binary !== null && holdable && await readState() === signInState) {
     heldAuthBySlot.set(slot, { binary, signInState, checkedAt: status.checkedAt,
-      status: { state: status.state, ...(status.reason ? { reason: status.reason } : {}) } });
+      status: { state: status.state, ...(status.reason ? { reason: status.reason } : {}),
+        ...(status.cloudSupport ? { cloudSupport: status.cloudSupport } : {}) } });
   } else heldAuthBySlot.delete(slot);
   return status;
 }

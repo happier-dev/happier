@@ -723,7 +723,7 @@ export function buildCodexAppServerSafeErrorIdentity(error: unknown): Record<str
   };
 }
 
-function isExecLaunchRefusal(error: unknown): error is PluginError {
+export function isExecLaunchRefusal(error: unknown): error is PluginError {
   return isPluginError(error) && error.execLaunch === 'notStarted' && error.data.execLaunch === 'notStarted';
 }
 

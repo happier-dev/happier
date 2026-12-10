@@ -23,6 +23,7 @@ export function buildCliCapabilityData(opts: {
         } } : {}),
         ...(entry.dependencies ? { dependencies: entry.dependencies } : {}),
         ...(entry.signIn ? { signIn: entry.signIn } : {}),
+        ...(opts.request.params?.sessionSource === 'cloud' && entry.cloudSupport ? { cloudSupport: entry.cloudSupport } : {}),
         ...(entry.resolvedPath ? { resolvedPath: entry.resolvedPath } : {}),
         ...(entry.resolvedCommand ? { resolvedCommand: entry.resolvedCommand } : {}),
         ...(entry.resolutionSource ? { resolutionSource: entry.resolutionSource } : {}),

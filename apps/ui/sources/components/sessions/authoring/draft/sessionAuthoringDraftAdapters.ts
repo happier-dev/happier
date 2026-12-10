@@ -21,6 +21,7 @@ import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/c
 import { buildBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import { readAgentSessionCloudProviderSelectionV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import type { SessionSpawnSourceContextV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnSourceContextV1';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { MachinePoolSelectionOriginV1 } from '@happier-dev/protocol/machines/pools/v1';
@@ -416,6 +417,9 @@ export function buildNewSessionAuthoringDraft(params: NewSessionAuthoringDraftPa
         environmentVariables: params.environmentVariables ?? null,
         // Agent-issued and opaque: presence only, bytes preserved.
         resumeSessionId: readNonBlankOpaqueIdentifier(params.resumeSessionId),
+        ...(params.providerSessionResume === undefined ? {} : {
+            providerSessionResume: SessionAuthoringValueV1Schema.shape.providerSessionResume.parse(params.providerSessionResume),
+        }),
         permissionMode: normalizeOptionalString(params.permissionMode),
         permissionModeUpdatedAt: normalizeOptionalNumber(params.permissionModeUpdatedAt),
         ...(hasModelSelectionInput ? { modelSelection: normalizedModelSelection } : {}),
@@ -1031,6 +1035,8 @@ export function buildSessionAuthoringDraftFromServerStartSpawnDraftV1(params: Re
     }
 
     const windows = spawn.terminal?.windows;
+    const providerSelection = configuration.providerSessionResume;
+    const cloudSelection = readAgentSessionCloudProviderSelectionV1(providerSelection);
     try {
         return {
             kind: 'available',
@@ -1044,6 +1050,7 @@ export function buildSessionAuthoringDraftFromServerStartSpawnDraftV1(params: Re
                     ...(spawn.placementOrigin ? { selectionOrigin: spawn.placementOrigin } : {}),
                 }),
                 ...authoringDirectoryFieldsFromIntent(spawn.directory),
+                sessionPlacement: spawn.sessionPlacement,
                 checkoutCreationDraft: spawn.checkoutCreationDraft ?? null,
                 organizationPlacement: spawn.organizationPlacement ?? { folderId: null, tagIds: [] },
                 projectContext: spawn.projectContext,
@@ -1056,7 +1063,8 @@ export function buildSessionAuthoringDraftFromServerStartSpawnDraftV1(params: Re
                 approvalProfileId: spawn.approvalProfileId,
                 multiProviderPoolId: spawn.multiProviderPoolId,
                 environmentVariables: null,
-                resumeSessionId: spawn.configuration.providerSessionResume?.providerSessionId ?? null,
+                ...(cloudSelection ? { providerSessionResume: cloudSelection } : {}),
+                resumeSessionId: cloudSelection ? null : readRetainedProviderSessionIdV1(providerSelection) ?? null,
                 permissionMode: spawn.permissionMode,
                 permissionModeUpdatedAt: configuration.permissionIntent.updatedAtMs,
                 modelSelection: spawn.modelSelection ?? null,
@@ -1215,14 +1223,9 @@ function resolveSessionAuthoringSpawnInput(params: SessionServerStartSpawnDraftF
             },
             permissionIntent: { value: params.permissionMode, updatedAtMs },
             options,
-            ...(fields.resumeSessionId
-                ? {
-                    providerSessionResume: {
-                        kind: 'provider_session.v1',
-                        providerSessionId: fields.resumeSessionId,
-                    },
-                }
-                : {}),
+            ...(params.draft.providerSessionResume ? { providerSessionResume: params.draft.providerSessionResume }
+                : fields.resumeSessionId ? { providerSessionResume: { kind: 'provider_session.v1', providerSessionId: fields.resumeSessionId } }
+                    : {}),
         },
         ...(fields.capabilitySelection ? { capabilitySelection: fields.capabilitySelection } : {}),
         ...(fields.transcriptStorage ? { transcriptStorage: fields.transcriptStorage } : {}),
@@ -1260,6 +1263,8 @@ export function applyWorkflowSelectionToServerStartSpawnDraftV1(params: Readonly
     directory?: string | null;
     configurationUpdatedAtMs: number;
 }>): WorkflowSelectionSpawnWriteBackResult {
+    const providerSelection = params.spawn.configuration?.providerSessionResume;
+    if (readAgentSessionCloudProviderSelectionV1(providerSelection)) return { kind: 'unavailable', reason: 'spawn_unrepresentable' };
     const selection = params.selection;
     const agentTarget = selection.agentTarget ?? params.spawn.agentTarget;
     if (!agentTarget) return { kind: 'unavailable', reason: 'agent_target_required' };
@@ -1293,7 +1298,7 @@ export function applyWorkflowSelectionToServerStartSpawnDraftV1(params: Readonly
         profileId: selection.profileId ?? params.spawn.profileId ?? null,
         approvalProfileId: selection.approvalProfileId === undefined ? params.spawn.approvalProfileId : selection.approvalProfileId,
         environmentVariables: null,
-        resumeSessionId: params.spawn.configuration?.providerSessionResume?.providerSessionId ?? null,
+        resumeSessionId: readRetainedProviderSessionIdV1(providerSelection) ?? null,
         permissionMode,
         permissionModeUpdatedAt: params.configurationUpdatedAtMs,
         modelSelection: selection.modelSelection === undefined

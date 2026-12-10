@@ -1,3 +1,4 @@
+import { readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { readMachineIsolationPolicyV1, type MachineIsolationPolicyV1, type MachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { selectMachineIsolationWorkChoiceV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
@@ -249,7 +250,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     sandboxTypeSupportsNativeSandbox: params.sandboxTypeSupportsNativeSandbox,
     nativeSandboxAvailable: params.nativeSandboxAvailable,
     explicitAgentSandbox: input.configuration?.nativeSandbox,
-    retainedNativeProfile: input.configuration?.providerSessionResume !== undefined,
+    retainedNativeProfile: readRetainedProviderSessionIdV1(input.configuration?.providerSessionResume) !== undefined,
     agentTargetKey: targetKey,
     explicitChoices: {
       defaultAgentTarget: params.authoredChoices ? params.authoredChoices.agentTarget : input.agentTarget,

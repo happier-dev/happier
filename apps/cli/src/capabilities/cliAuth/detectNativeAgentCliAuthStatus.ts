@@ -11,6 +11,7 @@ export async function detectNativeAgentCliAuthStatus(params: Readonly<{
     processEnv?: NodeJS.ProcessEnv;
     cwd?: string;
     nativeExecution?: CliAuthNativeExecution;
+    sessionSource?: 'cloud';
     timeoutMs?: number;
 }>): Promise<CliAuthStatus | null> {
     try {
@@ -23,6 +24,7 @@ export async function detectNativeAgentCliAuthStatus(params: Readonly<{
                     processEnv: params.processEnv,
                     cwd: params.cwd,
                     nativeExecution: params.nativeExecution,
+                    ...(params.sessionSource ? { sessionSource: params.sessionSource } : {}),
                     timeoutMs: params.timeoutMs ?? resolveCliSnapshotProbeTimeoutMs(true, params.processEnv),
                 }),
             );

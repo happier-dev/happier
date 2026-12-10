@@ -22,6 +22,9 @@ export const buildDetectContext = async (requests: CapabilityDetectRequest[], fa
             .map((r) => r.id.slice(4) as DetectCliName)
             .filter((value) => value.length > 0),
     ));
+    const cloudReadinessAgentIds = new Set(cliRequests
+        .filter(request => request.params?.sessionSource === 'cloud')
+        .map(request => request.id.slice(4)));
     const verifyVersion = cliRequests.some((r) => Boolean((r.params ?? {}).verifyVersion));
     const omitVersion = !verifyVersion && cliRequests.length > 0
         && cliRequests.every((r) => r.params?.includeVersion === false);
@@ -31,7 +34,8 @@ export const buildDetectContext = async (requests: CapabilityDetectRequest[], fa
     const cliSnapshot = wantsCliOrTmux
         ? await detectCliSnapshotOnDaemonPath({
             ...(resolution ? { resolution } : {}),
-            ...(anyLogin ? { includeLoginStatus: true } : {}),
+            ...(anyLogin || cloudReadinessAgentIds.size > 0 ? { includeLoginStatus: true } : {}),
+            ...(cloudReadinessAgentIds.size > 0 ? { cloudReadinessAgentIds } : {}),
             ...(omitVersion ? { includeVersion: false } : {}),
             ...(requestedCliNames.length > 0 ? { requestedCliNames } : {}),
             requestedTools: requests.flatMap(request => request.id === 'tool.tmux' ? ['tmux' as const]

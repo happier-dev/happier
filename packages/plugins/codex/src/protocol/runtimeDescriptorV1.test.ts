@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildCodexAgentRuntimeDescriptorV1,
   readCanonicalCodexAgentRuntimeDescriptorV1,
+  readCodexCloudNavigation,
   readExactCodexProviderSessionId,
 } from './runtimeDescriptorV1.js';
 
@@ -14,6 +15,22 @@ import {
 const EXACT_PROVIDER_SESSION_ID = '  provider\nses/AB+cd==  ';
 
 describe('Codex runtime descriptor v1', () => {
+  it('carries the exact saved environment and supplies vendor navigation when a Cloud thread is known', () => {
+    const savedEnvironmentId = ' team~asenvcfg_e/AB+  ';
+    const threadId = '5db9d20b-19f9-41b8-a786-0f42369fd81d';
+    const descriptor = buildCodexAgentRuntimeDescriptorV1({ backendMode: 'appServer', appServerTransport: 'cloud', savedEnvironmentId });
+    expect(readCanonicalCodexAgentRuntimeDescriptorV1(descriptor)).toMatchObject({ savedEnvironmentId, providerSessionId: null });
+    expect(readCodexCloudNavigation(descriptor)).toEqual({ url: 'https://chatgpt.com/codex/cloud', threadId: null, resumeCommand: null });
+    expect(readCodexCloudNavigation(descriptor, threadId)).toMatchObject({ threadId, resumeCommand: `codex resume --cloud ${threadId}` });
+    expect(readCodexCloudNavigation(buildCodexAgentRuntimeDescriptorV1({
+      backendMode: 'appServer', appServerTransport: 'cloud', providerSessionId: threadId, savedEnvironmentId,
+    }))).toEqual({ url: 'https://chatgpt.com/codex/cloud', threadId, resumeCommand: `codex resume --cloud ${threadId}` });
+    expect(readCodexCloudNavigation(buildCodexAgentRuntimeDescriptorV1({ backendMode: 'appServer', providerSessionId: threadId }))).toBeNull();
+    expect(readCodexCloudNavigation(buildCodexAgentRuntimeDescriptorV1({
+      backendMode: 'appServer', appServerTransport: 'cloud', providerSessionId: `${threadId}; echo unsafe`,
+    }))).toMatchObject({ threadId: null, resumeCommand: null });
+  });
+
   it('owns the provider codec inside the plugin leaf', () => {
     const source = readFileSync(new URL('./runtimeDescriptorV1.ts', import.meta.url), 'utf8');
     const protocolSpecifier = '@happier-dev/' + 'protocol';

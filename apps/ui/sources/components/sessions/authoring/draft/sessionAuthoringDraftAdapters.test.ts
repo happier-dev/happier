@@ -521,6 +521,43 @@ describe('sessionAuthoringDraftAdapters', () => {
         expect(draft.executionTarget).toMatchObject({ kind: 'temporary_computer', serverId: 'server-1' });
     });
 
+    it('preserves the exact Cloud environment and selected controller through hosted draft authoring', () => {
+        const executionTarget = { serverId: 'server-1', machineId: 'machine-1' };
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const providerSessionResume = { kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: ' codex-environment ' } as const;
+        const spawn = {
+            executionTarget,
+            agentTarget,
+            directory: { kind: 'managed' },
+            sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } },
+            permissionMode: 'default',
+            configuration: {
+                mode: { value: null, updatedAtMs: 1 },
+                model: { value: null, updatedAtMs: 1 },
+                permissionIntent: { value: 'default', updatedAtMs: 1 },
+                options: {},
+                providerSessionResume,
+            },
+        } as const;
+        const authored = buildSessionAuthoringDraftFromServerStartSpawnDraftV1({
+            spawn, prompt: 'Check the README',
+            agentTargetCatalog: [{ agentTarget, agentId: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' } }],
+        });
+        expect(authored.kind).toBe('available');
+        if (authored.kind !== 'available') throw new Error(authored.reason);
+        expect(authored.draft.resumeSessionId).toBeNull();
+        const restored = buildSessionServerStartSpawnDraftV1FromAuthoringDraft({
+            draft: authored.draft, permissionMode: 'default', configurationUpdatedAtMs: 1,
+        });
+        expect(restored).toMatchObject({
+            executionTarget,
+            agentTarget,
+            directory: spawn.directory,
+            sessionPlacement: spawn.sessionPlacement,
+            configuration: { providerSessionResume },
+        });
+    });
+
     it('hydrates every representable strict server-start field through an exact catalog Agent target', () => {
         const placementOrigin = { kind: 'machine_pool' as const, poolId: '3a948f0c-bc30-491c-b764-37f0e6744d1f' };
         const spawn = SessionServerStartSpawnDraftV1Schema.parse({

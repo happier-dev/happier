@@ -26,7 +26,11 @@ import {
 import { createCodexNativeSessionControls, type CodexSessionCatalogBinder } from './controls.js';
 import { createCodexGoalProjection, type CodexGoalProjection } from './appServer/work/goalProjection.js';
 import { codexHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
-import { readCanonicalCodexAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
+import {
+  buildCodexAgentRuntimeDescriptorV1,
+  readCanonicalCodexAgentRuntimeDescriptorV1,
+  readCodexCloudThreadId,
+} from '../../protocol/runtimeDescriptorV1.js';
 
 export {
   codexExternalSessionsContribution,
@@ -168,16 +172,23 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
   return {
     sessions: {
       ...controls,
-      resolveRetainedSourceDescriptor(source) {
-        return source === 'cloud'
-          ? { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } }
-          : null;
+      resolveRetainedSourceDescriptor(selection) {
+        if (!('source' in selection) || selection.source !== 'cloud') return null;
+        if ('savedEnvironmentId' in selection) {
+          return buildCodexAgentRuntimeDescriptorV1({
+            backendMode: 'appServer', appServerTransport: 'cloud', savedEnvironmentId: selection.savedEnvironmentId,
+          });
+        }
+        const providerSessionId = readCodexCloudThreadId(selection.providerSessionId);
+        return providerSessionId ? buildCodexAgentRuntimeDescriptorV1({
+          backendMode: 'appServer', appServerTransport: 'cloud', providerSessionId,
+        }) : null;
       },
       async resolveTerminalPresentation(selection) {
         const backendMode = readCodexBackendMode(selection);
         const source = selection.runtimeDescriptorV1;
         if (readCanonicalCodexAgentRuntimeDescriptorV1(source)?.appServerTransport === 'cloud') {
-          return { kind: 'none', runtimeDescriptorV1: source };
+          return { kind: 'none', runtimeDescriptorV1: source, compaction: null };
         }
         const startingMode = resolveProviderAttachStartingMode(selection.requestedHost);
         return {

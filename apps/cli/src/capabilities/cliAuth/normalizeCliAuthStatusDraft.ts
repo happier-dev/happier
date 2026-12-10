@@ -1,3 +1,4 @@
+import { AgentCloudSupportV1Schema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { CliAuthMethod, CliAuthReason, CliAuthSource, CliAuthStatusDraft } from './types';
 
 const METHODS = new Set<CliAuthMethod>([
@@ -37,6 +38,8 @@ export function normalizeCliAuthStatusDraft(value: unknown): CliAuthStatusDraft 
   if (record.accountLabel !== undefined && record.accountLabel !== null && typeof record.accountLabel !== 'string') return null;
   if (!isOptionalNullableMember(record.reason, REASONS)) return null;
   if (!isOptionalNullableMember(record.source, SOURCES)) return null;
+  const cloudSupport = record.cloudSupport === undefined ? undefined : AgentCloudSupportV1Schema.safeParse(record.cloudSupport);
+  if (cloudSupport?.success === false) return null;
 
   return {
     state: record.state,
@@ -44,5 +47,6 @@ export function normalizeCliAuthStatusDraft(value: unknown): CliAuthStatusDraft 
     ...(record.accountLabel !== undefined ? { accountLabel: record.accountLabel } : {}),
     ...(record.reason !== undefined ? { reason: record.reason } : {}),
     ...(record.source !== undefined ? { source: record.source } : {}),
+    ...(cloudSupport?.success ? { cloudSupport: cloudSupport.data } : {}),
   };
 }

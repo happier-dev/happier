@@ -1,3 +1,4 @@
+import { readAgentSessionCloudProviderSelectionV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isResolvedSessionProjectFilesV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
@@ -394,12 +395,14 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       ]);
       const poolAuthoring = readSessionCreationPoolAuthoring(input.context?.sessionCreationDefaults);
       const reviewedOpinionSpawn = input.context?.externalActionExecutionAuthorization?.binding.actionId === 'discussion.second_opinion.start';
-      const retainedSource = input.configuration?.providerSessionResume?.source;
+      const providerSelection = input.configuration?.providerSessionResume;
+      const retainedProviderId = readRetainedProviderSessionIdV1(providerSelection);
+      const cloudSelection = readAgentSessionCloudProviderSelectionV1(providerSelection);
       const machineAdmission = input.context?.machineAdmission;
-      if (retainedSource && machineAdmission && machineAdmission.actorAccountId !== machineAdmission.custodianAccountId) {
+      if (cloudSelection && retainedProviderId !== undefined && machineAdmission && machineAdmission.actorAccountId !== machineAdmission.custodianAccountId) {
         return { type: 'error', code: 'permission_denied', retryable: false };
       }
-      const needsTargetAction = retainedSource !== undefined && params.sessionSpawnDirectTargetTransport?.machineId !== input.executionTarget.machineId;
+      const needsTargetAction = cloudSelection !== undefined && params.sessionSpawnDirectTargetTransport?.machineId !== input.executionTarget.machineId;
       if (!continuation && input.admittedInput && params.credentials
         && params.credentials.credentialProvenance !== 'api_token'
         && isSameActionHomeId(input.admittedInput.executionTarget.serverId)
@@ -804,7 +807,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const admittedRequester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
       // A signed no-box request has public defaults authority, but no private
       // Account reader. Never borrow the installed custodian's preferences.
-      const retainedDefaults = sourceContext !== undefined || configurationSnapshot?.providerSessionResume !== undefined;
+      const retainedDefaults = sourceContext !== undefined || retainedProviderId !== undefined;
       const defaultsCustody = !retainedDefaults && canReadPrivateSessionDefaults(params.credentials, context)
         ? resolveRequesterSavedSecretActionCustody({
           authorization: context?.externalActionExecutionAuthorization, credentials: params.credentials,
@@ -888,7 +891,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const { createSpawnConnectedServicesTeamResourceCatalogResolver } = await import('@/session/services/spawnConnectedServicesDefaults');
       const reviewedIsolation = (context as SpawnIsolationContext | undefined)?.[admittedSpawnIsolation];
       let openedMachineMetadata = reviewedIsolation?.metadata;
-      if (!reviewedIsolation && !sourceContext && !configurationSnapshot?.providerSessionResume) {
+      if (!reviewedIsolation && !sourceContext && retainedProviderId === undefined) {
         if (directTargetTransport?.readMachineMetadataSnapshot) {
           const snapshot = directTargetTransport.readMachineMetadataSnapshot();
           if (snapshot.status !== 'ready') return { type: 'error', code: 'target_unavailable', retryable: true };
@@ -1050,16 +1053,16 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const { backendTarget } = resolvedAgentTarget;
       const { permissionMode, modelSelection, connectedServices } = defaults;
       configurationSnapshot = launchRoute.configuration;
-      const retainedRuntimeDescriptor = retainedSource ? await (async () => {
+      const selectedRuntimeDescriptor = cloudSelection ? await (async () => {
         const { resolveBackendEngineAdapterResolution } = await import('@/agent/runtime/registry/engineRegistry');
         const resolution = await resolveBackendEngineAdapterResolution(undefined, { agentTarget });
-        return resolution?.executionSurfaces.resolveRetainedSourceDescriptor?.(retainedSource);
+        return resolution?.executionSurfaces.resolveRetainedSourceDescriptor?.(cloudSelection);
       })() : undefined;
-      if (retainedSource && !retainedRuntimeDescriptor) {
+      if (cloudSelection && !selectedRuntimeDescriptor) {
         return { type: 'error', code: 'invalid_input', retryable: false };
       }
-      const runtimeDescriptorV1 = retainedRuntimeDescriptor ?? birthContext?.runtimeDescriptorV1;
-      const retainsConfiguration = sourceContext !== undefined || configurationSnapshot?.providerSessionResume !== undefined;
+      const runtimeDescriptorV1 = selectedRuntimeDescriptor ?? birthContext?.runtimeDescriptorV1;
+      const retainsConfiguration = sourceContext !== undefined || retainedProviderId !== undefined;
       const selectedApprovalProfileId = retainsConfiguration ? approvalProfileId : defaults.approvalProfileId;
       const selectedApprovalProfileTeamOrGroupDerived = defaults.approvalProfileTeamOrGroupDerived;
       // An absent managed default must not author a Team choice for a private birth.
@@ -1293,7 +1296,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             sandboxTypeSupportsNativeSandbox,
             nativeSandboxAvailable: resolvedAgentTarget.nativeSandboxAvailable,
             explicitAgentSandbox: requestedConfigurationSnapshot?.nativeSandbox,
-            retainedNativeProfile: requestedConfigurationSnapshot?.providerSessionResume !== undefined,
+            retainedNativeProfile: readRetainedProviderSessionIdV1(requestedConfigurationSnapshot?.providerSessionResume) !== undefined,
           });
           if (agentSandbox.availability?.status === 'unavailable') {
             const failure = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
@@ -1543,9 +1546,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(windowsTerminal?.windowName
             ? { windowsTerminalWindowName: windowsTerminal.windowName }
             : {}),
-          ...(configurationSnapshot?.providerSessionResume
-            ? { resume: configurationSnapshot.providerSessionResume.providerSessionId }
-            : {}),
+          ...(retainedProviderId !== undefined ? { resume: retainedProviderId } : {}),
           ...(title ? { initialTitle: title } : {}),
           ...(selectedApprovalProfileId !== undefined ? { approvalProfileId: selectedApprovalProfileId,
             approvalProfileTeamOrGroupDerived: selectedApprovalProfileTeamOrGroupDerived ?? false } : {}),

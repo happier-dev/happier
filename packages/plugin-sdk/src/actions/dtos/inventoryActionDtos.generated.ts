@@ -69,6 +69,7 @@ export type InventoryActionInputById = {
         includeDisabled?: boolean | undefined;
         limit?: number | undefined;
         machineId?: string | undefined;
+        cloudTargetKey?: string | undefined;
     };
     readonly "machines.agents.list": {
         machineId: string;
@@ -76,6 +77,7 @@ export type InventoryActionInputById = {
         agentId?: string | undefined;
         definitionId?: string | undefined;
         refresh?: boolean | undefined;
+        sessionSource?: 'cloud' | undefined;
     };
     readonly "prompts.invocations.list": ActionDtoShape_b05479c53d1c18c9;
     readonly "prompts.invocation.resolve": {
@@ -292,6 +294,7 @@ export type InventoryActionResultById = {
             backendId?: string | undefined;
             description?: string | undefined;
             readiness?: 'checking' | 'needsSignIn' | 'notInstalled' | 'ready' | 'unknown' | 'unsupported' | undefined;
+            cloudSupport?: 'agent_cli_update_required' | 'supported' | undefined;
         }[];
         defaultTargetKey?: string | undefined;
         executionTarget?: ActionDtoShape_66b7d607d402735d;
@@ -332,6 +335,7 @@ export type InventoryActionResultById = {
             agentId: string;
             title: string;
             preparation?: 'member_not_prepared' | undefined;
+            cloudSupport?: 'agent_cli_update_required' | 'supported' | undefined;
             managed?: boolean | undefined;
             fit?: undefined | ActionDtoShape_567deb7e537af90e | ActionDtoShape_c4cd5d3a340b05eb | ActionDtoShape_11256daa6a223ffe;
             definitionId?: string | undefined;

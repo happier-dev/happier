@@ -1,4 +1,5 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { readSessionSpawnConfigurationSource } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { loadManagedSessionDefaultsContextV1, type ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
@@ -37,7 +38,7 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
     return async (rawInput, context) => {
         const input = SessionSpawnNewActionInputV2Schema.parse(rawInput);
         const captured = context.sessionCreationDefaults;
-        const retained = input.sourceContext !== undefined || input.configuration?.providerSessionResume !== undefined;
+        const retained = readSessionSpawnConfigurationSource(input) === 'retained';
         const settings = captured || retained ? null : await ports.readSettings();
         const loaded = captured ?? (retained ? { context: buildManagedSessionDefaultsContext({}), unavailableDefaults: undefined }
             : await loadManagedSessionDefaultsContextV1({ ...input.projectContext, primaryTeamId: input.primaryTeamId,

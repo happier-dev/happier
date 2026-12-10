@@ -6,6 +6,7 @@ import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprova
 import { buildApprovalExecutionOriginV1, isPresentUserApprovalDecisionForOrigin, resolveApprovalRequestingSessionId } from './approvalOrigins.js';
 import { projectDeploymentPreparationAdmissionV1 } from '../../deployments/deploymentPreparationAdmissionV1.js';
 import { buildMachineSetupTargetApplyInput } from '../../machines/managed/actionsV1.js';
+import { SessionSpawnNewActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 
 it('retains the admitted Review actor with its Session caller and refuses another Session', () => {
   const actor = { kind: 'agent', agentId: 'acme.agent/selected', sessionId: 'original-session' } as const;
@@ -181,14 +182,28 @@ describe('reviewed native root approval origin', () => {
 
   // Ingress decides which admitted roots carry their signed envelope; a replayed
   // approval resumes that same root, so its reviewed children reopen it identically.
-  it('retains the ingress envelope of a reviewed Session spawn so replayed setup/readiness children reopen it', () => {
+  it.each(['ordinary', 'cloud'] as const)('retains the exact signed %s Session spawn for review replay', source => {
     const actionId = 'session.spawn_new' as const;
     const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
     const target = { kind: 'machine' as const, machineId: 'machine' };
-    const input = { creationKey: 'reviewed-spawn', executionTarget: { serverId: 'home', machineId: 'machine' },
+    const executionTarget = { serverId: 'home', machineId: 'machine' };
+    const input = SessionSpawnNewActionInputV2Schema.parse({
+      creationKey: 'reviewed-spawn', executionTarget,
       directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       permissionMode: 'read-only',
-      machineSetupPlanInput: { homeId: 'home', machineId: 'machine', sources: [{ kind: 'direct', setup: {} }] } };
+      machineSetupPlanInput: { homeId: 'home', machineId: 'machine', sources: [{ kind: 'direct', setup: {} }] },
+      ...(source === 'cloud' ? {
+        sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } },
+        initialInput: { text: 'Read the README' },
+        configuration: {
+          mode: { value: null, updatedAtMs: 0 },
+          model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: 'read-only', updatedAtMs: 0 },
+          options: {},
+          providerSessionResume: { kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: ' saved-env ' },
+        },
+      } : {}),
+    });
     const envelope = { v: 1 as const, requestId: 'spawn-request', target, input };
     const binding = { serverIdentityId: 'home', accountId: 'account', authentication: { kind: 'account' as const, tokenEpoch: 0 },
       accountEncryptionMode: 'plain' as const, machineId: 'machine', actionId, requestId: envelope.requestId,
@@ -199,8 +214,11 @@ describe('reviewed native root approval origin', () => {
       externalActionExecutionAuthorization: { v: 1, token: 'verified-at-ingress', binding }, externalActionTarget: target,
       signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ authorizationToken: args.authorization.token,
         actionId: args.actionId, target: args.target, input: args.input, privateKey: keys.secretKey }) };
-    expect(buildApprovalExecutionOriginV1({ actionId, input, targetSessionId: null, context }))
-      .toMatchObject({ actionId, requestId: envelope.requestId, originalActionEnvelope: envelope });
+    const origin = ApprovalExecutionOriginV1Schema.parse(buildApprovalExecutionOriginV1({
+      actionId, input, targetSessionId: null, context,
+    }));
+    expect(origin).toMatchObject({ actionId, requestId: envelope.requestId, originalActionEnvelope: envelope });
+    expect(origin.originalActionEnvelope?.input).toEqual(input);
     // A context whose signed root is another Action never lends that root's envelope.
     expect(buildApprovalExecutionOriginV1({ actionId: 'machines.setup.plan', input: { homeId: 'home', machineId: 'machine' },
       targetSessionId: null, context })?.originalActionEnvelope).toBeUndefined();

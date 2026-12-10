@@ -287,9 +287,9 @@ export function resolveProviderAttachStartingMode(
 
 export interface AgentSessionRuntimeFactory {
   readonly transcriptIdentity?: AgentTranscriptIdentityCodec;
-  /** Select the transport for a retained vendor source. A null result refuses that source. */
+  /** Resolve the Agent-owned runtime descriptor from the admitted Cloud selection. */
   readonly resolveRetainedSourceDescriptor?: (
-    source: NonNullable<NonNullable<AgentSessionConfigurationSnapshotV1['providerSessionResume']>['source']>,
+    selection: NonNullable<AgentSessionConfigurationSnapshotV1['providerSessionResume']>,
   ) => NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']> | null;
   /** Developer Preview: selected runtime owns placement and captures its launch intent. */
   readonly resolveTerminalPresentation?: (selection: Readonly<

@@ -91,6 +91,24 @@ In unreleased 0.3 development, an explicitly selected custom upstream, including
 
 For models and MCP configuration, see [Agent and model selection](/agents/model-and-engine-selection) and [MCP servers](/extending/mcp-servers).
 
+## Codex Cloud in 0.3 development
+
+Start a Session in a saved Codex Cloud environment to run the work on OpenAI's
+infrastructure. Choose a Happier Machine to relay messages and live progress.
+That Machine needs a Codex CLI supporting `exec --cloud` and `--env`, with a
+native ChatGPT sign-in eligible for Codex Cloud.
+
+Send text in Happier to start the Cloud thread or follow up in the same thread.
+Use Codex for approvals, requested input and remote cancellation. If the Happier
+controller disconnects, check Codex for the current turn state before sending
+the prompt again. Happier keeps the transcript it received before disconnecting.
+
+The Session header opens Codex Cloud and shows the thread ID after Codex
+allocates it. Copy the CLI continuation command to open that exact thread in
+Codex on a Machine signed in to the same ChatGPT account.
+
+See [Start a new session](/sessions/start-a-session) for the placement workflow.
+
 ## Start in Happier, continue in the terminal
 
 Codex supports Happier’s attach flow for app-started sessions:

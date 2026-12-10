@@ -1,0 +1,284 @@
+import { describe, expect, it, vi } from 'vitest';
+import type {
+  AgentSessionOpenRequest,
+  AgentSessionRuntimeContext,
+  AgentSessionRuntimeEvent,
+} from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ExecService, PluginProcessHandle, PluginProcessOutput, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { createCodexAgentRuntime } from '../engine.js';
+
+const threadId = '5db9d20b-19f9-41b8-a786-0f42369fd81d';
+const otherThreadId = '939ab012-62ca-4a14-81bf-3097fb72a8e7';
+const input = {
+  inputIds: ['first'] as [string],
+  input: { text: 'What did I ask you to remember?' },
+  delivery: { kind: 'newTurn', turnId: 'turn' } as const,
+};
+const encoder = new TextEncoder();
+const threadStarted = { type: 'thread.started', thread_id: threadId };
+const turnStarted = { type: 'turn.started' };
+const assistantMessage = { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'une rose 🌹' } };
+const turnCompleted = { type: 'turn.completed' };
+
+function createExecFixture(count = 1) {
+  const children = Array.from({ length: count }, () => {
+    const exited = Promise.withResolvers<PluginProcessResult>();
+    const rootExited = Promise.withResolvers<PluginProcessResult['termination']>();
+    let listener: ((chunk: PluginProcessOutput) => void) | undefined;
+    let sequence = 0;
+    const handle = {
+      write: async () => {},
+      closeStdin: async () => {},
+      waitForExit: () => rootExited.promise,
+      wait: () => exited.promise,
+      onOutput(onChunk) {
+        listener = onChunk;
+        return { dispose() { listener = undefined; } };
+      },
+      dispose: async () => {},
+    } satisfies PluginProcessHandle;
+    return {
+      handle,
+      emit(...events: unknown[]) {
+        // Split every byte, including multi-byte characters and JSON delimiters.
+        for (const byte of encoder.encode(events.map(event => JSON.stringify(event) + '\n').join(''))) {
+          listener?.({ sequence: ++sequence, stream: 'stdout', data: Uint8Array.of(byte) });
+        }
+      },
+      exit(observed: PluginProcessResult['termination']['observed'] = { kind: 'exit', exitCode: 0 }, stderr = '') {
+        const termination = { observed, requestedBy: { kind: 'none' } } as const;
+        rootExited.resolve(termination);
+        exited.resolve({
+          termination,
+          stdout: new Uint8Array(), stderr: encoder.encode(stderr),
+          stdoutTruncated: false, stderrTruncated: false,
+        });
+      },
+      loseProcess() {
+        rootExited.resolve({ observed: { kind: 'signal', signal: 'SIGTERM' }, requestedBy: { kind: 'none' } });
+      },
+    };
+  });
+  let next = 0;
+  const spawn = vi.fn<ExecService['spawn']>(async () => children[next++]!.handle);
+  const resolve = vi.fn(async () => ({ executable: { provider: 'path', command: 'codex' }, executablePath: '/fixture/codex' }));
+  const signal = new AbortController().signal;
+  const context = {
+    signal, session: { services: {} },
+    services: {
+      exec: {
+        spawn, systemTools: { resolve }, readEnvironment: () => ({}),
+        async run() { return await children[next++]!.handle.wait(); },
+      },
+    },
+  } as unknown as AgentSessionRuntimeContext;
+  const runtime = createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '1.0.0' }, agent: { id: 'codex' }, signal });
+  const descriptor = runtime.sessions.resolveRetainedSourceDescriptor({ kind: 'provider_session.v1', source: 'cloud', providerSessionId: threadId })!;
+  const freshDescriptor = runtime.sessions.resolveRetainedSourceDescriptor({ kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'saved-env' })!;
+  const request = { sessionId: 'session', cwd: '/private-cwd', sessionDirectoryKind: 'managed', runtimeDescriptorV1: descriptor } as const;
+  return {
+    children, spawn, resolve, runtime, request, context, freshDescriptor,
+    async open(openRequest: AgentSessionOpenRequest = { ...request, kind: 'resume', providerSessionId: threadId }) {
+      const session = await runtime.sessions.open(openRequest, context);
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch(event => events.push(event));
+      return { session, events };
+    },
+  };
+}
+
+describe('Codex Cloud Session Exec boundary', () => {
+  it('starts in the saved environment, streams before child exit and follows up on the same thread', async () => {
+    const fixture = createExecFixture(2);
+    const { request } = fixture;
+    const { session, events } = await fixture.open({
+      ...request, kind: 'create',
+      runtimeDescriptorV1: fixture.freshDescriptor,
+    });
+    expect(fixture.spawn).not.toHaveBeenCalled();
+    const send = session.send(input);
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
+    const [initial, followup] = fixture.children;
+    expect(fixture.spawn.mock.calls[0]?.[0]).toMatchObject({
+      cwd: '/private-cwd',
+      args: ['exec', '--cloud', '--json', '--skip-git-repo-check', '--env', 'saved-env', '-'],
+      stdin: encoder.encode(input.input.text),
+    });
+    initial!.emit(threadStarted);
+    expect(events).toMatchObject([{ kind: 'provider-session-id', providerSessionId: threadId }]);
+    initial!.emit(turnStarted, assistantMessage);
+    expect(events.slice(1)).toMatchObject([
+      { kind: 'input-accepted', inputIds: ['first'] },
+      { kind: 'turn-start', turnId: 'turn' },
+      { kind: 'transcript-message-committed', turnId: 'turn', text: 'une rose 🌹' },
+    ]);
+    initial!.emit(turnCompleted);
+    initial!.exit();
+    await expect(send).resolves.toEqual({ status: 'admitted' });
+    expect(events.at(-1)).toMatchObject({ kind: 'turn-complete', turnId: 'turn' });
+
+    const next = session.send({ ...input, inputIds: ['next'], delivery: { kind: 'newTurn', turnId: 'next-turn' } });
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledTimes(2));
+    expect(fixture.spawn.mock.calls[1]?.[0].args).toEqual(['exec', '--cloud', '--json', '--skip-git-repo-check', 'resume', threadId, '-']);
+    followup!.emit(threadStarted, turnStarted, turnCompleted);
+    followup!.exit();
+    await expect(next).resolves.toEqual({ status: 'admitted' });
+    expect(events.at(-1)).toMatchObject({ kind: 'turn-complete', turnId: 'next-turn' });
+  });
+
+  it.each([
+    ['observer loss after allocation', threadStarted, [{ kind: 'provider-session-id', providerSessionId: threadId }, { kind: 'input-custody-unknown' }]],
+    ['mismatched retained thread', { ...threadStarted, thread_id: otherThreadId }, [{ kind: 'input-custody-unknown' }]],
+  ] as const)('reports uncertain custody on %s', async (_label, identity, expected) => {
+    const fixture = createExecFixture();
+    const { session, events } = await fixture.open();
+    const send = session.send(input);
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
+    fixture.children[0]!.emit(identity, ...(identity.thread_id === otherThreadId ? [turnStarted, assistantMessage] : []));
+    fixture.children[0]!.loseProcess();
+    await expect(send).resolves.toEqual({ status: 'admitted' });
+    expect(events).toMatchObject(expected);
+    expect(fixture.spawn).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the allocated thread through a diagnostic and resumes it on a later deliberate send', async () => {
+    const fixture = createExecFixture(2);
+    const { request } = fixture;
+    const { session, events } = await fixture.open({
+      ...request, kind: 'create',
+      runtimeDescriptorV1: fixture.freshDescriptor,
+    });
+    const first = session.send(input);
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
+    fixture.children[0]!.emit(threadStarted, { type: 'item.completed', item: { id: 'item_0', type: 'error', message: 'A transport warning' } });
+    fixture.children[0]!.exit({ kind: 'signal', signal: 'SIGTERM' });
+    await expect(first).resolves.toEqual({ status: 'admitted' });
+    expect(events).toMatchObject([{ kind: 'provider-session-id', providerSessionId: threadId }, { kind: 'input-custody-unknown' }]);
+
+    const next = session.send({ ...input, inputIds: ['next'], delivery: { kind: 'newTurn', turnId: 'next-turn' } });
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledTimes(2));
+    expect(fixture.spawn.mock.calls[1]?.[0].args).toEqual(['exec', '--cloud', '--json', '--skip-git-repo-check', 'resume', threadId, '-']);
+    fixture.children[1]!.emit(threadStarted, turnStarted, turnCompleted);
+    fixture.children[1]!.exit();
+    await expect(next).resolves.toEqual({ status: 'admitted' });
+  });
+
+  it.each(['--cloud', '--env'])('returns update required when Codex rejects %s', async (flag) => {
+    const fixture = createExecFixture();
+    const request = fixture.request;
+    const { session } = await fixture.open(flag === '--cloud' ? undefined : {
+      ...request, kind: 'create',
+      runtimeDescriptorV1: fixture.freshDescriptor,
+    });
+    const send = session.send(input);
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
+    fixture.children[0]!.exit({ kind: 'exit', exitCode: 2 }, `error: unexpected argument '${flag}' found`);
+    await expect(send).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_cli_update_required' } });
+  });
+
+  it.each([
+    ['Sign in with ChatGPT to use Codex Cloud.', 'provider_endpoint_auth_required'],
+    ['remote thread already has an active turn', 'turn_in_progress'],
+  ])('returns the typed vendor refusal %s without accepting input', async (stderr, code) => {
+    const fixture = createExecFixture();
+    const { session, events } = await fixture.open();
+    const send = session.send(input);
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
+    fixture.children[0]!.exit({ kind: 'exit', exitCode: 1 }, stderr);
+    await expect(send).resolves.toMatchObject({ status: 'rejected', diagnostic: { code } });
+    expect(events).toMatchObject([{ kind: 'input-rejected', diagnostic: { code } }]);
+  });
+
+  it('keeps accepted work and exposes vendor approval after the observer exits', async () => {
+    const fixture = createExecFixture();
+    const { session, events } = await fixture.open();
+    const send = session.send(input);
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
+    expect(fixture.spawn.mock.calls[0]?.[0].args).toEqual(['exec', '--cloud', '--json', '--skip-git-repo-check', 'resume', threadId, '-']);
+    fixture.children[0]!.emit(threadStarted, turnStarted, assistantMessage);
+    fixture.children[0]!.exit({ kind: 'exit', exitCode: 1 }, `Cloud thread ${threadId} is waiting for approval or user input.`);
+    await expect(send).resolves.toEqual({ status: 'admitted' });
+    expect(events).toMatchObject([
+      { kind: 'provider-session-id', providerSessionId: threadId },
+      { kind: 'input-accepted', inputIds: ['first'] },
+      { kind: 'turn-start', turnId: 'turn' },
+      { kind: 'transcript-message-committed', text: 'une rose 🌹' },
+      { kind: 'turn-failed', turnId: 'turn', diagnostic: { code: 'approval_context_unavailable' } },
+    ]);
+  });
+
+  it('settles an accepted turn as an unobserved outcome when only the root exits', async () => {
+    const fixture = createExecFixture();
+    const { session, events } = await fixture.open();
+    const send = session.send(input);
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
+    fixture.children[0]!.emit(threadStarted, turnStarted, assistantMessage);
+    fixture.children[0]!.loseProcess();
+    await expect(send).resolves.toEqual({ status: 'admitted' });
+    expect(events.at(-1)).toMatchObject({ kind: 'turn-failed', diagnostic: { code: 'codex_cloud_observation_lost' } });
+    expect(events.some(event => event.kind === 'turn-complete' || event.kind === 'turn-cancelled')).toBe(false);
+  });
+
+  it('returns a busy refusal once Codex identifies the retained thread but before it accepts a turn', async () => {
+    const fixture = createExecFixture();
+    const { session, events } = await fixture.open();
+    const send = session.send(input);
+    await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
+    fixture.children[0]!.emit(threadStarted);
+    fixture.children[0]!.exit({ kind: 'exit', exitCode: 1 }, 'remote thread already has an active turn');
+    await expect(send).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'turn_in_progress' } });
+    expect(events).toMatchObject([
+      { kind: 'provider-session-id', providerSessionId: threadId },
+      { kind: 'input-rejected', diagnostic: { code: 'turn_in_progress' } },
+    ]);
+  });
+
+  it('refuses fresh Cloud without a saved environment before tool resolution', async () => {
+    const fixture = createExecFixture();
+    await expect(fixture.open({
+      ...fixture.request, kind: 'create',
+      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
+    })).rejects.toMatchObject({ code: 'agent_startup_transport_failed' });
+    expect(fixture.resolve).not.toHaveBeenCalled();
+    expect(fixture.spawn).not.toHaveBeenCalled();
+  });
+
+  it('preserves the typed missing Tool refusal without spawning', async () => {
+    const fixture = createExecFixture();
+    fixture.resolve.mockRejectedValueOnce(new PluginError({ code: 'plugin_exec_system_tool_unavailable' }));
+    const { session, events } = await fixture.open();
+    await expect(session.send(input)).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'plugin_exec_system_tool_unavailable' } });
+    expect(events).toMatchObject([{ kind: 'input-rejected' }]);
+    expect(fixture.spawn).not.toHaveBeenCalled();
+  });
+
+  it('refuses a retained request whose identity contradicts its Cloud descriptor', async () => {
+    const fixture = createExecFixture();
+    await expect(fixture.open({
+      ...fixture.request,
+      kind: 'resume',
+      providerSessionId: threadId,
+      runtimeDescriptorV1: fixture.runtime.sessions.resolveRetainedSourceDescriptor({
+        kind: 'provider_session.v1', source: 'cloud', providerSessionId: otherThreadId,
+      })!,
+    })).rejects.toMatchObject({ code: 'agent_startup_transport_failed' });
+    expect(fixture.resolve).not.toHaveBeenCalled();
+  });
+
+  it('refuses a different Provider binding before resolving a Cloud tool', async () => {
+    const fixture = createExecFixture();
+    await expect(fixture.open({
+      ...fixture.request,
+      kind: 'resume',
+      providerSessionId: threadId,
+      providerBinding: {
+        connectionId: 'other-provider',
+        upstream: { protocol: 'openai-responses', normalizedUrl: 'https://other.invalid', credential: 'apiKey' },
+        model: { id: 'private-model', name: 'Private model' },
+        materialization: { v: 1, kind: 'spawnEnv' },
+      },
+    })).rejects.toMatchObject({ code: 'agent_startup_transport_failed' });
+    expect(fixture.resolve).not.toHaveBeenCalled();
+  });
+});

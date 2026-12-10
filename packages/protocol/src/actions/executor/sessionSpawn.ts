@@ -22,6 +22,7 @@ import { buildBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../..
 import { readAuthoredSessionModelSelection } from '../../teams/credentials/sessionBindingIntentV1.js';
 import { createPersonalSessionModelSelection, type SessionModelSelection } from '../../providers/selection/v2.js';
 import type { MachineIsolationPolicyV1 } from '../../machines/machineIsolationV1.js';
+import { readRetainedProviderSessionIdV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import type { AgentStartContextV1 } from '../../account/settings/admitAgentStartV1.js';
 
 type SpawnConfigurationInput = Pick<SessionSpawnNewActionInputV2,
@@ -29,7 +30,7 @@ type SpawnConfigurationInput = Pick<SessionSpawnNewActionInputV2,
 
 function selectsNewSessionProject(input: SpawnConfigurationInput): boolean {
   return (input.projectContext?.projectRef !== undefined || input.projectContext?.sourceRef !== undefined)
-    && input.sourceContext === undefined && input.configuration?.providerSessionResume === undefined;
+    && input.sourceContext === undefined && readRetainedProviderSessionIdV1(input.configuration?.providerSessionResume) === undefined;
 }
 
 /** Project the work kind after the caller has established its run or Bot origin. */
@@ -41,7 +42,7 @@ export function resolveSessionSpawnIsolationWorkKind(input: Readonly<{ workflowR
 export function readSessionSpawnConfigurationSource(
   input: Pick<SpawnConfigurationInput, 'sourceContext' | 'configuration'> & Partial<SpawnConfigurationInput>, parentSessionId?: string | null,
 ): 'retained' | 'parent' | 'defaults' {
-  if (input.sourceContext !== undefined || input.configuration?.providerSessionResume !== undefined) return 'retained';
+  if (input.sourceContext !== undefined || readRetainedProviderSessionIdV1(input.configuration?.providerSessionResume) !== undefined) return 'retained';
   return parentSessionId && !selectsNewSessionProject(input) && !input.roleId && !input.discussionParticipant ? 'parent' : 'defaults';
 }
 

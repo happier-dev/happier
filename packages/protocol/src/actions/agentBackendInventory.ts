@@ -5,7 +5,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
-import { MachineAgentExecutionStateV1Schema } from '../capabilities/machineAgentInventory.js';
+import { AgentCloudSupportV1Schema, MachineAgentExecutionStateV1Schema } from '../capabilities/machineAgentInventory.js';
 import { SessionExecutionTargetV1Schema } from '../sessions/creation/sessionExecutionTargetV1.js';
 
 /**
@@ -27,6 +27,7 @@ export const AgentBackendInventoryItemSchema = lazyZodSchema(() => z.strictObjec
   description: z.optional(z.string().check(z.minLength(1))),
   /** Present when a Machine was named: its installed/signed-in readiness for this target. */
   readiness: z.optional(MachineAgentExecutionStateV1Schema),
+  cloudSupport: z.optional(AgentCloudSupportV1Schema),
 }));
 export type AgentBackendInventoryItem = z.output<typeof AgentBackendInventoryItemSchema>;
 

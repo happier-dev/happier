@@ -1,3 +1,4 @@
+import { readAgentSessionCloudProviderSelectionV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
@@ -221,6 +222,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         || await isServerProfileHomeIdentity(deps.serverId, launch.executionTarget.serverId);
       if (!sameHome || launch.executionTarget.machineId !== deps.machineId
         || launch.directory.kind !== 'path'
+        || readAgentSessionCloudProviderSelectionV1(launch.configuration?.providerSessionResume)
         || launch.checkoutCreationDraft != null) {
         throw new WorkflowSessionCompositionError('target_unavailable');
       }
@@ -239,6 +241,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       throw new WorkflowSessionCompositionError('target_unavailable');
     }
     const launchConfiguration = launch?.configuration;
+    const retainedProviderSessionId = readRetainedProviderSessionIdV1(launchConfiguration?.providerSessionResume);
     const configuredModelSelection = launch && launchConfiguration?.model.value
       ? SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: launchConfiguration.model.updatedAtMs,
         ref: { agentTargetKey: buildBackendTargetKeyV2(launch.agentTarget), providerConnectionId: null,
@@ -262,7 +265,9 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
           overrides: Object.fromEntries(Object.entries(launchConfiguration.options)
             .map(([id, option]) => [id, { value: option.value, updatedAt: option.updatedAtMs }])),
         }),
-        ...(launchConfiguration.providerSessionResume ? { providerSessionResume: launchConfiguration.providerSessionResume } : {}),
+        ...(retainedProviderSessionId !== undefined ? {
+          providerSessionResume: { kind: 'provider_session.v1' as const, providerSessionId: retainedProviderSessionId },
+        } : {}),
       } : {}),
       ...(launch.agentModeId ?? launchConfiguration?.mode.value
         ? { acpSessionModeId: launch.agentModeId ?? launchConfiguration?.mode.value ?? undefined } : {}),
