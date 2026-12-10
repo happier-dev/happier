@@ -225,6 +225,7 @@ import * as React from "react";
 import { SessionBotFace } from "@/components/sessions/bots/face/SessionBotFace";
 import { useSessionFilePaneNavigation } from "@/components/sessions/panes/useSessionFileDetailsOpener";
 import { Platform, View } from "react-native";
+import { SessionSupporterAsk, touchSessionSupporterAsk } from "@/components/sessions/shell/view/SessionSupporterAsk";
 import { SessionComposerCardStack, SessionComposerColumn } from "@/components/sessions/composer/SessionComposerColumn";
 import { useUnistyles } from "react-native-unistyles";
 import { shouldRequestRemoteControlAfterPendingEnqueue } from "@/sync/domains/session/control/localControlSwitch";
@@ -6747,7 +6748,7 @@ export function useSessionComposerController({
     // The editor mounts once this Session's draft is hydrated, so nothing typed can race its first load.
     const input = hasComposerInput ? (
         <PluginContextualResourceStoreProvider>
-            <View>
+            <View onTouchStart={Platform.OS !== 'web' && !embedded && !walkthroughRecipient ? touchSessionSupporterAsk : undefined}>
             {/* The cards above the input and the input share the column's room through one owner (SessionComposerColumn). */}
             <SessionComposerColumn expansion={inputExpansionState}>
             <SessionComposerCardStack testID="session-composer-cards">
@@ -8938,8 +8939,13 @@ export function useSessionComposerController({
     const focusComposer = React.useCallback(() => {
         activeComposerPresentationTarget.focusComposer?.();
     }, [activeComposerPresentationTarget]);
+    // The Star Ask floats in the transcript column's corner rather than stacking above the input.
+    const corner = shouldShowInput && draftsAdmitted && !embedded && !walkthroughRecipient ? (
+        <SessionSupporterAsk sessionId={sessionId} serverId={sessionRouteServerId} presence={presence} textStore={composerTextStore} />
+    ) : null;
     const composer: SessionComposerModel = {
         content: input,
+        corner,
         ref: activeComposerRef,
         address: sessionComposerAddress,
         sending: isComposerSending,

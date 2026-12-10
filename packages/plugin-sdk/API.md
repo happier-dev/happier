@@ -3006,8 +3006,15 @@
 | `./protocol` | `ForgeCiStepRefV1Schema` | value | any |
 | `./protocol` | `GITHUB_CHANNEL_ACTION_IDS` | value | any |
 | `./protocol` | `GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID` | value | any |
+| `./protocol` | `GITHUB_STAR_ACTION_ID_V1` | value | any |
+| `./protocol` | `GITHUB_STAR_CONTRIBUTION_IDS_V1` | value | any |
+| `./protocol` | `GITHUB_STAR_STATUS_ACTION_ID_V1` | value | any |
 | `./protocol` | `GITHUB_WEBHOOK_ACTION_ID` | value | any |
 | `./protocol` | `GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID` | value | any |
+| `./protocol` | `GithubStarResultProtocolSchema` | value | any |
+| `./protocol` | `GithubStarResultV1` | type | any |
+| `./protocol` | `GithubStarStatusResultProtocolSchema` | value | any |
+| `./protocol` | `GithubStarStatusResultV1` | type | any |
 | `./protocol` | `GrowthGscRowV1` | type | any |
 | `./protocol` | `GrowthPlacementDestination` | type | any |
 | `./protocol` | `GrowthPlacementRecord` | type | any |

@@ -132,6 +132,7 @@ import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemp
 import { hasPendingDeploymentBindingSelectionV1 } from '../deployments/deploymentBindingSelectionNarrowing.js';
 import { withoutClientActionInput } from './clientActionInput.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, resolveHostStampedAuthority } from './invocationAuthority.js';
+import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_CONTRIBUTION_IDS_V1, GITHUB_STAR_PLUGIN_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1 } from '../plans/githubStarV1.js';
 import { ReviewFindingsApplyInputV1Schema } from '../reviews/reviewApplyV1.js';
 import type { ReviewCommentV1 } from '../reviews/comments/v1.js';
 import { buildAcceptedReviewFindingsForVerifyV1,
@@ -7461,6 +7462,24 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               ...(dynamic.machineRecipeDetails === undefined ? {} : { machineRecipeDetails: dynamic.machineRecipeDetails }),
             },
           };
+        }
+
+        if (actionId === GITHUB_STAR_STATUS_ACTION_ID_V1 || actionId === GITHUB_STAR_ACTION_ID_V1) {
+          if (actionId === GITHUB_STAR_ACTION_ID_V1
+            && (ctx.surface !== 'ui' || !isHomeAdmittedPresentUserHostInvocation(ctx, actionId))) {
+            return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+          }
+          if (!deps.invokeContributedAction) return { ok: true, result: { status: 'web' } };
+          const result = await deps.invokeContributedAction({
+            action: { pluginId: GITHUB_STAR_PLUGIN_ID_V1, localId: GITHUB_STAR_CONTRIBUTION_IDS_V1[actionId] },
+            input: {},
+            context: ctx,
+            ...(ctx.signal ? { signal: ctx.signal } : {}),
+          });
+          if (!result.ok && (result.errorCode === 'plugin_action_unavailable' || result.errorCode === 'contributed_action_unavailable')) {
+            return { ok: true, result: { status: 'web' } };
+          }
+          return result;
         }
 
         if (actionId === 'action.invoke') {

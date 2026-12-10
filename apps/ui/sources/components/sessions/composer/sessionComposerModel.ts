@@ -17,6 +17,11 @@ export type SessionComposerModel = Readonly<{
     sending: boolean;
     focus: () => void;
     permissionComposer?: PermissionComposerPlacement;
+    /**
+     * What floats in the transcript column's bottom-right corner while the composer shows (the Star
+     * Ask). The primary Session layout seats it; a host that seats only `content` leaves it out.
+     */
+    corner?: React.ReactNode;
     /** The Session's machine run for its queued message; the transcript's pending block draws it above that message. */
     managedRun?: SessionManagedRunPresentation | null;
 }>;

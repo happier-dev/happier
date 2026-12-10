@@ -1256,6 +1256,20 @@ describe('Machine current access (real SQLite)', () => {
             .toMatchObject({ kind: 'denied', code: 'custodian_only' });
     });
 
+    it.each(['github.star.status', 'github.star'] as const)('reserves signed %s for the Machine custodian', async (actionId) => {
+        const { SignedRootActionIdSchema, getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+        expect(SignedRootActionIdSchema.safeParse(actionId).success).toBe(true);
+        expect(getActionSpec(actionId).originalExecution?.machineAdmission).toEqual('custodian_only');
+        const f = await fixture();
+        const guest = await account();
+        await grant(f.owner.id, f.machine.id, guest.id, 'view');
+        const input = { machineId: f.machine.id, actionId };
+        expect(await access.resolveMachineAdmission({ ...input, actorAccountId: guest.id }))
+            .toEqual({ kind: 'denied', code: 'custodian_only' });
+        expect(await access.resolveMachineAdmission({ ...input, actorAccountId: f.owner.id }))
+            .toMatchObject({ kind: 'admitted', custodianAccountId: f.owner.id });
+    });
+
     it.each([
         ['execution.run.stream.read', 'EXECUTION_RUN_STREAM_READ', 'custodian_only'],
         ['execution.run.stream.cancel', 'EXECUTION_RUN_STREAM_CANCEL', 'custodian_only'],

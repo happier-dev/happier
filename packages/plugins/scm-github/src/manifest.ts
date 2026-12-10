@@ -41,6 +41,7 @@ import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, PluginWebhookActionInputSchema, Plu
 
 
 import { GITHUB_RELEASE_ACTIONS_V1 } from './releases/contribution.js';
+import { GITHUB_STAR_ACTIONS_V1 } from './stars/contribution.js';
 import { GITHUB_REPOSITORY_DIRECTORY_ACTIONS_V1 } from './repositories/directory.js';
 import { GITHUB_LOCAL_ACT_ACTIONS_V1 } from './actions/local/contribution.js';
 import { beginGithubAccountRequestOccurrenceV1 } from './observations/githubApiClient.js';
@@ -458,7 +459,7 @@ type GithubActionDeclarations = {
     readonly inputSchema: GithubActionSchemas[TLocalId][0];
     readonly resultSchema: GithubActionSchemas[TLocalId][1];
   };
-} & typeof GITHUB_LOCAL_ACT_ACTIONS_V1 & typeof GITHUB_ACCOUNT_READ_ACTIONS & typeof GITHUB_CI_ACTION_BINDINGS_V1 & typeof GITHUB_OVERVIEW_TARGET_ACTIONS_V1 & typeof GITHUB_PROJECT_READINESS_ACTIONS_V1 & typeof GITHUB_RELEASE_ACTIONS_V1 & typeof GITHUB_DEPLOYMENT_ACTIONS_V1 & typeof GITHUB_DEPLOYMENT_MONITORING_ACTIONS_V1 & typeof GITHUB_REPOSITORY_DIRECTORY_ACTIONS_V1;
+} & typeof GITHUB_LOCAL_ACT_ACTIONS_V1 & typeof GITHUB_ACCOUNT_READ_ACTIONS & typeof GITHUB_CI_ACTION_BINDINGS_V1 & typeof GITHUB_OVERVIEW_TARGET_ACTIONS_V1 & typeof GITHUB_PROJECT_READINESS_ACTIONS_V1 & typeof GITHUB_RELEASE_ACTIONS_V1 & typeof GITHUB_DEPLOYMENT_ACTIONS_V1 & typeof GITHUB_DEPLOYMENT_MONITORING_ACTIONS_V1 & typeof GITHUB_STAR_ACTIONS_V1 & typeof GITHUB_REPOSITORY_DIRECTORY_ACTIONS_V1;
 
 type GithubPlugin = DefinedPlugin<
   typeof GITHUB_PLUGIN_ID,
@@ -771,6 +772,7 @@ function createGithubPlugin(): GithubPlugin {
   // Action contracts available here, but initialize Triage execution on invocation.
   actions: {
     ...GITHUB_REPOSITORY_DIRECTORY_ACTIONS_V1,
+    ...GITHUB_STAR_ACTIONS_V1,
     ...GITHUB_HOSTING_OPERATION_ACTIONS_V1,
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestPreviewStatus]: {
       title: 'Publish preview status',

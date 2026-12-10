@@ -30,6 +30,8 @@ export type SessionViewLayoutProps = Readonly<{
      * the left side" as a control with no observable effect on a tablet.
      */
     companionEdge?: 'leading' | 'trailing';
+    /** Floats in the transcript column's bottom-right corner, over the transcript (the Star Ask). */
+    corner?: React.ReactNode;
 }>;
 
 export function SessionViewLayout(props: SessionViewLayoutProps) {
@@ -70,6 +72,7 @@ export function SessionViewLayout(props: SessionViewLayoutProps) {
                         placeholder={props.placeholder}
                         bottomInsetPx={contentPaddingBottom}
                     />
+                    {props.corner}
                 </View>
                 {props.companion}
             </View>

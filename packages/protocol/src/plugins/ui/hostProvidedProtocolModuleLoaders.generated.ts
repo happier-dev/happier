@@ -1863,6 +1863,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/pets/selection': () => require('@happier-dev/protocol/pets/selection'),
     '@happier-dev/protocol/pets/source': () => require('@happier-dev/protocol/pets/source'),
     '@happier-dev/protocol/plans/accountPlanV1': () => require('@happier-dev/protocol/plans/accountPlanV1'),
+    '@happier-dev/protocol/plans/githubStarV1': () => require('@happier-dev/protocol/plans/githubStarV1'),
     '@happier-dev/protocol/plans/happierCloudPlansCatalog': () => require('@happier-dev/protocol/plans/happierCloudPlansCatalog'),
     '@happier-dev/protocol/plans/hostedComputeSizes': () => require('@happier-dev/protocol/plans/hostedComputeSizes'),
     '@happier-dev/protocol/plans/planLowerings': () => require('@happier-dev/protocol/plans/planLowerings'),

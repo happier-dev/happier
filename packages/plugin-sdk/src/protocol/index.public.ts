@@ -13,6 +13,14 @@ export {
     tryReadGitHubChannelRepositoryCredentialSelectionV1,
 } from './githubChannels.js';
 export {
+    GITHUB_STAR_ACTION_ID_V1,
+    GITHUB_STAR_CONTRIBUTION_IDS_V1,
+    GITHUB_STAR_STATUS_ACTION_ID_V1,
+    GithubStarResultProtocolSchema,
+    GithubStarStatusResultProtocolSchema,
+} from './githubStar.js';
+export type { GithubStarResultV1, GithubStarStatusResultV1 } from './githubStar.js';
+export {
     AUTOMATION_CONVERSATION_ADMIT_REFUSAL_REASONS_V1,
     CHANNEL_STATE_COLLECTION_ID,
     CONVERSATION_CORE_PLUGIN_ID_V1,

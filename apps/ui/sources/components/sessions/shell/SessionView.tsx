@@ -2194,6 +2194,12 @@ function SessionComposerSlot({ renderComposer }: Readonly<{ renderComposer?: Ses
     return renderComposer ? renderComposer(composer) : composer.content;
 }
 
+/** The composer's corner card (the Star Ask) updates with the composer, not with the transcript layout. */
+function SessionComposerCornerSlot() {
+    return <>{React.useContext(SessionComposerModelContext)?.corner ?? null}</>;
+}
+const SESSION_COMPOSER_CORNER = <SessionComposerCornerSlot />;
+
 /** Composer state updates its own slot, not the transcript/pane layout. */
 function SessionViewLoadedContent({ ownsComposerSeat, ...props }: Omit<React.ComponentProps<typeof SessionViewLoadedFrame>, keyof SessionComposerView> & {
     ownsComposerSeat: boolean;
@@ -2855,6 +2861,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                     chatBottomSpacing={chatBottomSpacing}
                     companion={companion}
                     companionEdge={companionEdge}
+                    corner={SESSION_COMPOSER_CORNER}
                 />}
                 </FindComposerSlotProvider>
             </SessionTranscriptSelectionBoundary>

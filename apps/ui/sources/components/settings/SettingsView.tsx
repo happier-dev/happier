@@ -1,6 +1,8 @@
 import { useReportIssueAction } from './useReportIssueAction';
 import { useOpenExternalUrl } from '@/hooks/ui/useOpenExternalUrl';
 import * as React from 'react';
+
+import { HAPPIER_GITHUB_URL } from '@/utils/url/happierGithubUrl';
 import { HappierThemeSurfaceScope } from '@happier-dev/plugin-ui/presentation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readCurrentAppRuntimeInfo } from '@/sync/runtime/readCurrentAppRuntimeInfo';
@@ -63,7 +65,7 @@ export const SettingsView = React.memo(function SettingsView() {
         setBelowFoldSettingsStage(BELOW_FOLD_SETTINGS_COMPLETE_STAGE);
     }), []);
 
-    const [, handleGitHub] = useOpenExternalUrl('https://github.com/happier-dev/happier');
+    const [, handleGitHub] = useOpenExternalUrl(HAPPIER_GITHUB_URL);
 
     const [, handleReportIssue] = useReportIssueAction(() => pushRoute(SETTINGS_ROUTES.reportIssue));
 

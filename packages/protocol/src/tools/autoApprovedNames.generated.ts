@@ -165,6 +165,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "follow_preferences_get",
   "follow_preferences_set",
   "follow_preview",
+  "github_star_status",
   "growth_social_post_get",
   "growth_social_post_list",
   "home_billing_people_get",

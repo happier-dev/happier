@@ -150,7 +150,9 @@ export type PlansActionInputById = {
     } & {
         clientId?: string | undefined;
     };
-    readonly "github.star.status": ActionDtoShape_68e32215229391a8;
+    readonly "github.star.status": {
+        machineId: string;
+    };
     readonly "app.icon.list": ActionDtoShape_68e32215229391a8;
     readonly "app.icon.set": {
         iconId: string;
@@ -352,7 +354,11 @@ export type PlansActionResultById = {
     readonly "supporter.ring.set": void;
     readonly "supporter.ask.close": void;
     readonly "github.star.status": {
-        starred: boolean;
+        status: 'starred' | 'unknown' | 'web';
+    } | {
+        status: 'unstarred';
+        login: string;
+        source: 'gh' | 'github';
     };
     readonly "app.icon.list": {
         icons: {

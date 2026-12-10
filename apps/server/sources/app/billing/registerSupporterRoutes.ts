@@ -8,7 +8,10 @@ import { z } from "zod/mini";
 
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { publicProfileServerDependencies } from "@/app/account/profile/publicProfileDependencies";
+import { readPublicProfileForAccount } from "@/app/account/profile/publicProfileRead";
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
+import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx } from "@/app/plans/accountPlanState";
 import { readProvenSupporterRecord, SUPPORTER_PROFILE_SELECT, toSupporterProfile } from "@/app/supporter/supporterPerks";
 import { db, isPrismaErrorCode } from "@/storage/db";
@@ -73,28 +76,33 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
     });
 
     // `supporter.ring.set`: the person's own consent to show the ring to others. Only their own
-    // session writes true (a purchase never does, so a gift marks nobody), and only while a supporter.
+    // session writes true (a purchase never does), with a Supporter grant.
     gated.put("/v1/account/supporter/ring", {
         preHandler: app.authenticate,
         schema: {
-            body: z.object({ visible: z.boolean() }),
+            body: z.object({ visible: z.boolean(), includePublicProfile: z.optional(z.boolean()) }),
             response: {
-                200: z.object({ visible: z.boolean() }),
+                200: z.object({ visible: z.boolean(), hasPublishedPublicProfile: z.optional(z.boolean()) }),
                 409: z.object({ error: z.literal("not_a_supporter") }),
             },
         },
     }, async (request, reply) => {
-        const { visible } = request.body as { visible: boolean };
+        const { visible, includePublicProfile } = request.body as { visible: boolean; includePublicProfile?: boolean };
+        const env = includePublicProfile ? await readRequestHomeEnv(request) : null;
         const result = await inTx(async (tx) => {
             if (visible) {
-                const record = await tx.supporterRecord.findUnique({ where: { accountId: request.userId }, select: { number: true, revokedAt: true } });
+                const record = await tx.supporterRecord.findUnique({
+                    where: { accountId: request.userId }, select: { number: true, revokedAt: true },
+                });
                 if (!isActiveSupporterRecord(record)) return "not_a_supporter" as const;
             }
             await writeAccountPlanStateInTx(tx, request.userId, { supporterRing: visible });
-            return "ok" as const;
+            if (!env) return { visible };
+            const profile = await readPublicProfileForAccount(request.userId, env, publicProfileServerDependencies, tx);
+            return { visible, hasPublishedPublicProfile: profile.kind === 'published' };
         });
         if (result === "not_a_supporter") return reply.code(409).send({ error: "not_a_supporter" });
-        return reply.send({ visible });
+        return reply.send(result);
     });
 
     if (!params.billingConfigured) return;

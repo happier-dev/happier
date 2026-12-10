@@ -459,12 +459,13 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
     /** The native source stays on the owner's installed Machine without a live Session publisher. */
     sessionReceiver: z.optional(z.literal('linked_source_machine')),
     /**
-     * The signed Action is its requester's own Session, Project or server work on the receiving Machine.
+     * Own-work Actions use the requester's Session, Project or server work on the receiving Machine.
      * Home admits it with Use (owner ruling 2026-11-23 ~15:10Z) instead of its private raw route's policy;
      * the receiving daemon's placement owner and the Action's domain owner still decide isolation and
-     * whose Session or server it is. Never serialized.
+     * whose Session or server it is. Custodian-only Actions use the Machine custodian's identity.
+     * Never serialized.
      */
-    machineAdmission: z.optional(z.literal('requester_own_work')),
+    machineAdmission: z.optional(z.enum(['requester_own_work', 'custodian_only'])),
   })),
   /** Explicit host-stamped caller authority for a Plugin Action. */
   pluginCallerPolicy: z.optional(ActionPluginCallerPolicySchema),

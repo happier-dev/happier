@@ -16,6 +16,7 @@ import * as htmlRenderer from './render/publicProfileHtml';
 import * as pngRenderer from './render/publicProfileOg';
 import * as heroRenderer from './render/publicProfileHero';
 import { publicProfileServerDependencies } from './publicProfileDependencies';
+import { registerSupporterRoutes } from '@/app/billing/registerSupporterRoutes';
 
 describe('anonymous public-profile delivery', () => {
     let harness: LightSqliteHarness;
@@ -38,13 +39,19 @@ describe('anonymous public-profile delivery', () => {
         await withAuthenticatedTestApp(app => {
             registerAccountPublicProfileRoutes(app);
             registerPublicProfileReadRoutes(app);
+            registerSupporterRoutes(app, { billingConfigured: false });
         }, async app => {
             const headers = { 'x-test-user-id': account.id };
+            const ring = (includePublicProfile?: boolean) => app.inject({ method: 'PUT', url: '/v1/account/supporter/ring',
+                headers, payload: { visible: true, ...(includePublicProfile ? { includePublicProfile } : {}) } });
+            expect((await ring()).json()).toEqual({ visible: true });
+            expect((await ring(true)).json()).toEqual({ visible: true, hasPublishedPublicProfile: false });
             const publication = await app.inject({ method: 'POST', url: '/v1/account/public-profile/publish', headers, payload: candidate });
             expect(publication.json().kind).toBe('updated');
             const page = await app.inject('/@supporter_owner');
             expect(page.body.includes('Supporter since 2024'), 'the cold page includes one-time tenure').toBe(true);
             expect(page.body.includes('public-profile-supporter-ring'), 'the cold page renders an avatar ring').toBe(true);
+            expect((await ring(true)).json()).toEqual({ visible: true, hasPublishedPublicProfile: true });
             expect((await app.inject('/@supporter_owner/card.svg')).body).toContain('Supporter');
             const json = () => app.inject('/v1/public/profiles/supporter_owner');
             const visible = await json();
@@ -95,6 +102,7 @@ describe('anonymous public-profile delivery', () => {
             expect(paused.json()).toMatchObject({ kind: 'updated', record: { state: 'paused' } });
             expect((await json()).json()).toMatchObject({ kind: 'paused' });
             expect((await json()).json().identity).not.toHaveProperty('supporter');
+            expect((await ring(true)).json()).toEqual({ visible: true, hasPublishedPublicProfile: false });
         });
     });
 

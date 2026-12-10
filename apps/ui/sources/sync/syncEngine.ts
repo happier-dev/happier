@@ -46,6 +46,7 @@ import { refreshUiActionAutomationsFromChangesV1 } from '@/sync/ops/actions/acti
 import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machinePoolProjection';
 import { publishMachineContributionRegistryProjectionRefresh } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { invalidateSavedSecretCatalogProjection } from '@/sync/engine/settings/savedSecretCatalogEngine';
+import { publishSessionSupporterAskSignal } from './domains/session/realtime/sessionSupporterAskSignal';
 import { readSessionMetadataLayoutVersion } from './engine/sessions/parsePlainSessionPayload';
 import { SessionMetadataUpgradeDiscovery, changesRequireSessionMetadataUpgradeDiscovery, socketRequiresSessionMetadataUpgradeDiscovery } from './engine/sessions/metadataUpgradeDiscovery';
 import { shouldInferSessionLifecycleFromTranscript } from './engine/sessions/taskLifecycle';
@@ -15664,7 +15665,10 @@ class Sync {
             invalidateAutomations: options => this.requestAutomationsRefresh(options, false, parsedUpdate?.seq),
             invalidateAutomationsCoalesced: options => this.requestAutomationsRefresh(options, true, parsedUpdate?.seq),
             invalidateTodos: () => this.todosSync.invalidate(),
-            onTaskLifecycleEvent: (sessionId, event) => this.applySessionThinkingFromTaskLifecycle(sessionId, event),
+            onTaskLifecycleEvent: (sessionId, event) => {
+                this.applySessionThinkingFromTaskLifecycle(sessionId, event);
+                if (!this.embedSessionScope) publishSessionSupporterAskSignal(sourceServerId, sessionId, event.type);
+            },
             log,
         };
         if (parsedUpdate) await handleUpdateContainer({

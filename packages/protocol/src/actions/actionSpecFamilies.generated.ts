@@ -559,6 +559,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["billing_checkout_open", "billing.checkout.open"],
   ["billing_manage_open", "billing.manage.open"],
   ["billing_restore", "billing.restore"],
+  ["github_star_status", "github.star.status"],
   ["memory_decision_save", "memory.decision.save"],
   ["memory_remember", "memory.remember"],
   ["memory_update", "memory.update"],

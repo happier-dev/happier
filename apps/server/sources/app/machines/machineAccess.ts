@@ -967,8 +967,10 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
     // whose Session or server it is and where it may run. Its private raw RPC stays custodian-only.
     // Read admission for catalog Actions, including private phases reached only by a verified continuation.
     const operationAction = operationActionId === undefined ? null : ActionIdSchema.safeParse(operationActionId);
-    const requesterOwnWork = (operationAction?.success === true
-        && getActionSpec(operationAction.data).originalExecution?.machineAdmission === 'requester_own_work')
+    const declaredAdmission = operationAction?.success === true
+        ? getActionSpec(operationAction.data).originalExecution?.machineAdmission : undefined;
+    if (declaredAdmission === 'custodian_only' && !access.owned) return { kind: 'denied', code: 'custodian_only' };
+    const requesterOwnWork = declaredAdmission === 'requester_own_work'
         || !method && input.externalSessionCloud === true;
     // Requester own work (Project definitions included, by their spec declaration), worker status
     // and copy review use signed Account admission and native requester custody. Their raw RPCs

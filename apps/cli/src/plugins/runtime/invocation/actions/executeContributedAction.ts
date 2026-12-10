@@ -3,6 +3,7 @@ import { readPluginModuleFailureCause } from '@/plugins/runtime/moduleFailure';
 import { ACTION_IDS, ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { readGithubStarRootActionV1 } from '@happier-dev/protocol/plans/githubStarV1';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE } from '@/plugins/projection/registry/builtIn/enablement';
 import type { ActionExecutorContext, ActionId, QualifiedPluginActionId } from '@happier-dev/protocol/actions';
@@ -567,6 +568,12 @@ export async function executeContributedAction(params: Readonly<{
         'Plugin action requires a daemon entry handler',
       ),
     };
+  }
+  const starRoot = readGithubStarRootActionV1(pluginId, action.definition.id);
+  if (starRoot && params.approvalContext?.externalActionExecutionAuthorization?.binding.actionId !== starRoot) {
+    return { matched: true, result: actionHandlerNotStartedFailure(
+      'plugin_action_unavailable', 'GitHub starring requires its admitted Machine Action',
+    ) };
   }
   const contributedActionSettingsId = resolveContributedActionSettingsId(
     pluginId,

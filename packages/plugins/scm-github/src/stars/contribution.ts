@@ -1,0 +1,38 @@
+import {
+  defineProtocolObject, GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1, GITHUB_STAR_CONTRIBUTION_IDS_V1,
+  GithubStarResultProtocolSchema, GithubStarStatusResultProtocolSchema,
+} from '@happier-dev/plugin-sdk/protocol';
+import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+
+import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../observations/githubProviderContracts.js';
+
+const common = {
+  placementBindings: [],
+  inputSchema: defineProtocolObject({}, { policy: 'closed' }),
+  hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE],
+} as const;
+
+export const GITHUB_STAR_ACTIONS_V1 = {
+  [GITHUB_STAR_CONTRIBUTION_IDS_V1[GITHUB_STAR_STATUS_ACTION_ID_V1]]: {
+    ...common,
+    title: 'Get Happier’s GitHub star status',
+    surfaces: ['ui', 'agent', 'mcp', 'cli'],
+    dangerLevel: 'safe',
+    readOnly: true,
+    resultSchema: GithubStarStatusResultProtocolSchema,
+    run: async (_input: JsonValue, context: PluginInvocationContext) =>
+      (await import('./stars.js')).readGithubStarStatus(context),
+  },
+  [GITHUB_STAR_CONTRIBUTION_IDS_V1[GITHUB_STAR_ACTION_ID_V1]]: {
+    ...common,
+    title: 'Star Happier on GitHub',
+    surfaces: ['ui'],
+    personOnly: true,
+    dangerLevel: 'writesRemote',
+    confirmation: { title: 'Star Happier on GitHub?', body: 'Star the Happier repository with the selected GitHub account.', confirmLabel: 'Star Happier' },
+    confirmationWhen: { presentUserUi: false },
+    resultSchema: GithubStarResultProtocolSchema,
+    run: async (_input: JsonValue, context: PluginInvocationContext) =>
+      (await import('./stars.js')).starHappierOnGithub(context),
+  },
+} as const;

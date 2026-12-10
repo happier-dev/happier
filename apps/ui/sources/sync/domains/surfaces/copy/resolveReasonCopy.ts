@@ -967,10 +967,13 @@ export function resolveMachineTargetUnavailableReasonCopy(details: unknown, mach
 }
 
 /** Home can report Machine custody directly or as the native reason inside a transport refusal. */
-export function resolveMachineCustodyRefusalCopy(code: unknown, cause: ActionFailureCauseV1 | null | undefined): string | null {
+export function isMachineCustodyRefusal(code: unknown, cause: ActionFailureCauseV1 | null | undefined): boolean {
     const nativeReason = cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined;
-    return code === 'custodian_only' || cause?.errorCode === 'custodian_only' || nativeReason === 'custodian_only'
-        ? t('errors.custodianOnly') : null;
+    return code === 'custodian_only' || cause?.errorCode === 'custodian_only' || nativeReason === 'custodian_only';
+}
+
+export function resolveMachineCustodyRefusalCopy(code: unknown, cause: ActionFailureCauseV1 | null | undefined): string | null {
+    return isMachineCustodyRefusal(code, cause) ? t('errors.custodianOnly') : null;
 }
 
 export type MachineUnsupportedOperationContext = Readonly<{

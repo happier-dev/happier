@@ -30,6 +30,7 @@ import {
 import { HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema } from '../../automations/automationApiV3.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 import { SupporterCodeV1Schema } from '../../plans/supporterV1.js';
+import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1, GithubStarResultV1Schema, GithubStarStatusResultV1Schema } from '../../plans/githubStarV1.js';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { TeamRefInputV1Schema } from '../../teams/team.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
@@ -39,6 +40,7 @@ const OpenedSchema = z.strictObject({ opened: z.literal(true) });
 const nonEmpty = z.string().check(z.minLength(1));
 const trimmed = z.string().check(z.trim(), z.minLength(1));
 const natural = z.int().check(z.minimum(0));
+const GithubStarInputSchema = z.strictObject({ machineId: trimmed });
 const BillingCheckoutOpenInputSchema = z.strictObject({
   offerId: trimmed,
   interval: z.enum(['month', 'year', 'once']),
@@ -536,32 +538,36 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     },
   },
   {
-    id: 'github.star.status',
+    id: GITHUB_STAR_STATUS_ACTION_ID_V1,
     title: 'Get GitHub star status',
-    description: 'Check whether the machine GitHub CLI account has starred the Happier repository.',
+    description: 'Check whether the selected machine’s GitHub account has starred the Happier repository.',
     safety: 'safe',
     sideEffectClass: 'read',
-    approval: { result: 'required' },
+    approval: { result: 'none' },
     placements: [],
-    executionPlacement: 'client',
-    surfaces: UI_SURFACES,
-    outputSchema: z.object({ starred: z.boolean() }),
-    inputSchema: EmptyObjectSchema,
-    inputHints: { title: 'Get GitHub star status', fields: [] },
+    executionPlacement: 'machine',
+    surfaces: { ...UI_SURFACES, agent: true, mcp: true, cli: true },
+    originalExecution: { daemonIngressSurfaces: ['ui', 'cli'], machineAdmission: 'custodian_only' },
+    bindings: { mcpToolName: 'github_star_status' },
+    outputSchema: GithubStarStatusResultV1Schema,
+    inputSchema: GithubStarInputSchema,
+    inputHints: { title: 'Get GitHub star status', fields: [{ path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
     // UI only, never agent-reachable: GitHub's terms name automated starring, and approval
     // defaults are user-changeable, so an agent path could become automatic.
-    id: 'github.star',
+    id: GITHUB_STAR_ACTION_ID_V1,
     title: 'Star Happier on GitHub',
-    description: 'Star the Happier repository through the machine GitHub CLI. UI only.',
+    description: 'Star the Happier repository with the selected machine’s GitHub account.',
     safety: 'safe',
     sideEffectClass: 'external',
     approval: { result: 'none' },
     placements: [],
-    executionPlacement: 'client',
+    executionPlacement: 'machine',
     surfaces: UI_SURFACES,
-    inputSchema: EmptyObjectSchema,
+    originalExecution: { daemonIngressSurfaces: ['ui'], machineAdmission: 'custodian_only' },
+    outputSchema: GithubStarResultV1Schema,
+    inputSchema: GithubStarInputSchema,
     inputHints: { title: 'Star Happier on GitHub', fields: [] },
   },
   {
