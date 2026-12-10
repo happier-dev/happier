@@ -3,6 +3,7 @@ import type { DatabaseAccessSummaryV1, DatabaseRelationV1 } from '@happier-dev/p
 import {
   Action,
   Button,
+  ContentInset,
   ErrorState,
   Icon,
   Item,
@@ -194,6 +195,10 @@ function ReviewRow(
       variant="plain"
       size="small"
       title={translate('plugins.database.review.takeBack', 'Take back')}
+      // Several rows each offer Take back: its name says which row it takes back.
+      accessibilityLabel={translate('plugins.database.review.takeBackRow', 'Take back {row}', {
+        row: row.kind === 'insert' ? translate('plugins.database.review.insert', 'New row') : row.label,
+      })}
       onPress={() => props.onTakeBack(row.rowKey)}
     />
   );
@@ -422,6 +427,9 @@ export function StagedReview(
         target, environment: descriptor.origin.environment, policyEnvironmentId: policy.environmentId, onChanged: refreshAccess,
       }) : null}
       {refusalStands && policyRefusal && policy && target ? host?.renderEnvironmentAccessSettings?.({ target, policy, onEditingAllowed }) : null}
+      {/* The notice and the footer stand on the page's text edge, as the header and the rows above them do. */}
+      <ContentInset>
+      <Stack gap="large">
       {descriptor.endpointTrust === 'encrypted_unverified'
         ? <Text tone="secondary" value={translateUnverifiedServerNotice(translate)} />
         : null}
@@ -440,6 +448,8 @@ export function StagedReview(
           }
         />
       </ModalCardFooterActions>
+      </Stack>
+      </ContentInset>
     </Stack>
   );
 }

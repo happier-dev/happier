@@ -39,7 +39,7 @@ function projectColumnWithIndex(column: DatabaseColumnV1, indexed?: IndexedStruc
     const identifierLabel = indexed === undefined && column.semanticType === 'integer'
         && (/(?:^|_)(?:id|key)$/i.test(column.name) || /[a-z0-9](?:Id|ID|Key)$/.test(column.name));
     return { name: column.name, typeLabel: column.nativeType, kind: cellKinds[column.semanticType],
-        primaryKey: indexed?.primaryKey.has(column.name), identifierLabel,
+        primaryKey: indexed?.primaryKey.has(column.name), identifierLabel, nullable: column.nullable !== false,
         ...(foreign && foreignColumn ? { foreignKey: { ...foreign, schema: foreign.target.schema, table: foreign.target.name, column: foreignColumn } } : {}) };
 }
 
@@ -48,7 +48,7 @@ export function projectColumn(column: DatabaseColumnV1, structure?: DatabaseRela
     const foreign = structure.foreignKeys.find(key => key.columns.includes(column.name));
     const foreignColumn = foreign?.targetColumns[foreign.columns.indexOf(column.name)];
     return { name: column.name, typeLabel: column.nativeType, kind: cellKinds[column.semanticType],
-        primaryKey: structure.primaryKey.includes(column.name), identifierLabel: false,
+        primaryKey: structure.primaryKey.includes(column.name), identifierLabel: false, nullable: column.nullable !== false,
         ...(foreign && foreignColumn ? { foreignKey: { ...foreign, schema: foreign.target.schema, table: foreign.target.name, column: foreignColumn } } : {}) };
 }
 

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { Platform, View, type ViewStyle } from 'react-native';
 import { HappierResizeHandle } from '../layout/resize/HappierResizeHandle.js';
 import { HappierPageBarFrameProvider } from '../layout/pageBarFrame.js';
@@ -59,6 +59,37 @@ const hiddenStyle: ViewStyle = { display: 'none' };
 const SEAM_HANDLE_WIDTH_PX = 10;
 
 /**
+ * Where the panes stack, the list comes back when the detail it pushed goes away (Back). The detail's focused
+ * control is hidden or gone by then, so focus returns to the list entry that last held it (the one that opened the
+ * detail) instead of falling to the document. Focus the person has already placed elsewhere stays where it is.
+ */
+function useStackedBackFocusReturn(listPaneRef: RefObject<View | null>, detailPaneRef: RefObject<View | null>, listVisible: boolean): void {
+  const opener = useRef<HTMLElement | null>(null);
+  const listWasHidden = useRef(!listVisible);
+  useLayoutEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const list = listPaneRef.current as unknown as HTMLElement | null;
+    if (typeof list?.addEventListener !== 'function') return;
+    const remember = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement) opener.current = event.target;
+    };
+    list.addEventListener('focusin', remember);
+    return () => list.removeEventListener('focusin', remember);
+  }, [listPaneRef]);
+  useLayoutEffect(() => {
+    const returning = listWasHidden.current && listVisible;
+    listWasHidden.current = !listVisible;
+    if (Platform.OS !== 'web' || !returning) return;
+    const entry = opener.current;
+    const list = listPaneRef.current as unknown as HTMLElement | null;
+    if (entry === null || typeof list?.contains !== 'function' || !list.contains(entry)) return;
+    const active = entry.ownerDocument.activeElement;
+    const detail = detailPaneRef.current as unknown as HTMLElement | null;
+    if (active === null || active === entry.ownerDocument.body || detail?.contains(active) === true) entry.focus();
+  }, [detailPaneRef, listPaneRef, listVisible]);
+}
+
+/**
  * The Collection's `split` geometry: a measured composition, not a selection or navigation owner.
  * Both pane hosts keep their identity across split/stacked transitions. Inactive content stays
  * mounted but has no layout, pointer target or accessibility presence.
@@ -106,11 +137,15 @@ export function HappierListDetailLayout({
   const listVisible = !detailActive || split !== null || stackedPane === 'list';
   const detailVisible = idle || (detailActive && (split !== null || stackedPane === 'detail'));
   const detailIsPage = layout?.mode === 'stacked' && detailVisible && !listVisible;
+  const listPaneRef = useRef<View>(null);
+  const detailPaneRef = useRef<View>(null);
+  useStackedBackFocusReturn(listPaneRef, detailPaneRef, listVisible);
 
   const panes = (
       <View {...(header === undefined ? { ref: viewportRef, testID, onLayout } : {})}
         style={[fillStyle, { flexDirection: 'row', gap }, header === undefined ? style : null]}>
         <View
+          ref={listPaneRef}
           testID={listTestID}
           aria-hidden={!listVisible || undefined}
           accessibilityElementsHidden={!listVisible}
@@ -137,6 +172,7 @@ export function HappierListDetailLayout({
           }}
         /> : null}
         <View
+          ref={detailPaneRef}
           testID={detailTestID}
           aria-hidden={!detailVisible || undefined}
           accessibilityElementsHidden={!detailVisible}

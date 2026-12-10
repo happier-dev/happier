@@ -42,7 +42,6 @@ import {
 import {
   WorkbenchProvider,
   useRelationPage,
-  useWorkbenchCellState,
   useWorkbenchColumnWidths,
   useWorkbenchDraft,
   useWorkbenchInstance,
@@ -94,7 +93,10 @@ const StagedCell = React.memo(function StagedCell(
             variant="code"
           />
         ) : (
-          <CellText cell={cell} translate={props.translate} identifier={isIdentifierColumn(props.column)} />
+          // The value takes the room the mark leaves and ends in an ellipsis inside its column, never over the next.
+          <Stack grow>
+            <CellText cell={cell} translate={props.translate} identifier={isIdentifierColumn(props.column)} />
+          </Stack>
         )}
       </Row>
     );
@@ -117,6 +119,8 @@ function RowDetail(
     row: PageRow;
     columns: readonly PageColumn[];
     relation: DatabaseRelationV1;
+    /** The relation's staged-edits key: each field shows what is staged for it. */
+    reviewKey: string;
     editable: boolean;
     editCell: CollectionTableCell | null;
     reason?: string;
@@ -236,6 +240,7 @@ function RowDetail(
             editRequest={props.editCell?.rowKey === props.row.rowKey &&
               (props.editCell.columnKey ?? props.columns[0]?.name) === column.name ? props.editCell : null}
             rowKey={props.row.rowKey}
+            reviewKey={props.reviewKey}
             onStage={stage}
             translate={translate}
             tools={props.tools}
@@ -396,6 +401,15 @@ function rowIdentity(
     reviewLabel: [unkeyed, named >= 0 ? title : null].filter(Boolean).join(' · ') };
 }
 
+/** The field keeps its own draft until it commits; the row needs only the committed value. */
+const ignoreDraft = () => {};
+
+/** Whether a staged value is the loaded one again: NULL equals only NULL, text only the same text. */
+function sameValue(next: DatabaseValueV1, loaded: DatabaseCellV1 | undefined): boolean {
+  if (next.type === 'null') return loaded?.type === 'null';
+  return next.type === 'text' && loaded?.type === 'text' && loaded.value === next.value;
+}
+
 function isTextEditorCell(column: PageColumn | undefined, cell: DatabaseCellV1 | undefined): boolean {
   return column?.kind === 'text' && (cell?.type === 'text' || cell?.type === 'null');
 }
@@ -408,6 +422,7 @@ function RowField(
     hasIdentity: boolean;
     editRequest: CollectionTableCell | null;
     rowKey: string;
+    reviewKey: string;
     onStage: (column: string, value: DatabaseValueV1 | null) => void;
     translate: PluginTranslate;
     tools: ValueTools;
@@ -416,7 +431,7 @@ function RowField(
     showDivider?: boolean;
   }>,
 ) {
-  const state = useWorkbenchCellState(props.rowKey, props.column.name);
+  const { state, staged } = useWorkbenchStagedCell(props.reviewKey, props.rowKey, props.column.name);
   const divider = props.showDivider === undefined ? {} : { showDivider: props.showDivider };
   const shown = presentCell(props.cell, props.translate, { identifier: isIdentifierColumn(props.column) });
   // Text-like values edit in place; other kinds, cut values and binary stay read-only here.
@@ -425,10 +440,12 @@ function RowField(
   React.useLayoutEffect(() => {
     if (textual && props.editRequest !== null) focusTarget.focus();
   }, [focusTarget, props.editRequest, textual]);
-  const original = props.cell?.type === 'text' ? props.cell.value : '';
-  const [value, setValue] = React.useState(original);
-  const stage = (next: string) =>
-    props.onStage(props.column.name, next === original ? null : { type: 'text', value: next });
+  // The field stands for what is staged, else what was loaded. NULL and empty text stay two values: NULL shows as the
+  // field's NULL cue, empty text as an empty field, and each is staged by name, never inferred from a blank field.
+  const current = state.kind === 'edited' && staged?.kind === 'value' ? staged.cell : props.cell;
+  const isNull = current?.type === 'null';
+  const stage = (next: DatabaseValueV1) =>
+    props.onStage(props.column.name, sameValue(next, props.cell) ? null : next);
   // The name leads; its type (and whether it is the key, or where it points) is the quiet line under it, the value
   // stands beside it or, when long, beneath (lab dbBrowse/longValue).
   const reference = props.foreignKey && props.cell?.type !== 'null' ? props.foreignKey : undefined;
@@ -509,39 +526,51 @@ function RowField(
       accessoryBelow
       accessory={
         <Stack gap="small">
-          {long ? (
-            // A long value is read whole and edited in place (lab dbBrowse/longValue): the field grows with its text,
-            // Return is a new line, and leaving the field stages what changed.
-            <TextField
-              presentation="field"
-              multiline
-              minLines={1}
-              label={props.column.name}
-              focusTarget={focusTarget}
-              value={original}
-              onChange={setValue}
-              onCommit={stage}
-              autoCorrect={false}
-              autoCapitalize="none"
-            />
-          ) : (
-            <TextField
-              label={props.column.name}
-              focusTarget={focusTarget}
-              value={value}
-              onChange={setValue}
-              autoCorrect={false}
-              autoCapitalize="none"
-              onSubmitEditing={() => stage(value)}
-            />
-          )}
-          {reference ? (
-            <Button
-              variant="plain"
-              size="small"
-              title={props.translate('plugins.database.row.openReference', 'Open in {table}', { table: reference.table })}
-              onPress={() => props.tools.openReference(props.rowKey, reference.name)}
-            />
+          {/* One field edits every text value in place and stages on leaving it (Tab, a click elsewhere) or on
+              submit. A long value is read whole (lab dbBrowse/longValue): the field grows and Return is a new line.
+              The stored text is kept exactly, its spaces included. */}
+          <TextField
+            presentation="field"
+            {...(long ? { multiline: true, minLines: 1 } : {})}
+            label={props.column.name}
+            focusTarget={focusTarget}
+            value={current?.type === 'text' ? current.value : ''}
+            {...(isNull ? { placeholder: 'NULL' } : {})}
+            onChange={ignoreDraft}
+            onCommit={(draft) => stage({ type: 'text', value: draft })}
+            trim={false}
+            autoCorrect={false}
+            autoCapitalize="none"
+          />
+          {reference || isNull || props.column.nullable ? (
+            <Row gap="small" wrap>
+              {isNull ? (
+                <Button
+                  variant="plain"
+                  size="small"
+                  title={props.translate('plugins.database.row.setEmpty', 'Set to empty text')}
+                  accessibilityLabel={props.translate('plugins.database.row.setEmptyNamed', 'Set {column} to empty text', { column: props.column.name })}
+                  onPress={() => stage({ type: 'text', value: '' })}
+                />
+              ) : props.column.nullable ? (
+                // Unknown nullability still offers NULL: the engine refuses it at Apply and the change stays staged.
+                <Button
+                  variant="plain"
+                  size="small"
+                  title={props.translate('plugins.database.row.setNull', 'Set to NULL')}
+                  accessibilityLabel={props.translate('plugins.database.row.setNullNamed', 'Set {column} to NULL', { column: props.column.name })}
+                  onPress={() => stage({ type: 'null' })}
+                />
+              ) : null}
+              {reference ? (
+                <Button
+                  variant="plain"
+                  size="small"
+                  title={props.translate('plugins.database.row.openReference', 'Open in {table}', { table: reference.table })}
+                  onPress={() => props.tools.openReference(props.rowKey, reference.name)}
+                />
+              ) : null}
+            </Row>
           ) : null}
         </Stack>
       }
@@ -855,6 +884,7 @@ export function RelationData(
               incoming={page.incomingForeignKeys ?? NO_INCOMING}
               uniqueColumns={page.uniqueColumns ?? NO_UNIQUE}
               inlineHeader={detailContext.headerHosted ? null : { onClose: closeRow }}
+              reviewKey={reviewKey}
               editable={page.capabilities.edit}
               editCell={editCell}
               reason={databaseWriteAccessReason(translate, page.accessReason, page.environmentAccess) ?? page.capabilities.reason}

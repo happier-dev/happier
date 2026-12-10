@@ -1219,42 +1219,6 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it('keeps the Overview directory and Insights idle when the row page changes', async () => {
-    const targetKey = databaseTargetKey(descriptor);
-    const directoryCommits = vi.fn();
-    const insightsCommits = vi.fn();
-    function MountedOverview(context: RenderContext) {
-      const instance = useWorkbenchMount(context, { scope, descriptor }, {
-        targetKey, mode: 'overview', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
-      }, { pageLocation: false });
-      if (!instance) return null;
-      return <WorkbenchProvider instance={instance}>
-        <Button title="Change row page" onPress={() => {
-          const location = instance.local.get('location');
-          instance.local.set('location', { ...location, page: { ...location.page, offset: 50 } });
-        }} />
-        <Profiler id="directory" onRender={directoryCommits}><TableDirectory targetKey={targetKey} /></Profiler>
-        <Profiler id="insights" onRender={insightsCommits}><InsightsPane targetKey={targetKey} /></Profiler>
-      </WorkbenchProvider>;
-    }
-    const fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'navigation-commits', mountNonce: 'navigation-commits' },
-      authorPlugin: { id: 'happier.database', version: '0.0.0' },
-      surface: defineUiSurface(MountedOverview),
-      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]) },
-    });
-    try {
-      await settle(20);
-      expect(await fixture.getByText('invoices')).toBeTruthy();
-      directoryCommits.mockClear();
-      insightsCommits.mockClear();
-      await fixture.press(await fixture.getByRole('button', { name: 'Change row page' }));
-      await settle();
-      expect([directoryCommits.mock.calls.length, insightsCommits.mock.calls.length]).toEqual([0, 0]);
-    } finally { await fixture.dispose(); }
-  });
-
   it.each([
     ['rail', DATABASE_SCHEMAS_LIST_ACTION_ID_V1],
     ['rail', DATABASE_RELATIONS_LIST_ACTION_ID_V1],
@@ -1304,6 +1268,42 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('invoices')).toBeTruthy();
       expect((await fixture.getAllByRole('button')).map(button => button.name)).not.toContain('Try again');
       expect(executeAction.mock.calls.map(([request]) => request.action)).toEqual([failedAction]);
+    } finally { await fixture.dispose(); }
+  });
+
+  it('keeps the Overview directory and Insights idle when the row page changes', async () => {
+    const targetKey = databaseTargetKey(descriptor);
+    const directoryCommits = vi.fn();
+    const insightsCommits = vi.fn();
+    function MountedOverview(context: RenderContext) {
+      const instance = useWorkbenchMount(context, { scope, descriptor }, {
+        targetKey, mode: 'overview', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
+      }, { pageLocation: false });
+      if (!instance) return null;
+      return <WorkbenchProvider instance={instance}>
+        <Button title="Change row page" onPress={() => {
+          const location = instance.local.get('location');
+          instance.local.set('location', { ...location, page: { ...location.page, offset: 50 } });
+        }} />
+        <Profiler id="directory" onRender={directoryCommits}><TableDirectory targetKey={targetKey} /></Profiler>
+        <Profiler id="insights" onRender={insightsCommits}><InsightsPane targetKey={targetKey} /></Profiler>
+      </WorkbenchProvider>;
+    }
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'navigation-commits', mountNonce: 'navigation-commits' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: defineUiSurface(MountedOverview),
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]) },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('invoices')).toBeTruthy();
+      directoryCommits.mockClear();
+      insightsCommits.mockClear();
+      await fixture.press(await fixture.getByRole('button', { name: 'Change row page' }));
+      await settle();
+      expect([directoryCommits.mock.calls.length, insightsCommits.mock.calls.length]).toEqual([0, 0]);
     } finally { await fixture.dispose(); }
   });
 
@@ -3030,7 +3030,8 @@ describe('Database workbench surfaces', () => {
         await fixture.press(await fixture.getByRole('button', { name: 'Review' }));
         expect(await fixture.getByRole('heading', { name: 'Review 1 change' })).toBeTruthy();
       }
-      await fixture.press(await fixture.getByRole('button', { name: 'Take back' }));
+      // Take back names the row it takes back.
+      await fixture.press(await fixture.getByRole('button', { name: 'Take back New row' }));
       expect(await fixture.findByRole('button', { name: '48212' })).toBeTruthy();
       expect(await fixture.queryByRole('button', { name: 'Review' })).toBeUndefined();
       expect(executeAction).not.toHaveBeenCalled();
@@ -3344,7 +3345,7 @@ describe('Database workbench surfaces', () => {
       const mounted = document.querySelectorAll('[data-testid="database-workbench-review-row"]').length;
       expect(mounted).toBeGreaterThan(0);
       expect(mounted).toBeLessThan(rows);
-      await fixture.press((await fixture.getAllByRole('button', { name: 'Take back' }))[0]!);
+      await fixture.press(await fixture.getByRole('button', { name: 'Take back invoice 0' }));
       expect(await fixture.getByRole('heading', { name: `Review ${rows - 1} changes` })).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
@@ -3430,6 +3431,62 @@ describe('Database workbench surfaces', () => {
       });
       await settle(10);
       expect(await fixture.findByRole('button', { name: 'Review' })).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+  it('stages typed NULL over text, empty text over NULL, and a short field on leaving it (U3)', async () => {
+    const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
+    const daemon = daemonAnswers([writable], true);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'null-empty', mountNonce: 'null-empty' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: writable }), subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true }, overlays: true }),
+      handlers: { ...connectionResourceHandlers(writable), async executeAction(request) {
+        if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return daemon(request);
+        return projectNativeJsonValueForTransport({ ok: true, operation: 'rows.read', result: {
+          columns: [
+            { name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false },
+            { name: 'number', nativeType: 'text', semanticType: 'text', nullable: false },
+            { name: 'status', nativeType: 'text', semanticType: 'text', nullable: true },
+            { name: 'note', nativeType: 'text', semanticType: 'text', nullable: true },
+          ],
+          rows: [{ identity: { key: [{ column: 'id', value: { type: 'integer', value: '48212' } }] }, cells: [
+            { type: 'integer', value: '48212' }, { type: 'text', value: 'INV-2026-04812' },
+            { type: 'null' }, { type: 'text', value: 'Net 30' },
+          ] }],
+          estimate: '1', completeness: { complete: true },
+        } });
+      } },
+    });
+    try {
+      await settle(20);
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: '48212' })); });
+      await settle(20);
+      // A NULL value says so in its field; it never reads as an empty string.
+      expect(document.querySelector<HTMLInputElement>('input[aria-label="status"]')?.placeholder).toBe('NULL');
+      expect(document.querySelector<HTMLInputElement>('input[aria-label="note"]')?.placeholder).not.toBe('NULL');
+      // A column that can't hold NULL offers no way to set it.
+      expect(await fixture.queryByRole('button', { name: 'Set number to NULL' })).toBeUndefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Set status to empty text' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Set note to NULL' }));
+      expect(document.querySelector<HTMLInputElement>('input[aria-label="note"]')?.placeholder).toBe('NULL');
+      // A short field stages when focus leaves it (Tab or a click elsewhere), not only on Return.
+      const number = document.querySelector<HTMLInputElement>('input[aria-label="number"]')!;
+      await act(async () => {
+        number.focus();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(number, 'INV-2026-04813 ');
+        number.dispatchEvent(new Event('input', { bubbles: true }));
+        number.blur();
+      });
+      await settle(10);
+      await fixture.press(await fixture.findByRole('button', { name: 'Review' }));
+      expect(document.querySelector('[aria-label="status changed from NULL to empty"]')).toBeTruthy();
+      expect(document.querySelector('[aria-label="note changed from Net 30 to NULL"]')).toBeTruthy();
+      expect(document.querySelector('[aria-label="number changed from INV-2026-04812 to INV-2026-04813"]')).toBeTruthy();
+      // The stored text is kept exactly, its trailing space included (the spoken label normalizes spaces).
+      expect([...document.querySelectorAll('[data-testid="database-workbench-review-change"]')].map(node => node.textContent))
+        .toContain('numberINV-2026-04812→INV-2026-04813 ');
     } finally { await fixture.dispose(); }
   });
   it('names the tables that point at an open row and opens their rows filtered to it', async () => {

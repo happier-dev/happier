@@ -171,6 +171,8 @@ export type TextFieldProps = Readonly<{
   kind?: 'text' | 'integer' | 'decimal';
   /** A number that may be left empty ("not set"); otherwise an emptied number returns to `value`. */
   allowEmpty?: boolean;
+  /** `field` with `onCommit`: text is trimmed when saved unless this is `false` (a stored value whose spaces count). */
+  trim?: boolean;
   /** `field` only: the value is an identifier, path or header value, set in the host's mono face once typed. */
   monospace?: boolean;
   /** `multiline` `field` or `document`: starts this many lines tall and grows with what is typed (a one-line comment box). */
@@ -207,6 +209,7 @@ function TextFieldControl(props: Omit<TextFieldProps, 'dictation'>): ReactElemen
     onCommit,
     kind,
     allowEmpty,
+    trim,
     error,
     ...rest
   } = props;
@@ -242,6 +245,7 @@ function TextFieldControl(props: Omit<TextFieldProps, 'dictation'>): ReactElemen
           onCommit={onCommit}
           kind={kind ?? 'text'}
           allowEmpty={allowEmpty}
+          trim={trim}
           error={error}
           fieldColors={fieldColors}
           controlRef={focusBinding}
@@ -281,9 +285,9 @@ function CommittingFieldTextField(props: Omit<TextFieldProps, 'dictation' | 'lab
   fieldColors: NonNullable<HappierTextFieldProps['fieldColors']>;
   controlRef: HappierTextFieldProps['controlRef'];
 }>): ReactElement {
-  const { value, onChange, onCommit, kind, allowEmpty, error, fieldColors, controlRef, onSubmitEditing, onEscape, ...rest } = props;
+  const { value, onChange, onCommit, kind, allowEmpty, trim, error, fieldColors, controlRef, onSubmitEditing, onEscape, ...rest } = props;
   const theme = usePluginTheme();
-  const field = useHappierFieldValueDraft({ value, onCommit, onDraftChange: onChange, kind, allowEmpty });
+  const field = useHappierFieldValueDraft({ value, onCommit, onDraftChange: onChange, kind, allowEmpty, trim });
   return (
     <HappierTextField
       {...rest}

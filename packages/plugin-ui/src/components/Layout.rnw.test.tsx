@@ -141,6 +141,41 @@ describe('plugin-ui semantic layout', () => {
     }
   });
 
+  it.each(['detail', 'body'] as const)('returns focus to the list entry that opened the stacked detail on Back (focus was on %s)', async (focusAtBack) => {
+    // A phone pushes the detail over the list; Back shows the list again. Focus goes back to the entry the person
+    // opened, never to the document body (F13 phone Back).
+    const context = createSurfaceContext();
+    const hostApi = createHostApiStub(context);
+    const content = (pane: 'list' | 'detail') => (
+      <PluginUiProvider hostApi={hostApi} context={context}>
+        <ListDetailLayout
+          testID="panes"
+          listTestID="list-pane"
+          detailTestID="detail-pane"
+          minListWidth={300}
+          minDetailWidth={400}
+          preferredListRatio={0.4}
+          stackedPane={pane}
+          list={<Stack><Button title="Rows" /><Button title="Structure" /></Stack>}
+          detail={<Button title="Detail action" />}
+        />
+      </PluginUiProvider>
+    );
+    const mount = mountThroughReactNativeWeb(content('list'));
+    const handler = Reflect.get(mount.container.querySelector('[data-testid="panes"]')!, DOM_LAYOUT_HANDLER_NAME) as (event: unknown) => void;
+    act(() => handler({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } }));
+    const buttons = (pane: string) => Array.from(mount.container.querySelectorAll<HTMLElement>(`[data-testid="${pane}"] [role="button"]`));
+    try {
+      const opener = buttons('list-pane').find(node => node.textContent === 'Structure')!;
+      act(() => opener.focus());
+      await mount.render(content('detail'));
+      act(() => buttons('detail-pane')[0]!.focus());
+      if (focusAtBack === 'body') act(() => (document.activeElement as HTMLElement | null)?.blur());
+      await mount.render(content('list'));
+      expect(document.activeElement).toBe(opener);
+    } finally { mount.unmount(); }
+  });
+
   it('keeps both pane instances while selection and measured width change', async () => {
     function Counter() {
       const [count, setCount] = useState(0);

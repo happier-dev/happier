@@ -259,6 +259,14 @@ describe('HappierPageSectionHeader action placement', () => {
     />
   );
 
+  it('titles a page section as a level-2 heading under the page title, as the host section does', () => {
+    const view = mountThroughReactNativeWeb(header(null));
+    const headings = Array.from(view.container.querySelectorAll<HTMLElement>('h1, h2, h3, [role="heading"]'));
+    expect(headings.map(node => [node.textContent, node.tagName, node.getAttribute('aria-level')]))
+      .toEqual([['Directory', 'H2', '2']]);
+    view.unmount();
+  });
+
   it('observes the header even when its action arrives after the first paint', async () => {
     // A directory's "+ Add source" is offered once the sources have loaded, so the header mounts
     // without it. React Native Web decides whether to observe a view's size only at mount, so a

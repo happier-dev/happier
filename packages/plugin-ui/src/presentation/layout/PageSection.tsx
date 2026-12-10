@@ -130,6 +130,8 @@ export function HappierPageSectionText(props: Readonly<{ role: 'sectionTitle' | 
   return (
     <HappierText
       accessibilityRole={title ? 'header' : undefined}
+      // A section stands under its page's title (level 1), as Happier core's own section titles do.
+      aria-level={title ? 2 : undefined}
       style={[
         resolveHappierPageTextStyle(props.role, typography),
         title ? null : { marginTop: 2 },
