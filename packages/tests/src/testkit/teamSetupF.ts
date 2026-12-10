@@ -107,7 +107,14 @@ export async function startTeamSetupFFixture(params: Readonly<{
         session: Readonly<{ sessionId: string; logPath: string }>, actionId: ActionId, input: unknown,
         options?: Readonly<{ actionRequestId?: string; waitForTerminal?: boolean }>) {
         const requestId = options?.actionRequestId ?? randomUUID();
-        const sent = await account.execute('session.message.send', { sessionId: session.sessionId,
+        const resolveSendPrompt = async () => {
+          const { machineId } = await account.readSessionMetadata(session.sessionId);
+          return typeof machineId === 'string' && machineId.length > 0
+            ? core.resolveSessionControlExecute(account, { target: { serverId, machineId } })
+            : account.execute;
+        };
+        const sendPrompt = await resolveSendPrompt();
+        const sent = await sendPrompt('session.message.send', { sessionId: session.sessionId,
           message: `SESSION_MCP_ACTION_JSON:${JSON.stringify({ requestId, actionId, input,
             actionRequestId: options?.actionRequestId })}`, reply: 'none' });
         if (!sent.ok) throw createActionExecuteFailureError(sent);
