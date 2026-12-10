@@ -1591,6 +1591,52 @@ test('the rolling broad report replaces the legacy backlog with one HEAD range o
   assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), '');
 });
 
+test('rolling Action drift reports the generator and the first closure touch in its window', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { repo, commit } = await workspace(t);
+  const base = await commit('packages/plugin-sdk/package.json', '{"name":"@x/plugin-sdk","dependencies":{"@x/protocol":"workspace:*","@x/leaf":"workspace:*"}}');
+  const unrelated = await commit('apps/desktop/src/index.ts', 'export const value = 2;');
+  const firstTouch = await commit('packages/leaf/src/index.ts', 'export const value = 2;');
+  const culprit = await commit('packages/protocol/src/index.ts', 'export const value = 2;');
+  const head = await commit('apps/desktop/src/index.ts', 'export const value = 3;');
+  const state = join(repo, '.git/typecheck-state');
+  const runner = join(repo, 'scripts/workspaces/runCommitPostChecks.sh');
+  const output = 'packages/plugin-sdk/src/actions/dtos/pluginActionDtoSupport.generated.ts';
+  await mkdir(state);
+  await mkdir(dirname(runner), { recursive: true });
+  await writeFile(runner, [
+    'case "$2" in',
+    `${culprit}|${head})`,
+    `  printf 'HAPPIER_POST_COMMIT_FAILURE\\tEntry load (plugin-sdk-action-type-map)\\t%s\\t%s\\n' ${output} ${output}`,
+    '  exit 10;;',
+    'esac',
+  ].join('\n'));
+  const posts = [];
+  const run = () => rollingBroadReport({ repo, recorded: base, head,
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, post: entry => posts.push(entry) });
+  assert.equal(await run(), 10);
+  assert.equal(posts.length, 1);
+  assert.ok(posts[0].includes(`First Action generator input change in this window was \`${firstTouch}\``));
+  assert.ok(posts[0].includes('pnpm --filter @happier-dev/plugin-sdk generate:action-type-map'));
+  assert.ok(posts[0].includes(`The exact commit ${culprit} adds`));
+  assert.ok(!posts[0].includes(unrelated));
+
+  // If historical replay cannot attribute the drift, preserve the current RED
+  // with the repair command and the independently known first input touch.
+  await writeFile(runner, [
+    `if [ "$2" != ${head} ]; then exit 75; fi`,
+    `printf 'HAPPIER_POST_COMMIT_FAILURE\\tgenerated output freshness\\t%s\\t%s\\n' ${output} ${output}`,
+    'exit 10',
+  ].join('\n'));
+  posts.length = 0;
+  assert.equal(await run(), 10);
+  assert.equal(posts.length, 1);
+  assert.ok(posts[0].includes('could not establish the introducing commit'));
+  assert.ok(posts[0].includes(`First Action generator input change in this window was \`${firstTouch}\``));
+  assert.ok(posts[0].includes('pnpm --filter @happier-dev/plugin-sdk generate:action-type-map'));
+});
+
 test('a broad HEAD RED survives a historical attribution refusal', { skip: process.platform === 'win32' }, async t => {
   const { repo, commit } = await workspace(t);
   const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();

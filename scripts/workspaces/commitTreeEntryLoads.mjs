@@ -1164,26 +1164,40 @@ async function actionDtoInstalledInputs({ installDir, env }) {
   return JSON.stringify([state.identity, state.completedGeneration]);
 }
 
-/** The Action producer reads the Protocol schema graph and authored SDK declarations.
- * Include the whole source and workspace-resolution closure so new paths and changes
- * to indirect schema imports are visible before any generator or compiler starts.
- */
+/** The Action producer reads Protocol schemas, authored SDK declarations, and their resolution inputs. */
+function actionDtoInputRoots(git, tree) {
+  const packages = treeWorkspacePackages(git, tree);
+  const roots = ['packages/plugin-sdk', 'packages/protocol', 'packages/cli-common'];
+  const names = [...packages].filter(([, { root }]) => roots.includes(root)).map(([name]) => name);
+  const closure = [...workspaceSourcePackageClosure(packages, names)].map(name => packages.get(name).root);
+  return [...new Set([...roots, ...closure]),
+    'pnpm-workspace.yaml', 'pnpm-lock.yaml', '.npmrc', '.github/feature-policy', 'patches',
+    'apps/stack/scripts/build', 'apps/stack/scripts/utils/proc', ENTRY_LOAD_PATH, ENTRY_GRAPHS_PATH,
+    'scripts/workspaces/workspaceBundleLock.mjs', 'scripts/workspaces/commitWriterLock.mjs',
+    'scripts/workspaces/commitProducerClosure.mjs', 'scripts/workspaces/commitSharedIndex.mjs'];
+}
+
+export function actionDtoDriftRepair({ repo, base, head, failure }) {
+  const { check, path } = failure ?? {};
+  const dtoOutput = path && (DTO_REPLAY_OUTPUT.test(path)
+    || path === 'packages/protocol/src/actions/clientRoutedActionIds.generated.ts'
+    || path === 'packages/protocol/src/tools/autoApprovedNames.generated.ts');
+  if (check !== `Entry load (${ACTION_DTO_GRAPH})` && !(check === 'generated output freshness' && dtoOutput)) return;
+  const git = gitAt(repo);
+  const paths = [...new Set([...actionDtoInputRoots(git, base), ...actionDtoInputRoots(git, head)])];
+  // A package can enter the closure only by changing an already-reachable manifest.
+  const first = git(['log', '--first-parent', '--full-history', '--reverse', '--format=%H', `${base}..${head}`,
+    '--', ...paths, ':(top,glob)*.json', ':(top,glob)*.d.ts', ':(top,glob)*.d.cts', ':(top,glob)*.d.mts'])
+    .toString().trim().split('\n')[0];
+  return { first, command: 'pnpm --filter @happier-dev/plugin-sdk generate:action-type-map' };
+}
+
 async function actionDtoVerdictFile({ repo, tree, root, env }, installed) {
   const dir = verifiedGraphCacheDirectory(root, 'action-dtos-v1');
   if (!dir) return null;
   const git = gitAt(repo);
-  const packages = treeWorkspacePackages(git, tree);
-  const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
-  const roots = ['packages/plugin-sdk', 'packages/protocol', 'packages/cli-common'];
-  const names = [...packages].filter(([, { root }]) => roots.includes(root)).map(([name]) => name);
-  const closure = [...workspaceSourcePackageClosure(packages, names)].map(name => packages.get(name).root);
-  // Directory entries are Git Merkle nodes, so their IDs include every path,
-  // mode and blob under them, including all checked generated outputs.
-  const records = git(['ls-tree', '-z', tree, '--', ...new Set([...roots, ...closure]),
-    'pnpm-workspace.yaml', 'pnpm-lock.yaml', '.npmrc', '.github/feature-policy', 'patches',
-    'apps/stack/scripts/build', 'apps/stack/scripts/utils/proc', ENTRY_LOAD_PATH, ENTRY_GRAPHS_PATH,
-    'scripts/workspaces/workspaceBundleLock.mjs', 'scripts/workspaces/commitWriterLock.mjs',
-    'scripts/workspaces/commitProducerClosure.mjs', 'scripts/workspaces/commitSharedIndex.mjs']);
+  // Directory entries are Git Merkle nodes, including all checked generated outputs.
+  const records = git(['ls-tree', '-z', tree, '--', ...actionDtoInputRoots(git, tree)]);
   const rootResolution = git(['ls-tree', '-z', tree]).toString().split('\0').filter(line => {
     const [header, path] = line.split('\t');
     return header.includes(' blob ') && /(?:\.json$|\.d\.[cm]?ts$)/u.test(path);
