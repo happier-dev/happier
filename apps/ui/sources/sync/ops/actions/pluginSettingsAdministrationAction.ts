@@ -262,6 +262,10 @@ export function createUiPluginSettingsAdministrationAction(
                     || !arePluginMachineExecutionOriginsEqual(declaration.installedPackage.executionOrigin, selectedSource.origin)) return null;
                 groups = declaration.editableSettingsGroups;
             } else {
+                // An Account Action can be this plugin's first reader: demand its Availability, never only observe it.
+                // An unreadable Availability reads as an unavailable declaration below; a retired lifetime still refuses.
+                await reader.ensureCurrentAccountExecution(input.pluginId).catch(() => undefined);
+                assertCurrent();
                 const declaration = reader.readCurrentSettingsDeclaration({ pluginId: input.pluginId });
                 if (declaration.kind === 'available') {
                     const { projectPluginSettingsContributionV2 } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
