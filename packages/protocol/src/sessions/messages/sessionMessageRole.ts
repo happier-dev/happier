@@ -12,7 +12,7 @@ export function mayBeMemoryIndexableMainTranscriptAppend(message: Readonly<{
   sidechainId: string | null;
   messageRole: SessionMessageRole | null;
 }>): boolean {
-  return message.sidechainId === null && (message.messageRole === null || message.messageRole === 'unknown'
+  return message.sidechainId === null && (message.messageRole === null
     || SESSION_MEMORY_TRANSCRIPT_ROLES.some(role => role === message.messageRole));
 }
 

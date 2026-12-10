@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import * as protocol from '../../index.js';
+import { mayBeMemoryIndexableMainTranscriptAppend } from './sessionMessageRole.js';
 
 describe('session message role schema', () => {
   it('accepts supported role metadata values', () => {
@@ -10,6 +11,15 @@ describe('session message role schema', () => {
     expect(schema.safeParse('agent').success).toBe(true);
     expect(schema.safeParse('event').success).toBe(true);
     expect(schema.safeParse('unknown').success).toBe(true);
+  });
+
+  it('matches the main transcript roles returned by the Memory page, including legacy null rows', () => {
+    expect(mayBeMemoryIndexableMainTranscriptAppend({ sidechainId: null, messageRole: null })).toBe(true);
+    expect(mayBeMemoryIndexableMainTranscriptAppend({ sidechainId: null, messageRole: 'user' })).toBe(true);
+    expect(mayBeMemoryIndexableMainTranscriptAppend({ sidechainId: null, messageRole: 'agent' })).toBe(true);
+    expect(mayBeMemoryIndexableMainTranscriptAppend({ sidechainId: null, messageRole: 'event' })).toBe(false);
+    expect(mayBeMemoryIndexableMainTranscriptAppend({ sidechainId: null, messageRole: 'unknown' })).toBe(false);
+    expect(mayBeMemoryIndexableMainTranscriptAppend({ sidechainId: 'sidechain', messageRole: 'agent' })).toBe(false);
   });
 
   it('rejects unsupported role metadata values', () => {
