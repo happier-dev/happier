@@ -167,11 +167,14 @@ describe('host-injected Collection virtualizer', () => {
     const sections = [{ key: 'pinned', title: 'Pinned', data: conversations.slice(0, 500) },
       { key: 'recent', title: 'Recent', data: conversations.slice(500) }];
     // Entries the virtualizer writes into its measured-height Map; a clone per update re-adds every retained one.
+    // The virtualizer's height and key-index maps are the numeric-valued maps keyed by the rows' own keys (`c<n>`, or
+    // `<section>:c<n>`); numeric keys belong to the separate pending placement update. Selecting by shape keeps this
+    // cheap: capturing a stack for every string-keyed write React and the renderer make was most of the test's cost.
+    const rowKey = /(?:^|:)c\d+$/u;
     const originalSet = Map.prototype.set;
     let heightWrites = 0;
     const setSpy = vi.spyOn(Map.prototype, 'set').mockImplementation(function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
-      // Held height entries use row keys; numeric entries belong to the separate pending placement update.
-      if (typeof key === 'string' && (new Error().stack ?? '').includes('pageCollectionVirtualizer')) heightWrites += 1;
+      if (typeof key === 'string' && typeof value === 'number' && rowKey.test(key)) heightWrites += 1;
       return originalSet.call(this, key, value);
     });
     onTestFinished(() => { setSpy.mockRestore(); });
