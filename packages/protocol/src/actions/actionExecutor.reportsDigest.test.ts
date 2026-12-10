@@ -1,8 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { doesExternalActionConsumeRequesterAccountContentV1 } from './actionSpecs.js';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '../reports/reportDigestActionV1.js';
 
 describe('Board digest Action', () => {
+  it('carries requester Account content for an admitted digest of a private Board', () => {
+    const machineId = 'digest-machine';
+    const input = { boardId: 'private-board', machineId, channels: [], discloseSnapshotToHomeForRender: true };
+    const target = { kind: 'machine', machineId } as const;
+    const actionId = REPORTS_BOARD_DIGEST_ACTION_ID_V1;
+
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId, input, target })).toBe(true);
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId, input: { ...input, boardId: '' }, target })).toBe(false);
+  });
+
   it('delivers the prepared HTML and CID chart once through the canonical notification owner', async () => {
     const prepare = vi.fn(async () => ({
       artifactId: 'report-artifact',

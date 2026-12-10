@@ -61,6 +61,12 @@ import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeployment
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { REPORT_SNAPSHOT_RENDER_PATH_V1 } from '@happier-dev/protocol/reports/reportRenderV1';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn(), request: vi.fn(), isCancel: () => false }));
 vi.mock('axios', async importOriginal => {
@@ -107,6 +113,94 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       readActionsSettings: () => settings,
     });
   }
+  it('renders an admitted PAT requester’s private Board on another Account’s Machine', async () => {
+    const accountId = 'board-requester';
+    const existing = 'daemon-owner';
+    const serverIdentityId = 'srv_digest-home';
+    const serverHttpBaseUrl = 'https://digest-home.test';
+    const target = { kind: 'machine' as const, machineId: 'local-machine' };
+    const tokenId = '33333333-3333-4333-8333-333333333333';
+    const contentKey = new Uint8Array(32).fill(17);
+    const wrappingSecret = new Uint8Array(32).fill(23);
+    const contentPublicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(contentKey).publicKey);
+    const actionId = REPORTS_BOARD_DIGEST_ACTION_ID_V1;
+    const rootFor = (actor: string): ExternalActionExecutionAuthorizationV1 => ({ v: 1, token: `${actor}-digest-root`, binding: {
+      accountId: actor, principalId: actor, credentialId: tokenId, grant: API_TOKEN_FULL_GRANT_V1,
+      accountEncryptionMode: 'e2ee', serverIdentityId, machineId: target.machineId,
+      custodianAccountId: existing, installationId: 'installation', actionId,
+      requestId: 'digest-request', requestEnvelopeDigest: 'd'.repeat(43), target,
+    }, requesterHttpProjection: { accountId: actor, serverId: 'home', serverIdentityId, serverHttpBaseUrl,
+      accountEncryptionMode: 'e2ee', isCurrent: async () => true,
+      createRequestHeaders: async request => {
+        expect(request.effectActionId).toBe(actionId);
+        return { 'x-test-root': actor };
+      } } });
+    const authorization = rootFor(accountId);
+    const board = WorkBoardV1Schema.parse({ id: artifactId, name: 'Private Board',
+      source: { picked: [] }, positionsByItemRef: {}, pinnedInSessions: false, widgets: [] });
+    const wrapped = wrapApiTokenEncryptionAccessV1({ context: { serverIdentityId, accountId, tokenId, contentPublicKey },
+      wrappingSecret, contentPrivateKey: contentKey, randomBytes: length => new Uint8Array(length).fill(1) });
+    http.request.mockResolvedValue({ status: 200, data: { v: 1, accountId, tokenId, encryptionAccess: wrapped } });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+      features: { artifacts: { queryHints: { enabled: true } } }, capabilities: {},
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+    const rows = new Map<string, ReturnType<typeof readCarrierMutation>>();
+    const assertRequester = (headers?: Record<string, string>) => {
+      expect(headers?.['x-test-root']).toBe(accountId);
+      expect(headers?.Authorization).toBeUndefined();
+    };
+    http.get.mockImplementation(async (url: string, config) => {
+      assertRequester(config?.headers);
+      const path = new URL(url).pathname;
+      const id = path.split('/')[3] ?? '';
+      const row = rows.get(id);
+      if (row && path === `/v1/artifacts/${id}`) return { status: 200, data: {
+        ...row, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+      throw new Error(`Unexpected digest read ${path}`);
+    });
+    http.post.mockImplementation(async (url: string, body, config) => {
+      assertRequester(config?.headers);
+      const path = new URL(url).pathname;
+      if (path === REPORT_SNAPSHOT_RENDER_PATH_V1) {
+        expect(rows.get(body.artifactId)?.dataEncryptionKey).not.toBe(ARTIFACT_PLAIN_DATA_KEY_MARKER);
+        expect(body.oneTimeSnapshot.snapshot.board).toMatchObject({ id: artifactId, name: board.name });
+        return { status: 200, data: { html: '<p>Private Board</p>', attachments: [] } };
+      }
+      expect(path).toBe('/v1/artifacts');
+      const row = readCarrierMutation(body);
+      expect(typeof row.id).toBe('string');
+      rows.set(String(row.id), row);
+      return { status: 200, data: { id: row.id, headerVersion: 1, bodyVersion: 1 } };
+    });
+    const retire = retainApiTokenDeploymentContentAccess(authorization, { contentPublicKey,
+      wrappingSecret: encodeBase64(wrappingSecret, 'base64url') });
+    const custody = await prepareApiTokenDeploymentAccountProjection(authorization);
+    try {
+      expect(custody).not.toBeNull();
+      await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readRequesterDeploymentArtifactStore(authorization)!.create({
+        artifactId, header: buildWorkBoardArtifactHeaderV1(board), body: JSON.stringify(board),
+        authorizationHeaders: async () => ({ 'x-test-root': accountId }) }));
+      const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+      try {
+        const token = `header.${Buffer.from(JSON.stringify({ sub: existing })).toString('base64url')}.signature`;
+        const host = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain',
+          ctx: null, serverId: 'home', serverIdentityId, serverHttpBaseUrl });
+        const context = { surface: 'agent' as const, authority: 'account_automation' as const,
+          externalActionExecutionAuthorization: authorization, externalActionTarget: target };
+        const input = { boardId: artifactId, channels: [], discloseSnapshotToHomeForRender: true };
+        const report = await host.reportsBoardDigest!(input, context);
+        expect(report).toMatchObject({ notification: { html: '<p>Private Board</p>', channels: [] } });
+        expect(rows.size).toBe(2);
+        expect(http.get.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([`/v1/artifacts/${artifactId}`]);
+        const effects = http.post.mock.calls.length;
+        await expect(host.reportsBoardDigest!(input, { ...context, externalActionExecutionAuthorization: rootFor('other-account') }))
+          .resolves.toMatchObject({ ok: false, errorCode: 'requester_account_context_unavailable' });
+        expect(http.post.mock.calls).toHaveLength(effects);
+      } finally { await runtime.dispose(); }
+    } finally { custody?.dispose(); retire(); }
+  });
+
   it('creates and reopens protected setup detail with signed requester custody instead of the daemon Account', async () => {
     const machineKey = new Uint8Array(32).fill(29);
     const contentPublicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey);

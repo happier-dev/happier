@@ -21,6 +21,11 @@ import { encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/acti
 import { EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { REPORT_SNAPSHOT_RENDER_PATH_V1 } from '@happier-dev/protocol/reports/reportRenderV1';
+import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
+import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
   createRepositoryWorkflowTrustApprovalHttpProofV1, type ProjectWorkflowTrustMutationRequestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
@@ -36,6 +41,8 @@ import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  encodePlainArtifactStoredContent,
   MACHINE_PLAIN_DATA_KEY_MARKER,
   encodePlainMachineStoredContent,
 } from '@happier-dev/protocol';
@@ -251,6 +258,72 @@ describe('signed Account Action transport purpose', () => {
       expect(await db.savedSecretResource.findUnique({ where: { id: resourceId } })).toBeNull();
       expect(await db.savedSecretResource.findUnique({ where: { id: foreignResourceId } })).not.toBeNull();
     } finally { await app.close(); }
+  });
+
+  it.each(['full', 'machine-scoped'] as const)('limits an admitted %s PAT Board Digest to its native Artifact and render effects', async (scope) => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const keys = tweetnacl.sign.keyPair();
+    const installationId = crypto.randomUUID();
+    const machine = await db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+      dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+    } });
+    const seed = async (kind: string) => {
+      const row = await db.artifact.create({ data: {
+        id: crypto.randomUUID(), accountId: account.id, kind: deriveArtifactStoredKindV1({ kind }),
+        header: decodeBase64(encodePlainArtifactStoredContent({ kind }), 'base64'),
+        body: decodeBase64(encodePlainArtifactStoredContent({ body: 'fixture' }), 'base64'),
+        dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+      } });
+      return row.id;
+    };
+    const boardId = await seed(WORK_BOARD_ARTIFACT_KIND_V1);
+    const widgetId = await seed(WIDGET_DEFINITION_ARTIFACT_KIND_V1);
+    const unrelatedId = await seed('bot_template.v1');
+    const target = { kind: 'machine', machineId: machine.id } as const;
+    const actionId = REPORTS_BOARD_DIGEST_ACTION_ID_V1;
+    const grant = scope === 'full' ? API_TOKEN_FULL_GRANT_V1 : {
+      ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] },
+      targets: { sessions: [], machines: [machine.id] }, approve: false,
+    };
+    const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+      label: plainPrivateLabel('Board Digest'), grant });
+    const principal = await auth.verifyPat(pat.token);
+    if (!principal.ok) throw new Error('Expected admitted API token');
+    const root = await auth.mintExternalActionExecutionAuthorization({
+      accountId: account.id, serverIdentityId: await getOrCreateServerIdentityId(),
+      principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
+      actionId, machineId: machine.id, target, requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43),
+    }, { input: { boardId, machineId: machine.id, channels: [] } });
+    const verify = (method: string, path: string, body?: unknown) => verifyExternalActionDomainExecutionRequest({
+      authorizationToken: root.token, effectActionId: actionId, encodedTarget: encodeExternalActionResolvedTargetV1(target),
+      machineSignature: signExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId: actionId,
+        target, installationId, requestId: root.binding.requestId, method, path, body, privateKey: keys.secretKey }),
+      method, path, body,
+    });
+    const reportId = crypto.randomUUID();
+    const report = {
+      id: reportId, kind: deriveArtifactStoredKindV1({ kind: REPORT_SNAPSHOT_ARTIFACT_KIND_V1 }),
+      header: encodePlainArtifactStoredContent({ kind: REPORT_SNAPSHOT_ARTIFACT_KIND_V1 }),
+      body: encodePlainArtifactStoredContent({ body: 'fixture' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    };
+    for (const [method, path, body] of [
+      ['GET', `/v1/artifacts/${boardId}`, undefined],
+      ['GET', `/v1/artifacts/${widgetId}`, undefined],
+      ['GET', '/v1/account/encryption/currentness', undefined],
+      ['POST', '/v1/artifacts', report],
+      ['POST', REPORT_SNAPSHOT_RENDER_PATH_V1, { artifactId: reportId }],
+    ] as const) {
+      expect.soft(await verify(method, path, body), `${method} ${path}`).toMatchObject({
+        effectActionId: actionId, principal: { accountId: account.id, credentialId: principal.credentialId },
+      });
+    }
+    expect.soft(await verify('GET', `/v1/artifacts/${unrelatedId}`)).toBeNull();
+    expect.soft(await verify('GET', `/v1/artifacts/${boardId}/access/recipients`)).toBeNull();
+    expect.soft(await verify('POST', '/v1/artifacts', { ...report, kind: deriveArtifactStoredKindV1({ kind: 'bot_template.v1' }) })).toBeNull();
+    expect.soft(await verify('DELETE', `/v1/artifacts/${boardId}`)).toBeNull();
   });
 
   it('scopes signed Workflow Project Trust reads and grants to their admitted Home and authority', async () => {

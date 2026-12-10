@@ -26,7 +26,8 @@ import { resolveAdmittedRepositoryWorkspace } from '@/workspaces/admittedReposit
 import { createMachineUpdatesRolloutActionDeps } from '@/machines/setup/composeMachineUpdates';
 import { createCombinedMachineSetupActionDeps, createMachineSetupApplyDispatcher } from '@/machines/setup/composeMachineSetup';
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { readRequesterAccountEncryptionMaterialSnapshot } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readRequesterAccountEncryptionMaterialSnapshot, readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -1234,18 +1235,30 @@ export function createCliActionDeps(params: CliActionDepsParams,
         artifactServerHttpBaseUrl: params.serverHttpBaseUrl, renderServerHttpBaseUrl: todoHomeBaseUrl,
         widgetDefinitionArtifacts: widgetDeps.definition.widgetDefinitionArtifacts }),
       resolveRequesterHost: context => {
-        const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
-        if (!requester) return null;
-        const requesterArtifactStore = createCredentialedAccountArtifactStore(requester.credentials, { serverIdentityId: requester.authorization.binding.serverIdentityId });
+        const authorization = context.externalActionExecutionAuthorization;
+        if (!authorization) return null;
+        const { accountId, serverIdentityId } = authorization.binding;
+        const requester = readRequesterAccountActionContext(authorization);
+        const serverHttpBaseUrl = requester?.serverHttpBaseUrl ?? authorization.requesterHttpProjection?.serverHttpBaseUrl;
+        const accountStore = requester ? createCredentialedAccountArtifactStore(requester.credentials, { serverIdentityId })
+          : readRequesterDeploymentArtifactStore(authorization);
+        if (!accountStore || !serverHttpBaseUrl) return null;
+        const requesterArtifactStore = requester ? accountStore : {
+          ...accountStore,
+          read: (artifactId: string, options?: Parameters<ReportDigestArtifactStore['read']>[1]) => accountStore.read(artifactId, {
+            ...options, prepareRecipients: false, includeSharedAudience: false,
+            authorizationHeaders: request => resolveAccountStorageHeaders(context, REPORTS_BOARD_DIGEST_ACTION_ID_V1, request),
+          }),
+        };
         const requesterWidgetDefinitionArtifacts = createCliWidgetDefinitionActionDepsV1({
-          transport: requesterArtifactStore, accountId: requester.authorization.binding.accountId,
-          serverHttpBaseUrl: requester.serverHttpBaseUrl, getDeps: () => readEffectiveDeps?.() ?? actionDeps,
+          transport: requesterArtifactStore, accountId,
+          serverHttpBaseUrl, getDeps: () => readEffectiveDeps?.() ?? actionDeps,
           // Installed digest captures use the Widget catalog's admitted descriptor; Artifact reads stay requester-bound.
           readCandidates: async () => [],
         }).widgetDefinitionArtifacts;
-        return createReportDigestHost({ accountId: requester.authorization.binding.accountId,
-          artifactStore: requesterArtifactStore, artifactServerHttpBaseUrl: requester.serverHttpBaseUrl,
-          renderServerHttpBaseUrl: requester.serverHttpBaseUrl,
+        return createReportDigestHost({ accountId,
+          artifactStore: requesterArtifactStore, artifactServerHttpBaseUrl: serverHttpBaseUrl,
+          renderServerHttpBaseUrl: serverHttpBaseUrl,
           widgetDefinitionArtifacts: requesterWidgetDefinitionArtifacts });
       },
     })

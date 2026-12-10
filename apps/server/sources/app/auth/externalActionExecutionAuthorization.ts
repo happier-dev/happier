@@ -176,6 +176,11 @@ import { SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/pr
 import { SessionLookupByTagsRequestV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { REPORT_SNAPSHOT_RENDER_PATH_V1, ReportSnapshotRenderRequestV1Schema } from '@happier-dev/protocol/reports/reportRenderV1';
+import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
+import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { buildSessionOrganizationAssignmentSnapshotHttpRequestV1 } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { SessionCreateRequestSchema } from '@/app/session/create/sessionCreateRequest';
 import { SessionMachineAccessKeyCreateBodySchema } from '@/app/accessKeys/sessionMachineAccessKeyRequest';
@@ -4623,6 +4628,27 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     const root = verified.binding.actionId;
     if (verified.binding.discussionTask !== undefined) return isTaskDiscussionActionHttpPurpose(verified, proof);
     if (root === USAGE_HISTORY_ACTION_IDS.read) return isUsageHistoryHttpPurpose(verified, proof);
+    if (root === REPORTS_BOARD_DIGEST_ACTION_ID_V1) {
+        // The keyholding host follows the admitted Board operand and captures its Widgets.
+        // Home restricts the signed purpose to these Artifact kinds. The existing routes
+        // still own requester access, publication, and one-time render disclosure.
+        if (verified.effectActionId !== root || !verified.boundMachineSigned || verified.target.kind !== 'machine') return false;
+        if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+        const artifactId = readArtifactGetHttpPurpose(proof);
+        if (artifactId) {
+            const artifact = await db.artifact.findUnique({ where: { id: artifactId, deletedAt: null }, select: { kind: true } });
+            const { kindHint } = decodeArtifactKindV1(artifact?.kind);
+            return kindHint === WORK_BOARD_ARTIFACT_KIND_V1 || kindHint === WIDGET_DEFINITION_ARTIFACT_KIND_V1;
+        }
+        if (proof.method.toUpperCase() !== 'POST'
+            || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, proof.body)) return false;
+        if (proof.path === REPORT_SNAPSHOT_RENDER_PATH_V1) return ReportSnapshotRenderRequestV1Schema.safeParse(proof.body).success;
+        if (proof.path !== '/v1/artifacts') return false;
+        const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
+        return create.success && decodeArtifactKindV1(create.data.kind).kindHint === REPORT_SNAPSHOT_ARTIFACT_KIND_V1
+            && create.data.reviewMetadata === undefined && create.data.approvalState === undefined
+            && create.data.approvalSessionId === undefined;
+    }
     // The admitted spawn already bound the Team operand. The catalog route owns
     // requester membership, sign-in qualification and disclosure.
     if (verified.signedChildPurpose.sibling.spawnTeamCredentialCatalog) return true;

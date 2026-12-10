@@ -11,6 +11,7 @@ export const REPORTS_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
     safety: 'safe',
     requiredAuthority: 'account_automation',
     executionPlacement: 'machine',
+    requesterAccountContentDemandForInput: () => true,
     approval: { result: 'required' },
     placements: [],
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
