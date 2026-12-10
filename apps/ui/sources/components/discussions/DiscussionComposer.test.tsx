@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { changeTextTestInstance, createDeferred, createSessionFixture, renderScreen } from '@/dev/testkit';
+import { changeTextTestInstance, createDeferred, createSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { t } from '@/text';
@@ -479,17 +479,20 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
 
     it('takes the caret once when opened for writing (a comment just started), and only then', async () => {
         for (const focusOnOpen of [true, false]) {
-            const screen = await render(<DiscussionComposer draftAddress={{ kind: 'discussion', discussionId: 'draft-address' }}
-                scope={accountLifetime.scope} accountLifetime={accountLifetime} address={{ serverId: 'server-b' }}
-                availability="available" value={{ text: '', mentions: [] }} onChange={() => {}} disabled={false} onSend={() => {}}
-                {...(focusOnOpen ? { focusOnOpen } : {})} />);
             const focus = vi.fn();
-            const report = composer() as unknown as { onComposerFocusRequestChange: (request: (() => void) | null) => void };
-            await act(async () => { report.onComposerFocusRequestChange(focus); });
-            await act(async () => { await new Promise((resolve) => setTimeout(resolve, 32)); });
-            // A later binding (the composer remounting its input) does not steal the caret again.
-            await act(async () => { report.onComposerFocusRequestChange(focus); });
-            await act(async () => { await new Promise((resolve) => setTimeout(resolve, 32)); });
+            const comment = (discussionId?: string) => <DiscussionComposer draftAddress={{ kind: 'discussion', discussionId: 'draft-address' }}
+                scope={accountLifetime.scope} accountLifetime={accountLifetime} address={{ serverId: 'server-b' }}
+                discussionId={discussionId} focusOnOpen={focusOnOpen}
+                availability="available" value={{ text: '', mentions: [] }} onChange={() => {}} disabled={false} onSend={() => {}}
+                />;
+            const screen = await renderScreen(comment(), {
+                createNodeMock: node => node.type === 'HappierComposerInput' ? { focus } : null,
+            });
+            await flushHookEffects({ frames: 1 });
+            expect(focus).toHaveBeenCalledTimes(focusOnOpen ? 1 : 0);
+            // A newly created discussion binds the retained composer without stealing the caret again.
+            await screen.update(comment('discussion-1'));
+            await flushHookEffects({ frames: 1 });
             expect(focus).toHaveBeenCalledTimes(focusOnOpen ? 1 : 0);
             await screen.unmount();
         }
