@@ -63,8 +63,12 @@ export type UsageQuery = z.infer<typeof UsageQuerySchema>;
 /** Private Coach checks and Work allocation consume accounting rows; transcript evidence uses admitted turns. */
 export function usageQueryNeedsContributionRows(query: UsageQuery): boolean {
   return query.includeContributions || query.population !== 'public_eligible_personal'
-    && (query.includeSessionEvidence && query.includeCoach !== false
+    && (usageQueryNeedsCoachAccounting(query)
       || query.includeWorkEvidence && query.workProjection !== 'summary');
+}
+
+export function usageQueryNeedsCoachAccounting(query: UsageQuery): boolean {
+  return query.includeSessionEvidence && query.includeCoach !== false;
 }
 
 /** Source inventory is metadata, independent of accounting period, metric and cost basis. */

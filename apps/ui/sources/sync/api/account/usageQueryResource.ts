@@ -18,7 +18,8 @@ import { createPluginUiResourceStore, isPluginUiResourceReadAuthorityLost, plugi
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import type { ResourceContent, ResourceSubscriptionEvent } from '@happier-dev/plugin-sdk/ui';
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
-import { getUsageQueryBatchKey, getUsageQueryKey, normalizeUsageQuery, normalizeUsageQueryBatchInput, resolveUsageQueryPeriod, usageAnalyticsRequestToQuery, usageQueryToAnalyticsRequest, usageQueryNeedsContributionRows, type UsageQuery, type UsageQueryBatchInput } from '@happier-dev/protocol/inputs/usageQuery';
+import { getUsageQueryBatchKey, getUsageQueryKey, normalizeUsageQuery, normalizeUsageQueryBatchInput, resolveUsageQueryPeriod, usageAnalyticsRequestToQuery, usageQueryToAnalyticsRequest, usageQueryNeedsCoachAccounting, usageQueryNeedsContributionRows, type UsageQuery, type UsageQueryBatchInput } from '@happier-dev/protocol/inputs/usageQuery';
+import type { UsageContributionProjection } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { collectUsageWorkSources, readUsageWorkSessionTurns, resolveUsageWorkSessionTarget } from '@happier-dev/protocol/usage/usageWorkSources';
 import { hasSameUsageQueryWorkEvidenceMembership, usageQueryNeedsSessionCandidates } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { projectUsageSessionEvidenceCoverage } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
@@ -1797,11 +1798,11 @@ function resolveUsageAccountingDemand(context: UsageQueryAccountContext, query: 
     period: ReturnType<typeof resolveUsageQueryPeriod>) {
     const includeContributions = usageQueryNeedsContributionRows(query);
     const includeSessionIds = !includeContributions && (query.includeSessionEvidence || query.includeWorkEvidence);
-    const workOnly = includeContributions && query.includeWorkEvidence && !query.includeContributions
-        && !query.includeTranscriptEvidence && !query.includeSessionEvidence;
+    const projection: UsageContributionProjection | undefined = includeContributions && !query.includeContributions
+        ? usageQueryNeedsCoachAccounting(query) ? 'evidence' : 'work' : undefined;
     const request = usageQueryToAnalyticsRequest({ ...query, period }, undefined,
         usageProjectScopeKeys(context.accountLifetime.scope.serverId));
-    return { request, includeContributions, includeSessionIds, workOnly };
+    return { request, includeContributions, includeSessionIds, projection };
 }
 
 export async function readUiUsageQueryBatch(
@@ -2169,11 +2170,11 @@ export async function readUiUsageQueryBatch(
         for (const query of requests) {
             const key = getUsageQueryKey(query);
             if (skippedAccounting.has(key)) continue;
-            const { request, includeContributions: needsRows, includeSessionIds: needsMembership, workOnly }
+            const { request, includeContributions: needsRows, includeSessionIds: needsMembership, projection }
                 = resolveUsageAccountingDemand(context, query, periods.get(key)!);
             let issued!: () => void;
             const admission = new Promise<void>(resolve => { issued = resolve; });
-            const read = accountOwner.readAccounting(request, query, signal, needsRows, needsMembership, workOnly, issued);
+            const read = accountOwner.readAccounting(request, query, signal, needsRows, needsMembership, projection, issued);
             if (read instanceof Promise) {
                 accountingAdmissions.push(admission);
                 // A pre-dispatch refusal also settles acquisition; its typed failure
@@ -2672,7 +2673,7 @@ type AccountResourceOwner = Readonly<{ store: UsageQueryResourceStore; invalidat
     /** The instant this read resolves its accounting windows at. */
     readAccountingInstant(query: UsageQuery): number;
     readAccounting(request: Parameters<typeof queryUsageAnalytics>[1], query: UsageQuery, signal?: AbortSignal,
-        includeContributions?: boolean, includeSessionIds?: boolean, workOnly?: boolean, onIssued?: () => void): UsageAccountingAnswer | Promise<UsageAccountingAnswer>;
+        includeContributions?: boolean, includeSessionIds?: boolean, projection?: UsageContributionProjection, onIssued?: () => void): UsageAccountingAnswer | Promise<UsageAccountingAnswer>;
     projectionDocuments: ProviderAccountUsageProjectionDocuments }>;
 
 type WithdrawUsageQuery = (query: UsageQuery) => boolean;
@@ -3172,7 +3173,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
             }
             return input.nowMs ??= admittedAccounting!.nowMs;
         },
-        readAccounting(request, query, signal, includeContributions = true, includeSessionIds = false, workOnly = false, onIssued) {
+        readAccounting(request, query, signal, includeContributions = true, includeSessionIds = false, projection, onIssued) {
             requireCurrent(sharedContext, signal);
             owner.readAccountingInstant(query);
             const inputKey = accountingInputKey(query);
@@ -3183,14 +3184,15 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
             // replacement of its input or the whole answer map retires it.
             const isAdmitted = () => admitted && admittedAccounting?.answers === admitted.answers
                 && accountingInputs.get(inputKey) === input;
-            const key = getUsageAccountingReadKey(request, includeContributions, includeSessionIds, workOnly);
+            const key = getUsageAccountingReadKey(request, includeContributions, includeSessionIds, projection);
             const answered = admitted?.answers.get(key);
             if (answered) return answered;
             if (admitted) for (const [candidateKey, answer] of admitted.answers) {
                 // A summary can drop Session membership from an admitted answer.
                 // Missing membership and different detail still need their own read.
-                const [queryKey, detail, sessions, compactWork = false] = JSON.parse(candidateKey) as [string, boolean, boolean, boolean?];
-                if (detail !== includeContributions || includeSessionIds && !sessions || compactWork && !workOnly) continue;
+                const [queryKey, detail, sessions, previousProjection] = JSON.parse(candidateKey) as [string, boolean, boolean, UsageContributionProjection?];
+                if (detail !== includeContributions || includeSessionIds && !sessions
+                    || previousProjection && projection !== 'work' && previousProjection !== projection) continue;
                 const projected = projectUsageAnalyticsResponseDemand(answer.value, JSON.parse(queryKey) as UsageAnalyticsQueryRequest, request);
                 if (!projected) continue;
                 let selected = projected;
@@ -3214,7 +3216,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                         readCatalog: (_modelIds, signal) => readUiUsageModelPrices(sharedContext, false, signal),
                         readOverrides: () => readUsageAppCallsPriceOverrides(sharedContext.accountLifetime.scope),
                         signal: cancellation.signal,
-                    })) : await accountingReads.read(request, cancellation.signal, includeContributions, includeSessionIds, workOnly, onIssued);
+                    })) : await accountingReads.read(request, cancellation.signal, includeContributions, includeSessionIds, projection, onIssued);
                     requireCurrent(sharedContext, cancellation.signal);
                     // Borrowers of the same pending acquisition share its one admitted
                     // answer, including preparation completed by an earlier borrower.
@@ -4230,7 +4232,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 accountingInputs.get(accountingInputKey(query))?.nowMs ?? Date.now()).every(read => {
                 const demand = resolveUsageAccountingDemand(sharedContext, read.query, read.period);
                 return admittedAccounting?.answers.has(getUsageAccountingReadKey(
-                    demand.request, demand.includeContributions, demand.includeSessionIds, demand.workOnly)) === true;
+                    demand.request, demand.includeContributions, demand.includeSessionIds, demand.projection)) === true;
             }));
             // A warm facade needs only the settled readiness fact. Returning a
             // shared probe releases its initial content and decoded admission.

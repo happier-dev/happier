@@ -3,7 +3,7 @@ import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryBatchRequest,
 import { projectUsageAnalyticsSummary } from './usageSummary.js';
 import { projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from './usageAccountingMembership.js';
 
-export type UsageContributionProjection = 'work';
+export type UsageContributionProjection = 'work' | 'evidence';
 export const USAGE_PRICE_CATALOG_VERSION_QUERY = 'priceCatalogVersion';
 export const USAGE_PRICE_CATALOG_RETAINED = 'price-catalog=retained';
 
@@ -18,7 +18,9 @@ function readUsageBatchAcceptParameters(accept: string | undefined | null): Set<
 }
 
 export function readUsageContributionProjection(accept: string | undefined | null): UsageContributionProjection | undefined {
-  return readUsageBatchAcceptParameters(accept).has('contribution-projection=work') ? 'work' : undefined;
+  const parameters = readUsageBatchAcceptParameters(accept);
+  if (parameters.has('contribution-projection=evidence')) return 'evidence';
+  if (parameters.has('contribution-projection=work')) return 'work';
 }
 
 export function readUsageContributionEncoding(accept: string | undefined | null): UsageContributionEncoding | undefined {
@@ -115,26 +117,25 @@ export function* projectUsageAnalyticsBatchContributionPages(results: UsageAnaly
   for (const result of results) {
     if ('error' in result || !detail.has(getUsageAnalyticsQueryRequestKey(result.query))) continue;
     const contributions = result.value.contributions ?? [];
-    const rows = contributionProjection === 'work' ? contributions.map(row => {
-      // Allocation, historical filtering and repricing consume these operands.
-      // Context windows and account/connection attribution belong to other detail consumers.
-      const { context: _context, connectedAccount: _account, providerConnectionId: _connection,
-        providerAttribution: _attribution, providerSource: _providerSource, ...work } = row;
-      // Work consumes monetary bases and overlap witnesses, not tariff savings
-      // detail. The summary above retains aggregate breakdowns for other views.
-      const { breakdown: _breakdown, ...cost } = row.cost;
-      return { ...work, cost };
-    }) : contributions;
     let offset = input.contributionOffset ?? 0;
     // JSON continuation uses the caller's requested page size. NDJSON delivers
     // the same rows from this snapshot in transport-sized frames.
     const pageSize = stream ? USAGE_CONTRIBUTION_STREAM_FRAME_ROWS : result.query.topLimit;
     do {
-      const page = rows.slice(offset, offset + pageSize);
+      const rows = contributions.slice(offset, offset + pageSize);
+      const page = contributionProjection ? rows.map(row => {
+        const { context: _context, cost: { breakdown: _breakdown, ...cost }, ...evidence } = row;
+        // Coach uses response-bound account and connection attribution. Both
+        // projections keep exact token categories and monetary operands.
+        if (contributionProjection === 'evidence') return { ...evidence, cost };
+        const { connectedAccount: _account, providerConnectionId: _connection,
+          providerAttribution: _attribution, providerSource: _providerSource, ...work } = evidence;
+        return { ...work, cost };
+      }) : rows;
       const end = offset + page.length;
-      const nextOffset = end < rows.length ? end : null;
+      const nextOffset = end < contributions.length ? end : null;
       yield { v: 1, results: [], contributionPages: [{ query: result.query,
-        offset, totalCount: rows.length, nextOffset, rows: page }] };
+        offset, totalCount: contributions.length, nextOffset, rows: page }] };
       if (!stream || nextOffset === null) break;
       offset = nextOffset;
     } while (true);

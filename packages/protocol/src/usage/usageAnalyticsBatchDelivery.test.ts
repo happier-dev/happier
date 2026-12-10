@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { UsageAnalyticsQueryBatchResponseSchema, UsageAnalyticsQueryRequestSchema,
   type UsageAnalyticsContribution, type UsageAnalyticsQueryBatchResponse } from './usageAnalyticsContracts.js';
-import { encodeUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery } from './usageAnalyticsBatchDelivery.js';
+import { encodeUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery, readUsageContributionProjection } from './usageAnalyticsBatchDelivery.js';
 import { allocateUsageOutcomes } from './usageOutcomeAllocation.js';
 import { aggregateUsageContributionCosts } from './usageAggregation.js';
 import { resolveUsageCostBasis } from './usageCostFacts.js';
@@ -20,6 +20,23 @@ const value = { v: 1 as const,
   totals: { eventCount: rows.length, tokens, cost: { reportedUsd: 0, estimatedUsd: 1, currency: 'USD' } }, contributions: rows };
 const batch: UsageAnalyticsQueryBatchResponse = { v: 1, results: [{ query, value }] };
 const input = { queries: [query], includeContributions: false, contributionQueries: [query] };
+
+it('omits unused contribution fields for private analysis while keeping Coach source witnesses and exact amounts', () => {
+  const contributions = rows.slice(0, 358).map((row, index) => ({ ...row,
+    context: { usedTokens: index, windowTokens: 200_000 }, providerAttribution: 'known' as const,
+    providerSource: 'native' as const, providerConnectionId: `provider-${index % 2}`,
+    cost: { ...row.cost, breakdown: { cacheSavingsUsd: index / 1000 } },
+  }));
+  const response = { ...batch, results: [{ query, value: { ...value, contributions } }] };
+  const deliver = (accept: string) => [...projectUsageAnalyticsBatchDelivery(response, input, true, readUsageContributionProjection(accept))]
+    .filter(chunk => chunk.contributionPages).map(chunk => JSON.stringify(encodeUsageAnalyticsBatchDelivery(chunk, 'dictionary-v2')));
+  const full = deliver('application/x-ndjson');
+  const compact = deliver('application/x-ndjson; contribution-projection=evidence');
+  const decoded = compact.flatMap(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)).contributionPages ?? [])
+    .flatMap(page => page.rows);
+  expect(decoded).toEqual(contributions.map(({ context: _context, cost: { breakdown: _breakdown, ...cost }, ...row }) => ({ ...row, cost })));
+  expect(compact.join('\n').length).toBeLessThan(full.join('\n').length * 0.8);
+});
 
 it('delivers no unused cost-breakdown bytes to Work while conserving every contribution and money basis', () => {
   // Account A's 7D census on reload150: 25,442 contributions; its only cost

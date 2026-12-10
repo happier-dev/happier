@@ -1,4 +1,5 @@
 import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { UsageContributionProjection } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerFetch } from '@/sync/http/client';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
@@ -21,8 +22,9 @@ export class UsageAccountingSliceRefusal extends Error {
 }
 
 /** Raw-detail admission is part of the existing accounting answer's identity. */
-export function getUsageAccountingReadKey(request: UsageAnalyticsQueryRequest, includeContributions: boolean, includeSessionIds = false, workOnly = false): string {
-    return JSON.stringify([getUsageAnalyticsQueryRequestKey(request), includeContributions, includeSessionIds, ...(workOnly ? [true] : [])]);
+export function getUsageAccountingReadKey(request: UsageAnalyticsQueryRequest, includeContributions: boolean, includeSessionIds = false,
+    projection?: UsageContributionProjection): string {
+    return JSON.stringify([getUsageAnalyticsQueryRequestKey(request), includeContributions, includeSessionIds, ...(projection ? [projection] : [])]);
 }
 
 /** The Account-owned reader shares pending responses and retains the public tariff for conditional delivery. */
@@ -51,26 +53,25 @@ export function createUsageAccountingReader(context: Readonly<{
                 return affected(JSON.parse(queryKey) as UsageAnalyticsQueryRequest);
             });
         },
-        async read(request: UsageAnalyticsQueryRequest, signal?: AbortSignal, includeContributions = true, includeSessionIds = false, workOnly = false,
+        async read(request: UsageAnalyticsQueryRequest, signal?: AbortSignal, includeContributions = true, includeSessionIds = false, projection?: UsageContributionProjection,
             onIssued?: () => void): Promise<UsageAnalyticsQueryResponse> {
             const cancellation = mergeAbortSignals([signal, ownerSignal]);
-            const key = getUsageAccountingReadKey(request, includeContributions, includeSessionIds, workOnly);
+            const key = getUsageAccountingReadKey(request, includeContributions, includeSessionIds, projection);
             const read: Parameters<typeof pending.run>[2] = async (keys, physicalSignal, publish, issued) => {
                 // Keys are this reader's own canonical serialization of admitted
                 // requests, not external strings or another input grammar.
-                const selected = new Map<string, { query: UsageAnalyticsQueryRequest; detail: boolean; sessions: boolean; fullDetail: boolean; keys: string[] }>();
+                const selected = new Map<string, { query: UsageAnalyticsQueryRequest; detail: boolean; sessions: boolean; keys: string[] }>();
+                let contributionProjection: UsageContributionProjection | undefined = 'work';
                 for (const key of keys) {
-                    const [queryKey, detail, sessions, workOnly] = JSON.parse(key) as [string, boolean, boolean, boolean?];
+                    const [queryKey, detail, sessions, projection] = JSON.parse(key) as [string, boolean, boolean, UsageContributionProjection?];
+                    if (detail && (projection === undefined || contributionProjection === 'work')) contributionProjection = projection;
                     const entry = selected.get(queryKey);
-                    if (entry) { entry.detail ||= detail; entry.sessions ||= sessions; entry.fullDetail ||= detail && !workOnly; entry.keys.push(key); }
-                    else selected.set(queryKey, { query: JSON.parse(queryKey) as UsageAnalyticsQueryRequest, detail, sessions,
-                        fullDetail: detail && !workOnly, keys: [key] });
+                    if (entry) { entry.detail ||= detail; entry.sessions ||= sessions; entry.keys.push(key); }
+                    else selected.set(queryKey, { query: JSON.parse(queryKey) as UsageAnalyticsQueryRequest, detail, sessions, keys: [key] });
                 }
                 const queries = [...selected.values()].map(entry => entry.query);
                 const contributionQueries = [...selected.values()].filter(entry => entry.detail).map(entry => entry.query);
                 const sessionQueries = [...selected.values()].filter(entry => entry.sessions).map(entry => entry.query);
-                const contributionProjection = contributionQueries.length > 0 && ![...selected.values()].some(entry => entry.fullDetail)
-                    ? 'work' as const : undefined;
                 const wanted = new Set(selected.keys());
                 const seen = new Set<string>();
                 const resolved = new Map<string, AccountingRead>();
@@ -83,7 +84,7 @@ export function createUsageAccountingReader(context: Readonly<{
                     code: 'usage_query_result_invalid', message: 'Invalid accounting batch membership or page',
                     details: { issues: [{ code, path }] } });
                 await queryUsageAnalyticsBatch(context.credentials, { queries, includeContributions: false, contributionQueries, sessionQueries,
-                    ...(contributionProjection ? { contributionProjection } : {}) },
+                    ...(contributionQueries.length && contributionProjection ? { contributionProjection } : {}) },
                     { readTransport: transport, signal: physicalSignal, onIssued: issued,
                         priceCatalogVersion: offeredCatalog && getUsageModelPriceCatalogVersion(offeredCatalog),
                         onRetainedPriceCatalog() { priceCatalog = offeredCatalog; },

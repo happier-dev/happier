@@ -3645,6 +3645,10 @@ requests detail only for those slices. Each compact result retains its rendered
 aggregates, rankings and requested series, preserving the producer's exact prices
 rather than contribution identities. Summary `observationRange` retains exact
 first/last observation bounds for all-time presentation without event rows.
+For detail pages, the optional `contribution-projection=evidence` media parameter
+keeps private accounting and Coach source witnesses and exact monetary operands.
+Per-event context and cost-breakdown fields remain available to full detail
+readers. The existing `work` projection additionally omits account attribution.
 Named All queries carry only an end bound. Their accounting calendar starts on
 the first observed local day in the selected population; an empty population
 has no calendar history. Explicit start bounds, including epoch zero, keep their

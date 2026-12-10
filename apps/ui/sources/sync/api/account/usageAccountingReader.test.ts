@@ -127,7 +127,7 @@ it('cancels an invocation accounting read while consuming its response body', as
         },
     }, new AbortController().signal);
     try {
-        const result = accounting.read(query, caller.signal, false, false, false, () => { issued++; });
+        const result = accounting.read(query, caller.signal, false, false, undefined, () => { issued++; });
         const settled = result.then(() => undefined, (error: unknown) => error);
         await bodyStarted;
         const reason = new Error('Invocation cancelled');
@@ -165,7 +165,7 @@ it('requests compact Work rows and preserves allocation, money modes and local r
                 .map(chunk => JSON.stringify(encodeUsageAnalyticsBatchDelivery(chunk))).join('\n'),
                 { headers: { 'Content-Type': 'application/x-ndjson' } }));
         } });
-        const work = await accounting.read(query, undefined, true, false, true);
+        const work = await accounting.read(query, undefined, true, false, 'work');
         expect(requests.map(headers => headers.get('accept'))).toEqual([
             'application/x-ndjson; contribution-encoding=dictionary-v2; contribution-projection=work, application/x-ndjson; contribution-encoding=dictionary; contribution-projection=work',
         ]);
@@ -181,12 +181,20 @@ it('requests compact Work rows and preserves allocation, money modes and local r
         expect(repriced.contributions?.map(row => row.cost))
             .toEqual(repriceUsageAnalyticsResponse(rich, (rich).priceCatalog ?? bundledUsageModelPriceCatalog, rates).contributions?.map(row => row.cost));
         expect(repriced.contributions![0]!.cost.apiEquivalentUsd).toBe(9);
+        const [mixedWork, coach] = await Promise.all([
+            accounting.read(query, undefined, true, false, 'work'),
+            accounting.read(query, undefined, true, false, 'evidence'),
+        ]);
+        expect(requests).toHaveLength(2);
+        expect(allocateUsageOutcomes({ contributions: mixedWork.contributions!, evidence: [] }))
+            .toEqual(allocateUsageOutcomes({ contributions: work.contributions!, evidence: [] }));
+        expect(coach.contributions![0]!.providerConnectionId).toBe('connection');
         const full = await accounting.read(query, undefined, true);
         expect(full.contributions![0]!.providerConnectionId).toBe('connection');
         const older = reader({ key: 'older-home', async read(_path, _init, _options, consume) {
             return consume(Response.json({ v: 1, results: [{ query, value: rich }] }));
         } });
-        expect((await older.read(query, undefined, true, false, true)).contributions![0]!.providerConnectionId).toBe('connection');
+        expect((await older.read(query, undefined, true, false, 'work')).contributions![0]!.providerConnectionId).toBe('connection');
     } finally { resetRuntimeFetch(); resetServerFeaturesClientForTests(); }
 });
 
