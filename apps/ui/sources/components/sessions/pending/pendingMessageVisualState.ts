@@ -363,9 +363,8 @@ export function getPendingDeliveryBlockedReasonPresentation(
 }
 
 /**
- * The one Session-level delivery failure: a queued message blocked by the Session's runtime
- * configuration (its Agent account). Every surface reads this answer — the composer line says it
- * with its recovery; the row and the activation line do not add their own words for it.
+ * The one Session-level delivery failure for a queued message blocked by runtime configuration.
+ * The composer shows this cause and its recovery for the blocked input.
  */
 export function resolveSessionDeliveryFailure(
     messages: readonly PendingMessage[],
@@ -381,7 +380,8 @@ export function resolveSessionDeliveryFailure(
         const activation = session?.pendingActivationAuthorization;
         const ownFailedStart = session != null && activation?.status === 'failed'
             && activation.requestId === (message.localId ?? message.id) && activation.requestedAt > session.activeAt;
-        return presentSessionActivationFailure(ownFailedStart ? session?.pendingActivationFailureDetails : null);
+        return presentSessionActivationFailure(ownFailedStart ? session?.pendingActivationFailureDetails : null,
+            message.pendingDeliveryRuntimeIssue);
     }
     return null;
 }

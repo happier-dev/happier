@@ -254,6 +254,8 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
     pendingDeliveryStatusRaw?: string;
     pendingDeliveryBlockedReason?: PendingDeliveryBlockedReason;
     pendingDeliveryBlockedReasonRaw?: string;
+    /** Typed runtime refusal for this input's current blocked delivery. */
+    pendingDeliveryRuntimeIssue?: SessionRuntimeIssueV1;
     /** Server-owned action intent for this durable Pending row. */
     pendingRequestedAction?: import('@happier-dev/protocol/sessions/pending/pendingRequestedActionV1').PendingRequestedActionV1;
     /** Corrupt non-null action data is visible and never treated as ordinary enqueue. */

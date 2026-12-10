@@ -9,6 +9,7 @@ import { Encryption } from '@/sync/encryption/encryption';
 import { RawRecordSchema, type RawRecord } from "@happier-dev/session-core/raw";
 import { HappierStructuredInputV1Schema, RawIngressStructuredInputV1Schema, readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { resolvePendingActivationBanner } from '@/components/sessions/pending/resolvePendingActivationBanner';
+import { resolveSessionDeliveryFailure } from '@/components/sessions/pending/pendingMessageVisualState';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { isHostAuthoredInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
@@ -483,6 +484,35 @@ describe('pendingQueueV2 decrypt mapping', () => {
         expect(messages.map((message) => message.pendingDeliveryStatus)).toEqual(['server_delivering', 'blocked']);
         expect(messages.map((message) => message.deliveryStatus)).toEqual([undefined, undefined]);
         expect(messages[1]?.pendingDeliveryBlockedReason).toBe('payload_too_large');
+    });
+
+    it('presents the current blocked input cause even when the Session has a different failed activation', async () => {
+        const sessionId = 's_pending_runtime_refusal';
+        const encryption = await createPendingQueueEncryption({ sessionId });
+        const code = 'kilo_launch_permission_intent_unverified';
+        const runtimeIssue = { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', code, occurredAt: 4 };
+        const row = { localId: 'native-config-refusal', position: 0, createdAt: 1,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Read README.md' } } } };
+        const session = {
+            active: true, activeAt: 1,
+            pendingActivationAuthorization: { status: 'failed', requestId: 'prior-input', requestedAt: 2, failureCode: 'runtime_start_failed' },
+            pendingActivationFailureDetails: { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: 'no_eligible_member' },
+        } as const;
+        await fetchAndApplyPendingMessagesV2({ sessionId, encryption, request: async () => new Response(JSON.stringify({ pending: [
+            { ...row, status: 'queued', deliveryState: 'blocked', updatedAt: 4,
+                deliveryStatus: { status: 'blocked', reason: 'runtime_config_blocked', runtimeIssueV1: runtimeIssue } },
+        ] })) });
+        const messages = () => storage.getState().sessionPending[sessionId]?.messages ?? [];
+        const failure = resolveSessionDeliveryFailure(messages(), session, false);
+        expect(failure?.message).toContain(code);
+        expect(failure?.recovery).toBeNull();
+        expect(resolveSessionDeliveryFailure(messages(), session, true)).toBeNull();
+
+        await fetchAndApplyPendingMessagesV2({ sessionId, encryption, request: async () => new Response(JSON.stringify({ pending: [
+            { ...row, status: 'queued', deliveryState: 'blocked', updatedAt: 5,
+                deliveryStatus: { status: 'blocked', reason: 'runtime_config_blocked' } },
+        ] })) });
+        expect(resolveSessionDeliveryFailure(messages(), session, false)?.message).not.toContain(code);
     });
 
     it('prefers typed delivery status while retaining raw-field fallback', async () => {

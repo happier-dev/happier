@@ -413,8 +413,9 @@ export function presentSessionContinuationFailure(
  */
 export function presentSessionActivationFailure(
     details: PendingActivationFailureDetailsV1 | null | undefined,
+    runtimeIssue?: SessionRuntimeIssueV1,
 ): SessionActivationFailurePresentation {
-    const reason = details?.runtimeReason;
+    const reason = runtimeIssue?.code ?? details?.runtimeReason;
     if (reason === 'no_eligible_member') return {
         message: t('connectedServices.diagnostics.title.no_eligible_group_member'),
         detail: t('connectedServices.diagnostics.body.no_eligible_group_member'),
@@ -425,8 +426,10 @@ export function presentSessionActivationFailure(
         detail: t(`connectedServices.diagnostics.body.${reason}`),
         recovery: reason === 'connected_service_credential_reconnect_required' ? 'sign_in_again' : 'choose_account',
     };
+    const fallback = t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked');
     return {
-        message: presentSessionStartupFailureCause(reason) ?? t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked'),
+        message: presentSessionStartupFailureCause(reason, runtimeIssue)
+            ?? (runtimeIssue ? t('errors.errorWithCode', { message: fallback, code: runtimeIssue.code }) : fallback),
         recovery: null,
     };
 }
