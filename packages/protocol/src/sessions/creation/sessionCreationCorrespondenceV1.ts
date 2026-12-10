@@ -246,7 +246,12 @@ export function sessionCreationCorrespondenceMatchesV1(
 function semanticCorrespondence(value: SessionCreationCorrespondenceV1) {
   const { externalActionRequestDigest: _birthEvidence, recipe: birthRecipe, ...identity } = value;
   const { branchName: _observedBranch, ...checkout } = birthRecipe.checkout ?? {};
-  const { projectFilesOrigin: _materializedOrigin, inPlaceWorkspace, ...recipe } = birthRecipe;
+  const {
+    projectFilesOrigin: _materializedOrigin,
+    managedGitCheckout: _materializedCheckout,
+    inPlaceWorkspace,
+    ...recipe
+  } = birthRecipe;
   const { agent, ...workspace } = inPlaceWorkspace ?? {};
   return {
     ...identity,

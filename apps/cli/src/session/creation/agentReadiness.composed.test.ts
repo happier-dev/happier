@@ -31,6 +31,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(
 it.each([
   { role: 'use', installed: true, outdated: false, acquireAllowed: false, refusal: null, remoteFiles: true },
   { role: 'use', installed: true, outdated: false, acquireAllowed: false, refusal: null, remoteFiles: true, deferredClone: true },
+  { role: 'use', installed: true, outdated: false, acquireAllowed: false, refusal: null, remoteFiles: true, deferredClone: true, cloneBranch: 'feature/original' },
   { role: 'use', installed: true, outdated: false, acquireAllowed: false, refusal: null, hostPath: true },
   { role: 'use', installed: true, outdated: false, acquireAllowed: false, refusal: null, hostPath: true, metadataProbeForbidden: true },
   { role: 'use', installed: true, outdated: false, acquireAllowed: false, refusal: null, hostPath: true, capabilityUnknown: true },
@@ -49,10 +50,11 @@ it.each([
   { role: 'manage', installed: false, outdated: false, acquireAllowed: true, refusal: 'agent_cli_not_ready', terminalFailed: true },
   { role: 'manage', installed: true, outdated: true, acquireAllowed: true, refusal: 'agent_cli_not_ready', terminalFailed: true, dependencyMissing: true },
   { role: 'manage', installed: true, outdated: false, acquireAllowed: true, refusal: 'agent_cli_not_ready', dependencyMissing: true },
-] as const)('admits Agent readiness before Session birth ($role, installed=$installed, outdated=$outdated, hostPath=$hostPath, metadataProbeForbidden=$metadataProbeForbidden, capabilityUnknown=$capabilityUnknown, inventoryFailure=$inventoryFailure, remoteFiles=$remoteFiles, deferredClone=$deferredClone)', async testCase => {
+] as const)('admits Agent readiness before Session birth ($role, installed=$installed, outdated=$outdated, hostPath=$hostPath, metadataProbeForbidden=$metadataProbeForbidden, capabilityUnknown=$capabilityUnknown, inventoryFailure=$inventoryFailure, remoteFiles=$remoteFiles, deferredClone=$deferredClone, cloneBranch=$cloneBranch)', async testCase => {
   const { installed, outdated, acquireAllowed, refusal } = testCase;
   const remoteFiles = 'remoteFiles' in testCase && testCase.remoteFiles;
   const deferredClone = 'deferredClone' in testCase && testCase.deferredClone;
+  const cloneBranch = 'cloneBranch' in testCase ? testCase.cloneBranch : undefined;
   const terminalFailed = 'terminalFailed' in testCase && testCase.terminalFailed;
   const updateInUse = 'updateInUse' in testCase && testCase.updateInUse;
   const updatePending = 'updatePending' in testCase && testCase.updatePending;
@@ -244,7 +246,10 @@ it.each([
       // The native process boundary performs birth and launch together.
       spawn: async request => {
         if (remoteFiles) expect(request).toMatchObject({ directory: deferredClone ? clonedDirectory : targetWorkspace.rootPath,
-          sessionCreationCorrespondence: { recipe: deferredClone ? { projectFiles: { kind: 'git_clone', ...cloneSource } }
+          sessionCreationCorrespondence: { recipe: deferredClone ? {
+            projectFiles: { kind: 'git_clone', ...cloneSource },
+            managedGitCheckout: { checkoutPath: clonedDirectory },
+          }
             : { projectFilesOrigin: { sourceWorkspace, targetWorkspace } } } });
         const ownerView = createSessionOwnerMetadataV1({ metadata: {
           machineId, path: request.directory, hostPid: 1, sessionCreationCorrespondenceV1: request.sessionCreationCorrespondence,
@@ -275,7 +280,7 @@ it.each([
     executionTarget: { serverId: 'home-a', machineId }, directory: { kind: 'path', path: remoteFiles ? sourceWorkspace.rootPath : '/remote/project' },
     ...(remoteFiles ? { sessionPlacement: { kind: 'machine', target: { serverId: 'home-a', machineId },
       projectFilesSource: { target: { serverId: 'home-a', machineId: sourceWorkspace.machineId }, directory: sourceWorkspace.rootPath },
-      ...(deferredClone ? { projectFiles: { kind: 'git_clone' } } : {}) } } : {}),
+      ...(deferredClone ? { projectFiles: { kind: 'git_clone', ...(cloneBranch ? { branch: cloneBranch } : {}) } } : {}) } } : {}),
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     connectedServices: { v: 2, bindingsByServiceId: {} }, memoryEnabled: false });
   const result = await executor.execute('session.spawn_new', input, { surface: 'cli', authority: 'present_user',
@@ -304,8 +309,8 @@ it.each([
     if (remoteFiles) {
       const beforeRetry = events.length;
       const retried = await executor.execute('session.spawn_new', input, { surface: 'cli', authority: 'present_user',
-        actionCaller: { kind: 'host' }, serverId: 'home-a', actionRequestId: requestId, bypassApprovals: true });
-      expect(retried, JSON.stringify(retried)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+        actionCaller: { kind: 'host' }, serverId: 'home-a', actionRequestId: `${requestId}-retry`, bypassApprovals: true });
+      expect(retried, JSON.stringify(retried)).toMatchObject({ ok: true, result: { type: 'success', disposition: 'rejoined', sessionId } });
       expect(events.slice(beforeRetry)).toEqual(['inventory']);
       if (deferredClone) {
         const conflicting = await executor.execute('session.spawn_new', { ...input, sessionPlacement: {
@@ -313,6 +318,12 @@ it.each([
         } }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
           serverId: 'home-a', actionRequestId: `${requestId}-changed`, bypassApprovals: true });
         expect(conflicting).toMatchObject({ ok: false, errorCode: 'creation_conflict' });
+        const changedInput = await executor.execute('session.spawn_new', { ...input, memoryEnabled: true }, {
+          surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+          serverId: 'home-a', actionRequestId: `${requestId}-changed-memory`, bypassApprovals: true,
+        });
+        expect(changedInput).toMatchObject({ ok: false, errorCode: 'creation_conflict' });
+        expect(events.slice(beforeRetry)).toEqual(['inventory', 'inventory', 'inventory']);
       }
     }
   }

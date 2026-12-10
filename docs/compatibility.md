@@ -17432,9 +17432,12 @@ attachment only; its closed opened result adds the optional finite credential-fr
 source child admits the exact attach request and, when needed, the exact facts
 request; it does not widen the source path or Machine. Lowered managed placement
 and retained immutable recipes still require concrete clone operands. Same-key
-rejoin fills authored omissions from that authenticated retained recipe; explicit
-operands still bind the immutable comparison. Matching development producers and consumers must reload together; older strict development
-readers reject the new request field. This unpublished contract adds no wire epoch,
+rejoin fills authored omissions from that authenticated retained recipe. Explicit
+operands still bind the immutable comparison. The realized Git checkout stays in
+Session metadata for workspace registration and archive cleanup. A matching retry
+rejoins the original Session without recreating that checkout. Matching development
+producers and consumers must reload together. Older strict development readers
+reject the new request field. This unpublished contract adds no wire epoch,
 runtime ABI, compatibility adapter or persisted store. The scoped `../0.2` frontier
 at `9d13311c372a320c3fb82ea83981612cf1fa0102` has none of these three owners
 (`machines/machineIsolationV1.ts`, `projects/openProjectV1.ts`,
