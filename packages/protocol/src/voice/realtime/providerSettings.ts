@@ -8,11 +8,25 @@ import {
   PluginContributionIdentityV1Schema,
   buildQualifiedPluginContributionKey,
 } from '../../plugins/contributionIdentity.js';
-import { VoiceCredentialSlotIdSchema } from '../../plugins/contributions/voiceProviders.js';
+import { canonicalBoundedRecordKeySchema } from '../../common/canonicalRecordKey.js';
 import { PluginJsonValueV2Schema } from '../../plugins/contributions/jsonSchema.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
 import { SecretStringV1Schema, type SecretStringV1 } from '../../crypto/settingsSecretStringSchemasV1.js';
 import { parseSavedSecretRefV1, type SavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
+
+export const VoiceCredentialSlotIdSchema = canonicalBoundedRecordKeySchema(128).check(z.regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u))
+  .brand<'VoiceCredentialSlotId'>();
+export type VoiceCredentialSlotId = z.infer<typeof VoiceCredentialSlotIdSchema>;
+
+export const VoiceProviderSettingsPresentationPathSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(256), z.refine((value) => {
+  const segments = value.split('.');
+  return segments.length <= 12 && segments.every((segment) => (
+    /^[A-Za-z][A-Za-z0-9_]*$/u.test(segment)
+    && segment !== '__proto__'
+    && segment !== 'prototype'
+    && segment !== 'constructor'
+  ));
+}, 'Voice settings presentation paths must be bounded safe dotted paths.')));
 
 const RESERVED_PROVIDER_IDS = new Set(['constructor', 'prototype']);
 

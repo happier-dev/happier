@@ -1,7 +1,47 @@
 import { VOICE_SPAWN_NAMED_MODEL_GUIDANCE } from '../actions/actionInputVoiceGuidance.js';
 import { z } from '../zodRuntimePolicy.js';
-import { listVoiceActionBlockSpecs, resolveVoiceClientToolNameAlias } from '../actions/actionSpecs.js';
-import { resolveActionCatalogSurfaceProjection } from '../actions/actionCatalog.js';
+import type { ActionSpec } from '../actions/specs/definition.js';
+
+type VoiceActionSpecsSyncModule = Readonly<{
+  listVoiceActionBlockSpecs: () => readonly ActionSpec[];
+  resolveVoiceClientToolNameAlias: (value: string) => string | null;
+}>;
+let cachedVoiceActionSpecsModule: VoiceActionSpecsSyncModule | undefined;
+
+function loadVoiceActionSpecsSync(): VoiceActionSpecsSyncModule {
+  if (cachedVoiceActionSpecsModule) return cachedVoiceActionSpecsModule;
+  const nodeModule = typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function'
+    ? process.getBuiltinModule('node:module') as Readonly<{
+      createRequire: (url: string | URL) => (id: string) => VoiceActionSpecsSyncModule;
+    }> | undefined
+    : undefined;
+  if (nodeModule) {
+    const req = nodeModule.createRequire(import.meta.url);
+    try {
+      cachedVoiceActionSpecsModule = req('../actions/actionSpecs.js');
+      return cachedVoiceActionSpecsModule;
+    } catch {
+      // Source-mode test runners (Vitest/tsx) resolve .ts via runtime require or built dist.
+    }
+    if (typeof require === 'function') {
+      try {
+        const dynamicRequire = require;
+        cachedVoiceActionSpecsModule = dynamicRequire('../actions/actionSpecs.js') as VoiceActionSpecsSyncModule;
+        return cachedVoiceActionSpecsModule;
+      } catch {
+        // Fall through to built dist lookup.
+      }
+    }
+    cachedVoiceActionSpecsModule = req('../../dist/actions/actionSpecs.js');
+    return cachedVoiceActionSpecsModule;
+  }
+  if (typeof require === 'function') {
+    const dynamicRequire = require;
+    cachedVoiceActionSpecsModule = dynamicRequire('../actions/actionSpecs.js') as VoiceActionSpecsSyncModule;
+    return cachedVoiceActionSpecsModule;
+  }
+  throw new Error('Voice ActionSpec catalog cannot be loaded synchronously in this runtime');
+}
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
 import { PluginJsonValueV2Schema } from '../plugins/contributions/jsonSchema.js';
 import { actionInputValidationFailure } from '../actions/executor/actionInputValidation.js';
@@ -47,10 +87,10 @@ function unwrapVoiceActionSchema(schema: z.core.$ZodType): z.core.$ZodType {
 }
 
 function listVoiceActionSchemaEntries(): VoiceActionSchemaEntry[] {
-  return listVoiceActionBlockSpecs().flatMap((spec) => {
+  return loadVoiceActionSpecsSync().listVoiceActionBlockSpecs().flatMap((spec) => {
     const toolName = spec.bindings?.voiceClientToolName;
     if (!toolName) return [];
-    return [{ toolName, inputSchema: resolveActionCatalogSurfaceProjection(spec, 'voice').inputSchema }];
+    return [{ toolName, inputSchema: spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema }];
   });
 }
 
@@ -177,7 +217,7 @@ function coerceVoiceActionValueForSchema(value: unknown, schema: z.core.$ZodType
 function parseVoiceAssistantAction(rawAction: unknown): VoiceAssistantAction | VoiceActionInputFailure {
   const rawToolName = rawAction && typeof rawAction === 'object' && 't' in rawAction && typeof rawAction.t === 'string'
     ? rawAction.t.trim() : '';
-  const toolName = resolveVoiceClientToolNameAlias(rawToolName);
+  const toolName = loadVoiceActionSpecsSync().resolveVoiceClientToolNameAlias(rawToolName);
   const inputSchema = toolName ? getVoiceActionSchemaByToolName().get(toolName) : undefined;
   if (!inputSchema || !toolName) {
     const parsed = VoiceAssistantActionSchema.safeParse(rawAction);

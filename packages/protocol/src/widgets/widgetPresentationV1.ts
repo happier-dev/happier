@@ -6,6 +6,13 @@ import type { WidgetSurfaceRefV1 } from './widgetInstanceV1.js';
 export const WidgetWidthV1Schema = lazyZodSchema(() => z.enum(['half', 'compact', 'medium', 'wide', 'full']));
 export type WidgetWidthV1 = z.infer<typeof WidgetWidthV1Schema>;
 export const WIDGET_SIZE_ORDER_V1 = ['small', 'medium', 'wide', 'full', 'tall', 'large'] as const;
+/** Native Session content identities; presentation references and configured copies share this owner. */
+export const SESSION_COMPANION_BUILTIN_ITEM_IDS = ['session_summary', 'agent_plan', 'changes', 'local_services', 'environment', 'running', 'usage', 'links'] as const;
+export const USAGE_BUILTIN_WIDGET_IDS_V1 = ['usage_daily', 'usage_period_summary', 'usage_cost_facts', 'usage_flow', 'usage_efficiency', 'usage_breakdowns',
+    'usage_capacity', 'usage_projections', 'usage_resets', 'usage_plan_fit', 'usage_project_ledger', 'usage_session_value', 'usage_outcomes', 'usage_coach',
+    'usage_rhythm', 'usage_parallel', 'usage_human_loop', 'usage_night_shift', 'usage_recap', 'usage_footprint', 'usage_sources', 'usage_source_coverage', 'usage_unpriced',
+    'usage_score', 'usage_orbit', 'usage_constellation', 'usage_planet', 'usage_run_length',
+    'usage_machines', 'usage_projects', 'usage_atmosphere'] as const;
 export const WidgetSizeV1Schema = lazyZodSchema(() => z.enum(WIDGET_SIZE_ORDER_V1));
 export type WidgetSizeV1 = z.infer<typeof WidgetSizeV1Schema>;
 export const WidgetGroupWidthV1Schema = lazyZodSchema(() => z.enum(['half', 'full']));

@@ -11,7 +11,7 @@ import { createStoredReadSchema, defineStoredReadProjection } from '../../json/s
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { readCapabilitySelectionCarrierV1, SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
-import { SessionModelSelectionSchema } from '../../providers/selection/v2.js';
+import { SessionModelSelectionSchema } from '../../providers/selection/schemas.js';
 import { AgentSessionConfigurationSnapshotV1Schema } from '../../runtime/agentSessionConfigurationV1.js';
 import { AgentSessionToolPolicyShapeV1 } from '../../runtime/permissionIntentV1.js';
 import { AgentSessionStartupInstructionsMarkerV1Schema } from '../../runtime/agentSessionStartupInstructionsV1.js';
@@ -22,7 +22,7 @@ import { SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOv
 import { SessionDirectoryIntentV1Schema, refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';
 import { SessionIdentityAdditionsV1Schema } from '../identity/sessionBotV1.js';
 import { SessionPromptStackV1Schema } from '../context/sessionContextV1.js';
-import { ManagedControllerV1Schema } from '../../machines/managed/managedMachineV1.js';
+import { ManagedControllerV1Schema } from '../../machines/managed/managedResourceDependencyV1.js';
 import { SessionDiscussionParticipantV1Schema } from './sessionDiscussionParticipantV1.js';
 import { SessionAuthoringSelectionFieldsV1 } from '../authoring/selectionFieldsV1.js';
 import { ManagedWorkspaceAddressV2Schema, WorkspaceAddressV2Schema } from '../../workspaces/workspaceRefV1.js';

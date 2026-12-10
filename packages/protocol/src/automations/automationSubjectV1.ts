@@ -7,7 +7,7 @@ import { SessionIdSchema } from '../sessions/idsV1.js';
 import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
 import { QualifiedProjectKeyV1Schema } from '../workspaces/workspaceRefV1.js';
 import { DeploymentEnvironmentRefV1Schema } from '../deployments/deploymentEnvironmentRefV1.js';
-import { DeploymentBackupRestoreDatabaseDestinationV1Schema } from '../deployments/deploymentBackupRestoreV1.js';
+import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { environmentSecretBindingIdentityV1, type EnvironmentDataRoleAddressV1 } from '../deployments/storedAppInputV1.js';
 import { DatabaseConnectionTargetV1Schema, DatabaseManualTargetV1Schema, DatabaseWorktreeTargetV1Schema, DatabaseManagedDeploymentTargetV1Schema, type DatabaseTargetV1, type DatabaseManualTargetV1 } from '../databases/databaseTargetIdentityV1.js';
 import { SavedHealthCheckSelectorV1Schema } from '../deployments/healthCheckSourceV1.js';
@@ -33,7 +33,6 @@ export type AutomationDatabaseFindingSubjectV1 = z.infer<typeof AutomationDataba
 
 /** C1 identity epoch V1: all identity envelopes are closed. No visibility is implied. */
 export const AutomationDatabaseSubjectV1Schema = lazyZodSchema(() => {
-    const destination = DeploymentBackupRestoreDatabaseDestinationV1Schema.shape;
     const managed = DatabaseManagedDeploymentTargetV1Schema.shape;
     return z.strictObject({
         kind: z.literal('database'),
@@ -41,7 +40,7 @@ export const AutomationDatabaseSubjectV1Schema = lazyZodSchema(() => {
         target: z.discriminatedUnion('kind', [z.strictObject({
             kind: z.literal('environment'),
             environmentId: DeploymentEnvironmentRefV1Schema.shape.environmentId,
-            service: destination.service,
+            service: DeploymentIdentifierV1Schema,
         }), DatabaseWorktreeTargetV1Schema, DatabaseManualTargetV1Schema, DatabaseConnectionTargetV1Schema, z.strictObject({
             kind: managed.kind,
             environmentId: DeploymentEnvironmentRefV1Schema.shape.environmentId,

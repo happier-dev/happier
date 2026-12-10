@@ -10,7 +10,7 @@ import {
   SessionDisabledInheritedEntryIdsV1Schema,
 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { SessionStateBinding } from './_types.js';
-import { readSessionVoicePreferenceV1, writeSessionVoicePreferenceV1ToMetadata } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
+import { readSessionVoicePreferenceV1, writeSessionVoicePreferenceV1ToMetadata } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1Schema';
 
 export const sessionVoicePreferenceBinding: SessionStateBinding<'intent.voicePreference'> = {
   readMutationBasis: (metadata) => sessionVoicePreferenceBinding.read(metadata).value,

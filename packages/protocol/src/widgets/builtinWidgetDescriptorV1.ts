@@ -2,7 +2,7 @@ import type { InputHints } from '../inputs/inputFields.js';
 import { readWidgetInputTargetV1, type WidgetInputDescriptorV1 } from './widgetInputAdmissionV1.js';
 import type { WidgetDefinitionRefV1, WidgetInstanceV1 } from './widgetInstanceV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
-import type { WidgetSizeDeclarationV1 } from './widgetPresentationV1.js';
+import { SESSION_COMPANION_BUILTIN_ITEM_IDS, USAGE_BUILTIN_WIDGET_IDS_V1, type WidgetSizeDeclarationV1 } from './widgetPresentationV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
 import { lazyDefinition } from '../lazyZodSchema.js';
@@ -17,8 +17,7 @@ import { SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1, SavedHealthCheckRefV1Schema }
 
 export { USAGE_BREAKDOWN_DIMENSION_HEADING, readUsageBreakdownsInstanceTitleV1 } from './usageBreakdownTitleV1.js';
 
-/** Native Session content identities; presentation references and configured copies share this owner. */
-export const SESSION_COMPANION_BUILTIN_ITEM_IDS = ['session_summary', 'agent_plan', 'changes', 'local_services', 'environment', 'running', 'usage', 'links'] as const;
+export { SESSION_COMPANION_BUILTIN_ITEM_IDS };
 export const PROJECT_BUILTIN_WIDGET_IDS_V1 = ['project_about', 'project_code', 'project_readme', 'project_checkouts', 'project_scripts', 'project_sessions', 'project_changes', 'project_readiness', 'project_automations'] as const;
 /** Project widgets that read the logical Project itself (its surface target), not one bound checkout. */
 export const PROJECT_SURFACE_BUILTIN_WIDGET_IDS_V1 = ['project_readiness', 'project_automations'] as const;
@@ -26,11 +25,7 @@ export type ProjectSurfaceBuiltinWidgetIdV1 = (typeof PROJECT_SURFACE_BUILTIN_WI
 export function isProjectSurfaceBuiltinWidgetIdV1(id: string): id is ProjectSurfaceBuiltinWidgetIdV1 {
     return (PROJECT_SURFACE_BUILTIN_WIDGET_IDS_V1 as readonly string[]).includes(id);
 }
-export const USAGE_BUILTIN_WIDGET_IDS_V1 = ['usage_daily', 'usage_period_summary', 'usage_cost_facts', 'usage_flow', 'usage_efficiency', 'usage_breakdowns',
-    'usage_capacity', 'usage_projections', 'usage_resets', 'usage_plan_fit', 'usage_project_ledger', 'usage_session_value', 'usage_outcomes', 'usage_coach',
-    'usage_rhythm', 'usage_parallel', 'usage_human_loop', 'usage_night_shift', 'usage_recap', 'usage_footprint', 'usage_sources', 'usage_source_coverage', 'usage_unpriced',
-    'usage_score', 'usage_orbit', 'usage_constellation', 'usage_planet', 'usage_run_length',
-    'usage_machines', 'usage_projects', 'usage_atmosphere'] as const;
+export { USAGE_BUILTIN_WIDGET_IDS_V1 };
 export type SessionBuiltinWidgetIdV1 = (typeof SESSION_COMPANION_BUILTIN_ITEM_IDS)[number];
 export type ProjectBuiltinWidgetIdV1 = (typeof PROJECT_BUILTIN_WIDGET_IDS_V1)[number];
 export type UsageBuiltinWidgetIdV1 = (typeof USAGE_BUILTIN_WIDGET_IDS_V1)[number];

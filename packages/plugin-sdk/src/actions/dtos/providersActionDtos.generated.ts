@@ -107,10 +107,10 @@ export type ProvidersActionInputById = {
         connectionId: string;
         action: 'update';
         roleModels?: Record<string, string> | null | undefined;
-        deployment?: ActionDtoShape_8a38464082810d9b;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
-        displayNameMode?: 'automatic' | 'custom' | undefined;
+        deployment?: ActionDtoShape_8a38464082810d9b;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        displayNameMode?: 'automatic' | 'custom' | undefined;
         modelSettings?: Record<string, null | ActionDtoShape_4a95f1a3d7d7acd2> | undefined;
         machineId?: string | undefined;
     };
@@ -159,8 +159,8 @@ export type ProvidersActionInputById = {
     readonly "providers.models.projection": {
         mode?: 'management' | 'picker' | undefined;
         application?: ActionDtoShape_fedb09e60fd0dcff;
-        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         agentTargetKey: string;
+        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;
@@ -208,9 +208,9 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
     };
     readonly "providers.models.manual.remove": {
+        modelId: string;
         connectionId: string;
         action: 'manualRemove';
-        modelId: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };
@@ -245,13 +245,13 @@ export type ProvidersActionInputById = {
         shown: boolean | null;
     };
     readonly "providers.models.experimental.confirm": {
+        agentTargetKey: string;
+        modelId: null | string;
         connectionId: string;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         action: 'confirmExperimental';
-        agentTargetKey: string;
-        modelId: null | string;
-        catalogSourceKey?: string | undefined;
         compatibilityFingerprint: string;
+        catalogSourceKey?: string | undefined;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };

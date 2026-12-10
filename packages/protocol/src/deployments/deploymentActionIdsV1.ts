@@ -355,3 +355,5 @@ export const DEPLOYMENT_ROOT_ACTION_ROLES_V1: ReadonlyMap<string, ReadonlySet<st
 export function isDeploymentRootActionRoleAdmittedV1(rootActionId: string, role: string): boolean {
   return DEPLOYMENT_ROOT_ACTION_ROLES_V1.get(rootActionId)?.has(role) ?? false;
 }
+/** Read-only teardown preview role for a contributed data project removal. */
+export const DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 = 'projects.teardownPreview';

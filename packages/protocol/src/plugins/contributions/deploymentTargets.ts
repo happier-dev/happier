@@ -7,10 +7,11 @@ import { InputPathSchema, InputPrimitiveSchema } from '../../inputs/inputPredica
 import { asProtocolZod, projectZodProtocolSchema } from '../actions/internalProtocolZodAdapter.js';
 import { embedProtocolJsonSchema, normalizePluginJsonSchema, pluginJsonValuesEqual } from '../actions/protocolComposableSchema.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
-import { PluginActionIconV2Schema, type PluginActionContributionV2 } from '../actions/v2.js';
+import { PluginActionIconV2Schema } from '../actions/vocabulary.js';
+import type { PluginActionContributionV2 } from '../actions/v2.js';
 import { PluginJsonSchemaV2Schema, PluginLocalizedStringV2Schema, type PluginJsonSchemaV2 } from './publicTypes.js';
 import { isRecursivelyClosedPluginJsonSchemaV2 } from './jsonSchema.js';
-import { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 } from '../../actions/specs/deploymentPreparationScope.js';
+import { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import type { PluginResourceContributionV2 } from './v2.js';
 import { DeploymentTargetRoleInputProtocolSchemasV1,
     DeploymentTargetDataRemovalResultV1ProtocolSchema,

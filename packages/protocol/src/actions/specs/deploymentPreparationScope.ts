@@ -17,7 +17,7 @@ import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 /** Contributed teardown preview: a read-only provider child of the teardown root (runtime target). */
 export const DEPLOYMENT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 = 'teardownPreview';
 /** The same read-only preview for a contributed data project removal. */
-export const DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 = 'projects.teardownPreview';
+export const DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 = ids.DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1;
 export const DEPLOYMENT_PREVIEW_SETUP_CHILD_ROLE_V1 = 'preview.setup';
 export const DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1 = 'worker.builds.settings';
 export const DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1 = 'backup.bindings';

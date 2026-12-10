@@ -1,10 +1,17 @@
 import type { VoiceProviderSettingsJsonValueV1 } from '../../voice/realtime/providerSettings.js';
 import type { VoiceProviderContribution } from '../../plugins/contributions/voiceProviders.js';
-import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../../plugins/actions/jsonSchemaValidation.js';
+import { compilePluginJsonSchema } from '../../plugins/actions/jsonSchemaValidation.js';
+import { isValidPluginJsonSchemaValue } from '../../plugins/actions/protocolComposableSchema.js';
 import { BUILT_IN_VOICE_SETTINGS_REGISTRY_ENTRIES } from '../../voice/settings/builtInRegistry.js';
-import { SessionVoicePreferenceV1Schema, StoredSessionVoicePreferenceV1Schema, type SessionVoicePreferenceV1 } from './sessionVoicePreferenceV1Schema.js';
+import type { SessionVoicePreferenceV1 } from './sessionVoicePreferenceV1Schema.js';
 
-export { SessionVoicePreferenceV1Schema, StoredSessionVoicePreferenceV1Schema, type SessionVoicePreferenceV1 } from './sessionVoicePreferenceV1Schema.js';
+export {
+  SessionVoicePreferenceV1Schema,
+  StoredSessionVoicePreferenceV1Schema,
+  readSessionVoicePreferenceV1,
+  writeSessionVoicePreferenceV1ToMetadata,
+  type SessionVoicePreferenceV1,
+} from './sessionVoicePreferenceV1Schema.js';
 export { BUILT_IN_LOCAL_NEURAL_VOICE_DECLARATION, BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID } from '../../voice/settings/builtInRegistry.js';
 /** Voice-field admission is shared by plugin declarations and trusted host engines.
  * Host engines are not plugins and do not declare plugin HTTP request/format fields. */
@@ -23,21 +30,6 @@ function isVoiceSettingsRecord(value: VoiceProviderSettingsJsonValueV1 | undefin
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function readSessionVoicePreferenceV1(value: unknown): SessionVoicePreferenceV1 | null {
-  const parsed = StoredSessionVoicePreferenceV1Schema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
-
-export function writeSessionVoicePreferenceV1ToMetadata<T extends Record<string, unknown>>(
-  metadata: T, preference: SessionVoicePreferenceV1 | null,
-): T {
-  const rawWork = metadata.work;
-  const work = rawWork && typeof rawWork === 'object' && !Array.isArray(rawWork) ? rawWork : {};
-  const { voicePreference: _previous, ...rest } = work as Record<string, unknown>;
-  return { ...metadata, work: { ...rest, ...(preference === null ? {} : {
-    voicePreference: SessionVoicePreferenceV1Schema.parse(preference),
-  }) } };
-}
 
 export type SessionVoiceSettingFieldV1 = Readonly<{
   path: string;

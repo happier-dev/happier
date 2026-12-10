@@ -7,8 +7,10 @@ import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdent
 import { WidgetInstanceV1Schema as InstanceSchema, WidgetInputBindingsV1Schema as BindingsSchema } from '../../widgets/widgetInstanceV1.js';
 const WidgetInstanceV1Schema = z.lazy(() => InstanceSchema);
 const WidgetInputBindingsV1Schema = z.lazy(() => BindingsSchema);
-import { WidgetExpectedPresentationV1Schema } from '../../widgets/widgetPresentationV1.js';
-import { SESSION_COMPANION_BUILTIN_ITEM_IDS } from '../../widgets/builtinWidgetDescriptorV1.js';
+import {
+  SESSION_COMPANION_BUILTIN_ITEM_IDS,
+  WidgetExpectedPresentationV1Schema,
+} from '../../widgets/widgetPresentationV1.js';
 import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { UiSurfaceNetworkRequestV1Schema } from '../../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 import { SessionSurfaceItemIdSchema } from '../board/ids.js';

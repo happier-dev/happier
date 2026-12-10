@@ -3,7 +3,7 @@
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { PluginJsonValueV2 } from '../../identity.js';
-import type { ActionDtoShape_008fc4aa50175919, ActionDtoShape_0320fd9cd3e46259, ActionDtoShape_07cf7febdec961ca, ActionDtoShape_0b407b549a3822d0, ActionDtoShape_103e11c72879e016, ActionDtoShape_1358288c0094b231, ActionDtoShape_16caf0b1b283e683, ActionDtoShape_1799df204bb98910, ActionDtoShape_1973e96e9d19f426, ActionDtoShape_1ba4a493dc1d420d, ActionDtoShape_1f759c54f88cbed5, ActionDtoShape_20e9e2000a0513d2, ActionDtoShape_2196a074e68a62ef, ActionDtoShape_25b1d8d117093f1c, ActionDtoShape_364b2830200cf945, ActionDtoShape_36f129b0f235d2dc, ActionDtoShape_430d5748beec83c8, ActionDtoShape_4475b46d16bd1766, ActionDtoShape_482276e6c3fd6d6f, ActionDtoShape_4a30bd1934e19701, ActionDtoShape_4bf0b24c852f4fe6, ActionDtoShape_5064a989ec9c48d0, ActionDtoShape_5064e8644130b38d, ActionDtoShape_5251697bfaa1837c, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_54909b83c4ebae92, ActionDtoShape_58f27489f10f84ab, ActionDtoShape_59024e46d2d74209, ActionDtoShape_5a17193b1cee6349, ActionDtoShape_5a282cfbff351bdd, ActionDtoShape_5d5a8822eb831963, ActionDtoShape_5fffbead64997ec1, ActionDtoShape_61f88fe7d148f648, ActionDtoShape_6234c859c54f9c24, ActionDtoShape_699bcdc579ef94fd, ActionDtoShape_709443139054bb6d, ActionDtoShape_7655c824396eb6f4, ActionDtoShape_76ad810ab9121401, ActionDtoShape_76daaff9e5f83ee9, ActionDtoShape_788cbbded5ab384a, ActionDtoShape_7b289ed034224780, ActionDtoShape_7c803c7e4020c8a1, ActionDtoShape_826f4a35925406ce, ActionDtoShape_82fb5f70e6525d59, ActionDtoShape_88767f0531cfa375, ActionDtoShape_8d4b2208aaab1177, ActionDtoShape_8f01899e48f0d30a, ActionDtoShape_919dc34111aca1be, ActionDtoShape_947148bec781c506, ActionDtoShape_9d9bb0de8788f8d4, ActionDtoShape_a276364516d64c4c, ActionDtoShape_a7ec1c707dabaa4a, ActionDtoShape_ab93cab19a3c7ad6, ActionDtoShape_aefb82a5e8e69c99, ActionDtoShape_b1514a53343d4182, ActionDtoShape_b2803ea3ce9132db, ActionDtoShape_b4e19ea207aacd62, ActionDtoShape_b89453bda1535e1f, ActionDtoShape_bd8d07d3537e8252, ActionDtoShape_c4fdab20d51c76da, ActionDtoShape_c525469010a47127, ActionDtoShape_c732c4f92448c0de, ActionDtoShape_ce6e8fa602a160a9, ActionDtoShape_ced0351403049665, ActionDtoShape_d0293b611779aeee, ActionDtoShape_d118a7920a951a3d, ActionDtoShape_d224466f59701b5b, ActionDtoShape_d38a75922f19a588, ActionDtoShape_d4a9641aeee169e4, ActionDtoShape_d85b7395f25d5095, ActionDtoShape_d9db878b3e9708c2, ActionDtoShape_dc692fafe02b1efe, ActionDtoShape_e1453e271c82889d, ActionDtoShape_e533ab0d0aca05d6, ActionDtoShape_e636416ef5389bc6, ActionDtoShape_ec3d938d82ac1079, ActionDtoShape_f322c564904cb20d, ActionDtoShape_f38b48fa9e937c35, ActionDtoShape_fb0395f5d557d197, ActionDtoShape_fbaf2f8e6b432148 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_008fc4aa50175919, ActionDtoShape_0320fd9cd3e46259, ActionDtoShape_07cf7febdec961ca, ActionDtoShape_0b407b549a3822d0, ActionDtoShape_103e11c72879e016, ActionDtoShape_1229c735126043c3, ActionDtoShape_1358288c0094b231, ActionDtoShape_16caf0b1b283e683, ActionDtoShape_1799df204bb98910, ActionDtoShape_1973e96e9d19f426, ActionDtoShape_1ba4a493dc1d420d, ActionDtoShape_1f759c54f88cbed5, ActionDtoShape_20e9e2000a0513d2, ActionDtoShape_2196a074e68a62ef, ActionDtoShape_25b1d8d117093f1c, ActionDtoShape_364b2830200cf945, ActionDtoShape_36f129b0f235d2dc, ActionDtoShape_430d5748beec83c8, ActionDtoShape_4475b46d16bd1766, ActionDtoShape_482276e6c3fd6d6f, ActionDtoShape_4a30bd1934e19701, ActionDtoShape_4bf0b24c852f4fe6, ActionDtoShape_4c29d34d873278e2, ActionDtoShape_5064a989ec9c48d0, ActionDtoShape_5064e8644130b38d, ActionDtoShape_5251697bfaa1837c, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_54909b83c4ebae92, ActionDtoShape_58f27489f10f84ab, ActionDtoShape_59024e46d2d74209, ActionDtoShape_5a17193b1cee6349, ActionDtoShape_5a282cfbff351bdd, ActionDtoShape_5a662e7063060172, ActionDtoShape_5d5a8822eb831963, ActionDtoShape_5fffbead64997ec1, ActionDtoShape_61f88fe7d148f648, ActionDtoShape_6234c859c54f9c24, ActionDtoShape_709443139054bb6d, ActionDtoShape_7655c824396eb6f4, ActionDtoShape_76ad810ab9121401, ActionDtoShape_76daaff9e5f83ee9, ActionDtoShape_7b289ed034224780, ActionDtoShape_7c803c7e4020c8a1, ActionDtoShape_826f4a35925406ce, ActionDtoShape_82fb5f70e6525d59, ActionDtoShape_8a5d460133704333, ActionDtoShape_8d4b2208aaab1177, ActionDtoShape_8f01899e48f0d30a, ActionDtoShape_919dc34111aca1be, ActionDtoShape_947148bec781c506, ActionDtoShape_9d9bb0de8788f8d4, ActionDtoShape_a276364516d64c4c, ActionDtoShape_a7ec1c707dabaa4a, ActionDtoShape_ab93cab19a3c7ad6, ActionDtoShape_aefb82a5e8e69c99, ActionDtoShape_b1514a53343d4182, ActionDtoShape_b2803ea3ce9132db, ActionDtoShape_b4e19ea207aacd62, ActionDtoShape_b89453bda1535e1f, ActionDtoShape_bd8d07d3537e8252, ActionDtoShape_c4fdab20d51c76da, ActionDtoShape_c525469010a47127, ActionDtoShape_c732c4f92448c0de, ActionDtoShape_c7d94eaed93ade11, ActionDtoShape_ce6e8fa602a160a9, ActionDtoShape_ced0351403049665, ActionDtoShape_d0293b611779aeee, ActionDtoShape_d118a7920a951a3d, ActionDtoShape_d224466f59701b5b, ActionDtoShape_d4a9641aeee169e4, ActionDtoShape_d9db878b3e9708c2, ActionDtoShape_dc692fafe02b1efe, ActionDtoShape_e1453e271c82889d, ActionDtoShape_e533ab0d0aca05d6, ActionDtoShape_e636416ef5389bc6, ActionDtoShape_ec3d938d82ac1079, ActionDtoShape_f322c564904cb20d, ActionDtoShape_f38b48fa9e937c35, ActionDtoShape_fb0395f5d557d197, ActionDtoShape_fbaf2f8e6b432148 } from './pluginActionDtoShapes.generated.js';
 
 export type ManagedMachinesActionInputById = {
     readonly "machines.provisioners.list": {
@@ -43,7 +43,7 @@ export type ManagedMachinesActionInputById = {
         creationScopeRetention?: undefined | {
             effect: 'delete' | 'stop';
         };
-        agentStart?: ActionDtoShape_d38a75922f19a588;
+        agentStart?: ActionDtoShape_c7d94eaed93ade11;
         reviewedFacts?: undefined | {
             launch: ActionDtoShape_d118a7920a951a3d;
             optionStatus: 'current' | 'loading' | 'unavailable';
@@ -138,7 +138,7 @@ export type ManagedMachinesActionInputById = {
         retention?: ActionDtoShape_5251697bfaa1837c;
         wakeOnAcceptedMessage?: boolean | undefined;
         presetContentOverride?: ActionDtoShape_d4a9641aeee169e4;
-        agentStart?: ActionDtoShape_d38a75922f19a588;
+        agentStart?: ActionDtoShape_c7d94eaed93ade11;
     };
     readonly "machines.managed.list": {
         homeId: string;
@@ -181,13 +181,13 @@ export type ManagedMachinesActionInputById = {
     readonly "machines.managed.cancel": ActionDtoShape_709443139054bb6d;
     readonly "machines.managed.credentials.install": ActionDtoShape_5a17193b1cee6349;
     readonly "machines.managed.setup.skip": ActionDtoShape_709443139054bb6d;
-    readonly "machines.setup.plan": ActionDtoShape_788cbbded5ab384a | {
+    readonly "machines.setup.plan": ActionDtoShape_8a5d460133704333 | {
         homeId: string;
         machineId: string;
-        targets: ActionDtoShape_788cbbded5ab384a[];
+        targets: ActionDtoShape_8a5d460133704333[];
         selectedMachineId?: string | undefined;
     };
-    readonly "machines.setup.apply": ActionDtoShape_699bcdc579ef94fd;
+    readonly "machines.setup.apply": ActionDtoShape_5a662e7063060172;
     readonly "machines.setup.remove": {
         homeId: string;
         machineId: string;
@@ -388,12 +388,12 @@ export type ManagedMachinesActionResultById = {
         code: 'access_removed' | 'account_mode_mismatch' | 'acquisition_disabled' | 'action_outcome_unknown' | 'admission_unavailable' | 'agent_error' | 'agent_timeout' | 'agent_unavailable' | 'automation_rearm_required' | 'broker_unavailable' | 'connected_service_credential_reconnect_required' | 'controller_retired' | 'controller_unavailable' | 'cost_limit_unavailable' | 'credential_unavailable' | 'disabled' | 'duplicate_request' | 'enrollment_attendance_required' | 'enrollment_identity_review_required' | 'enrollment_retired' | 'execution_run_authority_unavailable' | 'execution_run_not_found' | 'execution_run_terminal' | 'hosted_launch_requires_plain_preset' | 'intent_changed' | 'invalid_request' | 'machine_offline' | 'managed_not_found' | 'managed_power_required' | 'model_context_window_required' | 'model_not_allowed' | 'model_not_granted' | 'model_selection_required' | 'no_trusted_machine_online' | 'operation_not_current' | 'permission_denied' | 'permission_mode_not_granted' | 'pool_no_available_machine' | 'preset_archived' | 'preset_limit_reached' | 'preset_not_found' | 'provider_account_grant_stale' | 'provider_account_scope_required' | 'provider_agent_runtime_unsupported' | 'provider_authorization_changed' | 'provider_binding_changed' | 'provider_catalog_unavailable' | 'provider_compatibility_unverified' | 'provider_connection_changed' | 'provider_connection_disabled' | 'provider_connection_invalid' | 'provider_connection_not_found' | 'provider_contribution_unavailable' | 'provider_credential_transport_unavailable' | 'provider_endpoint_auth_required' | 'provider_endpoint_rate_limited' | 'provider_endpoint_unauthorized' | 'provider_endpoint_unavailable' | 'provider_endpoint_unreachable' | 'provider_feature_disabled' | 'provider_incompatible_with_agent' | 'provider_machine_grant_stale' | 'provider_machine_unavailable' | 'provider_managed_requires_daemon' | 'provider_materialization_failed' | 'provider_model_config_option_unsupported' | 'provider_model_not_found' | 'provider_model_unloaded' | 'provider_not_enabled_on_machine' | 'provider_probe_authorization_invalid' | 'provider_probe_capacity_exhausted' | 'provider_probe_response_invalid' | 'provider_profile_migration_conflict' | 'provider_profile_migration_source_changed' | 'provider_profile_migration_source_not_found' | 'provider_rpc_mutation_outcome_unknown' | 'provider_rpc_response_invalid' | 'provider_run_credential_selection_required' | 'provider_secret_missing' | 'provider_secret_unavailable' | 'provider_settings_invalid' | 'provider_settings_limit_exceeded' | 'provider_switch_unsupported' | 'provider_unavailable' | 'request_conflict' | 'resource_changed' | 'resource_forbidden' | 'resource_mismatch' | 'resource_unavailable' | 'runner_entrypoint_unavailable' | 'session_not_active' | 'team_credential_usage_limit' | 'team_seat_required' | 'token_limit_unavailable' | 'update_required';
     };
     readonly "machines.managed.setup.skip": ActionDtoShape_1799df204bb98910;
-    readonly "machines.setup.plan": ActionDtoShape_88767f0531cfa375 | {
+    readonly "machines.setup.plan": ActionDtoShape_4c29d34d873278e2 | {
         targets: ({
             homeId: string;
             machineId: string;
-            plan: ActionDtoShape_88767f0531cfa375;
-            appChildren?: ActionDtoShape_d85b7395f25d5095;
+            plan: ActionDtoShape_4c29d34d873278e2;
+            appChildren?: ActionDtoShape_1229c735126043c3;
         } | {
             homeId: string;
             machineId: string;

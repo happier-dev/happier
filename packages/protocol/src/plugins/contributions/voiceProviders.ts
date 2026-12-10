@@ -8,19 +8,18 @@ import {
   PluginContributionIdentityV1Schema,
   type PluginContributionIdentityV1,
 } from '../contributionIdentity.js';
-import { canonicalBoundedRecordKeySchema } from '../../common/canonicalRecordKey.js';
 import {
   ConnectedAccountHttpHeadersRequestSchema,
   ConnectedAccountMaterializationRequestSchema,
   ConnectedAccountPurposeIdSchema,
   QualifiedConnectedAccountPurposeV1Schema,
 } from '../../connect/connectedAccountPurposes.js';
+import { compilePluginJsonSchema } from '../actions/jsonSchemaValidation.js';
 import {
   cloneStrictPluginJsonValue,
-  compilePluginJsonSchema,
   isValidPluginJsonSchemaValue,
   measureSerializedValidatedStrictPluginJsonUtf8Bytes,
-} from '../actions/jsonSchemaValidation.js';
+} from '../actions/protocolComposableSchema.js';
 import { ConnectedServiceIdSchema } from '../../connect/connectedServiceBindings.js';
 import { PluginUiIconTokenV1Schema } from './ui/tokens.js';
 import {
@@ -33,7 +32,17 @@ import {
   PluginSettingsActionDeclarationV2Schema,
 } from './settings.js';
 import { RecipientOperationV1Schema } from '../recipientContractV1.js';
-import type { VoiceProviderSettingsJsonValueV1 } from '../../voice/realtime/providerSettings.js';
+import {
+  VoiceCredentialSlotIdSchema,
+  VoiceProviderSettingsPresentationPathSchema,
+  type VoiceCredentialSlotId,
+  type VoiceProviderSettingsJsonValueV1,
+} from '../../voice/realtime/providerSettings.js';
+export {
+  VoiceCredentialSlotIdSchema,
+  VoiceProviderSettingsPresentationPathSchema,
+  type VoiceCredentialSlotId,
+};
 import { ProviderWireProtocolSchema } from '../../providers/capabilities/v1.js';
 import { normalizeProviderEndpointUrlSyntax } from '../../providers/safety/url.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
@@ -55,9 +64,7 @@ export const VoiceServiceMarkSchema = lazyZodSchema(() => z.discriminatedUnion('
 export type VoiceServiceMark = z.infer<typeof VoiceServiceMarkSchema>;
 const MAX_VOICE_JSON_SETTINGS_BYTES = 64 * 1024;
 
-export const VoiceCredentialSlotIdSchema = canonicalBoundedRecordKeySchema(128).check(z.regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u))
-  .brand<'VoiceCredentialSlotId'>();
-export type VoiceCredentialSlotId = z.infer<typeof VoiceCredentialSlotIdSchema>;
+
 
 export const VoiceConversationProviderRoleSchema = lazyZodSchema(() => z.enum([
   'conversation_stt',
@@ -424,15 +431,7 @@ export const VoiceProviderSettingFieldSchema: typeof PluginSettingFieldV2Schema 
 export type VoiceProviderSettingField = z.infer<typeof VoiceProviderSettingFieldSchema>;
 
 const VoiceProviderSettingsPresentationTextSchema = lazyZodSchema(() => PluginLocalizedStringV2Schema);
-export const VoiceProviderSettingsPresentationPathSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(256), z.refine((value) => {
-  const segments = value.split('.');
-  return segments.length <= 12 && segments.every((segment) => (
-    /^[A-Za-z][A-Za-z0-9_]*$/u.test(segment)
-    && segment !== '__proto__'
-    && segment !== 'prototype'
-    && segment !== 'constructor'
-  ));
-}, 'Voice settings presentation paths must be bounded safe dotted paths.')));
+
 
 const VoiceProviderSettingsPresentationOptionSchema = lazyZodSchema(() => z.union([
   z.string().check(z.maxLength(512)),

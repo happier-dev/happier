@@ -14,7 +14,7 @@ import {
 import { TransferSessionIdSchema } from '../transfers/sessions/transferSessionIds.js';
 import { VoiceProviderOperationErrorCodeSchema } from '../voice/providerOperations.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
-import { SessionVoicePreferenceV1Schema } from '../sessions/instructions/sessionVoicePreferenceV1.js';
+import { SessionVoicePreferenceV1Schema } from '../sessions/instructions/sessionVoicePreferenceV1Schema.js';
 
 export const DAEMON_VOICE_SPEECH_INPUT_MAX_BYTES = 8 * 1024 * 1024;
 export const DAEMON_VOICE_SPEECH_OUTPUT_MAX_BYTES = VOICE_SPEECH_OUTPUT_MAX_BYTES;

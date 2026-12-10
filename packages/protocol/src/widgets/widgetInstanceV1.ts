@@ -10,7 +10,7 @@ import { resolveEffectiveInputFields, writeInputPath } from '../inputs/inputFiel
 import { ConnectedAccountPurposeIdSchema } from '../connect/connectedAccountPurposeIdentity.js';
 import { WidgetDefinitionV1Schema } from './widgetDefinitionV1.js';
 import { UiSurfaceNetworkRequestV1Schema } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
-import { USAGE_BUILTIN_WIDGET_IDS_V1 } from './builtinWidgetDescriptorV1.js';
+import { USAGE_BUILTIN_WIDGET_IDS_V1 } from './widgetPresentationV1.js';
 import { USAGE_QUERY_INPUT_FIELDS } from '../inputs/usageQuery.js';
 import { VoiceTrackedSessionAddressV1Schema } from '../sessions/follow/voiceTrackedSessionAddressV1.js';
 

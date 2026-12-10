@@ -15,7 +15,12 @@ import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '../../actions/ac
 import type { CurrentIntentMismatchV1 } from '../../actions/executor/approvalReview.js';
 import type { JsonValue as StrictJsonValue } from '../../json/strictJsonValue.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { isPluginError, isPluginErrorData } from '../errors.js';
+import {
+  isPluginError,
+  isPluginErrorData,
+  PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE,
+} from '../errors.js';
+export { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE };
 import { parseActionExecuteFailure, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 import type {
   PluginContributionIdentityV1,
@@ -124,17 +129,6 @@ export type PluginActionInputParser = (
 export type PluginActionResultParser = PluginActionInputParser;
 
 export { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '../../actions/actionExecutionResult.js';
-
-/**
- * Canonical terminal code for a present user who DECLINED the confirmation.
- *
- * A decline is a decision, not an absence: it must stay distinguishable from
- * "this Action is not available" all the way to the caller, otherwise an
- * autonomous caller (Voice) reads a deliberate "no" as a transient gap and
- * asks again. Every realm that reports a rejected current intent uses this
- * one spelling so the projection at each caller boundary can recognize it.
- */
-export const PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE = 'plugin_action_current_intent_rejected';
 
 export type PluginActionInvocationHandlerInput = Readonly<{
   input: StrictJsonValue;
