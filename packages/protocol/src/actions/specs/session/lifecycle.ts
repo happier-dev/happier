@@ -244,9 +244,10 @@ export function bindApiSessionSpawnNewInput(
 ): unknown {
   const input = SessionSpawnNewApiInputSchema.parse(value);
   const placement = input.sessionPlacement;
-  // Keep the explicit Machine operand on the Home the ingress already verified.
-  const serverId = placement?.kind === 'machine' && placement.target.serverId === context.serverIdentityId
-    ? context.serverIdentityId : context.serverId;
+  // In-place placement addresses a retained Workspace on the verified Home.
+  const usesVerifiedHome = placement?.kind === 'in_place'
+    || (placement?.kind === 'machine' && placement.target.serverId === context.serverIdentityId);
+  const serverId = (usesVerifiedHome ? context.serverIdentityId : undefined) ?? context.serverId;
   const target = context.externalActionTarget;
   if (
     context.caller.kind !== 'host'

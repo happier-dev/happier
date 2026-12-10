@@ -1025,6 +1025,44 @@ describe('session.spawn_new canonical execution', () => {
     }
   });
 
+  it.each(['verified Home', 'foreign Home', 'profile alias', 'foreign controller'] as const)(
+    'binds an in-place API Workspace with %s to the admitted controller', async placementCase => {
+      const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({
+        type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
+      }));
+      const executor = createActionExecutor({ sessionSpawnNew });
+      const context = createExternalSpawnApprovalContext('controller-workspace-spawn');
+      const serverIdentityId = context.externalActionExecutionAuthorization.binding.serverIdentityId;
+      const serverId = placementCase === 'foreign Home' ? 'foreign-home'
+        : placementCase === 'profile alias' ? context.serverId : serverIdentityId;
+      const machineId = placementCase === 'foreign controller' ? 'foreign-controller' : context.externalActionTarget.machineId;
+      const executionTarget = { serverId, machineId };
+      const sessionPlacement = {
+        kind: 'in_place',
+        workspace: {
+          v: 2, kind: 'managed', serverId, workspaceId: '8188df43-cb6e-438a-86fe-b9b98b9be901',
+          managedId: 'managed-1', controller: { machineId, installationId: 'installation-1' },
+          rootPath: '/workspace/project',
+        },
+      } as const;
+
+      const result = await executor.execute('session.spawn_new', {
+        ...apiSpawnInput,
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        executionTarget,
+        directory: { kind: 'managed' },
+        sessionPlacement,
+      }, { ...context, serverIdentityId });
+
+      if (placementCase === 'verified Home') {
+        expect(result).toMatchObject({ ok: true });
+        expect(sessionSpawnNew).toHaveBeenCalledWith(expect.objectContaining({ executionTarget, sessionPlacement }));
+      } else {
+        expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+        expect(sessionSpawnNew).not.toHaveBeenCalled();
+      }
+    });
+
   it('rejects deterministic user Session identity without host-stamped present-user authority', async () => {
     const sessionSpawnNew = vi.fn();
     const executor = createActionExecutor({
