@@ -7,7 +7,7 @@ import { createServer } from 'node:net';
 import { Readable } from 'node:stream';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
-import { encodeBase64 } from 'privacy-kit';
+import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
@@ -130,16 +130,30 @@ describe('Growth worker SQLite execution', () => {
     let harness: LightSqliteHarness;
     let worker: ReturnType<typeof execution.startGrowthWorker>;
     let observedSql: string[] | null = null;
+    let failSocialHistoryWrite = false;
+    let failSocialRepair = false;
+    let socialHistoryWrites = 0;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-growth-worker-', initAuth: true,
             initEncrypt: true, initFiles: true, env,
-            onSqliteStatementAttempt(sql) { observedSql?.push(sql); } });
+            onSqliteStatementAttempt(sql) {
+                observedSql?.push(sql);
+                if (failSocialHistoryWrite && sql.includes('UPDATE') && sql.includes('UserKVStore')) {
+                    socialHistoryWrites++;
+                    if (socialHistoryWrites === 2 || (failSocialRepair && socialHistoryWrites === 3)) {
+                        throw new Error('injected_social_history_write_failure');
+                    }
+                }
+            } });
     }, 120_000);
     beforeEach(() => {
         worker = execution.startGrowthWorker({ env });
     });
     afterEach(async () => {
         observedSql = null;
+        failSocialHistoryWrite = false;
+        failSocialRepair = false;
+        socialHistoryWrites = 0;
         await worker?.stop();
         vi.unstubAllEnvs();
         vi.restoreAllMocks();
@@ -586,7 +600,7 @@ describe('Growth worker SQLite execution', () => {
             String(request).includes('oauth2.googleapis.com/token'))).toHaveLength(tokenRequestsBeforeOauth + 1);
     });
 
-    it.each(['due', 'due_staged', 'manual', 'manual_partial'] as const)('publishes a %s Cloud Social post from one sealed row with zero Machine assignments', async mode => {
+    it.each(['due', 'due_staged', 'due_history_write_failure', 'due_history_recovery', 'manual', 'manual_partial'] as const)('publishes a %s Cloud Social post from one sealed row with zero Machine assignments', async mode => {
         const owner = await account('pro');
         const selectedTeam = await db.team.create({ data: { name: `Selected ${randomUUID()}`, paidSeats: 1 } });
         await db.teamMembership.create({ data: { teamId: selectedTeam.id, accountId: owner.id,
@@ -606,7 +620,8 @@ describe('Growth worker SQLite execution', () => {
             displayName: 'Social', kind: 'token', encryptionMode: 'plain', revision: 1, storedContent } });
         await db.savedSecretTeamGrant.create({ data: { resourceId, teamId: selectedTeam.id,
             createdByAccountId: owner.id } });
-        const due = new Date(Date.now() + (mode === 'due' || mode === 'due_staged' ? -1_000 : 60_000));
+        const due = new Date(Date.now() + (mode === 'due' || mode === 'due_staged' || mode === 'due_history_write_failure'
+            || mode === 'due_history_recovery' ? -1_000 : 60_000));
         const definition = JSON.stringify(AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
             v: 2, templateVersion: 1, triggerEvidence: null,
             workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
@@ -644,7 +659,10 @@ describe('Growth worker SQLite execution', () => {
                 : new Response(JSON.stringify({ data: { id: `tweet-${providerCalls}` } }),
                     { status: 201, headers: { 'content-type': 'application/json' } });
         });
-        if (mode === 'due' || mode === 'due_staged') {
+        if (mode === 'due_history_write_failure' || mode === 'due_history_recovery') failSocialHistoryWrite = true;
+        if (mode === 'due_history_recovery') failSocialRepair = true;
+        if (mode === 'due' || mode === 'due_staged' || mode === 'due_history_write_failure'
+            || mode === 'due_history_recovery') {
             expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
         } else {
             expect(await runAutomationNow({ accountId: owner.id, automationId: automation.id,
@@ -653,6 +671,22 @@ describe('Growth worker SQLite execution', () => {
         const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
             select: { id: true, assignments: { select: { machineId: true } } } });
         expect(run.assignments).toEqual([]);
+        if (mode === 'due_history_recovery') {
+            await vi.waitFor(async () => expect(await db.automationRunEvent.findFirst({ where: {
+                runId: run.id, type: 'social_publication_receipt',
+            } })).not.toBeNull(), { timeout: 3_000 });
+            await worker.stop();
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { state: true } }))
+                .toEqual({ state: 'running' });
+            await db.automationRun.update({ where: { id: run.id }, data: { leaseExpiresAt: new Date(0) } });
+            expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { state: true } }))
+                .toEqual({ state: 'succeeded' });
+            expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome)
+                .toMatchObject({ status: 'published', posts: [{ id: 'tweet-1' }] });
+            expect(fetch).toHaveBeenCalledTimes(1);
+            return;
+        }
         await vi.waitFor(async () => {
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
                 select: { state: true, errorCode: true } })).toEqual(mode === 'manual_partial'
@@ -672,6 +706,20 @@ describe('Growth worker SQLite execution', () => {
             { timeout: 3_000 });
             expect(fetch).toHaveBeenCalledTimes(3);
             return;
+        }
+        if (mode === 'due_history_write_failure') {
+            expect(socialHistoryWrites).toBeGreaterThanOrEqual(2);
+            expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome)
+                .toMatchObject({ status: 'published', posts: [{ id: 'tweet-1' }] });
+            const receiptEvent = await db.automationRunEvent.findFirst({ where: {
+                runId: run.id, type: 'social_publication_receipt',
+            } });
+            expect(receiptEvent?.payload).toMatchObject({ sealed: expect.any(String) });
+            const sealed = (receiptEvent?.payload as { sealed: string }).sealed;
+            expect(JSON.parse(decryptString(['storage', 'growth', owner.id,
+                'social-publication-receipt', run.id], decodeBase64(sealed))))
+                .toMatchObject({ outcome: { status: 'published', posts: [{ id: 'tweet-1' }] },
+                    historyError: { code: 'social_storage_unavailable' } });
         }
         if (mode === 'due_staged') {
             const result = (await store.readScheduledSocialPost(scheduledPostId))!.value;

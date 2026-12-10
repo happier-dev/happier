@@ -104,6 +104,34 @@ export async function readScheduledSocialPostInTx(tx: Tx, accountId: string, id:
         new Uint8Array(row.value)))), revision: row.version } : null;
 }
 
+/** Restore the already published outcome while settling the admitted Cloud Run. */
+export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: string, input: Readonly<{
+    id: string; automationId: string; siteId: string; teamId: string | null;
+    triggerRevision: number | null; outcome: unknown;
+}>): Promise<boolean> {
+    const current = await readScheduledSocialPostInTx(tx, accountId, input.id);
+    if (!current || current.value.automationId !== input.automationId || current.value.siteId !== input.siteId
+        || (current.value.teamId ?? null) !== input.teamId) return false;
+    const row = current.value;
+    const selected = input.triggerRevision !== null && row.approvedDrafts
+        ? row.approvedDrafts.find(draft => draft.triggerRevision === input.triggerRevision) : null;
+    if (input.triggerRevision !== null && row.approvedDrafts && !selected) return false;
+    const prior = selected ? selected.outcome : row.outcome;
+    if (isDeepStrictEqual(prior, input.outcome)) return true;
+    if (!prior || typeof prior !== 'object' || Array.isArray(prior)
+        || prior.status !== 'outcome_unknown' || prior.code !== 'publish_in_progress') return false;
+    const next = scheduledPosts.schema.parse({ ...row,
+        ...(row.activeDraftRevision === undefined || row.activeDraftRevision === input.triggerRevision
+            ? { outcome: input.outcome } : {}),
+        ...(input.triggerRevision !== null && row.approvedDrafts ? { approvedDrafts: row.approvedDrafts.map(draft =>
+            draft.triggerRevision === input.triggerRevision ? { ...draft, outcome: input.outcome } : draft) } : {}),
+    });
+    const key = scheduledSocialKey(input.id);
+    const updated = await tx.userKVStore.updateMany({ where: { accountId, key, version: current.revision },
+        data: { value: encryptString(keyPath(accountId, key), JSON.stringify(next)), version: { increment: 1 } } });
+    return updated.count === 1;
+}
+
 async function readGrowthPlacementInTx(tx: Tx, accountId: string, siteId: string): Promise<PlacementRecord | null> {
     const row = await tx.userKVStore.findUnique({
         where: { accountId_key: { accountId, key: placementKey(siteId) } },

@@ -4,7 +4,8 @@ import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { randomUUID } from 'node:crypto';
 
 import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudAutomationRun,
-    readNextCloudAutomationRunDeadline, settleCloudAutomationRun, startCloudAutomationRun,
+    readNextCloudAutomationRunDeadline, retainCloudSocialPublicationReceipt,
+    settleCloudAutomationRun, startCloudAutomationRun,
     type CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
 import { reconcileStoppedCloudSeoCrawlPages, recordCloudSeoCrawlPageProgress, reserveCloudGrowthOccurrenceUsage,
     type CloudGrowthAttempt } from '@/app/automations/automationCloudGrowthUsage';
@@ -268,6 +269,9 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 : { kind: (claim.recoveryOnly && result.error !== 'verified_unsent')
                     || result.error === 'growth_execution_failed' || result.error === 'growth_job_cancelled'
                     ? 'outcome_uncertain' as const : 'failed' as const, errorCode: result.error };
+            if (result.ok && 'historyError' in result.value && !await retainCloudSocialPublicationReceipt({
+                runId: claim.runId, workerId, attempt: claim.attempt, publication: result.value,
+            })) return;
             await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt, outcome });
         } finally {
             cancelHeartbeat?.();
