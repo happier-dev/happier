@@ -1,8 +1,11 @@
+import { createHash } from 'node:crypto';
 import { get } from 'node:https';
 import { spawn } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { hasRemoteHomeApplicationCarrier } from '@happier-dev/cli-common/homeEnrollment';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { db } from '../storage/db';
 
 import { createDeploymentSocketHome, type DeploymentSocketHomeFixture } from './deploymentSocketHome.testkit.mjs';
 
@@ -38,5 +41,20 @@ describe('deployment journey Home transport', () => {
             child.once('close', resolve);
         });
         expect(exit).toBe(0);
+    });
+
+    it('registers the deterministic installation X-Wing public key on the controller Machine for secret binding preparation', async () => {
+        const machine = await db.machine.findUnique({
+            where: { id: home.machineId },
+            select: { installationXWingPublicKey: true },
+        });
+        const signingSeed = home.keys.secretKey.subarray(0, 32);
+        const xWingSeed = new Uint8Array(createHash('sha256')
+            .update('happier-test:machine-secret-grant:xwing')
+            .update(signingSeed)
+            .digest());
+        const expected = await createXWingDraft11Recipient(xWingSeed);
+        expected.secretKey.fill(0);
+        expect(machine?.installationXWingPublicKey).toEqual(new Uint8Array(expected.publicKey));
     });
 });

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
@@ -21,6 +21,7 @@ import { registerExternalActionRoutes } from '../app/api/routes/actions/register
 import { registerPluginAvailabilityRoutes } from '../app/plugins/availability/routes.ts';
 import { createSignedAccountContentBinding } from './accountEncryption.ts';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { startSocket } from '../app/api/socket.ts';
 import { auth } from '../app/auth/auth.ts';
@@ -88,7 +89,16 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
             ...(contentKeys ? createSignedAccountContentBinding(contentKeys.publicKey) : {}) } });
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user',
             authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
+        const daemonToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+        const signInId = (await auth.verifyToken(daemonToken))?.signIn?.id;
+        if (!signInId) throw new Error('The deployment fixture requires a terminal sign-in for its controller Machine');
         const keys = nacl.sign.keyPair();
+        const xWingSeed = new Uint8Array(createHash('sha256')
+            .update('happier-test:machine-secret-grant:xwing')
+            .update(keys.secretKey.subarray(0, 32))
+            .digest());
+        const xWingRecipient = await createXWingDraft11Recipient(xWingSeed);
+        xWingRecipient.secretKey.fill(0);
         const installationId = randomUUID();
         const machineEncryptionKey = contentKeys ? nacl.randomBytes(32) : null;
         // This fixture creates only the already paired acquisition controller.
@@ -101,8 +111,9 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
         let controllerProvisionerManifest;
         if (machineEncryptionKey && !prepareMachineContent) throw new Error('E2EE fixture requires the owning client Machine codec');
         const machine = await db.machine.create({ data: {
-            id: randomUUID(), accountId: account.id, active: true, installationId,
+            id: randomUUID(), accountId: account.id, signInId, active: true, installationId,
             installationPublicKey: new Uint8Array(keys.publicKey),
+            installationXWingPublicKey: new Uint8Array(xWingRecipient.publicKey),
             metadata: machineEncryptionKey ? await prepareMachineContent(machineEncryptionKey, metadata) : encodePlainMachineStoredContent(metadata),
             dataEncryptionKey: contentKeys && machineEncryptionKey ? sealEncryptedDataKeyEnvelopeV1({
                 purpose: 'machine',
@@ -138,7 +149,7 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
         if (!descriptor) throw new Error('Home descriptor publication unavailable');
         return {
             baseDir: harness.baseDir, baseUrl,
-            accountId: account.id, serverId, machineId: machine.id, token, keys, installationId, encryptionMode,
+            accountId: account.id, serverId, machineId: machine.id, token, daemonToken, keys, installationId, encryptionMode,
             machineEncryptionKey, encryption: contentKeys ? legacySecret
                 ? { type: 'legacy', secret: legacySecret, publicKey: new Uint8Array(contentKeys.publicKey) }
                 : { type: 'dataKey', machineKey: new Uint8Array(contentKeys.secretKey),
