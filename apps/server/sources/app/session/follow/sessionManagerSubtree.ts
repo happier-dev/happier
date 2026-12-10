@@ -33,8 +33,6 @@ export async function readSessionManagedSubtreeSessionIdsInTx(tx: Tx, input: Rea
     collectiveAccessSnapshot?: SessionCollectiveAccessSnapshot;
     /** Exact document demand walks only these Sessions' manager ancestry. */
     sessionIds?: readonly string[];
-    /** Effect admission can require that the addressed Session is hosted by this Account. */
-    requireOwnedTarget?: true;
     /** Only list and list-document demand owners request a read of this runtime's own tree. */
     allowSessionRuntimeManagedSubtreeRead?: true;
 }>): Promise<string[]> {
@@ -113,9 +111,7 @@ export async function readSessionManagedSubtreeSessionIdsInTx(tx: Tx, input: Rea
     const otherIds: string[] = [];
     for (const id of candidateIds) {
         if (id === root.id) {
-            if (root.accountId === input.accountId || !input.requireOwnedTarget) {
-                result.push(root.id);
-            }
+            result.push(root.id);
         } else {
             otherIds.push(id);
         }
@@ -127,7 +123,7 @@ export async function readSessionManagedSubtreeSessionIdsInTx(tx: Tx, input: Rea
             select: SESSION_MANAGED_SUBTREE_SELECT,
         });
         for (const row of rows) {
-            if (row.accountId === input.accountId || (!input.requireOwnedTarget && isSessionTranscriptShareable(row))) {
+            if (row.accountId === input.accountId || isSessionTranscriptShareable(row)) {
                 result.push(row.id);
             }
         }

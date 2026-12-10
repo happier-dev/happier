@@ -302,6 +302,9 @@ describe('Team Workflow controller arming key request', () => {
         expect(start.status).toBe('available');
         expect(start).toMatchObject({ teamController: { presetId: scope.presetId, installation: installationPayload },
             frozenInputs: { triggerOccurrence: occurrence, triggerEvidenceEnvelope: JSON.stringify(triggerEvidence) } });
+        await expect(inReadSnapshot(tx => readArmedWorkflowStartForRunInTx(tx, {
+            accountId: owner.accountId, runId, placedTarget,
+        }))).resolves.toEqual({ status: 'automation_rearm_required' });
         await expect(openAutomationRunTriggerEvidenceForInstallationV1({
             installation: installationPayload, grant: retained, presetId: scope.presetId,
             requesterBinding: actorRecipient.signedXWingRecipient, installationXWingSeed, occurrence, envelope: triggerEvidence,

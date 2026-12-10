@@ -235,11 +235,7 @@ async function buildActionExecutorContext(params: Readonly<{
     surface: params.surface,
     ...(reviewActor && reviewActor.sessionId === params.defaultSessionId ? { reviewCommentPrincipal: { actor: reviewActor } } : {}),
     ...(params.surface === 'agent' ? { authority: 'account_automation' as const } : {}),
-    ...(params.sessionListAccess
-      ? { sessionListAccess: params.sessionListAccess }
-      : params.surface === 'agent'
-        ? { sessionListAccess: 'led_subtree' as const }
-        : {}),
+    ...(params.sessionListAccess ? { sessionListAccess: params.sessionListAccess } : {}),
     ...(params.options?.approvalOrigin ? { approvalOrigin: params.options.approvalOrigin } : {}),
     ...(signal ? { signal } : {}),
     ...(nativeRealtimeInput ? { nativeRealtimeInput: true as const } : {}),

@@ -8,6 +8,7 @@ import { SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 } from '../../actionIds.js';
 import { resolveActionAgentStartContextV1 } from '../agentStartAdmission.js';
 import { isAgentCaller } from '../callerContext.js';
 import { readActionCallerLedSubtreeSessionIds } from '../sessionLedSubtree.js';
+import { usesRequesterSessionCorpus } from '../sessionListAccess.js';
 import { SessionListQueryV1Schema } from '../../../sessions/listing/query.js';
 import { hasOwn } from '../../../inputs/inputRecords.js';
 import { SESSION_LIST_AWARENESS_UNSUPPORTED_ERROR_CODE, SESSION_LIST_AWARENESS_VIEW_V1, SESSION_LIST_QUERY_UPDATE_REQUIRED_ERROR_CODE, SessionListViewV1Schema, parseSessionAwarenessListResultV1, parseSessionListQueryActionResultV1 } from '../../../sessions/awareness/action.js';
@@ -73,8 +74,8 @@ export async function dispatchSessionAwareness(inv: Pick<CoreInvocation, 'action
               return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.list' };
             }
           }
-          const callerSubtree = ctx.sessionListAccess === 'led_subtree'
-            || (isAgentCaller(ctx) && ctx.sessionListAccess !== 'current_session');
+          const callerSubtree = !usesRequesterSessionCorpus(ctx) && (ctx.sessionListAccess === 'led_subtree'
+            || (isAgentCaller(ctx) && ctx.sessionListAccess !== 'current_session'));
           const root = requestedRoot ?? (callerSubtree ? ctx.defaultSessionId?.trim() : undefined);
           if (callerSubtree && requestedRoot && requestedRoot !== ctx.defaultSessionId?.trim()
             && !(await readActionCallerLedSubtreeSessionIds(deps, ctx, undefined, [requestedRoot]))?.has(requestedRoot)) {

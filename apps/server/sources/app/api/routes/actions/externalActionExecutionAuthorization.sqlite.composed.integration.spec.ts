@@ -18052,7 +18052,7 @@ describe("external Action execution authorization", () => {
         } finally { await network.close(); await app.close(); }
     });
 
-    it('relays signed turn cancellation only within the installed Session caller’s owned led subtree', async () => {
+    it('relays signed turn cancellation to the requester’s non-led Session and refuses cross-person and restricted custody', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const accountId = fixture.account.id;
         const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
@@ -18119,38 +18119,40 @@ describe("external Action execution authorization", () => {
             expect(cancelled.mock.calls).toEqual([[child.id], [lead.id]]);
             cancelled.mockClear();
 
-            const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
-                caller: { kind: 'session', sessionId: lead.id, starterDepth: 0, turnDepth: 0 },
-                sourceTurnId: 'active-source-turn', callerPermissionMode: 'default', requestId: crypto.randomUUID() });
-            const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: origin.requestId,
-                target, input: { sessionId: child.id } });
-            const installationProof = signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey,
-                payload: { version: 1, accountId, ...source, externalActionOrigin: {
-                    homeId: await getOrCreateServerIdentityId(), actionId, requestId: origin.requestId,
-                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
-            const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
-                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: source.machineId, envelope,
-                    sessionActionOrigin: origin, sessionActionSource: source, installationProof } });
-            expect(minted.statusCode, minted.body).toBe(200);
-            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
-            const packet = (sessionId: string) => {
+            const issue = async (targetSessionId: string) => {
+                const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
+                    caller: { kind: 'session', sessionId: lead.id, starterDepth: 0, turnDepth: 0 },
+                    sourceTurnId: 'active-source-turn', callerPermissionMode: 'default', requestId: crypto.randomUUID() });
+                const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: origin.requestId,
+                    target, input: { sessionId: targetSessionId } });
+                const installationProof = signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey,
+                    payload: { version: 1, accountId, ...source, externalActionOrigin: {
+                        homeId: await getOrCreateServerIdentityId(), actionId, requestId: origin.requestId,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
+                const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: source.machineId, envelope,
+                        sessionActionOrigin: origin, sessionActionSource: source, installationProof } });
+                expect(minted.statusCode, minted.body).toBe(200);
+                return ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            };
+            const authorization = await issue(child.id);
+            const packet = (sessionId: string, root = authorization) => {
                 const method = `${sessionId}:abort`;
                 const requestId = crypto.randomUUID();
-                return { method, requestId, externalActionExecution: { v: 1 as const, authorization, effectActionId: actionId,
+                return { method, requestId, externalActionExecution: { v: 1 as const, authorization: root, effectActionId: actionId,
                     target, installationId: source.installationId,
-                    machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: authorization.token,
+                    machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: root.token,
                         effectActionId: actionId, target, installationId: source.installationId, method, requestId, params,
                         privateKey: fixture.keyPair.secretKey }) } };
             };
             expect(await request(packet(child.id), true)).toMatchObject({ ok: false, error: 'Forbidden' });
-            for (const denied of [unrelated, foreign]) {
-                expect(await request(packet(denied.id))).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
-                    failureCause: { phase: 'rpc.admission.execution', errorCode: RPC_ERROR_CODES.FORBIDDEN,
-                        nativeErrorReason: 'resolved_target', httpStatus: 403 }, effectAttempted: false });
-            }
+            expect(await request(packet(foreign.id))).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+                failureCause: { phase: 'rpc.admission.execution', errorCode: RPC_ERROR_CODES.FORBIDDEN,
+                    nativeErrorReason: 'resolved_target', httpStatus: 403 }, effectAttempted: false });
             expect(cancelled).not.toHaveBeenCalled();
+            expect(await request(packet(unrelated.id, await issue(unrelated.id)))).toMatchObject({ ok: true });
             expect(await request(packet(child.id))).toMatchObject({ ok: true });
-            expect(cancelled.mock.calls).toEqual([[child.id]]);
+            expect(cancelled.mock.calls).toEqual([[unrelated.id], [child.id]]);
         } finally { await app.close(); }
     });
 

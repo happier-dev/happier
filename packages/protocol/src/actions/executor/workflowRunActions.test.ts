@@ -2896,6 +2896,7 @@ describe('shared Account workflow run owner', () => {
       const context: ActionExecutorContext = { surface: 'agent', serverId: 'home',
         actionRequestId: `${runId}/${actionId}/${retry ? '1' : '0'}`,
         ...(scenario === 'originless' ? {} : { defaultSessionId: 'origin-1' }),
+        ...(scenario === 'session_caller' ? { sessionListAccess: 'current_session' as const } : {}),
         actionCaller: scenario === 'session_caller' ? { kind: 'session', sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 }
           : { kind: 'workflowRun', runId, authorization: materialized.snapshot.authorization } };
       const deps = { sessionList: async () => ({ sessions: [] }),

@@ -6327,33 +6327,28 @@ awareness predicate requires live, complete evidence. The Session event source
 re-arms long observation deadlines at Node's timer boundary without capping the
 accepted duration.
 
-Session reads, including the activity read inside `wait`, use the Action executor's
-shared Session-scope admission. An Agent may read its own Session or a Session in
-its server-proved led subtree, using the same host-resolved Session caller facts
-as Agent-start admission. Missing caller facts or unproved membership refuse the
-foreign read. One invocation is admitted once, after any Action hook has returned
-its final operands, and dispatch spends that decision; a detached child is refused
-at the next admission. In 0.3 development, a restricted `current_session` host can also
+Account-backed Agent Session Actions use the requester's existing Home authority
+for reads and mutations. Home applies Session access and content disclosure to
+the final operands, including operands returned by Action hooks.
+Workflow Review retains its admitted Review corpus. External MCP and plugin
+surfaces retain their host-declared corpus. In 0.3 development, a restricted
+`current_session` host can also
 read its own managed subtree when the Home proves current runtime authority and
 filters membership through ordinary access. SessionTarget previews and read
 admission consume that same paged Under-self proof; an unavailable proof never
 becomes Account-wide access or widens current-Session-only START authority.
 Private Follow-rule facts remain unavailable, so
 their absence cannot produce a complete Followers selection. An `unavailable`
-corpus cannot authorize a subtree read. In 0.3 development,
-`session.stop`, `session.archive` and `session.unarchive` use this same fresh
-led-subtree admission. Their Settings → Actions Agent-disabled defaults and
-approval requirements still apply. Fork and open retain their existing scope.
-Lifecycle scope observation that cannot reach a complete Home result returns
-`target_unavailable` with `details.cause: 'subtree_observation_unavailable'` and
-`details.retryable: true`, without executing the effect. A completed observation
-excluding the target retains `unsupported_action` / `target_outside_led_subtree`.
+corpus cannot authorize a subtree read. Settings → Actions Agent-disabled
+defaults and approval requirements still apply to lifecycle Actions.
+Headless Resume requires the target Session's direct manager. A host-declared
+subtree observation that cannot reach a complete Home result reports the cause
+`subtree_observation_unavailable`. A completed observation excluding the target
+reports `target_outside_led_subtree`.
 An admitted Agent stopping its own Session retains `unsupported_action` with
 `error: 'self_stop_forbidden'`. Archiving an active own Session reaches this
-same Stop refusal; it does not imply that the Session is outside its subtree.
-Relation membership does not replace ordinary Home access or grant other
-mutation rights. Caller identity, turn depth and subtree membership cannot be
-supplied in Action input.
+same Stop refusal. Caller identity, turn depth and subtree membership come from
+the host.
 
 In 0.3 development, an Agent answering a host-addressed Discussion question can
 also use `session.transcript.get` for that Discussion's quoted source Session,
@@ -7882,8 +7877,9 @@ In 0.3 development, a current mounted plugin UI may read its Account's Session
 list through `session.list`. The mounted host stamps the list-only
 `sessionListAccess: 'mounted_ui'` context; it retains plugin automation authority
 and does not accept this scope from Action input. Autonomous plugin Actions do
-not inherit it. Signed Agent callers retain their own Session or server-proved
-led subtree, as admitted by the Session host. Durable list approvals preserve
+not inherit it. Signed Agent callers list what their requester can view at Home.
+A restricted runtime credential retains its host-admitted Session corpus.
+Durable list approvals preserve
 the scoped plugin contribution and source custody for currentness checks.
 Home-scoped UI reads retain the server's page cursor and ingest rows without
 replacing the mounted Session list or its filter membership. Unqualified Voice
@@ -9094,11 +9090,9 @@ the Session's Machine, which belongs to the same Account, admits it with its own
 Account custody (`isForwardedOwnAccountSessionResumeCustody`) and its launch owner
 classifies it as the manager's explicit Resume, not an automatic one. A managing Session's Stop never replaces a person's hold already on the
 Session: the hold stays the person's, the Agent's send settles `held_by_person`
-with no recovery, and only a person resumes it. An Agent Stops only Sessions in its led subtree: a Session outside it, including
-another Account's Session, is refused as `target_outside_led_subtree` before
-the Stop owner records a hold or reaches any Machine, and Home separately requires the
-same Account and led-subtree membership for the Stop's Session reads and hold
-write. Role-only
+with no recovery, and only a person resumes it. An Account-backed Agent can Stop
+a Session its requester owns, including outside its led subtree. The Stop owner
+uses the original Session caller to enforce self-Stop and hold policy. Role-only
 writes retain subtree admission
 without requiring Machine execution. Permission-changing Actions require a person
 decision for Agent and unresolved surfaces, and no waiver answers it. External MCP

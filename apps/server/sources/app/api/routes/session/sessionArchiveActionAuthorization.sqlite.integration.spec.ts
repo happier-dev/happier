@@ -154,7 +154,7 @@ it('publishes only real archive edges and preserves receipts and Account cursors
 it.each([
     ['session.open', 'manager'], ['session.stop', 'manager'],
     ['session.open', 'person'], ['session.stop', 'person'],
-] as const)('enforces Session scope and current manager metadata phases under the original signed %s root (%s)', async (actionId, actor) => {
+] as const)('enforces owner tuple access under the original signed %s root (%s)', async (actionId, actor) => {
     const fixture = await createFixture();
     const caller = await db.session.create({ data: { accountId: fixture.account.id,
         tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
@@ -263,7 +263,7 @@ it.each([
             sharedMetadata: patch.sharedMetadata })).toBeNull();
         const unrelated = await db.session.create({ data: { accountId: fixture.account.id,
             tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
-        if (actor === 'manager') expect(await verify('PATCH', patch, unrelated.id)).toBeNull();
+        if (actionId === 'session.stop') expect(await verify('PATCH', patch, unrelated.id)).not.toBeNull();
         const otherAccount = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const sharedChild = await db.session.create({ data: { accountId: otherAccount.id,
             tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}', active: false } });
@@ -274,7 +274,7 @@ it.each([
         expect(await verify('PATCH', patch, sharedChild.id)).toBeNull();
         expect(await setSessionManager({ accountId: fixture.account.id, sessionId: child.id,
             managerSessionId: null, expectedManagerSessionId: caller.id, authentication })).toMatchObject({ ok: true });
-        expect((await verify('PATCH', patch)) === null).toBe(actor === 'manager');
+        expect(await verify('PATCH', patch)).not.toBeNull();
         if (actor === 'person') {
             // A revoked principal is refused at its next admission.
             await db.account.update({ where: { id: fixture.account.id }, data: { tokenEpoch: { increment: 1 } } });
@@ -316,6 +316,7 @@ async function createApp(resolveCurrentSessionMachine: () => Promise<string | nu
 
 it.each([
     ['session.archive', 'self'], ['session.archive', 'child'], ['session.unarchive', 'child'],
+    ['session.archive', 'non-led'], ['session.unarchive', 'non-led'],
 ] as const)('admits installed lifecycle signatures through the production archive route: %s (%s)', async (actionId, target) => {
     const fixture = await createFixture();
     const caller = await db.session.create({ data: { accountId: fixture.account.id,
@@ -323,9 +324,11 @@ it.each([
     const child = await db.session.create({ data: { accountId: fixture.account.id,
         tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}', active: false,
         archivedAt: actionId === 'session.unarchive' ? new Date(123) : null } });
-    expect(await setSessionManager({ accountId: fixture.account.id, sessionId: child.id,
-        managerSessionId: caller.id, expectedManagerSessionId: null,
-        authentication: createPresentUserSessionAccessAuthentication({ env: {} }) })).toMatchObject({ ok: true });
+    if (target === 'child') {
+        expect(await setSessionManager({ accountId: fixture.account.id, sessionId: child.id,
+            managerSessionId: caller.id, expectedManagerSessionId: null,
+            authentication: createPresentUserSessionAccessAuthentication({ env: {} }) })).toMatchObject({ ok: true });
+    }
     await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
         sessionId: caller.id, data: 'installed-lifecycle-source' } });
     let publisher: string | null = fixture.machine.id;
@@ -376,7 +379,14 @@ it.each([
         const outsiderSession = await db.session.create({ data: { accountId: outsider.id,
             tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}', active: false,
             archivedAt: actionId === 'session.unarchive' ? new Date(456) : null } });
-        expect((await invoke(operation, outsiderSession.id)).statusCode).toBe(401);
+        const refused = await invoke(operation, outsiderSession.id);
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json()).toMatchObject({ error: 'Forbidden' });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: outsiderSession.id,
+            createdByAccountId: outsider.id, accountId: fixture.account.id, accessLevel: 'view' } });
+        const viewOnly = await invoke(operation, outsiderSession.id);
+        expect(viewOnly.statusCode).toBe(403);
+        expect(viewOnly.json()).toMatchObject({ error: 'Forbidden' });
         await expect(db.session.findUniqueOrThrow({ where: { id: outsiderSession.id },
             select: { archivedAt: true } })).resolves.toEqual({ archivedAt: outsiderSession.archivedAt });
         if (actionId === 'session.archive') {

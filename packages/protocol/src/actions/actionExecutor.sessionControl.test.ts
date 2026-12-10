@@ -1830,7 +1830,7 @@ describe('createActionExecutor (session control)', () => {
       .toMatchObject({ ok: false, errorCode: 'unsupported_action' });
   });
 
-  it('lets an Agent cancel a proved led child turn and refuses targets outside its admitted scope', async () => {
+  it('lets an Account-backed Agent cancel a non-led turn and preserves the restricted host scope', async () => {
     const caller = AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 });
     const context: ActionExecutorContext = {
       surface: 'agent', defaultSessionId: 'parent', serverId: 'home-a',
@@ -1850,10 +1850,10 @@ describe('createActionExecutor (session control)', () => {
     await expect.soft(executor.execute('session.turn.cancel', { sessionId: 'child' }, context))
       .resolves.toMatchObject({ ok: true, result: { requested: true } });
     await expect.soft(executor.execute('session.turn.cancel', { sessionId: 'unrelated' }, context))
-      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action', details: { cause: 'target_outside_led_subtree' } });
+      .resolves.toMatchObject({ ok: true, result: { requested: true } });
     await expect(executor.execute('session.turn.cancel', { sessionId: 'child' }, { ...context, sessionListAccess: 'current_session' }))
       .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action', details: { cause: 'current_session_only' } });
-    expect(cancelled).toEqual(['parent', 'child']);
+    expect(cancelled).toEqual(['parent', 'child', 'unrelated']);
   });
 
   it.each([
@@ -1977,7 +1977,7 @@ describe('createActionExecutor (session control)', () => {
     expect(effects).toEqual(['owned-other', 'owned-other']);
   });
 
-  it('uses the Agent starter’s led Sessions, even when the Workflow has a different origin', async () => {
+  it('keeps the Workflow’s Agent-starter scope when it has a different origin', async () => {
     const { buildSessionStopHoldV1 } = await import('../sessions/metadata/sessionExplicitStopV1.js');
     const caller = AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 });
     const direct: ActionExecutorContext = { surface: 'agent', defaultSessionId: 'parent', actionCaller: caller,
@@ -2000,11 +2000,11 @@ describe('createActionExecutor (session control)', () => {
         principal: { kind: 'session', sessionId: 'parent' }, admittedPermissionCeiling: 'default',
       } } };
     for (const sessionId of ['parent', 'child', 'other-origin']) {
-      const result = await executor.execute('session.turn.cancel', { sessionId }, direct);
-      expect(result).toMatchObject(sessionId === 'other-origin'
-        ? { ok: false, errorCode: 'unsupported_action', details: { cause: 'target_outside_led_subtree' } }
+      await expect(executor.execute('session.turn.cancel', { sessionId }, direct))
+        .resolves.toMatchObject({ ok: true, result: { requested: true } });
+      await expect(executor.execute('session.turn.cancel', { sessionId }, workflow)).resolves.toMatchObject(sessionId === 'other-origin'
+        ? { ok: false, details: { cause: 'target_outside_led_subtree' } }
         : { ok: true, result: { requested: true } });
-      await expect.soft(executor.execute('session.turn.cancel', { sessionId }, workflow)).resolves.toEqual(result);
     }
     const own = await executor.execute('session.stop', { sessionId: 'parent' }, direct);
     expect(own).toMatchObject({ ok: false, error: 'self_stop_forbidden' });

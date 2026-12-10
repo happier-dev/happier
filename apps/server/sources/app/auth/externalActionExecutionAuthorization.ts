@@ -105,7 +105,7 @@ import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1
 import { isProjectCheckoutRemovalActionIdV1, PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1, isProjectSetupSetChildActionIdV1, isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ProjectSetupSetInputV1Schema, isProjectSetupSetChildInputV1 } from '@happier-dev/protocol/projects/projectSetupSetV1';
 import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
-import { isProjectAccountRowActionIdV1, isSessionListActionId, isSessionSurfaceReadRootActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, readWorkspaceSyncSeedProofKindV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isProjectAccountRowActionIdV1, isSessionSurfaceReadRootActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, readWorkspaceSyncSeedProofKindV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveManagedSessionDefaultsTeamId } from '@happier-dev/protocol/teams/managedDefaults';
 import { deriveWorkspaceSyncRelationshipId, readWorkspaceSyncSourceAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionSessionBatchBodyBoundV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -305,7 +305,6 @@ import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/session
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { SessionReadBatchRequestV1Schema, type SessionReadBatchRequestV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { isLedSubtreeSessionLifecycleActionId } from '@happier-dev/protocol/actions/executor/sessionListAccess';
-import { readSessionManagedSubtreeSessionIdsInTx } from '@/app/session/follow/sessionManagerSubtree';
 import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptTransportInputV1Schema,
     DocEditDeclineTransportInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
@@ -3292,44 +3291,20 @@ async function readBotTemplateHttpPurpose(verified: VerifiedSignedChildRequest,
     return patch.success && (patch.data.mode === 'owner' || patch.data.mode === 'owner_migration');
 }
 
-/** Lifecycle operands, selected-lead observation and abort use the same manager tree. */
-async function isInstalledSessionSubtreeMember(
-    verified: Pick<VerifiedExternalActionExecutionRequest, 'binding' | 'principal' | 'effectiveAuthority'>,
-    sessionId: string,
-    exactOwnedTarget?: true,
-): Promise<boolean> {
+/** Lifecycle preparation names its subtree. The listing route authorizes the requester and root. */
+function readInstalledLifecycleObservationHttpPurpose(verified: VerifiedSignedChildRequest,
+    proof: ExternalActionExecutionRequestProof, snapshotBatch: SessionReadBatchRequestV1 | null): boolean | null {
     const origin = verified.binding.sessionActionOrigin;
-    if (!origin || !exactOwnedTarget && !isLedSubtreeSessionLifecycleActionId(verified.binding.actionId)
-        && !isSessionListActionId(verified.binding.actionId)) return false;
-    const members = await inReadSnapshot(tx => readSessionManagedSubtreeSessionIdsInTx(tx, {
-        accountId: verified.binding.accountId, rootSessionId: origin.caller.sessionId,
-        ...(exactOwnedTarget ? { sessionIds: [sessionId], requireOwnedTarget: true as const } : {}),
-        authentication: { env: process.env, authority: verified.effectiveAuthority,
-            authenticationEvidence: verified.principal.authenticationEvidence,
-            ...('authentication' in verified.binding ? { tokenEpoch: verified.binding.authentication.tokenEpoch }
-                : { apiTokenGrant: verified.binding.grant }) },
-    }));
-    return members.includes(sessionId);
-}
-
-/** Original roots retain policy reads; lifecycle cascade may select a still-led nested root. */
-async function isInstalledSessionSubtreeObservationHttpPurpose(verified: VerifiedSignedChildRequest,
-    proof: ExternalActionExecutionRequestProof, snapshotBatch: SessionReadBatchRequestV1 | null): Promise<boolean | null> {
-    // Installed listing and lifecycle observations share this purpose. Other roots
-    // keep their declared selector preparation; non-observations use their effect purpose.
-    if (!verified.binding.sessionActionOrigin
-        || !isLedSubtreeSessionLifecycleActionId(verified.binding.actionId)
-            && !isSessionListActionId(verified.binding.actionId) && verified.binding.actionId !== 'session.open'
+    const actionId = verified.binding.actionId;
+    if (!origin || !isLedSubtreeSessionLifecycleActionId(actionId) && actionId !== 'session.open'
         || !snapshotBatch && proof.path !== '/v2/sessions/query') return null;
-    const origin = verified.binding.sessionActionOrigin;
-    if (!origin || verified.effectActionId !== verified.binding.actionId
+    if (verified.effectActionId !== actionId
             && !verified.signedChildPurpose.sibling.archiveStop
         || proof.method.toUpperCase() !== 'POST') return false;
     const query = proof.path === '/v2/sessions/query' ? SessionListQueryV1Schema.safeParse(proof.body) : null;
     const underSessionId = snapshotBatch?.underSessionId ?? (query?.success ? query.data.underSessionId : undefined);
     if (!underSessionId) return false;
-    return underSessionId === origin.caller.sessionId
-        || isInstalledSessionSubtreeMember(verified, underSessionId);
+    return actionId !== 'session.open' || underSessionId === origin.caller.sessionId;
 }
 
 /** Stop retires its control projection through the canonical owner tuple writer. */
@@ -3355,7 +3330,7 @@ function isSessionStopRetirementHttpPurpose(verified: VerifiedSignedChildRequest
         && (proof.path === path || proof.path === `${path}?accessProjectionVersion=1`);
 }
 
-/** Original lifecycle roots consume the same readable recursive subtree as Session listing. */
+/** Binds installed lifecycle HTTP to its native operand route and requester. */
 async function isInstalledSessionLifecycleHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof): Promise<boolean> {
     const actionId = verified.effectActionId;
@@ -3388,7 +3363,7 @@ async function isInstalledSessionLifecycleHttpPurpose(verified: VerifiedSignedCh
             && Object.keys(proof.body).length === 0;
         if (!reads && !mutation) return false;
     }
-    return isInstalledSessionSubtreeMember(verified, sessionId);
+    return origin !== undefined;
 }
 
 /** Post-commit preparation signs its operand read; the Session route retains access admission. */
@@ -5336,9 +5311,7 @@ function isSessionListHttpPurpose(verified: VerifiedExternalActionExecutionReque
     if ((verified.binding.actionId !== 'session.list' && !preview) || verified.effectActionId !== verified.binding.actionId
         || verified.target.kind !== 'machine'
         || !('authentication' in verified.binding) && verified.binding.grant.targets !== null) return false;
-    // Installed subtree observations retain their named root below, rather
-    // than acquiring the Account-wide list reader's snapshot purpose.
-    if (snapshotBatch) return verified.binding.sessionActionOrigin === undefined;
+    if (snapshotBatch) return !preview || verified.binding.sessionActionOrigin === undefined;
     const url = new URL(proof.path, 'http://home.invalid');
     if (proof.method.toUpperCase() === 'POST') return url.pathname === '/v2/sessions/query' && url.search === ''
         && SessionListQueryV1Schema.safeParse(proof.body).success;
@@ -5693,7 +5666,7 @@ export async function verifyExternalActionDomainExecutionRequest(
         }, domainContentRead ? { artifactId: domainContentRead.artifactId,
             environmentId: verified.acceptedDeploymentReceipt?.environmentId } : undefined);
     const nativeReview = await readDeploymentNativeReviewHttpPurpose(verified, proof);
-    let subtreeObservationHttpPurpose: boolean | null;
+    let lifecycleObservationHttpPurpose: boolean | null;
     let accountHttpPurpose: boolean | null;
     let accountHttpRefusal: ExternalActionAuthorizationRefusalPhase | undefined;
     let accountHttpFailure: ActionExecuteFailure | undefined;
@@ -5944,8 +5917,8 @@ export async function verifyExternalActionDomainExecutionRequest(
         if (!isDiscussionCandidateReadHttpPurpose(verified, proof, snapshotBatch)) return refuse('discussion_candidate_purpose');
     } else if (isSessionStateFieldActionHttpPurpose(verified, proof) || isSessionStopRetirementHttpPurpose(verified, proof)) {
         // The existing Session routes retain actor access, tuple CAS and publisher policy.
-    } else if ((subtreeObservationHttpPurpose = await isInstalledSessionSubtreeObservationHttpPurpose(verified, proof, snapshotBatch)) !== null) {
-        if (!subtreeObservationHttpPurpose) return refuse('session_subtree_observation_purpose');
+    } else if ((lifecycleObservationHttpPurpose = readInstalledLifecycleObservationHttpPurpose(verified, proof, snapshotBatch)) !== null) {
+        if (!lifecycleObservationHttpPurpose) return refuse('session_subtree_observation_purpose');
     } else if (isSessionListHttpPurpose(verified, proof, snapshotBatch)
         || isSessionSourceKeyTransportHttpPurpose(verified, proof)
         || await isInstalledSessionLifecycleHttpPurpose(verified, proof)) {
@@ -7519,7 +7492,7 @@ export async function verifyExternalActionMachineRpcExecution(
         && (binding.target.kind !== 'session' || request.method !== `${binding.target.sessionId}:${sessionRule.method}`
             || execution.effectActionId !== binding.actionId
             || (request.event !== undefined && request.event !== SOCKET_RPC_EVENTS.CALL))) return refuse('resolved_target');
-    // Abort is a Session effect signed by the lead's installation. Its destination is the child's current publisher.
+    // The source installation signs Abort. Home routes it to the target's current publisher.
     const installedAbortOrigin = 'authentication' in binding && binding.actionId === SESSION_TURN_CANCEL_ACTION_ID_V1
         ? binding.sessionActionOrigin : undefined;
     const abortSessionId = installedAbortOrigin && separator > 0
@@ -7701,9 +7674,9 @@ export async function verifyExternalActionMachineRpcExecution(
     if (!binding.handoffAdmission && !resolveCredentialActionAdmissionV1({ spec: getActionSpec(credentialAction.data),
         authority: principal.authority, grant: 'grant' in binding ? binding.grant : null }).ok) return refuse('credential_action_admission');
     if (abortSessionId && (execution.target.kind === 'session' && execution.target.sessionId !== abortSessionId
-        || abortSessionId !== installedAbortOrigin?.caller.sessionId && !await isInstalledSessionSubtreeMember({
-            binding, principal, effectiveAuthority: principal.authority,
-        }, abortSessionId, true))) return refuse('resolved_target');
+        || abortSessionId !== installedAbortOrigin?.caller.sessionId && !await db.session.findFirst({
+            where: { id: abortSessionId, accountId: binding.accountId }, select: { id: true },
+        }))) return refuse('resolved_target');
     const readinessAdmission = readinessPurpose ? await resolveMachineAdmissionInTx(db, {
         actorAccountId: binding.accountId, machineId: binding.machineId, rpcMethod: request.method.slice(separator + 1),
         callerAuthority: principal.authority, executionBinding: binding,

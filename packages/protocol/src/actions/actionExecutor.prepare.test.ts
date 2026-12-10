@@ -322,7 +322,7 @@ describe('ActionExecutor prepared invocation', () => {
     expect(approvalsCreate).not.toHaveBeenCalled();
   });
 
-  function sessionReadHarness() {
+  function sessionReadHarness(sessionListAccess: ActionExecutorContext['sessionListAccess'] = 'led_subtree') {
     // Substitute Home reads only; caller resolution, subtree admission and the
     // generic wait's nested activity admission remain real.
     const sessionRead = vi.fn<NonNullable<ActionExecutorDeps['sessionRead']>>(async ({ sessionIds, underSessionId }) =>
@@ -344,7 +344,7 @@ describe('ActionExecutor prepared invocation', () => {
     const caller = (sessionId: string): ActionExecutorContext => ({
       surface: 'agent', authority: 'account_automation', serverId: 'home', defaultSessionId: sessionId,
       callerPermissionMode: 'read-only',
-      sessionListAccess: 'led_subtree',
+      sessionListAccess,
       actionCaller: { kind: 'session', sessionId, starterDepth: 1, turnDepth: 2 },
       agentStartContext: {
         caller: { kind: 'session', sessionId, starterDepth: 1, turnDepth: 2 },
@@ -355,8 +355,8 @@ describe('ActionExecutor prepared invocation', () => {
     return { executor, sessionRead, sessionActivityGet, caller };
   }
 
-  it('admits a parent reading its server-proved led child before interception and preparation', async () => {
-    const harness = sessionReadHarness();
+  it('admits a restricted parent reading its server-proved led child before interception and preparation', async () => {
+    const harness = sessionReadHarness('current_session');
     // The interceptor is the real plugin boundary; both sides use the same admission owner.
     const executor = createExecutor({
       sessionRead: harness.sessionRead, sessionActivityGet: harness.sessionActivityGet,
@@ -384,7 +384,7 @@ describe('ActionExecutor prepared invocation', () => {
   });
 
   it('uses the existing host admission Session caller while FIN converges the Action caller', async () => {
-    const { executor, caller } = sessionReadHarness();
+    const { executor, caller } = sessionReadHarness('current_session');
     await expect(executor.execute('session.activity.get', { sessionId: 'child', view: 'awareness' }, {
       ...caller('parent'), actionCaller: undefined,
     })).resolves.toMatchObject({ ok: true, result: { sessionId: 'child' } });
@@ -400,10 +400,10 @@ describe('ActionExecutor prepared invocation', () => {
       .resolves.toMatchObject({ ok: true, result: { sessionId: 'child' } });
   });
 
-  it.each([['parent', 'unrelated'], ['child', 'parent']] as const)('refuses %s reading non-led %s before disclosure', async (source, target) => {
-    const { executor, sessionActivityGet, caller } = sessionReadHarness();
+  it.each([['parent', 'unrelated'], ['child', 'parent']] as const)('refuses restricted %s reading non-led %s before disclosure', async (source, target) => {
+    const { executor, sessionActivityGet, caller } = sessionReadHarness('current_session');
     await expect(executor.execute('session.activity.get', { sessionId: target }, caller(source)))
-      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+      .resolves.toMatchObject({ ok: false, details: { cause: 'target_outside_led_subtree' } });
     expect(sessionActivityGet).not.toHaveBeenCalled();
     await expect(executor.execute('wait', {
       target: { kind: 'session', serverId: 'home', sessionId: target }, condition: { kind: 'terminal' },
@@ -440,7 +440,7 @@ describe('ActionExecutor prepared invocation', () => {
   });
 
   it('cannot forge a subtree read grant through Agent input or a foreign host caller', async () => {
-    const { executor, caller, sessionActivityGet } = sessionReadHarness();
+    const { executor, caller, sessionActivityGet } = sessionReadHarness('current_session');
     await expect(executor.execute('session.activity.get', {
       sessionId: 'unrelated', sessionListAccess: 'led_subtree', ledSubtreeSessionIds: ['unrelated'],
       actionCaller: { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 },
@@ -451,8 +451,8 @@ describe('ActionExecutor prepared invocation', () => {
     expect(sessionActivityGet).not.toHaveBeenCalled();
   });
 
-  it('refuses missing host caller facts and an unproved subtree without disclosing the target', async () => {
-    const { caller, sessionActivityGet } = sessionReadHarness();
+  it('refuses a restricted read with missing host caller facts or an unproved subtree', async () => {
+    const { caller, sessionActivityGet } = sessionReadHarness('current_session');
     const executor = createExecutor({ sessionActivityGet });
     await expect(executor.execute('session.activity.get', { sessionId: 'child' }, caller('parent'))).resolves.toMatchObject({ ok: false });
     await expect(executor.execute('session.activity.get', { sessionId: 'child' }, {
@@ -462,11 +462,11 @@ describe('ActionExecutor prepared invocation', () => {
   });
 
   it('does not turn the led read grant into permission to mutate a child', async () => {
-    const { executor, caller } = sessionReadHarness();
+    const { executor, caller } = sessionReadHarness('current_session');
     const input = { sessionId: 'child', modeId: 'plan' };
     expect(getActionSpec('session.mode.set').inputSchema.safeParse(input).success).toBe(true);
     await expect(executor.execute('session.mode.set', input, caller('parent')))
-      .resolves.toMatchObject({ ok: false });
+      .resolves.toMatchObject({ ok: false, details: { cause: 'current_session_only' } });
   });
 
   it('refuses a still-led child headless Resume before the Session open effect', async () => {
@@ -506,7 +506,7 @@ describe('ActionExecutor prepared invocation', () => {
   });
 
 
-  it('admits registered Session setters for own and server-proved led targets', async () => {
+  it('runs registered Agent setters under the requester’s Session authority', async () => {
     const { caller, sessionRead } = sessionReadHarness();
     const writes: Array<Readonly<{ sessionId: string; fieldId: string; value: unknown }>> = [];
     const executor = createExecutor({ sessionRead,
@@ -515,7 +515,7 @@ describe('ActionExecutor prepared invocation', () => {
         return { ok: true, version: 3 };
       },
     });
-    for (const sessionId of ['parent', 'child']) {
+    for (const sessionId of ['parent', 'child', 'unrelated']) {
       for (const [actionId, input, fieldId, value] of [
         ['session.bot.set', { sessionId, bot: { kind: 'bot' } }, 'display.bot', { kind: 'bot' }],
         ['session.instructions.set', { sessionId, serverId: 'home', expectedMetadataRevision: 2, ref: null },
@@ -528,10 +528,12 @@ describe('ActionExecutor prepared invocation', () => {
         expect(writes.at(-1)).toMatchObject({ sessionId, fieldId, value });
       }
     }
-    expect(writes).toHaveLength(4);
-    await expect(executor.execute('session.bot.set', { sessionId: 'unrelated', bot: null }, caller('parent')))
-      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
-    expect(writes).toHaveLength(4);
+    expect(writes).toHaveLength(6);
+    await expect(executor.execute('session.title.set', { sessionId: 'unrelated', title: 'Restricted title' }, {
+      ...caller('parent'), surface: 'mcp', actionCaller: undefined,
+    }))
+      .resolves.toMatchObject({ ok: false, details: { cause: 'target_outside_led_subtree' } });
+    expect(writes).toHaveLength(6);
   });
 
   it.each([
@@ -585,11 +587,11 @@ describe('ActionExecutor prepared invocation', () => {
     expect(writes).toEqual([]);
   });
 
-  it('finishes an admitted Session setter and refuses the next admission after detachment, without trusting captured facts', async () => {
+  it('finishes an admitted MCP setter and refuses the next admission after detachment', async () => {
     const { caller } = sessionReadHarness();
     let attached = true;
     const writes: unknown[] = [];
-    const context = caller('parent');
+    const context: ActionExecutorContext = { ...caller('parent'), surface: 'mcp', actionCaller: undefined };
     if (!context.agentStartContext) throw new Error('Missing host caller facts');
     context.agentStartContext = { ...context.agentStartContext, ledSubtreeSessionIds: ['child'] };
     const executor = createExecutor({
@@ -604,7 +606,7 @@ describe('ActionExecutor prepared invocation', () => {
     await expect(prepared.invocation.run()).resolves.toMatchObject({ ok: true });
     expect(writes).toHaveLength(1);
     await expect(executor.execute('session.bot.set', promotion, context))
-      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+      .resolves.toMatchObject({ ok: false, details: { cause: 'target_outside_led_subtree' } });
     expect(writes).toHaveLength(1);
 
     const abort = new AbortController();
@@ -620,8 +622,8 @@ describe('ActionExecutor prepared invocation', () => {
     expect(writes).toHaveLength(1);
   });
 
-  it('rechecks the same read admission after interception changes the target', async () => {
-    const { sessionRead, sessionActivityGet, caller } = sessionReadHarness();
+  it('rechecks restricted read admission after interception changes the target', async () => {
+    const { sessionRead, sessionActivityGet, caller } = sessionReadHarness('current_session');
     const executor = createExecutor({ sessionRead, sessionActivityGet,
       interceptActionExecution: async () => ({ status: 'continue', input: { sessionId: 'unrelated', view: 'awareness' } }),
     });
@@ -630,8 +632,8 @@ describe('ActionExecutor prepared invocation', () => {
     expect(sessionActivityGet).not.toHaveBeenCalled();
   });
 
-  it('finishes an admitted read and refuses the next admission despite a captured led relation', async () => {
-    const { caller, sessionActivityGet } = sessionReadHarness();
+  it('finishes an admitted restricted read and refuses the next admission despite a captured led relation', async () => {
+    const { caller, sessionActivityGet } = sessionReadHarness('current_session');
     const context = caller('parent');
     if (!context.agentStartContext) throw new Error('Missing host caller facts');
     context.agentStartContext = { ...context.agentStartContext, ledSubtreeSessionIds: ['child'] };
@@ -646,7 +648,7 @@ describe('ActionExecutor prepared invocation', () => {
     await expect(prepared.invocation.run()).resolves.toMatchObject({ ok: true, result: { sessionId: 'child' } });
     expect(sessionActivityGet).toHaveBeenCalledTimes(1);
     await expect(executor.execute('session.activity.get', { sessionId: 'child', view: 'awareness' }, context))
-      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+      .resolves.toMatchObject({ ok: false, details: { cause: 'target_outside_led_subtree' } });
     expect(sessionActivityGet).toHaveBeenCalledTimes(1);
   });
 
@@ -679,17 +681,22 @@ describe('ActionExecutor prepared invocation', () => {
     await expect(prepared.invocation.run()).resolves.toEqual({ ok: true, result: payload });
   });
 
-  it('defaults an agent list to its host-stamped led subtree', async () => {
+  it('lists the Agent requester corpus and preserves an explicitly requested subtree filter', async () => {
     const payload = { sessions: [], nextCursor: null, hasNext: false, queryVersion: 1, attentionNextCursor: null, attentionHasNext: false };
-    const sessionList = vi.fn(async () => payload);
+    const sessionList = vi.fn<NonNullable<ActionExecutorDeps['sessionList']>>(async () => payload);
     const executor = createExecutor({ sessionList });
 
-    await expect(executor.execute('session.list', {}, {
+    const context = {
       surface: 'agent',
       authority: 'account_automation',
       defaultSessionId: 'admitted-session',
-    })).resolves.toEqual({ ok: true, result: payload });
-    expect(sessionList).toHaveBeenCalledWith(expect.objectContaining({ query: expect.objectContaining({ underSessionId: 'admitted-session' }) }));
+      sessionListAccess: 'led_subtree',
+    } as const;
+    await expect(executor.execute('session.list', {}, context)).resolves.toEqual({ ok: true, result: payload });
+    expect(sessionList.mock.calls[0]?.[0]).not.toHaveProperty('query');
+    await expect(executor.execute('session.list', { underSessionId: 'visible-non-led' }, context))
+      .resolves.toEqual({ ok: true, result: payload });
+    expect(sessionList).toHaveBeenLastCalledWith(expect.objectContaining({ query: expect.objectContaining({ underSessionId: 'visible-non-led' }) }));
     sessionList.mockClear();
     await expect(executor.execute('session.list', { requestedBy: 'owner-account' }, {
       surface: 'agent',

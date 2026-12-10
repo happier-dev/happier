@@ -244,11 +244,13 @@ describe('createActionExecutor (Session Board family)', () => {
     },
   );
 
-  it('rejects an Agent-explicit different Session even when the host scope marker is absent', async () => {
-    const sessionBoardAction = vi.fn(async () => mutationResult('upsert_item'));
+  it('passes an Account-backed Agent’s explicit Session to the Board owner', async () => {
+    const sessionBoardAction = vi.fn<NonNullable<ActionExecutorDeps['sessionBoardAction']>>(async () => ({
+      ...mutationResult('upsert_item'), sessionId: 'session-2',
+    }));
     const executor = createActionExecutor({
       sessionBoardAction,
-    } as unknown as ActionExecutorDeps);
+    });
 
     await expect(executor.execute('session.board.item.upsert', {
       ...upsertInput,
@@ -259,13 +261,8 @@ describe('createActionExecutor (Session Board family)', () => {
       serverId: 'home-1',
       defaultSessionId: 'session-1',
       bypassApprovals: true,
-    })).resolves.toEqual({
-      ok: false,
-      errorCode: 'unsupported_action',
-      error: 'unsupported_action:session.board.item.upsert',
-      details: { cause: 'action_scope_restricted' },
-    });
-    expect(sessionBoardAction).not.toHaveBeenCalled();
+    })).resolves.toMatchObject({ ok: true });
+    expect(sessionBoardAction).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({ sessionId: 'session-2' }) }));
   });
 
   it.each([

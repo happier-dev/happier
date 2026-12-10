@@ -67,7 +67,13 @@ export function isAutonomousSessionListSurface(surface: unknown): boolean {
   return surface === 'agent' || surface === 'mcp' || surface === 'plugin';
 }
 
-/** Lifecycle Actions that share the caller's server-proved led-Session corpus. */
+/** Selects Home's requester Session corpus for Account-backed Agent Actions. */
+export function usesRequesterSessionCorpus(context: ActionExecutorContext): boolean {
+  return context.surface === 'agent' && context.actionCaller?.kind !== 'workflowRun'
+    && context.sessionListAccess !== 'current_session' && context.sessionListAccess !== 'unavailable';
+}
+
+/** Lifecycle Actions that retain the caller identity for Stop and Archive policy. */
 export function isLedSubtreeSessionLifecycleActionId(actionId: string): actionId is 'session.stop' | 'session.archive' | 'session.unarchive' {
   return actionId === 'session.stop' || actionId === 'session.archive' || actionId === 'session.unarchive';
 }
@@ -116,14 +122,12 @@ export function resolveActionSessionListAccessFailure(
 /**
  * Enforces the host's admitted current-Session corpus for Action declarations
  * whose `sessionId` is contextually bound to that Session. Contextual defaults
- * remain a convenience for unconstrained human/API callers. The Agent surface
- * is intrinsically bound to its current Session; other autonomous surfaces use
- * the host-only `sessionListAccess` fact to declare the same restricted corpus.
- * Reads, registered Session field setters and stop/archive/unarchive/turn cancel use the
- * same host Session caller and server-proved led subtree as start admission.
- * Headless Resume additionally requires the caller to be the target's direct manager.
- * Other mutations remain current-Session-only. Workflow Review retains its
- * admitted Review corpus. Other Workflow Actions use the starter's scope.
+ * also select a target for Account-backed Agent Actions. The requester’s existing
+ * Session access governs reads and mutations. Lifecycle Actions retain the verified
+ * caller for Stop policy. Headless Resume requires the target's direct manager.
+ * Restricted runtimes and autonomous MCP/plugin surfaces use the host's declared
+ * corpus. Workflow Review uses its admitted Review corpus, and other Workflow
+ * Actions use the starter's scope.
  */
 export async function resolveActionCurrentSessionScopeFailure(
   actionId: ActionId,
@@ -201,6 +205,8 @@ export async function resolveActionCurrentSessionScopeFailure(
   // Compact's contextual safety admission owns own-versus-other approval.
   // A current-Session default is selection, not a restriction on this control.
   if (actionId === 'session.compact' && surface === 'agent') return null;
+  const requesterCorpus = usesRequesterSessionCorpus(context);
+  if (requesterCorpus && defaultSessionId && !ledLifecycleAction && !headlessResume) return null;
   // Own-Session destinations already passed above. Copy may read any authorized
   // source. Led-subtree reads do not expand the caller's Board write scope.
   if (isSessionBoardActionIdV1(actionId) && inputRecord.copySource !== undefined) {
@@ -216,8 +222,7 @@ export async function resolveActionCurrentSessionScopeFailure(
     return refuse('current_session_only');
   }
   if (sessionListAccess === 'unavailable') return refuse('session_scope_unavailable');
-  // Turn cancel uses the same corpus at executor admission. The installed
-  // lifecycle HTTP predicate also selects native archive/unarchive routes.
+  // Host-declared corpora admit the registered lifecycle and state effects.
   if (sideEffectClass !== 'read' && !isSessionStateFieldActionId(actionId)
     && !ledLifecycleAction && actionId !== SESSION_TURN_CANCEL_ACTION_ID_V1 && !headlessResume) {
     return refuse('action_scope_restricted');
@@ -229,8 +234,9 @@ export async function resolveActionCurrentSessionScopeFailure(
     // Retain identity facts only within the execution owner's current invocation.
     if (ledLifecycleAction || headlessResume) retainCallerContext?.(resolved);
   }
-  if (await admitsAddressedDiscussionSourceRead(actionId, inputRecord, context, deps.discussionAction)) return null;
+  if (!requesterCorpus && await admitsAddressedDiscussionSourceRead(actionId, inputRecord, context, deps.discussionAction)) return null;
   if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+  if (requesterCorpus && !headlessResume) return null;
   const scopeContext = starterSessionId ? { ...context, defaultSessionId } : context;
   if (headlessResume) {
     const rows = await readActionCallerLedSubtreeSessions(deps, scopeContext, undefined, [targetSessionId]);

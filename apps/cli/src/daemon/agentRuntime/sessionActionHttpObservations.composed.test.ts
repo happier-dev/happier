@@ -11,6 +11,7 @@ import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/ex
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createCliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import {
   accountSettingsParse, normalizeActionsSettingsV1, SessionListQueryV1Schema,
   FeaturesResponseSchema, type ActionsSettingsV1,
@@ -38,6 +39,9 @@ import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, SessionMe
 import { AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { readSessionAccessAuthenticationFromRequest } from '../../../../server/sources/app/session/access/sessionAccessAuthentication';
+import { readCurrentSessionIdsInTx } from '../../../../server/sources/app/session/access/sessionReadAdmission';
+import { inReadSnapshot } from '../../../../server/sources/storage/inTx';
+import { readCurrentSessionActionRpcSourceBinding } from '../../../../server/sources/app/api/socket/sessionScopedBinding';
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
 import { installedSessionExternalActionStorage as storage } from '../../../../server/sources/app/api/testkit/installedSessionExternalActionStorage';
 import { registerExternalActionRoutes } from '../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
@@ -98,7 +102,7 @@ import { resolveCliAgentStartContextV1 } from '@/session/actions/resolveCliAgent
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { inheritedCodexInput } from '@/session/actions/sessionSpawnNew.agent.testkit';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ActionCurrentSessionScopeFailureDetailsV1Schema, isLedSubtreeSessionLifecycleActionId } from '@happier-dev/protocol/actions/executor/sessionListAccess';
+import { isLedSubtreeSessionLifecycleActionId } from '@happier-dev/protocol/actions/executor/sessionListAccess';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { bindDiscussionDraftReply } from '@/discussions/bindDiscussionDraftReply';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
@@ -377,7 +381,9 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
   accountRelease = false, accountCurrentProcess = true,
   clientAction?: Awaited<ReturnType<typeof admittedClientActionFixture>>,
   accountMachine?: Readonly<{ sessionMachineId: string; executionRunTargetMachineId?: string }>,
-  clientActionExecute?: ActionExecutorDeps['clientActionExecute'], registerArtifacts?: (app: Fastify) => void) {
+  clientActionExecute?: ActionExecutorDeps['clientActionExecute'], registerArtifacts?: (app: Fastify) => void,
+  readAuthority?: Readonly<{ requesterAccountId?: string; sessionListAccess?: 'current_session'; checkSessionAccess?: true }>) {
+  const requesterAccountId = readAuthority?.requesterAccountId ?? storage.account.id;
   storage.state.sessionId = sessionId;
   storage.state.bound = true;
   storage.state.publisherBound = true;
@@ -389,7 +395,7 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
   storage.state.sessionAccessKeyIds = new Set();
   storage.state.directReportSessionIds = new Set([childId]);
   await seedTestServerProfile({ id: serverId, homeId: storage.state.homeId, serverUrl: serverHttpBaseUrl });
-  const token = await auth.createToken(storage.account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
+  const token = await auth.createToken(requesterAccountId, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
   const credentials = { token, encryption: null };
   const scopeKey = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials));
   let rawSettings: Readonly<Record<string, unknown>> = {};
@@ -447,12 +453,14 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
   let inactive = false;
   const activeSessions = new Set<string>();
   const archivedSessions = new Set<string>();
+  let heldSessionId: string | undefined;
   const ownerTuples = new Map<string, SessionMetadataOwnerPatchV1>();
   let nestedReportId: string | undefined;
   const lifecycleEffects: string[] = [];
   const row = (id: string) => {
     const metadata = { machineId: storage.state.machineId,
-      ...(id === sessionId && callerWorkspaceMissing ? {} : { path: '/workspace' }), flavor: 'codex' };
+      ...(id === sessionId && callerWorkspaceMissing ? {} : { path: '/workspace' }), flavor: 'codex',
+      ...(id === heldSessionId ? { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 1 } } : {}) };
     const owner = createSessionOwnerMetadataV1({ metadata });
     if (!owner.ok) throw new Error('Invalid caller metadata fixture');
     const tuple = ownerTuples.get(id);
@@ -467,13 +475,13 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
       ...(tuple ? { metadata: tuple.sharedMetadata.ciphertext, ownerMetadata: tuple.ownerMetadata,
         metadataVersion: tuple.sharedMetadata.expectedVersion + 1, agentState: tuple.agentState.ciphertext,
         agentStateVersion: tuple.agentState.expectedVersion + 1 } : {}),
-      ...(id === childId ? { manager: { sessionId } }
+      ...(id === childId && members.has(childId) ? { manager: { sessionId } }
         : id === nestedReportId ? { manager: { sessionId: childId } } : {}) };
   };
   app.get('/v1/account/encryption/currentness', { preHandler: app.authenticate }, async (_request, reply) =>
     currentnessRefused ? reply.code(401).send({ error: 'private-error-body' }) : accountEncryptionCurrentness);
   app.get('/v2/account/settings', { preHandler: app.authenticate }, async () => ({ version: settingsVersion, content: { t: 'plain', v: rawSettings } }));
-  app.get('/v1/account/profile', { preHandler: app.authenticate }, async () => ({ id: storage.account.id }));
+  app.get('/v1/account/profile', { preHandler: app.authenticate }, async request => ({ id: request.userId }));
   if (accountRelease) app.get(ACCOUNT_SECURITY_PATH_V1, { preHandler: app.authenticate }, async () => AccountSecurityGetResponseV1Schema.parse({
     v: 1, encryptionMode: 'plain', nativeEmail: null,
     password: { status: 'not_enrolled', revision: null },
@@ -499,13 +507,18 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
     PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
       key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) },
     })) }));
+  const readFixtureSessionIds = (request: Parameters<typeof readSessionAccessAuthenticationFromRequest>[0], sessionIds: string[]) =>
+    inReadSnapshot(tx => readCurrentSessionIdsInTx(tx, {
+      accountId: request.userId, sessionIds, authentication: readSessionAccessAuthenticationFromRequest(request),
+    }));
   app.post('/v2/sessions/query', { preHandler: app.authenticate }, async (request, reply) => {
     const query = SessionListQueryV1Schema.parse(request.body);
-    expect(query.underSessionId === undefined || query.underSessionId === sessionId
-      || (members.has(childId) && query.underSessionId === childId)).toBe(true);
+    expect(query.underSessionId === undefined || query.underSessionId === sessionId || query.underSessionId === childId).toBe(true);
     const status = await observeScopeRead();
     if (status !== undefined) return reply.code(status).send({ error: 'private-error-body' });
-    const candidates = query.underSessionId === childId ? (nestedReportId ? [nestedReportId] : [])
+    const candidates = readAuthority?.checkSessionAccess && query.underSessionId === undefined
+      ? [...await readFixtureSessionIds(request, [...storage.state.sessionIds])]
+      : query.underSessionId === childId ? (nestedReportId ? [nestedReportId] : [])
       : [...members, ...(nestedReportId && members.has(childId) ? [nestedReportId] : [])];
     return createCompactSessionListQueryResponseFixture({ sessions: candidates.filter(id =>
       query.storage === (archivedSessions.has(id) ? 'archived' : 'active')).map(row),
@@ -514,12 +527,22 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
   app.post('/v2/sessions/read-batch', { preHandler: app.authenticate }, async (request, reply) => {
     const status = await observeScopeRead();
     if (status !== undefined) return reply.code(status).send({ error: 'private-error-body' });
+    const candidates = readAuthority?.checkSessionAccess
+      ? [...await readFixtureSessionIds(request, SessionReadBatchRequestV1Schema.parse(request.body).sessionIds)]
+      : [sessionId, ...members, ...(nestedReportId ? [nestedReportId] : [])];
     return createSessionReadBatchResponseFixture({ request: request.body,
-      sessions: [sessionId, ...members, ...(nestedReportId ? [nestedReportId] : [])].map(row) });
+      sessions: candidates.map(row) });
   });
   app.get('/v2/sessions/:sessionId', { preHandler: app.authenticate,
     config: { apiTokenSessionAction: 'session.transcript.get', restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId' } },
-  }, async request => ({ session: row((request.params as { sessionId: string }).sessionId) }));
+  }, async (request, reply) => {
+    const target = (request.params as { sessionId: string }).sessionId;
+    if (readAuthority?.checkSessionAccess) {
+      const readable = await readFixtureSessionIds(request, [target]);
+      if (!readable.has(target)) return reply.code(404).send({ error: 'Session not found' });
+    }
+    return { session: row(target) };
+  });
   // Persist the native Stop owner's tuple at the HTTP/DB boundary; signing,
   // metadata projection and Stop-intent admission remain production logic.
   app.patch('/v2/sessions/:sessionId', { preHandler: app.authenticate,
@@ -539,11 +562,15 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
   app.post('/v2/sessions/:sessionId/archive', { preHandler: app.authenticate,
     config: { apiTokenSessionAction: 'session.archive', restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId' } },
   }, async (request, reply) => {
-    if (row((request.params as { sessionId: string }).sessionId).active) {
+    const target = (request.params as { sessionId: string }).sessionId;
+    if (readAuthority?.checkSessionAccess && !(await readFixtureSessionIds(request, [target])).has(target)) {
+      return reply.code(403).send({ error: 'Forbidden' });
+    }
+    if (row(target).active) {
       return reply.code(409).send({ error: 'session-active' });
     }
     lifecycleEffects.push(request.url);
-    archivedSessions.add((request.params as { sessionId: string }).sessionId);
+    archivedSessions.add(target);
     return { success: true, archivedAt: 123 };
   });
   app.post('/v2/sessions/:sessionId/unarchive', { preHandler: app.authenticate,
@@ -559,7 +586,7 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
     sessionActionOrigin: Parameters<typeof prepareExternalActionRequesterAccountAuthorizationResult>[0]['sessionActionOrigin'],
     signal?: AbortSignal) => prepareExternalActionRequesterAccountAuthorizationResult({ ...operation,
       target, machineId: storage.state.machineId, sourceMachineId: storage.state.machineId,
-      accountId: storage.account.id, accountEncryptionMode: 'plain', tokenEpochHint: 1, token,
+      accountId: requesterAccountId, accountEncryptionMode: 'plain', tokenEpochHint: 1, token,
       serverId, serverIdentityId: storage.state.homeId, serverHttpBaseUrl,
       installationId: storage.state.installationId, privateKey: installation.secretKey, sessionActionOrigin,
       ...(signal ? { signal } : {}) });
@@ -611,6 +638,7 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
       return executor; };
       return { execute: (actionId, input, context) => build(actionId).execute(actionId, input,
         { ...context, ...(bypassActionInterception ? { bypassActionInterception: true } : {}),
+          ...(readAuthority?.sessionListAccess ? { sessionListAccess: readAuthority.sessionListAccess } : {}),
           ...(accountMachine?.executionRunTargetMachineId ? { executionRunTargetMachineId: accountMachine.executionRunTargetMachineId } : {}) }) };
     },
   });
@@ -629,6 +657,7 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
     setActionsSettings: (actionsSettingsV1: ActionsSettingsV1) => { rawSettings = { actionsSettingsV1 }; publishSettings(); },
     setRawSettings: (value: Readonly<Record<string, unknown>>) => { rawSettings = value; publishSettings(); },
     markInactive: () => { inactive = true; },
+    setPersonStopHold: (id?: string) => { heldSessionId = id; },
     markChildArchived: () => { archivedSessions.add(childId); },
     addNestedReport: (id: string) => { nestedReportId = id; storage.state.sessionIds.add(id); },
     markSessionActive: (id: string) => { activeSessions.add(id); },
@@ -640,6 +669,11 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
     failNextSubtree: (status: number) => { nextSubtreeStatus = status; },
     omitCallerWorkspace: () => { callerWorkspaceMissing = true; },
     close: async () => { restore(); await app.close(); } };
+}
+
+function restrictedReadFixture(metadataLayout?: 0 | 1, observeSubtreeQuery?: () => Promise<void>) {
+  return fixture(metadataLayout, observeSubtreeQuery, false, false, true, undefined, undefined, undefined, undefined,
+    { sessionListAccess: 'current_session' });
 }
 
 it('admits an owner cross-Session Review apply and replays its admitted Session input after approval', async () => {
@@ -1353,8 +1387,8 @@ it.each([['none', 'signer'], ['none', 'other_machine'], ['wait', 'other_machine'
         return { status: 'accepted', localId: request.localId };
       },
     });
-    const send = (signal?: AbortSignal) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => deps.sessionSendMessage({
-      sessionId: childId, message: 'Message the receiver', reply, requestedAction: { v: 1, kind: 'enqueue' },
+    const send = (signal?: AbortSignal, kind: 'enqueue' | 'send_now' = 'enqueue') => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => deps.sessionSendMessage({
+      sessionId: childId, message: 'Message the receiver', reply, requestedAction: { v: 1, kind },
       ...(signal ? { signal } : {}),
       actionCaller: operation.witness.agentStartCaller, callerSurface: 'agent',
       sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'turn', sourceInputId: 'input', via: 'action',
@@ -1372,18 +1406,23 @@ it.each([['none', 'signer'], ['none', 'other_machine'], ['wait', 'other_machine'
     expect(admitted).toEqual([childId]);
     expect(f.observations.filter(row => row.signed && row.status >= 400)).toEqual([]);
     if (receiverHost === 'other_machine' && reply === 'none') {
+      f.markInactive();
+      f.setPersonStopHold(childId);
+      await expect(send(undefined, 'send_now')).resolves.toMatchObject({ status: 'held',
+        code: 'session_input_target_unavailable', failureCause: { errorCode: 'held_by_person' } });
+      f.setPersonStopHold();
       // Requester-Account scope: another person's Session is never an Agent receiver.
       storage.state.sessionOwners.set(childId, storage.otherAccount.id);
       const crossAccount = await send().then(result => result, (error: unknown) => error);
       expect(crossAccount).not.toMatchObject({ status: 'accepted' });
-      expect(admitted).toEqual([childId]);
+      expect(admitted).toEqual([childId, childId]);
     }
     // Home's typed refusal of a revoked signing Machine reaches the caller unchanged.
     if (reply === 'none') {
       storage.state.revokedAt = new Date(1);
       await expect(send()).rejects.toMatchObject({ code: 'action_forbidden',
         failure: { failureCause: { phase: 'home.authorization.original_target', httpStatus: 401 } } });
-      expect(admitted).toEqual([childId]);
+      expect(admitted).toEqual(receiverHost === 'other_machine' ? [childId, childId] : [childId]);
     }
   } finally { storage.state.sessionOwners.delete(childId); await channel.close(); await f.close(); }
 });
@@ -1560,7 +1599,7 @@ it('retains the worker question refusal through the Session Action and its MCP r
 });
 
 it('reads the active Discussion source through its original signed transcript root', async () => {
-  const f = await fixture();
+  const f = await restrictedReadFixture();
   const discussionId = 'source-discussion';
   const messageId = 'message-child';
   const discussionAddressing = { discussionId, messageId: 'question', throughSeq: 1, participantSessionId: sessionId };
@@ -2378,13 +2417,13 @@ it('stops a led child through the real requester RPC receiver and preserves rece
     receiverMembershipLost = true;
     enable();
     transport.mockClear();
-    expect(await run()).toMatchObject({ ok: false, errorCode: 'unsupported_action', details: { cause: 'target_outside_led_subtree' } });
-    expect(effects).toEqual([childId]);
+    expect(await run()).toMatchObject({ ok: true, result: { stopped: true } });
+    expect(effects).toEqual([childId, childId]);
   } finally { await channel.close(); await f.close(); }
 });
 
 it.each(['session.stop', 'session.archive', 'session.unarchive'] as const)(
-  'admits only fresh led lifecycle targets through MCP and signed Home admission: %s', async actionId => {
+  'admits requester lifecycle targets through Session MCP and signed Home admission: %s', async actionId => {
   const f = await fixture();
   f.markInactive();
   if (actionId === 'session.unarchive') f.markChildArchived();
@@ -2501,19 +2540,13 @@ it.each(['session.stop', 'session.archive', 'session.unarchive'] as const)(
         : actionId === 'session.archive' ? { success: true, sessionId: target, archivedAt: 123 }
         : { ok: true, sessionId: target, archivedAt: null });
     }
-    // Lifecycle scope needs fresh caller/subtree facts, not Role authoring or
-    // Agent launch catalogs. Each catalog read fans out through requester custody.
+    // Lifecycle actions use the current caller without loading launch catalogs.
     expect(f.observations.slice(admissionStart).filter(row =>
       row.path === '/v1/artifacts' || row.path === '/v1/account/entity-rows/acp'
       || row.path === '/v1/account/entity-rows/prompt-library')).toEqual([]);
     const signed = f.observations.filter(row => row.signed);
-    expect(signed.some(row => row.path === '/v2/sessions/read-batch')).toBe(true);
     expect(signed.every(row => !row.bearer && (row.status === 200
       || actionId === 'session.archive' && row.path.endsWith('/archive') && row.status === 409)), JSON.stringify(signed)).toBe(true);
-    const targetReads = f.observations.filter(row => row.path === `/v2/sessions/${childId}`
-      || row.path === '/v2/sessions/read-batch' && row.sessionIds?.includes(childId));
-    expect(targetReads.length).toBeGreaterThan(0);
-    expect(targetReads.every(row => row.signed && !row.bearer)).toBe(true);
     if (actionId === 'session.stop') {
       expect(stop).toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.STOP_SESSION,
         request: { sessionId: childId }, externalAction: expect.objectContaining({ effectActionId: actionId }) }));
@@ -2521,12 +2554,9 @@ it.each(['session.stop', 'session.archive', 'session.unarchive'] as const)(
       expect(f.observations).toContainEqual(expect.objectContaining({ path: `/v2/sessions/${childId}/${actionId === 'session.archive' ? 'archive' : 'unarchive'}`,
         status: 200, signed: true, bearer: false }));
     }
-    const effects = effectCount();
     f.members.clear();
-    expect(await invoke(childId)).toMatchObject({ failed: true, value: { errorCode: 'unsupported_action', details: { cause: 'target_outside_led_subtree' } } });
-    expect(await invoke('c123456789012345678901239')).toMatchObject({ failed: true, value: { errorCode: 'unsupported_action' } });
-    expect(effectCount()).toBe(effects);
-    f.members.add(childId);
+    expect(await invoke(childId)).toMatchObject({ failed: false });
+    const effects = effectCount();
     f.setActionsSettings(normalizeActionsSettingsV1({ v: 1,
       actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }));
     expect(await invoke(childId)).toMatchObject({ failed: true });
@@ -2546,8 +2576,8 @@ it.each(['session.stop', 'session.archive', 'session.unarchive'] as const)(
 });
 
 it.each(['active', 'archived'] as const)(
-  'retains the native status Action through a transient %s subtree read inside its admitted lifetime', async storage => {
-  const f = await fixture();
+  'retains restricted status reads through a transient %s subtree read inside the admitted lifetime', async storage => {
+  const f = await restrictedReadFixture();
   const controller = new AbortController();
   if (storage === 'archived') f.markChildArchived();
   f.failNextSubtree(503);
@@ -2568,7 +2598,7 @@ it.each(['active', 'archived'] as const)(
 
 it('keeps definitive subtree denial terminal and honours cancellation during observation', async () => {
   const controller = new AbortController();
-  const f = await fixture(1, async () => { if (cancelRead) controller.abort(); });
+  const f = await restrictedReadFixture(1, async () => { if (cancelRead) controller.abort(); });
   let cancelRead = false;
   const run = () => f.execute(f.operation('session.status.get', { sessionId: childId }),
     { sessionId, isCurrent: async () => true, signal: controller.signal });
@@ -2586,7 +2616,7 @@ it('keeps definitive subtree denial terminal and honours cancellation during obs
   } finally { controller.abort(); await f.close(); }
 });
 
-it.each([false, true])('resolves one lifecycle caller snapshot per Action while reobserving led membership (direct=%s)', async direct => {
+it.each([false, true])('resolves one lifecycle caller snapshot with a non-led target (direct=%s)', async direct => {
   const f = await fixture(1, undefined, direct);
   f.markInactive();
   f.setActionsSettings(normalizeActionsSettingsV1({ v: 1,
@@ -2598,41 +2628,13 @@ it.each([false, true])('resolves one lifecycle caller snapshot per Action while 
   const run = () => f.execute({ ...f.operation('session.archive', { sessionId: childId }),
     requestId: '11600000-0000-4000-8000-000000000001' }, { sessionId, isCurrent: async () => true });
   try {
-    expect(await run()).toMatchObject({ ok: true });
-    console.info('DF116 caller snapshot elapsedMs', { direct, phases: callerPhases() });
-    expect(callerPhases()).toHaveLength(1);
-    expect(f.observations.filter(row => row.path === '/v2/sessions/read-batch')).toHaveLength(1);
     f.members.clear();
-    expect(await run()).toMatchObject({ ok: false, errorCode: 'unsupported_action',
-      details: { cause: 'target_outside_led_subtree' } });
-    expect(f.lifecycleEffects).toHaveLength(1);
-    f.members.add(childId);
+    expect(await run()).toMatchObject({ ok: true });
+    expect(callerPhases()).toHaveLength(1);
+    expect(f.observations.filter(row => row.path === '/v2/sessions/read-batch')).toEqual([]);
     f.omitCallerWorkspace();
     expect(await run()).toMatchObject({ ok: false, details: { cause: 'caller_context_unavailable' } });
     expect(f.lifecycleEffects).toHaveLength(1);
-  } finally { await f.close(); }
-});
-
-it.each(['session.stop', 'session.archive', 'session.unarchive'] as const)(
-  'reports unavailable lifecycle scope as retryable without authorizing an effect: %s', async actionId => {
-  const f = await fixture();
-  const stop = vi.spyOn(machineRpc, 'callMachineRpc').mockResolvedValue({ status: 'not_found' });
-  f.markInactive();
-  f.setActionsSettings(normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { disabledSurfaces: [] } } }));
-  f.refuseSubtree(503);
-  try {
-    const failure = ActionExecuteFailureSchema.parse(await f.execute(f.operation(actionId, { sessionId: childId }),
-      { sessionId, isCurrent: async () => true }));
-    expect(ActionCurrentSessionScopeFailureDetailsV1Schema.parse(failure.details))
-      .toEqual({ cause: 'subtree_observation_unavailable', retryable: true });
-    expect(failure)
-      .toMatchObject({ ok: false, errorCode: 'target_unavailable',
-        details: { cause: 'subtree_observation_unavailable', retryable: true } });
-    expect(stop).not.toHaveBeenCalled();
-    expect(f.lifecycleEffects).toEqual([]);
-    f.allowSubtree();
-    expect(await f.execute(f.operation(actionId, { sessionId: childId }), { sessionId, isCurrent: async () => true }))
-      .toMatchObject({ ok: true });
   } finally { await f.close(); }
 });
 
@@ -2667,8 +2669,8 @@ it.each([
   { actionId: 'session.status.get', metadataLayout: 1 },
   { actionId: 'session.messages.recent.get', metadataLayout: 1 },
 ] as const)(
-  'admits fresh subtree observation through real caller resolution: $actionId, layout $metadataLayout', async ({ actionId, metadataLayout }) => {
-  const f = await fixture(metadataLayout);
+  'admits fresh restricted subtree observation through real caller resolution: $actionId, layout $metadataLayout', async ({ actionId, metadataLayout }) => {
+  const f = await restrictedReadFixture(metadataLayout);
   try {
     const run = () => f.execute(f.operation(actionId, { sessionId: childId }), { sessionId, isCurrent: async () => true });
     const result = await run();
@@ -2699,7 +2701,88 @@ it.each([
   } finally { await f.close(); }
 });
 
-it('admits child reads from the native factory witness through real caller resolution', async () => {
+it('reads, stops and archives a non-led Session as the Agent requester', async () => {
+  const foreignId = 'c123456789012345678901239';
+  const f = await fixture(1, undefined, false, false, true, undefined, undefined, undefined, undefined, { checkSessionAccess: true });
+  f.members.clear();
+  storage.state.sessionOwners.set(foreignId, storage.otherAccount.id);
+  storage.state.sessionIds.add(foreignId);
+  f.setActionsSettings(normalizeActionsSettingsV1({ v: 1,
+    actions: { 'session.stop': { disabledSurfaces: [] }, 'session.archive': { disabledSurfaces: [] } } }));
+  const stop = vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(async request => {
+    expect(request.method).toBe(RPC_METHODS.STOP_SESSION);
+    expect(request.request).toMatchObject({ sessionId: childId });
+    f.markInactive();
+    return { status: 'stopped' };
+  });
+  try {
+    const authority = { sessionId, isCurrent: async () => true };
+    const invoke = (target: string) => f.execute(f.operation('session.status.get', { sessionId: target }), authority);
+    const read = await invoke(childId);
+    expect.soft(read, JSON.stringify({ read, observations: f.observations }))
+      .toMatchObject({ ok: true, result: { session: { id: childId } } });
+    await expect.soft(invoke(foreignId)).resolves.toMatchObject({ ok: false });
+    expect.soft(f.observations.filter(row => row.path === `/v2/sessions/${foreignId}`))
+      .toEqual([expect.objectContaining({ status: 404, signed: true, bearer: false })]);
+    const query = SessionListQueryV1Schema.parse({ v: 1, storage: 'active', includeInactive: true,
+      scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } });
+    const list = await f.execute(f.operation('session.list', { query }), authority);
+    expect.soft(list, JSON.stringify({ list, observations: f.observations })).toMatchObject({ ok: true });
+    if (list.ok) expect(parseSessionListQueryActionResultV1(list.result)?.sessions.map(item => item.id)).toEqual([childId]);
+    const beforeLifecycle = f.observations.length;
+    const mutate = (action: 'session.stop' | 'session.archive', target: string) =>
+      f.execute(f.operation(action, { sessionId: target }), authority);
+    expect.soft(await mutate('session.stop', sessionId)).toMatchObject({ ok: false, error: 'self_stop_forbidden' });
+    expect.soft(await mutate('session.stop', foreignId)).toMatchObject({ ok: false });
+    expect.soft(await mutate('session.archive', foreignId)).toMatchObject({ ok: false });
+    expect.soft(stop).not.toHaveBeenCalled();
+    expect.soft(f.lifecycleEffects).toEqual([]);
+    const stopped = await mutate('session.stop', childId);
+    expect.soft(stopped, JSON.stringify({ stopped, observations: f.observations })).toMatchObject({ ok: true, result: { stopped: true } });
+    const archived = await mutate('session.archive', childId);
+    expect.soft(archived, JSON.stringify({ archived, observations: f.observations })).toMatchObject({ ok: true });
+    expect.soft(stop).toHaveBeenCalledOnce();
+    expect.soft(f.lifecycleEffects).toEqual([`/v2/sessions/${childId}/archive`]);
+    expect(f.observations.slice(beforeLifecycle).filter(row => row.path === '/v2/sessions/read-batch')).toEqual([]);
+  } finally {
+    storage.state.sessionOwners.delete(foreignId);
+    await f.close();
+  }
+});
+
+it('keeps the original custody refusal when the Agent requester uses an installed Account’s Machine', async () => {
+  const requester = storage.otherAccount;
+  const f = await fixture(1, undefined, false, false, true, undefined, undefined, undefined, undefined, { requesterAccountId: requester.id });
+  const previousMetadata = storage.state.metadata;
+  storage.state.metadata = encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test',
+    homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' });
+  storage.state.accountGrants.push({ accountId: requester.id, accessLevel: 'admin', account: requester });
+  storage.state.sessionOwners.set(sessionId, requester.id);
+  storage.state.sessionOwners.set(childId, requester.id);
+  f.members.clear();
+  f.setActionsSettings(normalizeActionsSettingsV1({ v: 1,
+    actions: { 'session.stop': { disabledSurfaces: [] }, 'session.archive': { disabledSurfaces: [] } } }));
+  try {
+    expect(await readCurrentSessionActionRpcSourceBinding({ accountId: requester.id,
+      sourceSessionId: sessionId, machineId: storage.state.machineId, installationId: storage.state.installationId,
+      resolveCurrentSessionMachine: async () => storage.state.machineId })).toBe('available');
+    for (const actionId of ['session.status.get', 'session.stop', 'session.archive'] as const) {
+      const result = await f.execute(f.operation(actionId, { sessionId: childId }), { sessionId, isCurrent: async () => true });
+      expect(result, JSON.stringify(f.observations.slice(-6))).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    }
+    expect(f.observations.filter(item => item.path.endsWith('/execution-authorization')))
+      .toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ status: 409 })));
+    expect(f.lifecycleEffects).toEqual([]);
+  } finally {
+    storage.state.metadata = previousMetadata;
+    storage.state.accountGrants.pop();
+    storage.state.sessionOwners.delete(sessionId);
+    storage.state.sessionOwners.delete(childId);
+    await f.close();
+  }
+});
+
+it('reads through Home with the native factory witness after the child detaches', async () => {
   const f = await fixture();
   const agentId = 'native-reader';
   const contributions = createExternalContributionFixtures(agentId);
@@ -2749,16 +2832,11 @@ it('admits child reads from the native factory witness through real caller resol
     permissionMode = 'read-only';
     expect(await invoke('session.messages.recent.get')).toMatchObject({ ok: true,
       result: { sessionId: childId, items: [{ text: 'Child ready' }] } });
-    const queries = f.observations.filter(row => row.path === '/v2/sessions/read-batch');
-    expect(queries.length).toBeGreaterThan(0);
-    expect(queries.every(row => row.status === 200 && row.signed && !row.bearer)).toBe(true);
     f.members.clear();
-    expect(await invoke('session.status.get')).toMatchObject({ ok: false, errorCode: 'unsupported_action',
-      details: { cause: 'target_outside_led_subtree' } });
-    f.members.add(childId);
-    permissionMode = undefined;
-    expect(await invoke('session.status.get')).toMatchObject({ ok: false, errorCode: 'unsupported_action',
-      details: { cause: 'caller_context_unavailable' } });
+    expect(await invoke('session.status.get')).toMatchObject({ ok: true, result: { session: { id: childId } } });
+    expect(f.observations.filter(row => row.path === '/v2/sessions/read-batch')).toEqual([]);
+    expect(f.observations).toContainEqual(expect.objectContaining({ path: `/v2/sessions/${childId}`,
+      status: 200, signed: true, bearer: false }));
   } finally {
     unsubscribe?.();
     await created.operations.resetOrDisposeRuntime();
@@ -2849,13 +2927,13 @@ it.each(['session.status.get', 'session.messages.recent.get', 'session.stop', 's
       expect((await signedQuery({ ...query, underSessionId: childId })).statusCode).toBe(200);
     }
     if (isLedSubtreeSessionLifecycleActionId(actionId)) {
-      // The unchanged lifecycle root may observe a still-led nested cascade.
+      // The lifecycle root may observe a named cascade through the Session listing owner.
       expect((await signedQuery({ ...query, underSessionId: childId })).statusCode).toBe(200);
       if (actionId === 'session.archive') {
-        // The named Stop phase is admitted only by the narrower subtree purpose.
+        // The named Stop phase can observe a selected cascade through the same route.
         expect((await signedQuery({ ...query, underSessionId: childId }, 'session.stop')).statusCode).toBe(200);
         f.members.delete(childId);
-        expect((await signedQuery({ ...query, underSessionId: childId }, 'session.stop')).statusCode).toBe(401);
+        expect((await signedQuery({ ...query, underSessionId: childId }, 'session.stop')).statusCode).toBe(200);
         f.members.add(childId);
       }
     }
