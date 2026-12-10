@@ -302,7 +302,6 @@ vi.mock('@/text', async () => {
 
 vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
     const { createStorageModuleMock, createStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
-    const actual = await importOriginal<typeof import('@/sync/domains/state/storage')>();
     const { settingsDefaults } = await import('@/sync/domains/settings/settings');
     const { localSettingsDefaults } = await import('@/sync/domains/settings/localSettings');
 
@@ -334,7 +333,6 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
     return createStorageModuleMock({
         importOriginal,
         overrides: {
-            ...actual,
             useSettingsSelector: (selector) => selector({
                 ...settingsDefaults,
                 petsEnabled: false,
