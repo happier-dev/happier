@@ -227,8 +227,20 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage(refused({ error: 'invalid_request', code: 'target_unavailable', diagnostic }), fallback))
             .toBe(t('errors.machineNotAnswering'));
         expect(resolveActionExecutionFailureMessage(refused(diagnostic), fallback)).toBe(t('errors.machineNotAnswering'));
-        // Other target refusals keep the caller's sentence rather than guessing at a cause.
-        expect(resolveActionExecutionFailureMessage(refused({ diagnostic: { reason: 'session_absent' } }), fallback)).toBe(fallback);
+        // An unrecognized diagnostic still names the target refusal without assuming a Machine fault.
+        expect(resolveActionExecutionFailureMessage(refused({ diagnostic: { reason: 'session_absent' } }), fallback))
+            .toBe(t('errors.actionTargetUnavailable'));
+    });
+    it.each([
+        [{ error: 'invalid_request', code: 'target_unavailable' }, t('errors.actionTargetUnavailable')],
+        [{ error: 'invalid_request', code: 'source_access_denied' }, t('errors.permissionDenied')],
+        [{ error: 'present_user_required' }, t('settingsActions.reasons.presentUserRequired')],
+        [{ error: 'invalid_request', code: 'approval_stale' }, t('approvals.staleFailure')],
+    ] as const)('presents the closed Action refusal %j after HTTP projection', (reply, expected) => {
+        const failure = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse(reply));
+        const fallback = t('common.requestFailed');
+        expect(presentActionExecutionFailure(failure, fallback, { closedCodesOnly: true, detailsAudience: 'recipient' }).reason)
+            .toBe(expected);
     });
     it('says the folder is missing on the Machine when a Workflow start refuses its workspace (Review Retry, U8 R4 P6)', () => {
         // Observed refusal shape: `actionStartTargetUnavailableV1(..., 'workflow_workspace', 'workspace_unavailable')`.

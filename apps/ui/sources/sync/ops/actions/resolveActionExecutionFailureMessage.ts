@@ -151,7 +151,8 @@ export function describeActionExecutionPrerequisite(code: unknown): Readonly<{
     if (code === 'mode_none') {
         return { message: t('machineDetailPage.security.reasons.needsAdminToCheck'), recovery: 'machine_security' };
     }
-    if (code === 'action_forbidden' || code === 'credential_scope_denied' || code === 'machine_manage_required' || code === 'artifact_access_forbidden' || code === 'artifact_kind_internal'
+    if (code === 'action_forbidden' || code === 'credential_scope_denied' || code === 'source_access_denied'
+        || code === 'machine_manage_required' || code === 'artifact_access_forbidden' || code === 'artifact_kind_internal'
         || code === 'project_account_access_denied' || code === 'session_access_denied' || code === 'deployment_access_denied'
         || code === 'forbidden' || code === 'access_denied'
         || code === 'permission_denied' || code === 'denied'
@@ -365,6 +366,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'preset_limit_reached') return t('machinePresets.limitWaits');
     if (code === 'pool_no_available_machine') return t('machinePresets.poolNoMachine');
     if (code === 'approval_required') return options?.notAppliedMessage ?? t('notifications.activity.permissionFallbackBody');
+    if (code === 'approval_stale') return t('approvals.staleFailure');
+    if (code === 'present_user_required') return t('settingsActions.reasons.presentUserRequired');
     if (code === 'approval_canceled' || code === 'plugin_action_current_intent_rejected') {
         return options?.notAppliedMessage ?? t('voiceSurface.actionCanceled');
     }
@@ -413,8 +416,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (teardownPreviewCopy) return teardownPreviewCopy;
     // A Workflow start whose project folder the target Machine could not use (`workflow_workspace` refusal).
     if (targetDetails?.reason === 'workspace_unavailable') return t('errors.workspaceUnavailableOnMachine');
+    if (code === 'target_unavailable') return t('errors.actionTargetUnavailable');
     if (options?.closedCodesOnly) return null;
-    // An error text that only repeats its code ("target_unavailable") is not a sentence: the caller's fallback speaks.
+    // Error text that only repeats its code leaves the caller's fallback in place.
     // A runtime refusal's error is its reason code, not a sentence.
     const error = typeof record.error === 'string' && !runtimeRefusal ? record.error.trim() : '';
     if (error.length > 0 && error !== code) return error;

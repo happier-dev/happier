@@ -102,7 +102,7 @@ describe('TranscriptRewindSheet', () => {
     await screen.unmount();
   });
 
-  it('presents an unreachable Machine through the Action failure owner, never its raw code', async () => {
+  it('explains that the selected target is unavailable and keeps the rewind sheet open', async () => {
     const run = vi.fn(async () => ({
       kind: 'failed' as const,
       failure: {
@@ -111,7 +111,7 @@ describe('TranscriptRewindSheet', () => {
         error: 'target_unavailable',
       },
     }));
-    const { screen } = await renderSheet({
+    const { screen, onFinish } = await renderSheet({
       choices: choicesFor({
         rollbackModes: ['conversation_only', 'conversation_and_workspace'],
       }),
@@ -119,7 +119,8 @@ describe('TranscriptRewindSheet', () => {
     });
     await screen.pressByTestIdAsync('rewind-scope-confirm');
     expect(screen.findByTestId('rewind-scope-outcome')).not.toBeNull();
-    expect(screen.getTextContent()).not.toContain('target_unavailable');
+    expect(screen.getTextContent()).toContain('errors.actionTargetUnavailable');
+    expect(onFinish).not.toHaveBeenCalled();
     await screen.unmount();
   });
 
