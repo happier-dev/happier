@@ -311,9 +311,7 @@ describe("SQLite 0.2 migration lineage before Account Directory", () => {
             expect(sessionSql?.sql).toContain('"needsAttention"');
             expect(deployed.prepare(
                 "SELECT name FROM sqlite_schema WHERE type = 'index' AND name = ?",
-            ).get("Session_accountId_needsAttention_meaningfulActivityAt_id_idx")).toEqual({
-                name: "Session_accountId_needsAttention_meaningfulActivityAt_id_idx",
-            });
+            ).get("Session_accountId_needsAttention_meaningfulActivityAt_id_idx")).toBeUndefined();
             expect(deployed.prepare(`
                 SELECT "lastViewedSessionSeq" FROM "AccountSessionReadState"
                 WHERE "accountId" = 'read-owner' AND "sessionId" = 'read-session'

@@ -2169,13 +2169,11 @@ model Session {
     @@index([accountId, updatedAt(sort: Desc)])
     @@index([accountId, projectKey, projectKeyNone], map: "Session_project_selection_idx")
     @@index([accountId, workspaceId, currentStorageState], map: "Session_workspace_selection_idx")
-    @@index([accountId, meaningfulActivityAt(sort: Desc), id(sort: Desc)])
     @@index([accountId, currentStorageState, meaningfulActivityAt(sort: Desc), id(sort: Desc)], map: "Session_listing_hosted_activity_idx")
     @@index([accountId, currentStorageState, materializedThroughSourceAt(sort: Desc), id(sort: Desc)], map: "Session_listing_state_snapshot_idx")
     // Native Account creation-order indexes live in 20261103052000_session_listing_account_keysets:
     // hosted/null-activity and incomplete-publication partial indexes on PG/SQLite;
     // full-key counterparts on MySQL, which has no partial-index predicate.
-    @@index([accountId, needsAttention, meaningfulActivityAt(sort: Desc), id(sort: Desc)])
     @@index([accountId, archivedAt(sort: Desc)])
     @@index([lastActiveAt(sort: Asc), updatedAt(sort: Asc)])
     // Presence deadline index is native in 20261206220000_stage1_worker_partial_indexes.

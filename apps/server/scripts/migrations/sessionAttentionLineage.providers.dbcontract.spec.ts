@@ -539,7 +539,7 @@ describe.each(predecessorCases)("$frontier migration lineage before Account Dire
                     `SELECT indexname FROM pg_indexes
                      WHERE schemaname = current_schema()
                        AND indexname = 'Session_accountId_needsAttention_meaningfulActivityAt_id_idx'`,
-                )).resolves.toHaveLength(1);
+                )).resolves.toHaveLength(0);
                 await expect(database.$queryRawUnsafe<Array<{ column_name: string }>>(
                     `SELECT column_name FROM information_schema.columns
                      WHERE table_schema = current_schema()
@@ -647,7 +647,7 @@ describe.each(predecessorCases)("$frontier migration lineage before Account Dire
                      WHERE TABLE_SCHEMA = DATABASE()
                        AND TABLE_NAME = 'Session'
                        AND INDEX_NAME = 'Session_accountId_needsAttention_meaningfulActivityAt_id_idx'`,
-                )).resolves.toHaveLength(1);
+                )).resolves.toHaveLength(0);
                 await expect(database.$queryRawUnsafe<Array<{ COLUMN_NAME: string }>>(
                     `SELECT COLUMN_NAME FROM information_schema.COLUMNS
                      WHERE TABLE_SCHEMA = DATABASE()
