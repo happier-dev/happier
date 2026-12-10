@@ -4,7 +4,7 @@ import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverF
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 
-import { dayBounds, isErasedEconomicsAccountId, readOperatorCostRateVersions } from './operatorCosts';
+import { dayBounds, isErasedEconomicsAccountId, normalizeCostMeasurementMask, readOperatorCostRateVersions } from './operatorCosts';
 import { readVoiceDayCorrections } from './operatorEconomicsVoice';
 import { PENDING_POLAR_REFUND_REVERSAL } from '@/app/billing/revenueLedger';
 
@@ -102,6 +102,7 @@ async function readPeriodInTx(
         const visibleId = overview ? null : visibleAccountId(group.accountId);
         const key = visibleId ?? '';
         const previous = costs.get(key);
+        const measuredMask = normalizeCostMeasurementMask(group.measuredMask);
         costs.set(key, {
             accountId: visibleId,
             voiceCents: (previous?.voiceCents ?? 0) + (group._sum.voiceCents ?? 0),
@@ -113,7 +114,7 @@ async function readPeriodInTx(
             relayCents: (previous?.relayCents ?? 0) + (group._sum.relayCents ?? 0),
             resetsEstimatedCents: (previous?.resetsEstimatedCents ?? 0) + (group._sum.resetsEstimatedCents ?? 0),
             totalCents: (previous?.totalCents ?? 0) + (group._sum.totalCents ?? 0),
-            measuredMask: previous ? previous.measuredMask & group.measuredMask : group.measuredMask,
+            measuredMask: previous ? previous.measuredMask & measuredMask : measuredMask,
         });
     }
     if (rateVersions.length > 0) {

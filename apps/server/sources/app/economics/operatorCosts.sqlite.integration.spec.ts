@@ -4,8 +4,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { inTx } from '@/storage/inTx';
-import { anonymizeAccountDailyCostsInTx, materializeDailyAccountCosts, seedOperatorCostRateV1 } from './operatorCosts';
+import { anonymizeAccountDailyCostsInTx, materializeDailyAccountCosts, measuredVoice, seedOperatorCostRateV1 } from './operatorCosts';
 import { readOperatorEconomicsOverview, readOperatorEconomicsPeriod } from './operatorEconomicsRead';
+import { buildOperatorEconomicsCsv } from './operatorEconomicsCsv';
 import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWorker';
 
 const dayKey = '2026-02-05';
@@ -133,6 +134,51 @@ describe('operator cost sources on SQLite', () => {
         await db.accountDailyCostRollup.deleteMany({ where: { accountId: { in: [account.id, erasedId] } } });
     });
 
+    it('leaves storage zero blank until an attached Vault is measured', async () => {
+        const [attached, noVault] = await Promise.all([db.account.create({ data: { publicKey: randomUUID() } }),
+            db.account.create({ data: { publicKey: randomUUID() } })]);
+        await db.artifact.createMany({ data: [attached, noVault].map(account => ({
+            id: randomUUID(), accountId: account.id, header: new Uint8Array(1), body: new Uint8Array(1),
+            headerVersion: 1, bodyVersion: 1, dataEncryptionKey: new Uint8Array(),
+        })) });
+        await db.simpleCache.create({ data: { key: `backup-vault.b2-attached.v1:${attached.id}`, value: '1' } });
+        const exportDay = '2026-03-05';
+        async function storageCell(accountId: string, fromDay = exportDay): Promise<string | undefined> {
+            const period = await readOperatorEconomicsPeriod(cloudEnv, fromDay, '2026-03-06', accountId);
+            return buildOperatorEconomicsCsv(period).split('\n')
+                .find(line => line.startsWith(`${accountId},`))?.split(',')[11];
+        }
+        try {
+            await materializeDailyAccountCosts(cloudEnv, exportDay);
+            expect(await storageCell(noVault.id)).toBe('0');
+            await db.accountDailyCostRollup.create({ data: {
+                accountId: noVault.id, dayKey: '2026-03-04', measuredMask: 6,
+            } });
+            expect(await storageCell(noVault.id, '2026-03-04')).toBe('0');
+            expect(await storageCell(attached.id)).toBe('');
+
+            const env = { ...cloudEnv, HAPPIER_BACKUP_VAULT__B2: JSON.stringify({
+                v: 1, endpoint: 'https://api.backblazeb2.com', region: 'us-west-004', bucket: 'fixture',
+                bucketId: 'fixture-bucket', applicationKeyId: 'fixture-key-id', applicationKey: 'fixture-key',
+            }) };
+            await materializeDailyAccountCosts(env, exportDay, async input => {
+                const url = new URL(String(input));
+                if (url.pathname.endsWith('/b2_authorize_account')) return Response.json({
+                    accountId: 'fixture-account', authorizationToken: 'fixture-token',
+                    apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } },
+                });
+                if (url.pathname.endsWith('/b2_list_file_versions')) {
+                    return Response.json({ files: [], nextFileName: null, nextFileId: null });
+                }
+                throw new Error(`unexpected B2 operation: ${url.pathname}`);
+            });
+            expect(await storageCell(attached.id)).toBe('0');
+        } finally {
+            await db.artifact.deleteMany({ where: { accountId: { in: [attached.id, noVault.id] } } });
+            await db.simpleCache.delete({ where: { key: `backup-vault.b2-attached.v1:${attached.id}` } });
+        }
+    });
+
     it('materializes a Voice-only day with valid zero-cost usage', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const zeroDay = '2026-02-02';
@@ -146,9 +192,9 @@ describe('operator cost sources on SQLite', () => {
         await seedOperatorCostRateV1(cloudEnv);
         await materializeDailyAccountCosts(cloudEnv, zeroDay);
         const where = { accountId_dayKey: { accountId: account.id, dayKey: zeroDay } };
-        expect(await db.accountDailyCostRollup.findUnique({ where })).toMatchObject({
-            voiceCents: 0, totalCents: 0, measuredMask: 3,
-        });
+        const snapshot = await db.accountDailyCostRollup.findUniqueOrThrow({ where });
+        expect(snapshot).toMatchObject({ voiceCents: 0, totalCents: 0 });
+        expect(snapshot.measuredMask & measuredVoice).toBe(measuredVoice);
     });
 
     it('does not label incomplete provider usage as measured Voice cost', async () => {

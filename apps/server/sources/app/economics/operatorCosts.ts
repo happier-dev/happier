@@ -120,8 +120,17 @@ export function isErasedEconomicsAccountId(accountId: string): boolean {
 }
 
 export const measuredVoice = 1;
-export const measuredArtifactBytes = 2;
+const measuredArtifactBytes = 2;
 export const measuredVaultBytes = 4;
+export const measuredStorageCost = 8;
+const measuredStorageComponents = measuredArtifactBytes | measuredVaultBytes;
+const storageMeasurementMask = measuredStorageComponents | measuredStorageCost;
+
+/** Earlier snapshots prove aggregate storage only when both component measurements are present. */
+export function normalizeCostMeasurementMask(mask: number): number {
+    return (mask & measuredStorageComponents) === measuredStorageComponents ? mask | measuredStorageCost : mask;
+}
+
 const scanPageSize = 900; // Beneath SQLite's 999 bind-parameter limit for follow-up keyed writes.
 
 /** An hourly/background caller materializes the day's known costs; no request path writes a rollup. */
@@ -193,14 +202,15 @@ async function materializeAccountCosts(
         const toClear = existing
             .filter(row => !accountIds.has(row.accountId)
                 && !isErasedEconomicsAccountId(row.accountId)
-                && !(row.artifactBytes === 0n && row.vaultBytes === 0n && row.storageCents === 0))
+                && (row.artifactBytes !== 0n || row.vaultBytes !== 0n || row.storageCents !== 0
+                    || (row.measuredMask & measuredStorageCost) === 0))
             .map(row => ({
                 accountId: row.accountId,
                 artifactBytes: row.artifactBytes,
                 vaultBytes: row.vaultBytes,
                 storageCents: row.storageCents,
                 measuredMask: row.measuredMask,
-                nextMeasuredMask: (row.measuredMask & ~measuredVaultBytes) | measuredArtifactBytes,
+                nextMeasuredMask: (row.measuredMask & ~measuredVaultBytes) | measuredArtifactBytes | measuredStorageCost,
             }));
         if (toClear.length > 1 && canExecuteRaw) {
             const { sql, identifier } = storageSql();
@@ -291,9 +301,11 @@ async function materializeAccountCosts(
         const storageCents = storageFetch ? Math.round((artifactBytes + vaultBytes) / 2 ** 30
             * storageRates.storageUsdPerGiBMonth / 30 * 100) : previous?.storageCents ?? 0;
         const voiceMask = voiceByAccount.has(accountId) && !incompleteVoiceAccounts.has(accountId) ? measuredVoice : 0;
-        const storageMask = storageFetch ? measuredArtifactBytes | (vaultMeasured ? measuredVaultBytes : 0)
-            : (previous?.measuredMask ?? 0) & (measuredArtifactBytes | measuredVaultBytes);
-        const preservedMask = (previous?.measuredMask ?? 0) & ~(measuredVoice | measuredArtifactBytes | measuredVaultBytes);
+        const storageMask = storageFetch
+            ? measuredArtifactBytes | (vaultMeasured ? measuredVaultBytes : 0)
+                | (!vaultPrefix || vaultMeasured ? measuredStorageCost : 0)
+            : (previous?.measuredMask ?? 0) & storageMeasurementMask;
+        const preservedMask = (previous?.measuredMask ?? 0) & ~(measuredVoice | storageMeasurementMask);
         const measuredMask = voiceMask | storageMask | preservedMask;
         const totalCents = voiceCents + storageCents
             + (previous ? previous.totalCents - previous.voiceCents - previous.storageCents : 0);
