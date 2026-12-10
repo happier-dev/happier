@@ -4,13 +4,16 @@ import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWrit
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import type { AccountArmedWorkflowGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveManagedRestrictedMachineIdV1, type ManagedRestrictedEnrollmentActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
+import type { MachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { auth } from '@/app/auth/auth';
 import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
-import { hasFullControllerInTx, readArmedWorkflowStartForRunInTx } from '@/app/automations/automationArmingGrant';
+import { hasFullControllerInTx, readArmedWorkflowStartForRunInTx, readCurrentHostedArmedWorkflowGrantInTx } from '@/app/automations/automationArmingGrant';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import type { Tx } from '@/storage/inTx';
-import { ManagedMachineError, readManagedEnrollmentAccountId, type StoredManagedMachine } from './managedRows';
+import { ManagedMachineError, readManagedEnrollmentAccountId, sameManagedInput, type StoredManagedMachine } from './managedRows';
 
 type Issue = Extract<z.infer<typeof ManagedRestrictedEnrollmentActionV1Schema>['restrictedEnrollment'], { kind: 'issue' }>;
 type InstallationBinding = Issue['installationBinding'];
@@ -55,7 +58,10 @@ export async function issueRestrictedControllerMachineEnrollmentInTx(tx: Tx, inp
     if (!await verifyRestrictedMachineProof({ binding: installationBinding, expected, accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk })) {
         throw new ManagedMachineError('permission_denied');
     }
-    return await mintRestrictedControllerEnrollmentInTx(tx, { homeId, accountId, managedId, requestId, installationBinding, armingGrantId: null });
+    const { token } = await mintRestrictedControllerEnrollmentInTx(tx, {
+        homeId, accountId, managedId, requestId, installationBinding, armingGrantId: null,
+    });
+    return { token };
 }
 
 /** Mint an exact installation bearer only for a currently armed, Account-signed delivery. */
@@ -77,12 +83,72 @@ export async function issueRestrictedControllerEnrollmentInTx(tx: Tx, input: Rea
     })) {
         throw new ManagedMachineError('permission_denied');
     }
-    return await mintRestrictedControllerEnrollmentInTx(tx, { homeId, accountId, managedId, requestId: runId, installationBinding, armingGrantId });
+    const { token } = await mintRestrictedControllerEnrollmentInTx(tx, {
+        homeId, accountId, managedId, requestId: runId, installationBinding, armingGrantId,
+    });
+    return { token };
+}
+
+/** Called after the hosted allocation owner verifies the current V2 binding, under its enrollment fence. */
+export async function issueHostedRestrictedEnrollmentInTx(tx: Tx, input: Readonly<{
+    installationBinding: MachineInstallationBindingV2;
+    managedId: string;
+    requestId: string;
+    boundSignInId?: string | null;
+}>) {
+    const { installationBinding, managedId, requestId, boundSignInId } = input;
+    const { homeId, accountId, delegation } = installationBinding;
+    return await mintRestrictedControllerEnrollmentInTx(tx, {
+        homeId, accountId, managedId, requestId, installationBinding,
+        armingGrantId: delegation.armingGrantId, boundSignInId,
+    });
+}
+
+/** Confirm the durable credential, installation and current arm through the existing registration endpoint. */
+export async function confirmHostedRestrictedEnrollmentInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    scope?: RestrictedMachineCredentialScopeV1;
+    signInId?: string;
+    tokenEpoch?: number;
+    enrollment: ManagedEnrollmentCorrelationV1;
+    binding: MachineInstallationBindingV2;
+}>): Promise<'confirmed' | 'credential_scope_denied' | 'automation_rearm_required'> {
+    const { accountId, scope, enrollment, binding, signInId, tokenEpoch } = input;
+    if (!scope?.managedEnrollment || !signInId || scope.homeId !== enrollment.homeId
+        || scope.homeId !== binding.homeId || binding.accountId !== accountId
+        || binding.machineId !== scope.machineId || binding.installationId !== scope.installationId
+        || scope.managedEnrollment.managedId !== enrollment.managedId
+        || scope.managedEnrollment.requestId !== enrollment.requestId || enrollment.controller || 'resource' in enrollment) {
+        return 'credential_scope_denied';
+    }
+    const [signIn, managed] = await Promise.all([
+        auth.isSignedCredentialCurrent(tx, { accountId, signInId, tokenEpoch }),
+        tx.managedMachine.findFirst({
+            where: { id: enrollment.managedId, homeId: enrollment.homeId, custodianAccountId: accountId,
+                admittedActionRequestId: enrollment.requestId, intentRevision: enrollment.expectedIntentRevision,
+                enrolledMachineId: scope.machineId, creationState: 'active', allocation: 'bound', desired: 'start',
+                archivedAt: null, controllerMachineId: null, controllerInstallationId: null },
+            select: { presetId: true, enrolledMachine: { select: {
+                accessClass: true, installationId: true, installationBinding: true, signInId: true,
+                installationDataEncryptionKey: true, revokedAt: true, replacedByMachineId: true,
+            } } },
+        }),
+    ]);
+    const guest = managed?.enrolledMachine;
+    if (signIn?.signIn?.machineId !== scope.machineId || !managed?.presetId || !guest
+        || guest.accessClass !== 'restricted' || guest.signInId !== signInId || guest.revokedAt || guest.replacedByMachineId
+        || !guest.installationDataEncryptionKey || guest.installationId !== scope.installationId
+        || !sameManagedInput(guest.installationBinding, binding)) return 'credential_scope_denied';
+    const arm = await readCurrentHostedArmedWorkflowGrantInTx(tx, {
+        accountId, homeId: enrollment.homeId, runId: enrollment.requestId, presetId: managed.presetId,
+    });
+    return arm && sameManagedInput(arm.armingDelegation, binding.delegation) ? 'confirmed' : 'automation_rearm_required';
 }
 
 async function mintRestrictedControllerEnrollmentInTx(tx: Tx, input: Readonly<{
     homeId: string; accountId: string; managedId: string; requestId: string;
-    installationBinding: InstallationBinding; armingGrantId: string | null;
+    installationBinding: InstallationBinding | MachineInstallationBindingV2; armingGrantId: string | null;
+    boundSignInId?: string | null;
 }>) {
     const { homeId, accountId, managedId, requestId, installationBinding, armingGrantId } = input;
     const { machineId, installationId, installationEd25519Pk, installationXWingPk } = installationBinding;
@@ -90,6 +156,9 @@ async function mintRestrictedControllerEnrollmentInTx(tx: Tx, input: Readonly<{
     const signInId = `managed_restricted_${createHash('sha256').update(JSON.stringify([homeId, accountId, requestId,
         managedId, armingGrantId, machineId, installationId, installationEd25519Pk, installationXWingPk])).digest('hex')}`;
     const retained = await tx.accountSignIn.findUnique({ where: { id: signInId }, select: { id: true } });
+    if (input.boundSignInId !== undefined && (input.boundSignInId !== signInId || !retained)) {
+        throw new ManagedMachineError('enrollment_retired');
+    }
     if (!retained) {
         // Reissuing a revoked sign-in must never replace a registered installation.
         if (await tx.machine.findUnique({ where: { id: machineId }, select: { id: true } })) throw new ManagedMachineError('enrollment_retired');
@@ -98,5 +167,5 @@ async function mintRestrictedControllerEnrollmentInTx(tx: Tx, input: Readonly<{
     const token = await auth.createTokenInTx(tx, accountId, { restrictedMachine: { v: 1, homeId, machineId, installationId, managedEnrollment: { managedId, requestId } } }, {
         signIn: { existing: signInId }, kind: 'restricted_machine', authority: 'account_automation',
     });
-    return { token };
+    return { token, signInId };
 }

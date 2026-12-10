@@ -102,6 +102,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
       automation: null,
       ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
     ...(response.teamArmedStart ? { teamArmedStart: response.teamArmedStart } : {}),
+    ...(response.restrictedRunGrant ? { restrictedRunGrant: response.restrictedRunGrant } : {}),
       accountCurrentness: response.accountCurrentness,
     };
   }

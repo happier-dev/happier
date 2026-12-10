@@ -42,7 +42,9 @@ import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { sealMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV2, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { getRandomBytes } from '@/api/encryption';
 
 const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
@@ -154,7 +156,7 @@ describe('scoped workflow claim admission', () => {
     expect(coordinate).not.toHaveBeenCalled();
   });
 
-  it('starts the exact first Restricted Run with its scoped key and no Account key read', async () => {
+  it.each(['controller', 'hosted'] as const)('starts the exact first Restricted Run with its scoped key (%s)', async mode => {
     const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'owner-currentness' };
     const runDataKey = new Uint8Array(32).fill(5);
     const scheduledFor = 1_800_000_000_000;
@@ -170,7 +172,7 @@ describe('scoped workflow claim admission', () => {
       ] },
       workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
     });
-    const scope = { homeId: 'home', accountId, machineId, installationId: 'installation',
+    const scope = { homeId: `srv_${'r'.repeat(32)}`, accountId, machineId, installationId: '11c4d65c-d3b7-4868-a416-b18d9ee29c1c',
       managedId: 'allocation', runId, automationRunId: runId, automationId: 'automation-1',
       templateVersion: 4, armingGrantId: 'f4961f70-6fb9-4eab-88dd-e69e934a9ed7' };
     const seed = new Uint8Array(32).fill(13);
@@ -190,8 +192,34 @@ describe('scoped workflow claim admission', () => {
         launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
           allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
       })) });
+    const hostedGrant = mode === 'hosted' ? await (async () => {
+      const recoverySecret = getRandomBytes(32);
+      const delegateSigningSeed = getRandomBytes(32);
+      const toKey = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+      try {
+        const accountMlDsa65Pk = toKey(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)));
+        const { homeId, automationId, templateVersion, armingGrantId } = scope;
+        const delegation = await signRestrictedArmingDelegationV1({
+          scope: { v: 1, homeId, accountId, automationId, templateVersion, armingGrantId, presetId: 'preset',
+            resources: [], capability: 'restrictedEnrollmentAndFirstRun',
+            delegate: { kind: 'home', keyId: armingGrantId, mlDsa65Pk: toKey(await deriveAccountMlDsa65PublicKey(delegateSigningSeed)) } },
+          accountMlDsa65Pk, recoverySecret, randomBytes: getRandomBytes,
+        });
+        if (!delegation) throw new Error('Expected the Home arming delegation');
+        const originProof = await signHostedRestrictedRunGrantOriginV2({
+          scope: { ...scope, installationEd25519Pk: toKey(tweetnacl.sign.keyPair().publicKey),
+            installationXWingPk: toKey(recipient.publicKey) },
+          delegation, delegateSigningSeed, sealedContent, randomBytes: getRandomBytes,
+        });
+        if (!originProof) throw new Error('Expected the Home claim origin proof');
+        return { v: 1 as const, ...scope, sealedContent, originProof };
+      } finally {
+        recoverySecret.fill(0);
+        delegateSigningSeed.fill(0);
+      }
+    })() : undefined;
     recipient.secretKey.fill(0);
-    const grant = { v: 1 as const, ...scope, sealedContent, originProof: { v: 1, accountSignature: 'Home-verified' } };
+    const grant = hostedGrant ?? { v: 1 as const, ...scope, sealedContent, originProof: { v: 1, accountSignature: 'Home-verified' } };
     const resolveAccountEncryption = vi.fn(async () => { throw new Error('restricted_account_key_read'); });
     const summary = (state: 'claimed' | 'running', revision: number) => ({
       sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null, id: runId,
@@ -252,13 +280,17 @@ describe('scoped workflow claim admission', () => {
         leaseExpiresAt: Date.now() + 30_000, triggerId, causeWorkDepth: 0, cause,
         executionInputEnvelope: '{"t":"encrypted","c":"admitted-definition"}', resultDelivery: { kind: 'none' as const } },
       automation: { id: scope.automationId, name: 'Restricted fixture', enabled: true },
+      ...(hostedGrant ? { restrictedRunGrant: hostedGrant } : {}),
     }));
     const start = { serverId: 'server-1', homeId: scope.homeId, accountId, machineId, installationId: scope.installationId,
       managedEnrollment: { managedId: scope.managedId, requestId: runId },
-      leaseDurationMs: 30_000, readGrant, loadInstallationXWingSeed, claimRun, coordinate };
-    await expect(runInstalledRestrictedWorkflowFirstStart({ ...start,
-      readGrant: async () => ({ ...grant, runId: 'sibling-run' }),
-    })).resolves.toMatchObject({ state: 'failed', reason: 'content_unavailable' });
+      leaseDurationMs: 30_000, ...(hostedGrant ? { hostedDelegation: hostedGrant.originProof.delegation } : { readGrant }),
+      loadInstallationXWingSeed, claimRun, coordinate };
+    if (!hostedGrant) {
+      await expect(runInstalledRestrictedWorkflowFirstStart({ ...start, hostedDelegation: undefined,
+        readGrant: async () => ({ ...grant, runId: 'sibling-run' }),
+      })).resolves.toMatchObject({ state: 'failed', reason: 'content_unavailable' });
+    }
     expect(claimRun).not.toHaveBeenCalled();
     expect(loadInstallationXWingSeed).not.toHaveBeenCalled();
     const result = vi.fn();
@@ -269,20 +301,24 @@ describe('scoped workflow claim admission', () => {
       body: { t: 'automation-run-updated' as const, runId, automationId: scope.automationId,
         state: 'queued' as const, scheduledAt: 1, startedAt: null, finishedAt: null, updatedAt: 1,
         machineId: null, attempt: 0, targetMachineId: machineId } };
-    await worker.catchUp();
     worker.handleServerUpdate({ ...queued, body: { ...queued.body, runId: 'sibling-run' } });
     worker.handleServerUpdate({ ...queued, body: { ...queued.body, targetMachineId: 'sibling-machine' } });
     expect(claimRun).not.toHaveBeenCalled();
-    worker.handleServerUpdate(queued);
-    worker.handleServerUpdate(queued);
+    await worker.catchUp();
+    if (!hostedGrant) {
+      expect(claimRun).not.toHaveBeenCalled();
+      worker.handleServerUpdate(queued);
+      worker.handleServerUpdate(queued);
+    }
     await vi.waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith({
       state: 'restricted_started', run: expect.objectContaining({ id: runId, state: 'running', revision: 9 }),
     }));
     await worker.stop();
     expect(error).not.toHaveBeenCalled();
     expect(claimRun).toHaveBeenCalledExactlyOnceWith({ machineId, scope: 'workflow',
-      leaseDurationMs: 30_000, restrictedRunGrant: grant });
-    expect(readGrant).toHaveBeenCalledExactlyOnceWith({ serverId: 'server-1', homeId: scope.homeId,
+      leaseDurationMs: 30_000, ...(hostedGrant ? {} : { restrictedRunGrant: grant }) });
+    if (hostedGrant) expect(readGrant).not.toHaveBeenCalled();
+    else expect(readGrant).toHaveBeenCalledExactlyOnceWith({ serverId: 'server-1', homeId: scope.homeId,
       accountId, machineId, installationId: scope.installationId, runId, automationRunId: runId });
     expect(execute.mock.calls.map(([operation]) => operation.operation)).toEqual(['accepted-snapshot.resolve', 'initialize']);
     expect(resolveAccountEncryption).not.toHaveBeenCalled();

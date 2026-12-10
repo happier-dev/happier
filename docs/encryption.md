@@ -4594,6 +4594,13 @@ encrypted copy and uses the captured Account to authorize the grant. The Home us
 and to open the retained snapshot for teardown. The cleanup owner erases it with
 the terminal record.
 
+For a controllerless Restricted guest, native registration delivers the
+installation binding and its scoped sign-in. When that installation is ready,
+the Home seals the retained Workflow material to the guest's X-Wing key and
+signs the box with the current arm's delegation. The bind and the signed first
+claim verify the same installation. Only that claim returns the box. A stale
+arm or a mismatched installation requires rearming.
+
 For a linked cloud wake credential, the owning device opens the selected
 Connected Account and includes the provider token in the TLS-held arm.
 Home checks the Saved Secret's cloud wake consent and exact revision,

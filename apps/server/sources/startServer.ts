@@ -537,6 +537,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             const [
                 { startBillingReconciliationWorker },
                 { createHostedPresetSandboxProvisioner, startHostedPresetWorker },
+                { prepareHostedRestrictedWorkflowReadyGrant },
                 { startEnterpriseIdentitySyncWorker },
                 { startVoiceProviderIdentityBackfillWorker },
                 { startRetentionWorker },
@@ -545,6 +546,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             ] = await Promise.all([
                 import('@/app/billing/billingReconciliationWorker'),
                 import('@/app/workers/hostedPresetWorker'),
+                import('@/app/automations/automationArmingGrant'),
                 import('@/app/teams/directory/runtime/worker'),
                 import('@/app/voice/providerIdentityBackfill/worker'),
                 import('@/app/retention/runtime/startRetentionWorker'),
@@ -555,6 +557,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             onShutdown('billing-reconciliation-worker', billingReconciliationWorker.stop);
             const hostedPresetWorker = startHostedPresetWorker({
                 provisionSandbox: createHostedPresetSandboxProvisioner({ env: process.env }),
+                onReadyPlacement: prepareHostedRestrictedWorkflowReadyGrant,
                 redisEnabled: shouldEnableRedisAdapter,
                 serverRole: role,
             });

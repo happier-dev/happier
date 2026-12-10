@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import {
     MachineInstallationBindingV1Schema,
+    MachineInstallationBindingV2Schema,
     computeMachineInstallationPairingAccountDigestV1,
     tagMachineInstallationPairingCandidateV1,
     verifyMachineInstallationBindingV1,
@@ -11,6 +12,7 @@ import {
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import type { RestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
@@ -61,7 +63,8 @@ export async function buildTerminalInstallationBindingCandidate(params: Readonly
     });
 }
 
-function namesThisInstallation(binding: MachineInstallationBindingV1, installation: MachineInstallationIdentityV1, xWingPk: string): boolean {
+function namesThisInstallation(binding: Pick<MachineInstallationBindingV1, 'installationId' | 'installationEd25519Pk' | 'installationXWingPk'>,
+    installation: MachineInstallationIdentityV1, xWingPk: string): boolean {
     return binding.installationId === installation.installationId
         && binding.installationEd25519Pk === installation.publicKey
         && binding.installationXWingPk === xWingPk;
@@ -166,7 +169,11 @@ export async function readConfirmedRestrictedMachineInstallation(params: Readonl
     scope: RestrictedMachineCredentialScopeV1;
     token: string;
     serverId?: string;
-}>): Promise<Readonly<{ accountId: string; installation: MachineInstallationIdentityV1 }> | null> {
+}>): Promise<Readonly<{
+    accountId: string;
+    installation: MachineInstallationIdentityV1;
+    hostedDelegation?: RestrictedArmingDelegationV1;
+}> | null> {
     const { scope } = params;
     const accountId = readAccountIdFromToken(params.token);
     if (!accountId) return null;
@@ -177,15 +184,27 @@ export async function readConfirmedRestrictedMachineInstallation(params: Readonl
     const binding = registration.installationBindingByMachineId?.[scope.machineId];
     const accountMlDsa65Pk = registration.accountMlDsa65PkByMachineId?.[scope.machineId];
     const installation = await readInstallationIdentityIfExists();
-    if (!binding || !accountMlDsa65Pk || !installation || installation.installationId !== scope.installationId) return null;
+    if (!binding || !installation || installation.installationId !== scope.installationId) return null;
+    const installationXWingPk = await readInstallationXWingPublicKey(installation);
+    const hosted = MachineInstallationBindingV2Schema.safeParse(binding);
+    if (hosted.success) {
+        // Only the authenticated Home registration receipt may populate this
+        // entry. The subsequent scoped Home read enforces live credential state.
+        const facts = hosted.data;
+        return scope.managedEnrollment && facts.delegation.delegate.kind === 'home'
+            && facts.homeId === scope.homeId && facts.machineId === scope.machineId && facts.accountId === accountId
+            && namesThisInstallation(facts, installation, installationXWingPk)
+            ? { accountId, installation, hostedDelegation: facts.delegation } : null;
+    }
+    if (!accountMlDsa65Pk) return null;
     const verified = await verifyMachineInstallationBindingV1({
         binding,
         accountMlDsa65Pk,
         expected: {
-            ...scope,
+            v: 1, homeId: scope.homeId, machineId: scope.machineId, installationId: scope.installationId,
             accountId,
             installationEd25519Pk: installation.publicKey,
-            installationXWingPk: await readInstallationXWingPublicKey(installation),
+            installationXWingPk,
         },
     });
     return verified ? { accountId, installation } : null;

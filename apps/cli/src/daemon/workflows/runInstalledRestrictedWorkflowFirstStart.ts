@@ -3,8 +3,9 @@ import {
   automationRunGrantXWingContextV1,
   type AutomationV3WorkerClaimRequest,
 } from '@happier-dev/protocol/automations/automationApiV3';
-import { openMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { openMachineSecretGrantBoxV1, type RestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import type { AutomationWorkerHandle } from '../automation/automationWorker';
@@ -35,8 +36,11 @@ type PrivateFirstStartTransport = RegisteredInstallation & Readonly<{
 }>;
 type ManagedFirstStart = Readonly<{
   managedEnrollment?: Readonly<{ managedId: string; requestId: string }>;
-  readGrant: (scope: RegisteredInstallation & Readonly<{ runId: string; automationRunId: string }>) => Promise<RunGrant | null>;
-}>;
+}> & (
+  | Readonly<{ hostedDelegation: RestrictedArmingDelegationV1; readGrant?: never }>
+  | Readonly<{ hostedDelegation?: never;
+    readGrant: (scope: RegisteredInstallation & Readonly<{ runId: string; automationRunId: string }>) => Promise<RunGrant | null> }>
+);
 type TeamFirstStart = Readonly<{
   teamArmedRunId: string;
   failRun: AutomationClaimClient['failRun'];
@@ -47,20 +51,34 @@ type TeamFirstStart = Readonly<{
 export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFirstStartTransport & (ManagedFirstStart | TeamFirstStart)):
   Promise<WorkflowClaimCoordinationResult | null> {
   if ('teamArmedRunId' in input) return await runInstalledTeamArmedFirstStart(input);
-  const { managedEnrollment, serverId, homeId, accountId, machineId, installationId, signal } = input;
+  const { managedEnrollment, serverId, homeId, accountId, machineId, installationId, hostedDelegation, signal } = input;
   if (!managedEnrollment) return null;
   const { requestId: runId, managedId } = managedEnrollment;
   signal?.throwIfAborted();
-  const grant = await input.readGrant({ serverId, homeId, accountId, machineId, installationId, runId, automationRunId: runId });
-  if (!grant) return null;
-  if (grant.homeId !== homeId || grant.accountId !== accountId || grant.machineId !== machineId
-    || grant.installationId !== installationId || grant.runId !== runId || grant.automationRunId !== runId
-    || grant.managedId !== managedId) return unavailable;
+  const matchesInstallationAndRun = (grant: RunGrant) => grant.homeId === homeId && grant.accountId === accountId
+    && grant.machineId === machineId && grant.installationId === installationId
+    && grant.runId === runId && grant.automationRunId === runId && grant.managedId === managedId;
+  const localGrant = await input.readGrant?.({
+    serverId, homeId, accountId, machineId, installationId, runId, automationRunId: runId,
+  });
+  if (!hostedDelegation && !localGrant) return null;
+  if (localGrant && !matchesInstallationAndRun(localGrant)) return unavailable;
   signal?.throwIfAborted();
-  const claim = await input.claimRun({ machineId, scope: 'workflow', leaseDurationMs: input.leaseDurationMs,
-    restrictedRunGrant: grant });
+  const claim = await input.claimRun({
+    machineId, scope: 'workflow', leaseDurationMs: input.leaseDurationMs,
+    ...(localGrant ? { restrictedRunGrant: localGrant } : {}),
+  }).catch(error => {
+    if (hostedDelegation && readAxiosResponseErrorCode(error) === rearmRequired.reason) return null;
+    throw error;
+  });
+  if (!claim) return rearmRequired;
   const { run, automation } = claim;
   if (run === null && automation === null) return null;
+  const hostedGrant = 'restrictedRunGrant' in claim ? claim.restrictedRunGrant : undefined;
+  if (hostedDelegation && (!hostedGrant || !matchesInstallationAndRun(hostedGrant)
+    || !sameStrictJsonValue(hostedGrant.originProof.delegation, hostedDelegation))) return rearmRequired;
+  const grant = hostedDelegation ? hostedGrant : localGrant;
+  if (!grant) return unavailable;
   if (!run || !automation || run.automationId === null || run.id !== runId || run.attempt !== 1
     || run.automationId !== grant.automationId || automation.id !== grant.automationId
     || run.recipeKind !== 'workflow-v2' || run.executionInputEnvelope === null || run.workflowAcceptedSnapshotEnvelope !== undefined) return unavailable;
@@ -162,11 +180,13 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
   const runId = input.managedEnrollment?.requestId;
   let inFlight: Promise<void> | undefined;
   let received = false;
+  let hostedDispatchPending = false;
   let transportUnknown = false;
   let settled = false;
   let paused = false;
   const start = () => {
     if (!received || inFlight || settled || paused || signal.aborted) return;
+    hostedDispatchPending = false;
     inFlight = Promise.resolve().then(async () => {
       if (!await input.canStart() || paused || signal.aborted) return;
       const result = await runInstalledRestrictedWorkflowFirstStart({ ...input, signal });
@@ -181,6 +201,7 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
       }
     }).finally(() => {
       inFlight = undefined;
+      if (hostedDispatchPending) start();
       for (const listener of listeners) listener('observation');
     });
     for (const listener of listeners) listener();
@@ -201,11 +222,18 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
       await inFlight;
     },
     refreshAssignments: async () => {},
-    catchUp: async () => { start(); },
+    catchUp: async () => {
+      if (input.hostedDelegation) {
+        received = true;
+        hostedDispatchPending = true;
+      }
+      start();
+    },
     handleServerUpdate: ({ body }) => {
       if (!runId || body.t !== 'automation-run-updated' || body.state !== 'queued'
         || body.targetMachineId !== input.machineId || body.runId !== runId || body.attempt !== 0) return;
       received = true;
+      if (input.hostedDelegation) hostedDispatchPending = true;
       start();
     },
     pause: () => { paused = true; },

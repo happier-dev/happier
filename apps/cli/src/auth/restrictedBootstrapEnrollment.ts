@@ -39,13 +39,13 @@ export async function verifyRestrictedBootstrapEnrollment(input: Readonly<{
   enrollment: ManagedEnrollmentCorrelationV1;
 }>) {
   const { registration, enrollment } = input;
-  const { token, installationBinding, accountMlDsa65Pk, accountXWingPk } = registration;
-  const { accountSignature: _signature, ...expected } = installationBinding;
-  const { accountId, homeId, machineId, installationId, installationEd25519Pk, installationXWingPk } = expected;
+  const { token, installationBinding } = registration;
+  const { accountId, homeId, machineId, installationId, installationEd25519Pk, installationXWingPk } = installationBinding;
+  const expected = { v: 1 as const, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk };
   const identity = await readOrCreateInstallationIdentity();
-  if (identity.installationId !== installationId || registration.installationId !== installationId
+  if (identity.installationId !== installationId
     || identity.publicKey !== installationEd25519Pk || await readInstallationXWingPublicKey(identity) !== installationXWingPk
-    || registration.managedId !== enrollment.managedId || enrollment.homeId !== homeId) mismatch();
+    || enrollment.homeId !== homeId) mismatch();
 
   const payload = decodeJwtPayload(token);
   const extras = payload?.extras;
@@ -56,6 +56,12 @@ export async function verifyRestrictedBootstrapEnrollment(input: Readonly<{
     || !scope.success || scope.data.homeId !== homeId || scope.data.machineId !== machineId || scope.data.installationId !== installationId
     || scope.data.managedEnrollment?.managedId !== enrollment.managedId || scope.data.managedEnrollment?.requestId !== enrollment.requestId) mismatch();
 
+  if ('kind' in registration && registration.kind === 'hosted') {
+    if (enrollment.controller || 'resource' in enrollment || registration.installationBinding.delegation.delegate.kind !== 'home') mismatch();
+    return { kind: 'hosted' as const, registration, enrollment, expected, identity };
+  }
+  const { accountMlDsa65Pk, accountXWingPk } = registration;
+  if (registration.managedId !== enrollment.managedId || registration.installationId !== installationId) mismatch();
   const accountRecipient = decodeCanonicalBase64UrlFixedLength(accountXWingPk, XWING_DRAFT11_PUBLIC_KEY_BYTES);
   if (!accountRecipient || !await verifyMachineInstallationBindingV1({ binding: installationBinding, expected, accountMlDsa65Pk })) mismatch();
   const restrictedRunGrant = 'restrictedRunGrant' in registration ? registration.restrictedRunGrant : undefined;
@@ -67,7 +73,7 @@ export async function verifyRestrictedBootstrapEnrollment(input: Readonly<{
       || !await verifyHostedRestrictedRunGrantOriginV1({ scope: { ...runScope, installationEd25519Pk, installationXWingPk },
         sealedContent, proof: originProof, accountMlDsa65Pk })) mismatch();
   }
-  return { registration, enrollment, expected, identity, accountRecipient, restrictedRunGrant };
+  return { kind: 'direct' as const, registration, enrollment, expected, identity, accountRecipient, restrictedRunGrant };
 }
 
 export async function registerAndPersistRestrictedBootstrapEnrollment(input: Readonly<{
@@ -80,47 +86,64 @@ export async function registerAndPersistRestrictedBootstrapEnrollment(input: Rea
   signal?: AbortSignal;
 }>) {
   const { verified, runtimeOrigin, serverId, signal } = input;
-  const { registration, enrollment, expected, identity, accountRecipient, restrictedRunGrant } = verified;
-  const { token, installationBinding, accountMlDsa65Pk } = registration;
+  const { registration, enrollment, expected, identity } = verified;
+  const { token, installationBinding } = registration;
   const { accountId, machineId, homeId, installationId, installationXWingPk } = expected;
   const existing = await readStoredCredentialCustodyForServerId(serverId);
   if (existing && (existing.encryption || readAccountSignInIdFromToken(existing.token) !== readAccountSignInIdFromToken(token))) mismatch();
-  const dataKey = randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
-  try {
-    signal?.throwIfAborted();
-    const installationKey = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey, binding: installationBinding,
-      expected, accountMlDsa65Pk, scope: { purpose: 'machine' }, randomBytes });
-    if (!installationKey) mismatch();
-    const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'machine', dataKey,
-      recipientPublicKey: accountRecipient, kem: await loadXWingDraft11(), randomBytes });
-    const proof = buildInstallationProofForMachine({ identity, machineId, token, contentPublicKey: accountRecipient, installationXWingPublicKey: installationXWingPk });
-    const metadata = MachinePublishedMetadataV1Schema.parse({ ...initialMachineMetadata, ...input.initialMachineMetadata,
-      ...(input.machineDisplayName ? { displayName: input.machineDisplayName } : {}) });
-    const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), [MACHINE_ACCESS_CLASS_READ_HEADER_V1]: '1',
-      ...requestOriginHeaders({ owner: 'machine-registration', purpose: 'register-machine', callSite: 'auth/restrictedBootstrapEnrollment' }),
-      Authorization: `Bearer ${token}` };
-    await axios.post(`${runtimeOrigin}/v1/machines`, {
-      id: machineId, metadata: encodeBase64(encrypt(dataKey, 'dataKey', metadata)),
-      dataEncryptionKey: encodeBase64(dataEncryptionKey), installationDataEncryptionKey: encodeBase64(installationKey),
-      installationId, installationPublicKey: proof.installationPublicKey, installationXWingPublicKey: installationXWingPk,
-      installationProof: proof.installationProof, contentPublicKeyFingerprint: proof.contentPublicKeyFingerprint,
-      installationBinding, managedEnrollment: enrollment,
-    }, { headers, timeout: input.timeoutMs(), signal });
-    const { data } = await axios.get(`${runtimeOrigin}/v1/machines/${encodeURIComponent(machineId)}`,
+  const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), [MACHINE_ACCESS_CLASS_READ_HEADER_V1]: '1',
+    ...requestOriginHeaders({ owner: 'machine-registration', purpose: 'register-machine', callSite: 'auth/restrictedBootstrapEnrollment' }),
+    Authorization: `Bearer ${token}` };
+  const url = `${runtimeOrigin}/v1/machines`;
+  signal?.throwIfAborted();
+  if (verified.kind === 'hosted') {
+    // The existing registration endpoint confirms the exact retained Home binding.
+    // Metadata and its installation DEK were committed by Home during provisioning.
+    const { installationProof } = buildInstallationProofForMachine({ identity, machineId, token, installationXWingPublicKey: installationXWingPk });
+    await axios.post(url, { id: machineId, installationId, installationBinding, installationProof, managedEnrollment: enrollment },
       { headers, timeout: input.timeoutMs(), signal });
-    const registered = MachinePublishedRowV1Schema.parse(data.machine);
-    if (registered.accessClass !== 'restricted' || registered.storageMode !== 'e2ee' || registered.id !== machineId
-      || registered.installationId !== installationId
-      || registered.installationPublicKey !== Buffer.from(identity.publicKey, 'base64url').toString('base64')) mismatch();
-    signal?.throwIfAborted();
-    if (!await recordPairedInstallationBinding({ binding: installationBinding, token, homeServerIdentityId: homeId,
-      accountMlDsa65PublicKey: Buffer.from(accountMlDsa65Pk, 'base64url') })) mismatch();
-    await updateMachineRegistration(current => ({ ...current, machineId, accountId, confirmedByServer: true,
-      restrictedRunGrant }), serverId);
-    signal?.throwIfAborted();
-    await writeStoredCredentialsForServerId(serverId, { token, encryption: null });
-    return { machineId, encryptionType: 'tokenOnly' as const };
-  } finally {
-    dataKey.fill(0);
+  } else {
+    const { accountRecipient } = verified;
+    const { accountMlDsa65Pk, installationBinding } = verified.registration;
+    const dataKey = randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
+    try {
+      const installationKey = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey, binding: installationBinding,
+        expected, accountMlDsa65Pk, scope: { purpose: 'machine' }, randomBytes });
+      if (!installationKey) mismatch();
+      const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'machine', dataKey,
+        recipientPublicKey: accountRecipient, kem: await loadXWingDraft11(), randomBytes });
+      const proof = buildInstallationProofForMachine({ identity, machineId, token, contentPublicKey: accountRecipient, installationXWingPublicKey: installationXWingPk });
+      const metadata = MachinePublishedMetadataV1Schema.parse({ ...initialMachineMetadata, ...input.initialMachineMetadata,
+        ...(input.machineDisplayName ? { displayName: input.machineDisplayName } : {}) });
+      await axios.post(url, {
+        id: machineId, metadata: encodeBase64(encrypt(dataKey, 'dataKey', metadata)),
+        dataEncryptionKey: encodeBase64(dataEncryptionKey), installationDataEncryptionKey: encodeBase64(installationKey),
+        installationId, installationPublicKey: proof.installationPublicKey, installationXWingPublicKey: installationXWingPk,
+        installationProof: proof.installationProof, contentPublicKeyFingerprint: proof.contentPublicKeyFingerprint,
+        installationBinding, managedEnrollment: enrollment,
+      }, { headers, timeout: input.timeoutMs(), signal });
+    } finally {
+      dataKey.fill(0);
+    }
   }
+  const { data } = await axios.get(`${url}/${encodeURIComponent(machineId)}`,
+    { headers, timeout: input.timeoutMs(), signal });
+  const registered = MachinePublishedRowV1Schema.parse(data.machine);
+  if (registered.accessClass !== 'restricted' || registered.storageMode !== 'e2ee' || registered.id !== machineId
+    || registered.installationId !== installationId
+    || registered.installationPublicKey !== Buffer.from(identity.publicKey, 'base64url').toString('base64')) mismatch();
+  signal?.throwIfAborted();
+  if (verified.kind === 'direct' && !await recordPairedInstallationBinding({
+    binding: verified.registration.installationBinding, token, homeServerIdentityId: homeId,
+    accountMlDsa65PublicKey: Buffer.from(verified.registration.accountMlDsa65Pk, 'base64url'),
+  })) mismatch();
+  await updateMachineRegistration(current => ({ ...current, machineId, accountId, confirmedByServer: true,
+    ...(verified.kind === 'hosted' ? {
+      machineIdByAccountId: { ...current.machineIdByAccountId, [accountId]: machineId },
+      installationBindingByMachineId: { ...current.installationBindingByMachineId, [machineId]: installationBinding },
+    } : {}),
+    restrictedRunGrant: verified.kind === 'direct' ? verified.restrictedRunGrant : undefined }), serverId);
+  signal?.throwIfAborted();
+  await writeStoredCredentialsForServerId(serverId, { token, encryption: null });
+  return { machineId, encryptionType: 'tokenOnly' as const };
 }

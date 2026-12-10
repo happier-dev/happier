@@ -29,6 +29,10 @@ import {
 import { AcquireResultV1Schema, SharedSavedSecretRefV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
+import type { MachineAutomationRunSecretGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { runManagedBootstrapRegistration, type HappierJsonExecutor } from '@happier-dev/cli-common/systemTasks';
+import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
+import { readRequiredAuthenticatedHomeConnectionDescriptor } from '@/app/features/homeConnectionDescriptorPublication';
 import { createHostedMachineMaterializer } from './hostedMachineProvisionerTargets';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -51,6 +55,7 @@ import {
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 export type { HostedReadyPlacementV1 };
+type HostedReadyRunGrant = MachineAutomationRunSecretGrantV1 & { originProof?: unknown };
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
@@ -73,7 +78,9 @@ export type HostedPresetSandboxProvisioner = (input: Readonly<{
     managed: Awaited<ReturnType<typeof admitHostedPresetSandbox>>['machine'];
     presetContent?: Extract<Awaited<ReturnType<typeof admitHostedPresetSandbox>>, { presetContent: unknown }>['presetContent'];
     signal: AbortSignal;
-}>) => Promise<Omit<Parameters<typeof enrollHostedPresetSandboxInTx>[1], 'job' | 'managedId'>>;
+}>) => Promise<Omit<Parameters<typeof enrollHostedPresetSandboxInTx>[1], 'job' | 'managedId'> & Readonly<{
+    nativeExecutor?: HappierJsonExecutor;
+}>>;
 
 const hostedLifecyclePageSize = 32;
 const DEFAULT_HOSTED_SANDBOX_MAX_LEASE_SECONDS = 3600;
@@ -1175,7 +1182,7 @@ export function startHostedPresetWorker(options: Readonly<{
     fallbackPollMs?: number;
     provisionSandbox?: HostedPresetSandboxProvisioner;
     /** Invoked ONLY after shared enrollment and first ready observation of the credential-bound installation. */
-    onReadyPlacement?: (placement: HostedReadyPlacementV1) => Promise<void> | void;
+    onReadyPlacement?: (placement: HostedReadyPlacementV1) => Promise<HostedReadyRunGrant | void> | HostedReadyRunGrant | void;
     /** Optional host hook to wake a reused stopped hosted Machine (defaults to provider `power: start`). */
     wakeStoppedMachine?: (input: Readonly<{
         homeId: string;
@@ -1307,9 +1314,10 @@ export function startHostedPresetWorker(options: Readonly<{
             runId: input.runId,
         }));
         if (!placement || signal.aborted) return 'not_bound';
+        let hostedRunGrant: HostedReadyRunGrant | void;
         try {
             // Forward any typed refusal from the ready-placement consumer unchanged without fallback.
-            await options.onReadyPlacement?.(placement);
+            hostedRunGrant = await options.onReadyPlacement?.(placement);
         } catch (error) {
             if (signal.aborted) return 'not_bound';
             const errorCode = error instanceof HostedTermsOptInRequiredError ? 'terms_acceptance_required'
@@ -1332,19 +1340,25 @@ export function startHostedPresetWorker(options: Readonly<{
                     managedId: input.managedId,
                     runId: input.runId,
                 });
-                if (!current || current.machineId !== placement.machineId || current.installationId !== placement.installationId) {
+                if (!current) {
+                    return 'not_bound' as const;
+                }
+                if (current.machineId !== placement.machineId || current.installationId !== placement.installationId) {
+                    if (hostedRunGrant) throw new ManagedMachineError('automation_rearm_required');
                     return 'not_bound' as const;
                 }
                 const binding = await bindHostedPresetSandboxToAutomationRunInTx(tx, {
                     job,
                     managedId: current.managedId,
                     enrolledMachineId: current.machineId,
+                    ...(hostedRunGrant ? { hostedRunGrant } : {}),
                 });
                 return binding.bound ? 'bound' as const : 'not_bound' as const;
             });
         } catch (error) {
             if (signal.aborted) return 'not_bound';
-            if (error instanceof ManagedMachineError && error.code === 'no_trusted_machine_online') {
+            if (error instanceof ManagedMachineError
+                && (error.code === 'no_trusted_machine_online' || error.code === 'automation_rearm_required')) {
                 await settleUnassignedRunRefusal(input, error.code);
             }
             throw error;
@@ -1636,9 +1650,14 @@ export function startHostedPresetWorker(options: Readonly<{
             const admitted = await admitHostedPresetSandbox({ job });
             managedId = admitted.machine.id;
             if (signal.aborted) return;
-            if (!admitted.machine.enrolledMachineId) {
+            const resumeNativeEnrollment = job.hostedEscrowArmingGrantId && admitted.machine.enrolledMachineId
+                && admitted.machine.hostedLifecycle?.state !== 'archived'
+                && !await inReadSnapshot(tx => readHostedPresetReadyPlacementInTx(tx, {
+                    homeId, managedId: admitted.machine.id, runId: candidate.runId,
+                }));
+            if (!admitted.machine.enrolledMachineId || resumeNativeEnrollment) {
                 let reservedLease: Readonly<{ id: string; fenceToken: string }> | undefined;
-                if ('presetContent' in admitted) {
+                if (!resumeNativeEnrollment && 'presetContent' in admitted) {
                     const parsedPreset = ManagedMachinePresetStoredContentV1Schema.safeParse(admitted.presetContent.content);
                     const presetValue = parsedPreset.success && parsedPreset.data.t === 'plain' ? parsedPreset.data.v : undefined;
                     if (presetValue?.funding?.kind === 'happierCredits') {
@@ -1665,18 +1684,18 @@ export function startHostedPresetWorker(options: Readonly<{
                         }
                     }
                 }
-                const provisioned = await provisionSandbox({ job, managed: admitted.machine,
+                const { nativeExecutor, ...provisioned } = await provisionSandbox({ job, managed: admitted.machine,
                     ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}),
                     signal });
                 if (signal.aborted) return;
-                await inTx(async tx => {
+                const enrollment = await inTx(async tx => {
                     await assertHostedPresetRunStillQueuedInTx(tx, {
                         homeId,
                         runId: candidate.runId,
                         requesterAccountId: candidate.requesterAccountId,
                         presetId: candidate.presetId,
                     });
-                    await enrollHostedPresetSandboxInTx(tx, {
+                    const enrolled = await enrollHostedPresetSandboxInTx(tx, {
                         job, managedId: admitted.machine.id, ...provisioned,
                     });
                     if (reservedLease) {
@@ -1710,7 +1729,24 @@ export function startHostedPresetWorker(options: Readonly<{
                             });
                         }
                     }
+                    return enrolled;
                 });
+                if (enrollment.nativeRegistration && enrollment.nativeRegistrationIntentRevision !== undefined) {
+                    if (!nativeExecutor) throw new ManagedMachineError('provider_unavailable');
+                    const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(process.env);
+                    const descriptor = continuityStore && await readRequiredAuthenticatedHomeConnectionDescriptor({ continuityStore });
+                    if (descriptor?.homeServerIdentityId !== homeId) throw new ManagedMachineError('admission_unavailable');
+                    await runManagedBootstrapRegistration({
+                        executor: nativeExecutor, homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
+                        managedEnrollment: { homeId, managedId: enrollment.managedId, requestId: candidate.runId,
+                            expectedIntentRevision: enrollment.nativeRegistrationIntentRevision },
+                        registration: enrollment.nativeRegistration, signal,
+                        assertCurrent: () => inReadSnapshot(tx => assertHostedPresetRunStillQueuedInTx(tx, {
+                            homeId, runId: candidate.runId, requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId,
+                        })),
+                    });
+                    await nativeExecutor.runHappierJson(['daemon', 'start', '--json'], { signal, includeStdoutInError: false });
+                }
             } else if (admitted.replayed && admitted.machine.desired === 'start' && admitted.machine.hostedLifecycle?.state === 'archived') {
                 // Replayed archived Run (e.g. worker restart mid-restore): NEVER power-start a destroyed VM.
                 const archivedLifecycle = admitted.machine.hostedLifecycle;

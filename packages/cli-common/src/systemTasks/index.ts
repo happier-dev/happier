@@ -116,6 +116,7 @@ export {
   type EnrollMachineRelayProfile,
 } from './flows/enrollMachineFlow.js';
 export {
+  runManagedBootstrapRegistration,
   runRemoteHomeEnrollmentFlow,
   type RemoteHomeEnrollmentPairingRequest,
   type RemoteHomeEnrollmentResult,

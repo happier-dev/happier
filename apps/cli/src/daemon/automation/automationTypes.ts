@@ -6,7 +6,7 @@ import type {
   AutomationRunLifecycleSource,
   AutomationV3WorkerAssignmentsResponse,
 } from '@happier-dev/protocol';
-import type { AutomationTeamArmedWorkflowStartV1, AutomationV3WorkerWorkflowSnapshot } from '@happier-dev/protocol/automations/automationApiV3';
+import type { AutomationTeamArmedWorkflowStartV1, AutomationV3WorkerWorkflowSnapshot, HostedRestrictedRunDeliveryV2 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 export type AutomationV3ClaimedRun = Readonly<{
@@ -62,6 +62,7 @@ export type AutomationV3ClaimedRunPayload =
     automation: AutomationV3ClaimedAutomation;
     workflowSnapshot?: AutomationV3WorkerWorkflowSnapshot;
     teamArmedStart?: AutomationTeamArmedWorkflowStartV1;
+    restrictedRunGrant?: HostedRestrictedRunDeliveryV2;
     /** C: exact Account currentness observed atomically with the claim. */
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
   }>

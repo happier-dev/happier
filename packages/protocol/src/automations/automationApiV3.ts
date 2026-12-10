@@ -1,5 +1,5 @@
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
-import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
+import { AutomationArmingResourceV1Schema, HostedRestrictedRunGrantOriginV2Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
 import { HomeMonitorDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1 } from '../deployments/healthCheckV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
@@ -958,6 +958,11 @@ export const MachineAutomationRunClaimGrantV1Schema = lazyZodSchema(() => z.exte
   originProof: z.unknown(),
 }));
 
+export const HostedRestrictedRunDeliveryV2Schema = lazyZodSchema(() => z.extend(MachineAutomationRunClaimGrantV1Schema, {
+  originProof: HostedRestrictedRunGrantOriginV2Schema,
+}));
+export type HostedRestrictedRunDeliveryV2 = z.infer<typeof HostedRestrictedRunDeliveryV2Schema>;
+
 /** The trusted controller re-seals only to the verified guest for this Run. */
 export function automationRunGrantXWingContextV1(input: Omit<MachineAutomationRunSecretGrantV1, 'v' | 'sealedContent'>): Uint8Array {
   return new TextEncoder().encode('happier:machine-secret-grant:v1\0automation-run\0' + JSON.stringify([
@@ -1258,6 +1263,8 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
   workflowSnapshot: z.optional(AutomationV3WorkerWorkflowSnapshotSchema),
   /** Returned only to the exact installed Team controller on its private first claim. */
   teamArmedStart: z.optional(AutomationTeamArmedWorkflowStartV1Schema),
+  /** Returned only to the installed Restricted guest on the exact hosted first claim. */
+  restrictedRunGrant: z.optional(HostedRestrictedRunDeliveryV2Schema),
   /** Content identity observed under the claim fence; version is not revocation. */
   accountCurrentness: zMini.nullable(AutomationAccountCurrentnessWitnessV1Schema),
 }).check(z.superRefine((value, context) => {
@@ -1278,6 +1285,12 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
     context.addIssue({ code: 'custom', path: ['teamArmedStart'], message: 'Team armed start must match the admitted first claim' });
   }
   const snapshot = value.workflowSnapshot;
+  const restricted = value.restrictedRunGrant;
+  if (restricted && (value.teamArmedStart || snapshot || !value.run || value.run.attempt !== 1
+    || value.run.id !== restricted.runId || restricted.automationRunId !== restricted.runId
+    || value.run.automationId !== restricted.automationId)) {
+    context.addIssue({ code: 'custom', path: ['restrictedRunGrant'], message: 'Restricted delivery must match the admitted first claim' });
+  }
   if (snapshot && (!value.run?.workflowAcceptedSnapshotEnvelope
     || snapshot.run.id !== value.run.id || snapshot.run.revision !== value.run.revision
     || snapshot.run.state !== 'claimed' || snapshot.keyCensus.runId !== value.run.id

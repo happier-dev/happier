@@ -9,7 +9,7 @@ import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/enc
 import { MachineReplacementReasonSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1, type MachineInstallationBindingPayloadV1, type MachineInstallationBindingV1, type MachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { MachineAutomationRunSecretGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
-import { verifyHostedRestrictedRunGrantOriginV1, type HostedRestrictedRunGrantOriginScopeV1, type RestrictedArmingDelegationContextV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { HostedRestrictedRunGrantOriginV2Schema, verifyHostedRestrictedRunGrantOriginV1, type HostedRestrictedRunGrantOriginScopeV1, type RestrictedArmingDelegationContextV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
 type RestrictedMachineProofInput = Readonly<{
@@ -27,17 +27,17 @@ export function verifyRestrictedMachineProof(
     input: RestrictedMachineProofInput,
 ): Promise<MachineInstallationBindingV1 | null>;
 export function verifyRestrictedMachineProof(
-    input: Omit<RestrictedMachineProofInput, 'run'> & Readonly<{ delegated: RestrictedArmingDelegationContextV1; run?: never }>,
+    input: RestrictedMachineProofInput & Readonly<{ delegated: RestrictedArmingDelegationContextV1 }>,
 ): Promise<MachineInstallationBindingV2 | null>;
 export async function verifyRestrictedMachineProof(
     input: RestrictedMachineProofInput & Readonly<{ delegated?: RestrictedArmingDelegationContextV1 }>,
 ): Promise<MachineInstallationBindingV1 | MachineInstallationBindingV2 | null> {
     const { binding, expected, accountMlDsa65Pk, run, delegated } = input;
-    if (delegated) {
-        const verified = await verifyMachineInstallationBindingV1({ binding, expected, accountMlDsa65Pk, delegated });
-        return verified?.v === 2 ? verified : null;
-    }
-    if (!run) return await verifyMachineInstallationBindingV1({ binding, expected, accountMlDsa65Pk });
+    const verified = delegated
+        ? await verifyMachineInstallationBindingV1({ binding, expected, accountMlDsa65Pk, delegated })
+        : await verifyMachineInstallationBindingV1({ binding, expected, accountMlDsa65Pk });
+    if (!verified || (delegated && verified.v !== 2)) return null;
+    if (!run) return verified;
 
     const { homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk } = expected;
     const { automationId, templateVersion, armingGrantId, runId, managedId } = run.scope;
@@ -46,12 +46,12 @@ export async function verifyRestrictedMachineProof(
         armingGrantId, runId, automationRunId: runId, managedId,
     };
     const { v, sealedContent, originProof, ...observedScope } = run.grant;
-    if (v !== 1 || !isDeepStrictEqual(observedScope, scope)) return null;
+    if (v !== 1 || !isDeepStrictEqual(observedScope, scope)
+        || (delegated && !HostedRestrictedRunGrantOriginV2Schema.safeParse(originProof).success)) return null;
 
-    const verified = await verifyMachineInstallationBindingV1({ binding, expected, accountMlDsa65Pk });
-    if (!verified || !await verifyHostedRestrictedRunGrantOriginV1({
+    if (!await verifyHostedRestrictedRunGrantOriginV1({
         scope: { ...scope, installationEd25519Pk, installationXWingPk },
-        sealedContent, proof: originProof, accountMlDsa65Pk,
+        sealedContent, proof: originProof, accountMlDsa65Pk, ...(delegated ? { delegated } : {}),
     })) return null;
     return verified;
 }

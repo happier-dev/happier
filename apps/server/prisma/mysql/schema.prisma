@@ -4045,6 +4045,8 @@ model AutomationRunAssignment {
     admittedMachineRole           String?
     priority  Int           @default(0)
 
+    restrictedRunGrant            Json?
+
     @@id([runId, machineId])
     @@index([machineId, priority])
 }

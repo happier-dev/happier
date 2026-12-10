@@ -11,6 +11,7 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createConnectedAccountHttpPurposeHost, createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
 import { ManagedMachineControllerError, ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
+import { createHappierJsonExecutorFromTextRunner } from '@happier-dev/cli-common/systemTasks';
 import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MachineInstallationPublicFactsV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MachineProvisionerNativeExecResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -175,6 +176,22 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
         throw new PluginError({ code: 'provider_unavailable' });
     }
     const nativeResource = parsedResource.data;
+    const transport = provisioner.bootstrapTransport;
+    const nativeExecutor = createHappierJsonExecutorFromTextRunner(async (args, options) => {
+        options?.signal?.throwIfAborted();
+        const execution = MachineProvisionerNativeExecResultV1Schema.safeParse(await invoke(transport.exec, {
+            resource: nativeResource, argv: ['happier', ...args], allowWake: false,
+            ...(options?.input === undefined ? {} : { inputBase64: encodeBase64(Buffer.from(options.input)) }),
+        }));
+        if (!execution.success || 'kind' in execution.data || execution.data.termination.requestedBy.kind !== 'none'
+            || execution.data.termination.observed.kind !== 'exit'
+            || execution.data.stdoutTruncated || execution.data.stderrTruncated) {
+            throw new ManagedMachineNativeRefusal('provider_unavailable');
+        }
+        return { status: execution.data.termination.observed.exitCode,
+            stdout: UTF8_DECODER.decode(decodeBase64(execution.data.stdoutBase64)),
+            stderr: options?.includeStdoutInError === false ? '' : UTF8_DECODER.decode(decodeBase64(execution.data.stderrBase64)) };
+    });
     const argv = input.requireRestrictedInstallation
         ? ['happier', 'machine', 'installation-public-key', '--format=installation']
         : pqcWriterActivationEnabled
@@ -201,7 +218,7 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
         const encoded = UTF8_DECODER.decode(decodeBase64(stdoutBase64, 'base64')).trim();
         if (input.requireRestrictedInstallation) {
             const installation = MachineInstallationPublicFactsV1Schema.parse(JSON.parse(encoded));
-            return { nativeResource, installationPublicKey: decodeBase64(installation.installationEd25519Pk, 'base64url'), installation };
+            return { nativeResource, installationPublicKey: decodeBase64(installation.installationEd25519Pk, 'base64url'), installation, nativeExecutor };
         }
         publicKey = decodeBase64(encoded, 'base64url');
         if (publicKey.length !== 32 || encodeBase64(publicKey, 'base64url') !== encoded) throw new Error('Invalid public key');

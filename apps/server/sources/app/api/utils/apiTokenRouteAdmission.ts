@@ -22,6 +22,8 @@ import type { VerifiedExternalActionExecutionRequest } from "@/app/auth/external
 import type { VerifiedRequestPrincipal } from "./verifyRequestPrincipal";
 import type { FastifyRequest } from "fastify";
 import { ManagedRestrictedRunDeliveryV1Schema } from "@happier-dev/protocol/machines/enrollmentV1";
+import { HostedRestrictedRunDeliveryV2Schema } from "@happier-dev/protocol/automations/automationApiV3";
+import type { HostedRestrictedWorkflowClaimTarget } from "@/app/automations/automationArmingGrant";
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import {
     AUTOMATION_WORKER_CLAIM_HTTP_PATH,
@@ -331,6 +333,7 @@ type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initia
 export type RestrictedMachineRunAdmission = Readonly<{
     route: RestrictedMachineRunRoute;
     publisher: ExactAutomationWorkerPublisher;
+    hostedClaim?: HostedRestrictedWorkflowClaimTarget;
 }>;
 
 function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): RestrictedMachineRunRoute | undefined {
@@ -348,16 +351,22 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
     const scope = resolveEnrolledRestrictedMachineScope(request.authRestrictedMachine, request.authMachineId);
     if (!route || !scope?.managedEnrollment) return undefined;
     const body = readRecord(request.body);
-    const delivery = ManagedRestrictedRunDeliveryV1Schema.safeParse(body?.restrictedRunGrant);
-    if (!body || !delivery.success) return undefined;
-    const grant = delivery.data;
     const enrollment = scope.managedEnrollment;
-    if (grant.homeId !== scope.homeId || grant.accountId !== request.userId || grant.machineId !== scope.machineId
-        || grant.installationId !== scope.installationId || grant.managedId !== enrollment.managedId
-        || grant.runId !== enrollment.requestId || grant.automationRunId !== enrollment.requestId) return undefined;
+    if (!body || body.teamArmedRunId !== undefined) return undefined;
+    const hostedClaim = route === "claim" && body.restrictedRunGrant === undefined ? {
+        accountId: request.userId, homeId: scope.homeId, machineId: scope.machineId,
+        installationId: scope.installationId, managedId: enrollment.managedId, runId: enrollment.requestId,
+    } : undefined;
+    const legacy = ManagedRestrictedRunDeliveryV1Schema.safeParse(body.restrictedRunGrant);
+    const delegated = route === "claim" ? undefined : HostedRestrictedRunDeliveryV2Schema.safeParse(body.restrictedRunGrant);
+    const grant = legacy.success ? legacy.data : delegated?.success ? delegated.data : undefined;
+    if (!hostedClaim && (!grant || grant.homeId !== scope.homeId || grant.accountId !== request.userId
+        || grant.machineId !== scope.machineId || grant.installationId !== scope.installationId
+        || grant.managedId !== enrollment.managedId || grant.runId !== enrollment.requestId
+        || grant.automationRunId !== enrollment.requestId)) return undefined;
     if (route === "claim") {
         if (body.scope !== "workflow" || body.machineId !== scope.machineId) return undefined;
-    } else if (body.publisherMachineId !== scope.machineId || body.runId !== grant.runId) {
+    } else if (!grant || body.publisherMachineId !== scope.machineId || body.runId !== grant.runId) {
         return undefined;
     } else if (route === "initialize") {
         if (body.parentAttempt !== 1) return undefined;
@@ -378,7 +387,8 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
         machineId: scope.machineId,
         captureVerifiedMachine: route === "claim",
     });
-    return publisher?.machineInstallationId === scope.installationId ? { route, publisher } : undefined;
+    return publisher?.machineInstallationId === scope.installationId
+        ? { route, publisher, ...(hostedClaim ? { hostedClaim } : {}) } : undefined;
 }
 
 /** The incumbent static Session operation; query-selected semantics are admitted at this same boundary. */

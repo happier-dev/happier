@@ -1,5 +1,5 @@
 import {
-  MachineInstallationBindingV1Schema, MachineInstallationPublicFactsV1Schema,
+  MachineInstallationBindingV1Schema, MachineInstallationBindingV2Schema, MachineInstallationPublicFactsV1Schema,
 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { ManagedBootstrapRegistrationSource } from '../../machines/managed/reconcile.js';
 import type { DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -10,7 +10,7 @@ import {
 import type { HappierJsonExecutor, HappierTextResult } from '../executors/happierJsonExecutor.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
-import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1, ManagedHostedRestrictedEnrollmentRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatGuestAuthCarrierFailure, formatRemoteEnrollmentCommandFailure, formatHomeAuthorityMismatchFacts, readGuestCliFailure, readGuestCliFailureOutput,
   type GuestCliFailureFacts } from '@happier-dev/protocol/ssh/commandFailure';
@@ -170,7 +170,7 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
   executor: HappierJsonExecutor;
   homeTargetInput: HomeTargetInput;
   managedEnrollment: MachineEnrollmentCorrelationV1;
-  registration: ManagedBootstrapRegistrationSource;
+  registration: ManagedBootstrapRegistrationSource | ManagedHostedRestrictedEnrollmentRegistrationV1;
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
   assertCurrent(): Promise<void>;
@@ -185,11 +185,13 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
   }
   await params.assertCurrent();
   const registration = typeof params.registration === 'function' ? await params.registration(installation.data) : params.registration;
-  if (!('managedId' in managedEnrollment) || managedEnrollment.managedId !== registration.managedId) {
+  if (!('managedId' in managedEnrollment) || ('managedId' in registration && managedEnrollment.managedId !== registration.managedId)) {
     throw new SystemTaskExecutionError('enrollment_retired', 'Registration does not name this managed allocation.');
   }
-  const binding = MachineInstallationBindingV1Schema.safeParse(registration.installationBinding);
-  if (!binding.success || binding.data.installationId !== registration.installationId
+  const binding = 'kind' in registration && registration.kind === 'hosted'
+    ? MachineInstallationBindingV2Schema.safeParse(registration.installationBinding)
+    : MachineInstallationBindingV1Schema.safeParse(registration.installationBinding);
+  if (!binding.success || ('installationId' in registration && binding.data.installationId !== registration.installationId)
     || binding.data.homeId !== managedEnrollment.homeId || registration.token.length === 0) {
     throw new SystemTaskExecutionError('machine_identity_mismatch', 'Registration has no binding for the admitted guest.');
   }

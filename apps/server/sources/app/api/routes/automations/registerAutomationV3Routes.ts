@@ -937,7 +937,9 @@ export function registerAutomationV3Routes(
             if (!requesterAccountId) return reply.code(409).send({ error: 'automation_rearm_required' });
             accountId = requesterAccountId;
         }
-        const includeWorkflowSnapshot = !body.teamArmedRunId && request.headers[AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER] === '1';
+        const hostedRestrictedClaim = request.restrictedMachineRunAdmission?.hostedClaim;
+        const includeWorkflowSnapshot = !body.teamArmedRunId && !hostedRestrictedClaim
+            && request.headers[AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER] === '1';
         const result = await claimAutomationRun({
             accountId,
             ...(body.teamArmedRunId ? { teamArmedClaim: {
@@ -949,6 +951,7 @@ export function registerAutomationV3Routes(
             recipeFeaturePolicy: await resolveAutomationRecipeFeaturePolicy({ request }),
             ...(body.scope !== undefined ? { scope: body.scope } : {}),
             ...(body.restrictedRunGrant ? { restrictedRunGrant: body.restrictedRunGrant } : {}),
+            ...(hostedRestrictedClaim ? { hostedRestrictedClaim } : {}),
             ...(publisher.verifiedMachine ? { verifiedMachine: publisher.verifiedMachine } : {}),
             ...(includeWorkflowSnapshot ? { includeInitialWorkflowSnapshot: true } : {}),
             claimRequest: {
@@ -958,6 +961,7 @@ export function registerAutomationV3Routes(
             },
         });
         if (result.teamArmedRefusal) return reply.code(409).send({ error: result.teamArmedRefusal });
+        if (result.hostedClaimRefusal) return reply.code(409).send({ error: result.hostedClaimRefusal });
         const claim = toAutomationV3WorkerClaimResponse(result, accountId);
         if (!includeWorkflowSnapshot
             || !claim.run?.workflowAcceptedSnapshotEnvelope || claim.run.attempt > 1) return claim;

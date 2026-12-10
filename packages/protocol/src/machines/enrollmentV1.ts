@@ -8,7 +8,7 @@ import { HostedRestrictedRunGrantOriginV1Schema } from '../deployments/machineSe
 import { AccountPqEnrollmentBindingV1Schema } from '../crypto/accountPqEnrollment.js';
 import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
 import { AutomationAccountCurrentnessWitnessV1Schema } from '../automations/automationAccountCurrentnessV1.js';
-import { MachineInstallationBindingV1Schema } from './identity/machineInstallationBindingV1.js';
+import { MachineInstallationBindingV1Schema, MachineInstallationBindingV2Schema } from './identity/machineInstallationBindingV1.js';
 import { MachinePublishedMetadataV1Schema } from './machinePublishedContentV1.js';
 
 /** Guest-only enrollment input. Home receives these fields in the Machine content envelope. */
@@ -63,6 +63,14 @@ const RestrictedRunEnrollmentBindingV1Schema = lazyZodSchema(() => z.strictObjec
   installationBinding: MachineInstallationBindingV1Schema,
   restrictedRunGrant: ManagedRestrictedRunDeliveryV1Schema,
 }));
+/** Private native registration of a Machine provisioned and credential-bound by Home. */
+export const ManagedHostedRestrictedEnrollmentRegistrationV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('hosted'),
+  installationBinding: MachineInstallationBindingV2Schema,
+  token: id(),
+}));
+export type ManagedHostedRestrictedEnrollmentRegistrationV1 = z.infer<typeof ManagedHostedRestrictedEnrollmentRegistrationV1Schema>;
+
 export const ManagedRestrictedEnrollmentRegistrationV1Schema = lazyZodSchema(() => {
   const recipient = {
     installationBinding: MachineInstallationBindingV1Schema, managedId: id(), installationId: id(), token: id(),
@@ -72,6 +80,7 @@ export const ManagedRestrictedEnrollmentRegistrationV1Schema = lazyZodSchema(() 
   return z.union([
     z.strictObject({ ...recipient, restrictedRunGrant: ManagedRestrictedRunDeliveryV1Schema }),
     z.strictObject({ ...recipient, kind: z.literal('machine') }),
+    ManagedHostedRestrictedEnrollmentRegistrationV1Schema,
   ]);
 });
 export type ManagedRestrictedEnrollmentRegistrationV1 = z.infer<typeof ManagedRestrictedEnrollmentRegistrationV1Schema>;

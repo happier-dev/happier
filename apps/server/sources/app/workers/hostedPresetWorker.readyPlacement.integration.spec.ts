@@ -18,20 +18,25 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
-import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { projectWorkflowMaterializationLaunchFacts, readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1, type AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import { sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { AUTOMATION_WORKER_CLAIM_HTTP_PATH } from '@/app/api/routes/automations/automationWorkerPublisher';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
@@ -84,6 +89,7 @@ import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/
 import { signMachineInstallationBindingV1, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { auth } from '@/app/auth/auth';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
 import { reportManagedStoppedObservationInTx } from '@/app/machines/managed/managedMutations';
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
@@ -781,12 +787,14 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const replacementJob = { ...job, hostedEscrowArmingGrantId: randomUUID() };
             await expect(admitHostedPresetSandbox({ job: replacementJob })).rejects.toMatchObject({ code: 'request_conflict' });
 
-            const installation = await createXWingDraft11Recipient(randomBytes(32));
+            const installationSeed = randomBytes(32);
+            const installation = await createXWingDraft11Recipient(installationSeed);
             const installationId = randomUUID();
+            const guestSigner = tweetnacl.sign.keyPair();
             const verifiedInstallation = {
                 machineId: deriveManagedRestrictedMachineIdV1({ homeId, accountId: account.accountId, managedId: allocated.id, installationId }),
                 installationId,
-                installationEd25519Pk: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'),
+                installationEd25519Pk: encodeBase64(guestSigner.publicKey, 'base64url'),
                 installationXWingPk: encodeBase64(installation.publicKey, 'base64url'),
             };
             if (!('presetContent' in admission)) throw new Error('Expected the opaque hosted launch');
@@ -848,14 +856,54 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             await expect(enroll(job, guestInstallation, { id: 'foreign-native-resource' }))
                 .rejects.toMatchObject({ code: 'resource_mismatch' });
             expect(await db.machine.count({ where: { accountId: account.accountId } })).toBe(0);
-            await expect(enroll()).resolves.toMatchObject({ enrolledMachineId: machineId, installationId });
-            await expect(enroll()).resolves.toMatchObject({ enrolledMachineId: machineId, alreadyEnrolled: true });
+            const firstEnrollment = await enroll();
+            expect(firstEnrollment).toMatchObject({ enrolledMachineId: machineId, installationId,
+                nativeRegistration: { kind: 'hosted', installationBinding: { v: 2, installationId }, token: expect.any(String) } });
+            const retryEnrollment = await enroll();
+            expect(retryEnrollment).toMatchObject({ enrolledMachineId: machineId, alreadyEnrolled: true,
+                nativeRegistration: { kind: 'hosted', installationBinding: { v: 2, installationId }, token: expect.any(String) } });
+            const exactPacket = retryEnrollment.nativeRegistration;
+            if (!exactPacket || !firstEnrollment.nativeRegistration) throw new Error('Expected the native sign-in packet');
+            expect(Object.keys(exactPacket).sort()).toEqual(['installationBinding', 'kind', 'token']);
+            expect(exactPacket.installationBinding).toEqual(firstEnrollment.nativeRegistration.installationBinding);
+            expect(await db.automationRunAssignment.count({ where: { runId: queued.run.id } })).toBe(0);
+            const installationProof = signMachineInstallationProof({
+                privateKey: guestSigner.secretKey,
+                payload: { version: 1, installationId, accountId: account.accountId, machineId,
+                    installationXWingPublicKey: guestInstallation.installationXWingPk },
+            });
+            await withAuthenticatedTestApp(machinesRoutes, async machineApp => {
+                const headers = { authorization: `Bearer ${exactPacket.token}` };
+                const payload = { id: machineId, installationId, installationBinding: exactPacket.installationBinding,
+                    installationProof, managedEnrollment: { homeId, managedId: machine.id, requestId: queued.run.id,
+                        expectedIntentRevision: retryEnrollment.nativeRegistrationIntentRevision } };
+                const register = (body: typeof payload) => machineApp.inject({
+                    method: 'POST', url: '/v1/machines', headers, payload: body,
+                });
+                const receipt = await register(payload);
+                expect(receipt.statusCode, receipt.body).toBe(200);
+                expect(receipt.json()).toEqual({ machine: { id: machineId } });
+                expect((await register({ ...payload, installationId: randomUUID() })).statusCode).toBe(403);
+                const reconnect = await machineApp.inject({
+                    method: 'GET', url: `/v1/machines/${machineId}/installation-data-key`, headers,
+                });
+                expect(reconnect.statusCode, reconnect.body).toBe(200);
+                expect(reconnect.json()).toMatchObject({ installationDataEncryptionKey: expect.any(String) });
+                await db.automation.update({ where: { id: automationId }, data: { armedWorkflowGrant: prismaRuntime.DbNull } });
+                try {
+                    const stale = await register(payload);
+                    expect(stale.statusCode, stale.body).toBe(409);
+                    expect(stale.json()).toEqual({ error: 'automation_rearm_required' });
+                } finally {
+                    await db.automation.update({ where: { id: automationId }, data: { armedWorkflowGrant: arm } });
+                }
+            }, { authentication: 'real' });
             await expect(enroll(job, { ...guestInstallation, installationId: randomUUID() }))
                 .rejects.toMatchObject({ code: 'enrollment_retired' });
             const enrolled = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
             expect(enrolled).toMatchObject({
                 accountId: account.accountId, accessClass: 'restricted', installationId,
-                installationBinding: { v: 2, installationId },
+                installationBinding: { v: 2, installationId }, signInId: expect.any(String), active: false,
             });
             if (!enrolled.dataEncryptionKey || !enrolled.installationDataEncryptionKey) throw new Error('Expected both Machine DEK envelopes');
             const accountKey = await openEncryptedDataKeyEnvelopeV1({
@@ -895,6 +943,189 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             await expect(verifyBinding({ ...expected, installationId: randomUUID() })).resolves.toBeNull();
             await expect(issueBinding(replacementJob)).resolves.toBeNull();
 
+            const runGrantScope = { homeId, accountId: account.accountId, automationId,
+                templateVersion: scope.templateVersion, armingGrantId: scope.armingGrantId,
+                runId: queued.run.id, automationRunId: queued.run.id, managedId: machine.id, machineId, installationId };
+
+            await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date() } });
+            const ready = await inTx(tx => readHostedPresetReadyPlacementInTx(tx, {
+                homeId, managedId: machine.id, runId: queued.run.id,
+            }));
+            if (!ready) throw new Error('Expected the enrolled installation to be ready');
+            const { prepareHostedRestrictedWorkflowReadyGrant } = await import('@/app/automations/automationArmingGrant');
+            const preparedGrant = await prepareHostedRestrictedWorkflowReadyGrant(ready);
+            expect(preparedGrant).toMatchObject({ v: 1, ...runGrantScope, originProof: { v: 2 } });
+            if (!preparedGrant) throw new Error('Expected the Home-delegated Run box');
+            const receiverSeed = Uint8Array.from(installationSeed);
+            try {
+                const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: preparedGrant.sealedContent,
+                    context: automationRunGrantXWingContextV1(runGrantScope), recipientXWingSeed: installationSeed });
+                if (!plaintext) throw new Error('Expected the exact installation to open the box');
+                try {
+                    const opened = readRestrictedWorkflowRunClaimPlaintext(plaintext, runGrantScope);
+                    expect(opened).toMatchObject({ accountId: account.accountId, runId: queued.run.id,
+                        accountCurrentness: { mode: 'e2ee', contentKeyFingerprint: accountCurrentness.contentKeyFingerprint },
+                        definition: initialArm.hostedMaterial.definition, resources: [],
+                        recipientKeyEnvelopes: [{ recipientAccountId: account.accountId }] });
+                    opened?.runDataKey.fill(0);
+                } finally {
+                    plaintext.fill(0);
+                }
+            } finally {
+                installationSeed.fill(0);
+            }
+            await expect(prepareHostedRestrictedWorkflowReadyGrant({ ...ready, installationId: randomUUID() }))
+                .rejects.toMatchObject({ code: 'automation_rearm_required' });
+            const runGrant = preparedGrant;
+            const verifyRunProof = (grant: typeof runGrant) => verifyRestrictedMachineProof({
+                binding: issuedBinding, expected, accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk,
+                delegated, run: { grant, scope: runGrantScope },
+            });
+            await expect(verifyRunProof(runGrant)).resolves.toMatchObject({ v: 2, installationId });
+            await expect(verifyRunProof({ ...runGrant, installationId: randomUUID() })).resolves.toBeNull();
+            const otherBox = await sealMachineSecretGrantBoxV1({
+                plaintext: new TextEncoder().encode('different-box'), recipientXWingPublicKey: installation.publicKey,
+                context: automationRunGrantXWingContextV1(runGrantScope), randomBytes,
+            });
+            await expect(verifyRunProof({ ...runGrant, sealedContent: otherBox })).resolves.toBeNull();
+            const bind = (hostedRunGrant?: typeof runGrant) => inTx(tx => {
+                const input = { custodianAccountId: account.accountId, homeId, runId: queued.run.id,
+                    managedId: machine.id, enrolledMachineId: machineId, hostedRunGrant };
+                return bindPresetAcquiredMachineToAutomationRunInTx(tx, input);
+            });
+            await expect(bind()).rejects.toMatchObject({ code: 'no_trusted_machine_online' });
+            await expect(bind({ ...runGrant, installationId: randomUUID() })).rejects.toMatchObject({ code: 'automation_rearm_required' });
+            await db.automation.update({ where: { id: automationId }, data: { armedWorkflowGrant: prismaRuntime.DbNull } });
+            await expect(bind(runGrant)).rejects.toMatchObject({ code: 'automation_rearm_required' });
+            await db.automation.update({ where: { id: automationId }, data: { armedWorkflowGrant: arm } });
+            expect(await db.automationRunAssignment.count({ where: { runId: queued.run.id } })).toBe(0);
+            await expect(bind(runGrant)).resolves.toEqual({ bound: true });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: queued.run.id },
+                select: { state: true, attempt: true, managedCreationId: true, assignments: true } })).toMatchObject({
+                state: 'queued', attempt: 0, managedCreationId: machine.id,
+                assignments: [{ machineId, admittedMachineInstallationId: installationId, restrictedRunGrant: runGrant }],
+            });
+            const heldForRevocation = await queueRun();
+            if (heldForRevocation.kind !== 'admitted') throw new Error('Expected a separate queued Run for revocation');
+            const registration = firstEnrollment.nativeRegistration;
+            if (!registration || registration.kind !== 'hosted') throw new Error('Expected a native Restricted credential');
+            await withAuthenticatedTestApp(http => {
+                registerAutomationV3Routes(http);
+                registerWorkflowRunStorageRoutes(http);
+            }, async claimApp => {
+                const path = AUTOMATION_WORKER_CLAIM_HTTP_PATH;
+                const body = { machineId, scope: 'workflow', leaseDurationMs: 30_000 };
+                const post = (url: string, payload: Record<string, unknown>, nonce = randomUUID(),
+                    requestingInstallationId = installationId) => claimApp.inject({
+                    method: 'POST', url, payload, headers: { authorization: `Bearer ${registration.token}`,
+                        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                            keyPair: guestSigner, machineId, installationId: requestingInstallationId, path: url, body: payload, nonce,
+                        }),
+                    },
+                });
+                const claim = (nonce = randomUUID(), requestingInstallationId = installationId) =>
+                    post(path, body, nonce, requestingInstallationId);
+                expect((await claim(randomUUID(), randomUUID())).statusCode).toBe(403);
+                await db.automation.update({ where: { id: automationId }, data: { armedWorkflowGrant: prismaRuntime.DbNull } });
+                const stale = await claim();
+                expect(stale.statusCode, stale.body).toBe(409);
+                expect(stale.json()).toEqual({ error: 'automation_rearm_required' });
+                await db.automation.update({ where: { id: automationId }, data: { armedWorkflowGrant: arm } });
+                const nonce = randomUUID();
+                const exact = await claim(nonce);
+                expect(exact.statusCode, exact.body).toBe(200);
+                expect(exact.json()).toMatchObject({ run: { id: queued.run.id, attempt: 1 }, restrictedRunGrant: runGrant });
+                const replay = await claim(nonce);
+                expect(replay.statusCode, replay.body).toBe(200);
+                const { accountCurrentness: replayCurrentness, ...replayedReceipt } = replay.json();
+                const { accountCurrentness: claimedCurrentness, ...originalReceipt } = exact.json();
+                expect(replayedReceipt).toEqual(originalReceipt);
+                expect(replayCurrentness).toMatchObject({
+                    mode: claimedCurrentness.mode,
+                    contentKeyFingerprint: claimedCurrentness.contentKeyFingerprint,
+                });
+                expect(replayCurrentness.version).toBeGreaterThanOrEqual(claimedCurrentness.version);
+                const independent = await claim();
+                expect(independent.statusCode, independent.body).toBe(200);
+                expect(independent.json()).toMatchObject({ run: null });
+                expect(independent.json()).not.toHaveProperty('restrictedRunGrant');
+                await expect(db.automationRun.findUnique({ where: { id: queued.run.id }, select: { attempt: true } }))
+                    .resolves.toEqual({ attempt: 1 });
+                await db.automation.update({ where: { id: automationId }, data: { armedWorkflowGrant: prismaRuntime.DbNull } });
+                const revokedReplay = await claim(nonce);
+                expect(revokedReplay.statusCode, revokedReplay.body).toBe(409);
+                expect(revokedReplay.json()).toEqual({ error: 'automation_rearm_required' });
+                await db.automation.update({ where: { id: automationId }, data: { armedWorkflowGrant: arm } });
+
+                const { run: admitted, accountCurrentness: witness, restrictedRunGrant } = exact.json();
+                const runId = queued.run.id;
+                const receiverPlaintext = await openMachineSecretGrantBoxV1({
+                    sealedContent: restrictedRunGrant.sealedContent, context: automationRunGrantXWingContextV1(runGrantScope),
+                    recipientXWingSeed: receiverSeed,
+                }).finally(() => receiverSeed.fill(0));
+                if (!receiverPlaintext) throw new Error('The guest must open the box returned by its exact claim');
+                const received = readRestrictedWorkflowRunClaimPlaintext(receiverPlaintext, runGrantScope);
+                receiverPlaintext.fill(0);
+                if (!received) throw new Error('Expected the claimed Workflow material');
+                const { runDataKey, recipientKeyEnvelopes } = received;
+                try {
+                    const { inlineDefinition } = received.definition;
+                    if (!inlineDefinition) throw new Error('Expected an inline Workflow definition');
+                    const encryption = { mode: 'e2ee' as const, randomBytes, runDataKey };
+                    const binding = { v: 1 as const, runId, accountId: account.accountId };
+                    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                        ...encryption, binding: { ...binding, purpose: 'accepted_snapshot' },
+                        acceptedSnapshot: await materializeWorkflowAcceptedSnapshotFixture({
+                            definition: inlineDefinition,
+                            context: { source: { kind: 'automation', automationId }, machineId, inputs: {},
+                                executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' } },
+                                workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } },
+                            effects: { readActionContract: async actionId => freezeWorkflowActionContractV1(
+                                actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId))),
+                            ) },
+                        }),
+                    }));
+                    const snapshot = {
+                        operation: 'accepted-snapshot.resolve', publisherMachineId: machineId, automationId, runId,
+                        expectedAttempt: 1, expectedRevision: admitted.revision, accountCurrentness: witness,
+                        definitionEnvelope: admitted.executionInputEnvelope, acceptedEnvelope,
+                        recipientKeyEnvelopes, restrictedRunGrant,
+                    };
+                    const alteredGrant = { ...restrictedRunGrant, sealedContent: otherBox };
+                    const altered = await post(WORKFLOW_RUN_STORAGE_HTTP_PATH, { ...snapshot, restrictedRunGrant: alteredGrant });
+                    expect(altered.statusCode, altered.body).toBe(403);
+                    expect(altered.json()).toEqual({ error: 'run_access_denied' });
+                    const resolved = await post(WORKFLOW_RUN_STORAGE_HTTP_PATH, snapshot);
+                    expect(resolved.statusCode, resolved.body).toBe(200);
+                    const rootId = randomUUID();
+                    const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                        ...encryption, binding: { ...binding, purpose: 'checkpoint' },
+                        checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: rootId, nextSequence: '1',
+                            frontier: { nextBlockOrdinal: 0, paused: false } },
+                    }));
+                    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                        ...encryption, binding: { ...binding, purpose: 'invocation_progress', recordId: rootId, sequence: '0',
+                            parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+                        progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+                            blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootId },
+                    }));
+                    const initialize = {
+                        operation: 'initialize', publisherMachineId: machineId, runId, parentAttempt: 1,
+                        expectedRevision: resolved.json().run.revision, accountCurrentness: witness, restrictedRunGrant,
+                        checkpointEnvelope, rootInvocation: { id: rootId, contentEnvelope }, rootLifecycle: 'running',
+                    };
+                    const initialized = await post(WORKFLOW_RUN_STORAGE_HTTP_PATH, initialize);
+                    expect(initialized.statusCode, initialized.body).toBe(200);
+                    expect(initialized.json()).toMatchObject({ initialization: 'created', run: { id: runId, state: 'running' } });
+                    await expect(db.automationRun.findUniqueOrThrow({
+                        where: { id: runId }, select: { attempt: true, state: true },
+                    })).resolves.toEqual({ attempt: 1, state: 'running' });
+                } finally {
+                    runDataKey.fill(0);
+                }
+            }, { authentication: 'real' }).finally(() => receiverSeed.fill(0));
+            guestSigner.secretKey.fill(0);
+
             const settingsRequest = (method: 'GET' | 'DELETE') => app.inject({ method,
                 url: '/v3/automations/settings/hosted-escrow', headers: { 'x-test-user-id': account.accountId } });
             const enabled = await settingsRequest('GET');
@@ -912,7 +1143,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             await expect(openHostedPresetSnapshotForTeardown(withdrawing)).resolves.toMatchObject({
                 opened: scopedPresetContent,
             });
-            expect(await db.automationRun.findUnique({ where: { id: queued.run.id } })).toMatchObject({
+            expect(await db.automationRun.findUnique({ where: { id: heldForRevocation.run.id } })).toMatchObject({
                 state: 'failed', errorCode: 'automation_rearm_required',
             });
             const disabled = await settingsRequest('GET');
@@ -922,7 +1153,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(staleCreateRetry.statusCode, staleCreateRetry.body).toBe(409);
             expect(staleCreateRetry.json()).toEqual({ error: 'automation_create_conflict' });
             expect(await readArm()).toBeNull();
-            expect(await start(queued.run.id)).toEqual({ status: 'automation_rearm_required' });
+            expect(await start(heldForRevocation.run.id)).toEqual({ status: 'automation_rearm_required' });
             const unarmed = await queueRun();
             if (unarmed.kind !== 'admitted') throw new Error(`Expected fresh admitted Run, got ${unarmed.kind}`);
             expect(await start(unarmed.run.id)).toEqual({ status: 'unarmed' });

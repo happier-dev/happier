@@ -740,12 +740,14 @@ export function createDaemonMachineBootstrapRuntime(
           { readInstalledRestrictedRunGrant },
           { readOrCreateInstallationXWingSeed },
           { createAutomationClaimClient },
+          { readConfirmedRestrictedMachineInstallation },
           { resolveAutomationPollingConfig },
         ] = await Promise.all([
           import('../workflows/runInstalledRestrictedWorkflowFirstStart'),
           import('../machineIdentity/machineRegistrationStore'),
           import('../identity/store'),
           import('../automation/automationClaimClient'),
+          import('../machineIdentity/pairedInstallationBinding'),
           import('../automation/automationScheduler'),
         ]);
         const isCurrent = () => !params.isShuttingDown() && connectedApiMachine === automationApiMachine
@@ -755,11 +757,15 @@ export function createDaemonMachineBootstrapRuntime(
           if (params.getServerFeaturesSnapshot?.()?.status !== 'ready') await params.refreshServerFeaturesSnapshot?.();
           return isCurrent() && params.isWorkflowFeatureEnabled?.() === true;
         };
+        const hostedDelegation = (await readConfirmedRestrictedMachineInstallation({
+          scope, token: params.credentials.token, serverId: automationHomeId,
+        }))?.hostedDelegation;
+        if (!isCurrent()) return null;
         const worker = createInstalledRestrictedWorkflowFirstStartWorker({
           serverId: automationHomeId, homeId: scope.homeId, accountId: automationAccountId,
           machineId: scope.machineId, installationId: scope.installationId, managedEnrollment: scope.managedEnrollment,
           leaseDurationMs: resolveAutomationPollingConfig(process.env).leaseDurationMs,
-          readGrant: readInstalledRestrictedRunGrant,
+          ...(hostedDelegation ? { hostedDelegation } : { readGrant: readInstalledRestrictedRunGrant }),
           loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(installation),
           claimRun: createAutomationClaimClient({ token: params.credentials.token }).claimRun,
           canStart,

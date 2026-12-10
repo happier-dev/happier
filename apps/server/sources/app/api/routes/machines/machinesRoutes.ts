@@ -74,6 +74,9 @@ import { registerMachineRepairSetupReceiptRoute } from './registerMachineRepairS
 import { registerMachineMaintenanceRoutes } from './registerMachineMaintenanceRoutes';
 import { registerMachineSessionMessageReplyRoutes } from './registerMachineSessionMessageReplyRoutes';
 import { registerMachinePoolRoutes } from "./pools/registerMachinePoolRoutes";
+import { MachineInstallationBindingV2Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { ManagedEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { confirmHostedRestrictedEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
 import { registerMachinePresetRoutes } from "./managed/registerMachinePresetRoutes";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { MachineEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -355,7 +358,7 @@ export function machinesRoutes(app: Fastify) {
         preHandler: app.authenticate,
         config: { allowRestrictedMachineRegistration: true },
         schema: {
-            body: z.object({
+            body: z.union([z.object({
                 id: z.string(),
                 metadata: z.string(), // Encrypted metadata
                 daemonState: z.optional(z.string()), // Encrypted daemon state
@@ -381,11 +384,37 @@ export function machinesRoutes(app: Fastify) {
                 rePairSignIn: z.optional(z.literal(true)),
                 contentPublicKeyFingerprint: z.optional(z.string()),
                 managedEnrollment: z.optional(MachineEnrollmentCorrelationV1Schema),
-            })
+            }), z.strictObject({
+                id: z.string(),
+                installationId: z.string(),
+                installationBinding: MachineInstallationBindingV2Schema,
+                installationProof: z.unknown(),
+                managedEnrollment: ManagedEnrollmentCorrelationV1Schema,
+            })])
         }
     }, async (request, reply) => {
         const requestHomeEnv = await readRequestHomeEnv(request);
         const userId = request.userId;
+        if (!('metadata' in request.body)) {
+            const { id, installationId, installationBinding, installationProof, managedEnrollment } = request.body;
+            const scope = request.authRestrictedMachine;
+            if (!scope || scope.machineId !== id || scope.installationId !== installationId) {
+                return reply.code(403).send({ error: 'credential_scope_denied' });
+            }
+            const possession = validateMachineInstallationProof({
+                accountId: userId, machineId: id, installationId,
+                installationPublicKey: installationBinding.installationEd25519Pk,
+                installationXWingPublicKey: installationBinding.installationXWingPk, installationProof,
+                replacesMachineId: null, replacementReason: null, contentPublicKeyFingerprint: null,
+            });
+            if (!possession.ok || !possession.identity) return reply.code(403).send({ error: 'credential_scope_denied' });
+            const result = await inReadSnapshot(tx => confirmHostedRestrictedEnrollmentInTx(tx, {
+                accountId: userId, scope, signInId: request.authSignInId, tokenEpoch: request.authTokenEpoch,
+                enrollment: managedEnrollment, binding: installationBinding,
+            }));
+            return result === 'confirmed' ? reply.send({ machine: { id } })
+                : reply.code(result === 'credential_scope_denied' ? 403 : 409).send({ error: result });
+        }
         const {
             id,
             metadata,

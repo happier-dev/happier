@@ -9,6 +9,8 @@ import {
     type ExecutionTargetV1,
 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
+import { verifyHostedRestrictedWorkflowRunGrantInTx } from '@/app/automations/automationArmingGrant';
+import { HostedRestrictedRunDeliveryV2Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isExternalActionManagedWakeRootV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -407,6 +409,7 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
     runId: string;
     managedId: string;
     enrolledMachineId: string;
+    hostedRunGrant?: unknown;
 }>): Promise<Readonly<{ bound: boolean; alreadyBound?: boolean }>> {
     const run = await tx.automationRun.findUnique({
         where: { id: input.runId },
@@ -438,9 +441,21 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
     if (run.state !== 'queued' || run.claimedByMachineId !== null || run.assignments.length > 0) {
         return { bound: false };
     }
-    // The alpha requires a user-controlled controller to deliver a Restricted Run box.
+    const hostedRunGrant = input.hostedRunGrant === undefined ? undefined
+        : HostedRestrictedRunDeliveryV2Schema.safeParse(input.hostedRunGrant);
     if (!input.controller && guest.accessClass === 'restricted') {
-        throw new ManagedMachineError('no_trusted_machine_online');
+        if (!hostedRunGrant) throw new ManagedMachineError('no_trusted_machine_online');
+        if (!hostedRunGrant.success || !guestAccess.installationId || !await verifyHostedRestrictedWorkflowRunGrantInTx(tx, {
+            grant: hostedRunGrant.data,
+            target: {
+                homeId: input.homeId, accountId: run.accountId, presetId: placement.presetId,
+                runId: run.id, managedId: input.managedId, machineId: guest.id,
+                installationId: guestAccess.installationId,
+            },
+            now: new Date(),
+        })) throw new ManagedMachineError('automation_rearm_required');
+    } else if (hostedRunGrant) {
+        throw new ManagedMachineError('automation_rearm_required');
     }
     const updated = await tx.automationRun.updateMany({
         where: {
@@ -462,6 +477,7 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
             priority: 0,
             admittedMachineInstallationId: guestAccess.installationId,
             admittedMachineRole: guestAccess.role,
+            ...(hostedRunGrant?.success ? { restrictedRunGrant: hostedRunGrant.data } : {}),
         },
     });
     const runCursor = await markAccountChanged(tx, {

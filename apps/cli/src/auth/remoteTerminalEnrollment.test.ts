@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import axios, { AxiosHeaders } from 'axios';
@@ -36,19 +36,21 @@ describe('managed remote terminal enrollment', () => {
   });
 
   it.each([
-    { matches: true, run: true },
-    { matches: true, run: false },
-    { matches: false, run: true },
-    { matches: false, run: false },
-  ])('admits a Restricted bootstrap only for its installed guest (matches=$matches, run=$run)', async ({ matches, run }) => {
+    { matches: true, run: true, hosted: false },
+    { matches: true, run: false, hosted: false },
+    { matches: false, run: true, hosted: false },
+    { matches: false, run: false, hosted: false },
+    { matches: true, run: false, hosted: true },
+    { matches: false, run: false, hosted: true },
+  ])('admits a Restricted bootstrap only for its installed guest (matches=$matches, run=$run, hosted=$hosted)', async ({ matches, run, hosted }) => {
     await withTempDir('happier-restricted-enrollment-', async homeDir => {
       env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: descriptor.canonicalServerUrl, HAPPIER_API_TOKEN: undefined });
       vi.resetModules();
       const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
       const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
       const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
-      const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
-      const { signHostedRestrictedRunGrantOriginV1, sealMachineSecretGrantBoxV1 } = await import('@happier-dev/protocol/deployments/machineSecretGrantV1');
+      const { signMachineInstallationBindingV1, signMachineInstallationBindingV2 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+      const { signHostedRestrictedRunGrantOriginV1, signRestrictedArmingDelegationV1, sealMachineSecretGrantBoxV1 } = await import('@happier-dev/protocol/deployments/machineSecretGrantV1');
       const secret = randomBytes(32);
       const key = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
       const accountMlDsa65Pk = key(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret)));
@@ -60,15 +62,30 @@ describe('managed remote terminal enrollment', () => {
         installationXWingPk: matches ? await readInstallationXWingPublicKey(local) : key(recipient.publicKey) };
       recipient.secretKey.fill(0);
       const payload = { homeId: correlation.homeId, accountId: 'account', machineId: 'machine', ...installation };
-      const installationBinding = await signMachineInstallationBindingV1({ payload: { v: 1, ...payload },
+      const directBinding = await signMachineInstallationBindingV1({ payload: { v: 1, ...payload },
         accountMlDsa65Pk, recoverySecret: secret, randomBytes });
       const { installationEd25519Pk: _ed25519, installationXWingPk: _xWing, ...base } = payload;
       const scope = { ...base, managedId: correlation.managedId, runId: correlation.requestId, automationRunId: correlation.requestId,
-        automationId: 'workflow', templateVersion: 1, armingGrantId: 'arm' };
+        automationId: 'workflow', templateVersion: 1, armingGrantId: randomUUID() };
       const sealedContent = await sealMachineSecretGrantBoxV1({ plaintext: new Uint8Array([5]), recipientXWingPublicKey: Buffer.from(installation.installationXWingPk, 'base64url'),
         context: new Uint8Array(0), randomBytes });
       const originProof = await signHostedRestrictedRunGrantOriginV1({ scope: { ...scope, ...installation },
         sealedContent, accountMlDsa65Pk, recoverySecret: secret, randomBytes });
+      let installationBinding: Awaited<ReturnType<typeof signMachineInstallationBindingV1 | typeof signMachineInstallationBindingV2>> = directBinding;
+      if (hosted) {
+        const delegateSigningSeed = randomBytes(32);
+        const delegation = await signRestrictedArmingDelegationV1({
+          scope: { v: 1, homeId: scope.homeId, accountId: scope.accountId, automationId: scope.automationId,
+            templateVersion: scope.templateVersion, armingGrantId: scope.armingGrantId, presetId: 'preset', resources: [],
+            capability: 'restrictedEnrollmentAndFirstRun',
+            delegate: { kind: 'home', keyId: scope.armingGrantId, mlDsa65Pk: key(await deriveAccountMlDsa65PublicKey(delegateSigningSeed)) } },
+          accountMlDsa65Pk, recoverySecret: secret, randomBytes,
+        });
+        if (!delegation) throw new Error('Expected the signed Home arming delegation');
+        installationBinding = await signMachineInstallationBindingV2({ scope: { ...scope, ...installation },
+          delegation, delegateSigningSeed, randomBytes });
+        delegateSigningSeed.fill(0);
+      }
       secret.fill(0);
       if (!installationBinding || !originProof) throw new Error('Expected signed bootstrap fixtures');
       const token = `header.${key(Buffer.from(JSON.stringify({ sub: payload.accountId, sid: 'managed-sign-in',
@@ -77,6 +94,8 @@ describe('managed remote terminal enrollment', () => {
           managedEnrollment: { managedId: correlation.managedId, requestId: correlation.requestId },
         } })))}.signature`;
       const { default: transport } = await import('axios');
+      const { controller: _controller, resource: _resource, ...hostedCorrelation } = correlation;
+      const managedEnrollment = hosted ? hostedCorrelation : correlation;
       const httpResult = (data: unknown) => ({ data, status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
       vi.spyOn(transport, 'get').mockImplementation(async (url, options) => {
         expect(String(url)).toBe(`${descriptor.canonicalServerUrl}/v1/machines/${payload.machineId}`);
@@ -88,9 +107,10 @@ describe('managed remote terminal enrollment', () => {
       const post = vi.spyOn(transport, 'post').mockImplementation(async (url, body: unknown, options) => {
         if (!String(url).endsWith('/v1/machines')) throw new Error('Ordinary pairing opened');
         expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
-        expect(body).toMatchObject({ id: payload.machineId, managedEnrollment: correlation, installationBinding,
-          dataEncryptionKey: expect.any(String), installationDataEncryptionKey: expect.any(String),
-        });
+        if (hosted) expect(body).toEqual({ id: payload.machineId, installationId: local.installationId, managedEnrollment,
+          installationBinding, installationProof: expect.anything() });
+        else expect(body).toMatchObject({ id: payload.machineId, managedEnrollment: correlation, installationBinding,
+          dataEncryptionKey: expect.any(String), installationDataEncryptionKey: expect.any(String) });
         return httpResult({ machine: { id: payload.machineId } });
       });
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ features: {},
@@ -100,8 +120,9 @@ describe('managed remote terminal enrollment', () => {
       const restrictedRunGrant = { v: 1 as const, ...scope, sealedContent, originProof };
       const input = await readManagedEnrollmentInputFromStdin(Readable.from([Buffer.from(JSON.stringify({
         homeTarget: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
-        managedEnrollment: correlation,
-        bootstrapRegistration: { token, managedId: correlation.managedId, installationId: installation.installationId,
+        managedEnrollment,
+        bootstrapRegistration: hosted ? { kind: 'hosted', token, installationBinding } : {
+          token, managedId: correlation.managedId, installationId: installation.installationId,
           installationBinding, accountMlDsa65Pk, accountXWingPk: key(recipient.publicKey),
           ...(run ? { restrictedRunGrant } : { kind: 'machine' }) },
       }))]));
@@ -121,6 +142,11 @@ describe('managed remote terminal enrollment', () => {
         const expected = { ...scope, serverId: result.remoteProfileId };
         await expect(readInstalledRestrictedRunGrant(expected)).resolves.toEqual(run ? restrictedRunGrant : null);
         await expect(readInstalledRestrictedRunGrant({ ...expected, runId: 'other-run' })).resolves.toBeNull();
+        const { readConfirmedRestrictedMachineInstallation } = await import('@/daemon/machineIdentity/pairedInstallationBinding');
+        const confirmedScope = { v: 1 as const, homeId: payload.homeId, machineId: payload.machineId,
+          installationId: local.installationId, managedEnrollment: { managedId: correlation.managedId, requestId: correlation.requestId } };
+        await expect(readConfirmedRestrictedMachineInstallation({ scope: confirmedScope, token, serverId: result.remoteProfileId }))
+          .resolves.toMatchObject({ accountId: payload.accountId, installation: { installationId: local.installationId } });
       }
     });
   });

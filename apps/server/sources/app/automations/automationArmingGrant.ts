@@ -3,7 +3,7 @@ import { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@ha
 import { WorkflowConditionSchema, isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows';
 import { ConversationNotificationDestinationV1Schema, type ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
 import { HostedTelegramDeliveryMaterialV1Schema } from '@happier-dev/plugins-channel-telegram/hosted';
-import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -11,23 +11,28 @@ import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDi
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import {
     HostedRestrictedRunGrantOriginScopeV1Schema, readTeamControllerArmingDelegationV1,
+    sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV2,
     verifyRestrictedArmingDelegationV1, type HostedRestrictedRunGrantOriginScopeV1, type RestrictedArmingDelegationContextV1,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { signMachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { readArmedWorkflowRunMaterialV1, type ArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { readArmedWorkflowRunMaterialV1, serializeRestrictedWorkflowRunClaimPlaintext, type ArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import {
     AccountArmedWorkflowGrantV1Schema,
+    HostedRestrictedRunDeliveryV2Schema,
+    automationRunGrantXWingContextV1,
     type AccountArmedWorkflowGrantV1,
     type AutomationArmingGrantV1,
+    type HostedRestrictedRunDeliveryV2,
     type MachineAutomationRunSecretGrantV1,
 } from '@happier-dev/protocol/automations/automationApiV3';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, type AutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { TeamControllerArmingInstallationReadRequestV1, TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
 import { allowHostedArmedWorkflowResourcesInTx, allowSavedSecretAutomationUsesInTx, readOwnedHostedCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
@@ -35,20 +40,20 @@ import { readQualifiedConnectedAccountSourceIdentitiesInTx, readQualifiedConnect
 import { readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { readAccountSealRecipientInTx, type AccountSealRecipient } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT, resolveTeamCredentialEntitlementForResourceInTx } from '@/app/teams/credentials/resourceAccess';
 import { resolveTeamCredentialResourceSourceInTx } from '@/app/teams/credentials/resourceSourceResolver';
 import { readTeamCredentialSourceBinding } from '@/app/teams/credentials/sourceBindingRead';
 import { isHostedMachinePresetTargetInTx } from '@/app/machines/managed/machinePresetService';
-import { readManagedAcquisitionDigest, readManagedAdmissionState } from '@/app/machines/managed/managedRows';
-import type { HostedPlacementPinV1, HostedPresetControllerJobCapability } from '@/app/machines/managed/hostedPresetController';
+import { ManagedMachineError, readManagedAcquisitionDigest, readManagedAdmissionState } from '@/app/machines/managed/managedRows';
+import type { HostedPlacementPinV1, HostedPresetControllerJobCapability, HostedReadyPlacementV1 } from '@/app/machines/managed/hostedPresetController';
 import { decryptBytes, encryptBytes, hasActiveServerSealingKey } from '@/modules/encrypt';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { persistentMachineWhere } from '@/app/machines/machineSelection';
 import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import type { Tx } from '@/storage/inTx';
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { prismaRuntime } from '@/storage/prisma';
 import type { Prisma } from '@prisma/client';
@@ -359,6 +364,12 @@ export async function hasFullControllerInTx(
         },
         select: { id: true },
     }) !== null;
+}
+
+/** Team arming requires Workflow-purpose access and the same persistent Full controller as an owned arm. */
+export async function readTeamControllerArmingInstallationInTx(tx: Tx, scope: TeamControllerArmingScopeV1) {
+    const recipient = await readTeamControllerArmingRecipientInTx(tx, scope, scope.delegate);
+    return recipient?.installation ?? null;
 }
 
 type ControllerArmingAdmission = Pick<TeamControllerArmingInstallationReadRequestV1['params'],
@@ -730,6 +741,7 @@ export async function readArmedWorkflowStartForRunInTx(
         const { accountSignature: _signature, ...installation } = verified;
         teamController = { presetId: preset.presetId, installation, requesterBinding: binding.proof };
     } else if (grant.issuerMode === 'hosted_escrow') {
+        if (!placedTarget) return privateStartRequired;
         if (!grant.armingDelegation || grant.hostedDelivery !== undefined
             || grant.armingDelegation.presetId !== preset.presetId || !placement
             || preset.controllerMachineId || placement.controllerInstallationId
@@ -785,19 +797,66 @@ export async function readArmedWorkflowStartForRunInTx(
     };
 }
 
+type HostedWorkflowArmTarget = Readonly<{ accountId: string; runId: string; homeId: string; presetId: string }>;
+
 /** Projects the current arm for the exact controllerless hosted occurrence. */
 export async function readCurrentHostedArmedWorkflowGrantInTx(
     tx: Tx,
-    job: Readonly<{ accountId: string; runId: string; homeId: string; presetId: string }>,
+    job: HostedWorkflowArmTarget,
+    replay?: ArmedWorkflowRunReplay,
 ): Promise<HostedColdArm | null> {
+    return (await readCurrentHostedWorkflowStartInTx(tx, job, replay))?.grant ?? null;
+}
+
+async function readCurrentHostedWorkflowStartInTx(tx: Tx, job: HostedWorkflowArmTarget, replay?: ArmedWorkflowRunReplay) {
     if (!pqcWriterActivationEnabled) return null;
     const current = await readArmedWorkflowStartForRunInTx(tx, {
         accountId: job.accountId, runId: job.runId,
         placedTarget: { homeId: job.homeId, presetId: job.presetId,
             controllerMachineId: null, controllerInstallationId: null },
-    });
+    }, replay);
     return current.status === 'available' && current.grant.issuerMode === 'hosted_escrow'
-        && current.grant.armingDelegation ? current.grant : null;
+        && current.grant.armingDelegation ? { grant: current.grant, frozenInputs: current.frozenInputs } : null;
+}
+
+/** Use the same packet verification before assigning a hosted Run and before granting its first lease. */
+export async function verifyHostedRestrictedWorkflowRunGrantInTx(tx: Tx, input: Readonly<{
+    grant: MachineAutomationRunSecretGrantV1 & { originProof: unknown };
+    target: HostedWorkflowArmTarget & Readonly<{ managedId: string; machineId: string; installationId: string }>;
+    now: Date;
+    firstAttempt?: 'snapshot' | 'initialize';
+}>): Promise<boolean> {
+    const { grant, target, now, firstAttempt } = input;
+    if (grant.homeId !== target.homeId || grant.accountId !== target.accountId || grant.runId !== target.runId
+        || grant.automationRunId !== target.runId || grant.managedId !== target.managedId
+        || grant.machineId !== target.machineId || grant.installationId !== target.installationId) return false;
+    const arm = await readCurrentHostedArmedWorkflowGrantInTx(tx, target, {
+        machineId: target.machineId, now, ...(firstAttempt ? { requireClaim: firstAttempt } : {}),
+    });
+    if (!arm || arm.armingGrantId !== grant.armingGrantId
+        || arm.armingDelegation.capability !== 'restrictedEnrollmentAndFirstRun') return false;
+    const [guest, accountSigning] = await Promise.all([
+        tx.machine.findFirst({
+            where: { id: target.machineId, accountId: target.accountId, installationId: target.installationId,
+                ...persistentMachineWhere, accessClass: 'restricted', signInId: { not: null }, revokedAt: null, replacedByMachineId: null },
+            select: { installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true },
+        }),
+        readCurrentAccountPqBindingInTx(tx, target.accountId),
+    ]);
+    if (!guest?.installationPublicKey || !guest.installationXWingPublicKey || !accountSigning) return false;
+    const installation = { homeId: target.homeId, accountId: target.accountId, machineId: target.machineId,
+        installationId: target.installationId, installationEd25519Pk: encodeBase64(guest.installationPublicKey, 'base64url'),
+        installationXWingPk: encodeBase64(guest.installationXWingPublicKey, 'base64url') };
+    const scope = { automationId: arm.automationId, templateVersion: arm.templateVersion,
+        armingGrantId: arm.armingGrantId, runId: target.runId, managedId: target.managedId };
+    return await verifyRestrictedMachineProof({ binding: guest.installationBinding,
+        expected: { v: 1, ...installation }, accountMlDsa65Pk: accountSigning.binding.mlDsa65Pk,
+        run: { grant, scope }, delegated: {
+            currentArm: arm, presetId: target.presetId,
+            scope: { ...scope, ...installation, automationRunId: target.runId },
+            delegate: { kind: 'home', keyId: arm.armingGrantId },
+        },
+    }) !== null;
 }
 
 /** Signs inside the enrollment transaction after the caller verifies the allocation digest and guest keys. */
@@ -841,7 +900,86 @@ export async function issueHostedRestrictedInstallationBindingInTx(tx: Tx, input
     });
 }
 
-type HostedWorkflowArmTarget = Readonly<{ accountId: string; runId: string; homeId: string; presetId: string }>;
+/** Seal only the retained Workflow material for the exact ready guest's first claim. */
+export async function prepareHostedRestrictedWorkflowReadyGrant(
+    placement: HostedReadyPlacementV1,
+): Promise<HostedRestrictedRunDeliveryV2 | undefined> {
+    if (placement.placementMode !== 'hosted_offline') return undefined;
+    const { computeHostedPresetAcquireRequestEnvelopeDigest, readHostedPresetReadyPlacementInTx } =
+        await import('@/app/machines/managed/hostedPresetController');
+    return await inReadSnapshot(async tx => {
+        const { homeId, accountId, runId, managedId, automationId, templateVersion, machineId, installationId } = placement;
+        const managed = await tx.managedMachine.findUnique({
+            where: { id: managedId },
+            select: { presetId: true, admittedInput: true, enrolledMachine: { select: {
+                accessClass: true, installationPublicKey: true, installationXWingPublicKey: true,
+            } } },
+        });
+        const guest = managed?.enrolledMachine;
+        if (!managed || guest?.accessClass !== 'restricted') return undefined;
+        const ready = await readHostedPresetReadyPlacementInTx(tx, { homeId, managedId, runId });
+        if (!ready) return undefined;
+
+        const { presetId } = managed;
+        if (!presetId || ready.accountId !== accountId || ready.automationId !== automationId
+            || ready.templateVersion !== templateVersion || placement.automationRunId !== runId
+            || ready.machineId !== machineId || ready.installationId !== installationId
+            || !guest.installationPublicKey || !guest.installationXWingPublicKey) {
+            throw new ManagedMachineError('automation_rearm_required');
+        }
+
+        const target = { accountId, homeId, presetId, runId };
+        const start = await readCurrentHostedWorkflowStartInTx(tx, target);
+        const digest = readManagedAcquisitionDigest(readManagedAdmissionState(managed.admittedInput));
+        if (!start || start.grant.automationId !== automationId || start.grant.templateVersion !== templateVersion
+            || start.grant.armingDelegation.capability !== 'restrictedEnrollmentAndFirstRun'
+            || digest !== computeHostedPresetAcquireRequestEnvelopeDigest({
+                homeId, presetId, requesterAccountId: accountId, requestId: runId,
+                hostedEscrowArmingGrantId: start.grant.armingGrantId,
+            }) || start.frozenInputs.triggerEvidenceEnvelope !== null) {
+            throw new ManagedMachineError('automation_rearm_required');
+        }
+
+        const { grant, frozenInputs: { accountCurrentness } } = start;
+        const scope = { homeId, accountId, automationId, templateVersion: grant.templateVersion,
+            armingGrantId: grant.armingGrantId, runId, automationRunId: runId, managedId, machineId, installationId };
+        const recipientXWingPublicKey = guest.installationXWingPublicKey;
+        const originScope = HostedRestrictedRunGrantOriginScopeV1Schema.safeParse({
+            ...scope,
+            installationEd25519Pk: encodeBase64(guest.installationPublicKey, 'base64url'),
+            installationXWingPk: encodeBase64(recipientXWingPublicKey, 'base64url'),
+        });
+        if (!originScope.success) throw new ManagedMachineError('automation_rearm_required');
+
+        const packet = await useHostedWorkflowMaterialInTx(tx, target, grant, async (material, recipient, delegateSigningSeed) => {
+            if (material.definition.visibleTeamId != null
+                || !sameAutomationAccountContentIdentityV1(material.runKeyCensus.ownerAccountCurrentness, accountCurrentness)) return null;
+            const runDataKey = randomBytes(32);
+            try {
+                const ownerEnvelope = await sealAccountRecipientDataKey({
+                    recipient, purpose: 'workflow-run', dataKey: runDataKey, randomBytes,
+                });
+                const plaintext = serializeRestrictedWorkflowRunClaimPlaintext({
+                    v: 1, accountId, automationId, templateVersion: grant.templateVersion,
+                    armingGrantId: grant.armingGrantId, runId, automationRunId: runId,
+                    accountCurrentness, definition: material.definition, launchFacts: material.launchFacts,
+                    triggerEvidence: null, triggerDefinition: null, resources: [], runDataKey, recipientKeyEnvelopes: [ownerEnvelope],
+                });
+                const sealedContent = await sealMachineSecretGrantBoxV1({
+                    plaintext, recipientXWingPublicKey, context: automationRunGrantXWingContextV1(scope), randomBytes,
+                }).finally(() => plaintext.fill(0));
+                const originProof = await signHostedRestrictedRunGrantOriginV2({
+                    scope: originScope.data, sealedContent, delegateSigningSeed, randomBytes, delegation: grant.armingDelegation,
+                });
+                return originProof ? { v: 1 as const, ...scope, sealedContent, originProof } : null;
+            } finally {
+                runDataKey.fill(0);
+            }
+        });
+        if (!packet) throw new ManagedMachineError('automation_rearm_required');
+        return packet;
+    });
+}
 
 async function useCurrentHostedWorkflowMaterialInTx<T>(
     tx: Tx,
@@ -851,14 +989,23 @@ async function useCurrentHostedWorkflowMaterialInTx<T>(
 ): Promise<T | null> {
     const grant = await readCurrentHostedArmedWorkflowGrantInTx(tx, job);
     if (!grant || !admitGrant(grant)) return null;
+    return await useHostedWorkflowMaterialInTx(tx, job, grant, material => use(material, grant));
+}
+
+async function useHostedWorkflowMaterialInTx<T>(
+    tx: Tx,
+    job: HostedWorkflowArmTarget,
+    grant: HostedColdArm,
+    use: (material: ArmedWorkflowRunMaterialV1, recipient: Extract<AccountSealRecipient, { kind: 'other' }>, delegateSigningSeed: Uint8Array) => T | Promise<T>,
+): Promise<T | null> {
     const recipient = await readAccountSealRecipientInTx(tx, job.accountId);
     if (recipient.kind !== 'other') return null;
 
-    return await useHostedEscrowContent(grant, plaintext => {
+    return await useHostedEscrowContent(grant, (plaintext, delegateSigningSeed) => {
         const material = readArmedWorkflowRunMaterialV1(plaintext, { homeId: job.homeId, accountId: job.accountId,
             automationId: grant.automationId, templateVersion: grant.templateVersion,
             armingGrantId: grant.armingGrantId, presetId: job.presetId }, recipient.recipient);
-        return material ? use(material, grant) : null;
+        return material ? use(material, recipient, delegateSigningSeed) : null;
     });
 }
 
@@ -947,6 +1094,46 @@ export async function readCurrentArmedWorkflowGrantForRunInTx(
         && current.grant.templateVersion === pin.templateVersion ? current : rearmRequired;
 }
 
+export type HostedRestrictedWorkflowClaimTarget = Readonly<{
+    homeId: string; accountId: string; runId: string; managedId: string; machineId: string; installationId: string;
+}>;
+
+/** Load the frozen box from the exact published assignment and re-admit its proof under the Run fence. */
+export async function readHostedRestrictedWorkflowClaimGrantInTx(tx: Tx, input: Readonly<{
+    target: HostedRestrictedWorkflowClaimTarget;
+    now: Date;
+    firstAttempt?: 'snapshot' | 'initialize';
+}>): Promise<HostedRestrictedRunDeliveryV2 | typeof rearmRequired | null> {
+    const { target, now, firstAttempt } = input;
+    const run = await tx.automationRun.findFirst({
+        where: {
+            id: target.runId, accountId: target.accountId, managedCreationId: target.managedId, originKind: 'automation',
+            managedCreation: { is: {
+                homeId: target.homeId, custodianAccountId: target.accountId, admittedActionRequestId: target.runId,
+                creationState: 'active', allocation: 'bound', archivedAt: null, enrolledMachineId: target.machineId,
+                controllerMachineId: null, controllerInstallationId: null,
+            } },
+        },
+        select: { state: true, attempt: true, errorCode: true, workflowCustodyState: true,
+            managedCreation: { select: { presetId: true } },
+            assignments: { where: { machineId: target.machineId, admittedMachineInstallationId: target.installationId },
+                select: { restrictedRunGrant: true } },
+        },
+    });
+    const assignment = run?.assignments[0];
+    const presetId = run?.managedCreation?.presetId;
+    if (!assignment || !run || !presetId) return null;
+    if (run.errorCode === rearmRequired.status && run.attempt === 0) return rearmRequired;
+    if (run.workflowCustodyState !== 'pending' || (run.state !== 'queued' && run.state !== 'claimed'
+        && !(firstAttempt === 'initialize' && run.state === 'running'))) return null;
+
+    const parsed = HostedRestrictedRunDeliveryV2Schema.safeParse(assignment.restrictedRunGrant);
+    if (!parsed.success || !await verifyHostedRestrictedWorkflowRunGrantInTx(tx, {
+        target: { ...target, presetId }, grant: parsed.data, now, firstAttempt,
+    })) return rearmRequired;
+    return parsed.data;
+}
+
 /** Validates the exact placed first Run under its existing claim fences. */
 export async function verifyRestrictedWorkflowClaimGrantInTx(
     tx: Tx,
@@ -958,6 +1145,14 @@ export async function verifyRestrictedWorkflowClaimGrantInTx(
 ): Promise<boolean> {
     const { grant, now } = input;
     if (grant.runId !== grant.automationRunId) return false;
+    const hosted = HostedRestrictedRunDeliveryV2Schema.safeParse(grant);
+    if (hosted.success) {
+        const retained = await readHostedRestrictedWorkflowClaimGrantInTx(tx, {
+            target: hosted.data, now, firstAttempt: input.firstAttempt,
+        });
+        return retained !== null && !('status' in retained)
+            && createCanonicalJsonSigningInput(retained) === createCanonicalJsonSigningInput(hosted.data);
+    }
     const run = await tx.automationRun.findFirst({
         where: {
             id: grant.runId, accountId: grant.accountId, automationId: grant.automationId,
