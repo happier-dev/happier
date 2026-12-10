@@ -25,7 +25,6 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
-import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { CloudMachineDefaultAccessSection } from './CloudMachineDefaultAccessSection';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -155,7 +154,7 @@ export const MachineDefaultsView = React.memo(function MachineDefaultsView() {
             : t('managedRetention.pageDescription')
         }
       />
-      {settingRendersOnHost(MACHINES_DEFAULTS_SETTINGS.settings.cloudAccess) ? <CloudMachineDefaultAccessSection /> : null}
+      <CloudMachineDefaultAccessSection />
       <ItemGroup
         title={t('managedRetention.noWorkTitle')}
         description={

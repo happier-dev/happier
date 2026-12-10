@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import {
     ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1,
     CloudMachineDefaultAccessV1Schema,
@@ -34,6 +35,7 @@ type View = Readonly<{
 
 /** The Home's Account preference selects access for eligible new cloud Machine enrollments. */
 export function CloudMachineDefaultAccessSection() {
+    const preferenceEnabled = pqcWriterActivationEnabled;
     const presented = useLayoutPresentationActive();
     const account = useActiveServerAccountScopeLifetime();
     usePreferredLanguage();
@@ -99,7 +101,7 @@ export function CloudMachineDefaultAccessSection() {
     }, [account, presented]);
 
     React.useEffect(() => {
-        if (!presented || !account) return;
+        if (!preferenceEnabled || !presented || !account) return;
         const cancel = () => {
             request.current?.abort();
             request.current = null;
@@ -110,7 +112,7 @@ export function CloudMachineDefaultAccessSection() {
             retirement.dispose();
             cancel();
         };
-    }, [account, presented, update]);
+    }, [account, preferenceEnabled, presented, update]);
 
     const select = useEventCallback((id: string) => {
         if (!view || view.account !== account) return;
@@ -121,14 +123,25 @@ export function CloudMachineDefaultAccessSection() {
     });
     const retry = useEventCallback(() => { void update(); });
 
-    if (!account || view?.account !== account || view.status === 'unavailable') return null;
-    if (view.status === 'pending' && view.value === null) return null;
-    const { value, status } = view;
+    if (preferenceEnabled) {
+        if (!account || view?.account !== account || view.status === 'unavailable') return null;
+        if (view.status === 'pending' && view.value === null) return null;
+    }
+    const value = view?.value;
+    const status = view?.status;
     const setting = MACHINES_DEFAULTS_SETTINGS.settings.cloudAccess;
     return (
         <SettingSection section={MACHINES_DEFAULTS_SETTINGS.sectionRefs.access}>
             <ItemGroup>
-                {value ? (
+                {!preferenceEnabled ? (
+                    <SettingRow
+                        testID={ROW_ID}
+                        setting={setting}
+                        mode="info"
+                        subtitleLines={0}
+                        detail={fullDefaultLabel}
+                    />
+                ) : value ? (
                     <SettingRow
                         testID={ROW_ID}
                         setting={setting}

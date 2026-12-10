@@ -1,5 +1,4 @@
 import { getMachineRetentionCategoryDefaultV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { defineSettingsPage } from '@/components/settings/catalog/settingDeclarations';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import type { Settings } from '@/sync/domains/settings/settings';
@@ -13,7 +12,6 @@ export const MACHINES_DEFAULTS_SETTINGS = defineSettingsPage({
     sections: {
         access: {
             titleKey: 'machineDetailPage.security.accessClassTitle',
-            host: () => pqcWriterActivationEnabled,
             settings: {
                 cloudAccess: {},
             },

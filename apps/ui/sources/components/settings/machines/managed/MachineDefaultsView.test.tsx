@@ -209,11 +209,13 @@ describe('MachineDefaultsView', () => {
     });
   });
 
-  it('omits the cloud access preference until Restricted enrollment is active', async () => {
+  it('shows the Full default when Restricted enrollment is inactive', async () => {
     const path = ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1;
-    harness.answer(home, path, { body: { cloudMachineDefaultAccess: 'full' } });
+    const { t } = await import('@/text');
     const screen = await render();
-    expect(screen.findByTestId('settings.machineDefaults.cloudAccess')).toBeNull();
+
+    expect(detailOf(screen, 'settings.machineDefaults.cloudAccess')).toBe(t('settingsMachines.cloudAccessFullDefault'));
+    expect(screen.findByTestId('settings.machineDefaults.cloudAccess.select.trigger')).toBeNull();
     expect(harness.requestsFor(path)).toHaveLength(0);
   });
 
