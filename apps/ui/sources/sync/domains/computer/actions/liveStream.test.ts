@@ -59,7 +59,10 @@ describe('Computer viewer source admission through the existing stream mint', ()
         const unsubscribe = projection.subscribe(() => {});
         try {
             await projection.refresh();
-            expect(projection.getSnapshot().actionFailure).toMatchObject(expected);
+            expect(projection.getSnapshot().actionFailure).toMatchObject({
+                ...expected,
+                error: expected.errorCode,
+            });
         } finally { unsubscribe(); }
     });
 
