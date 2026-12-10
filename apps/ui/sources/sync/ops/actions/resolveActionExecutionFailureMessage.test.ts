@@ -136,6 +136,17 @@ describe('Action failure presentation', () => {
             .toContainEqual(expect.objectContaining({ key: 'causeCode', value: 'unsupported_operation' }));
     });
 
+    it('explains an unsupported Action on a named Restricted Machine', () => {
+        const failure = { ok: false as const, error: 'target_unavailable', errorCode: 'target_unavailable',
+            failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'unsupported_operation', httpStatus: null } };
+        expect(presentActionExecutionFailure(failure, undefined, {
+            machine: { accessClass: 'restricted', displayName: 'Build VPS' },
+        }).reason).toBe("Not available on a Restricted Machine. Build VPS doesn't get your Account key, which this needs.");
+        expect(presentActionExecutionFailure(failure, undefined, {
+            machine: { accessClass: 'full', displayName: 'Build VPS' },
+        }).reason).toBe(t('errors.machineOperationUnsupported'));
+    });
+
     it('presents the deployment installation refusal from the HTTP failure envelope', () => {
         const details = { reason: 'machine_installation_replaced', requiredFact: 'installationId=retired-installation',
             remedy: 'This Machine was reinstalled. Keep this Environment and reinstall it on the current installation.',

@@ -5,7 +5,7 @@ import { t } from '@/text';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PluginActionExecutionV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAvailabilityDiagnosticV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import type { PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import type { LocalServiceNativePrerequisiteV1, LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -971,6 +971,22 @@ export function resolveMachineCustodyRefusalCopy(code: unknown, cause: ActionFai
     const nativeReason = cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined;
     return code === 'custodian_only' || cause?.errorCode === 'custodian_only' || nativeReason === 'custodian_only'
         ? t('errors.custodianOnly') : null;
+}
+
+export type MachineUnsupportedOperationContext = Readonly<{
+    accessClass?: MachineAccessClassV1;
+    displayName?: string | null;
+}>;
+
+/** An unsupported operation can also come from a Full Machine or a linked Session. */
+export function resolveMachineUnsupportedOperationReasonCopy(code: unknown,
+    cause: ActionFailureCauseV1 | null | undefined, machine?: MachineUnsupportedOperationContext): string | null {
+    if (code !== 'target_unavailable' || cause?.phase !== 'execution_authorization'
+        || cause.errorCode !== 'unsupported_operation') return null;
+    if (machine?.accessClass !== 'restricted') return t('errors.machineOperationUnsupported');
+    const name = machine.displayName?.trim();
+    return name ? t('errors.restrictedMachineOperationUnsupportedNamed', { machine: name })
+        : t('errors.restrictedMachineOperationUnsupported');
 }
 
 export function resolvePluginEventSourceFailureCopy(failure: Readonly<{

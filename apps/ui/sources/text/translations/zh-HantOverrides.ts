@@ -7155,6 +7155,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         operationFailed: '操作失敗',
         machineActionUnsupported: "這台機器上的 Happier 需要更新才能執行此操作。",
         machineOperationUnsupported: "所選機器不支援此操作。請選擇其他機器。",
+        restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `受限機器上不支援此操作。此操作需要你的帳戶金鑰，但 ${machine} 不會收到它。`,
+        restrictedMachineOperationUnsupported: "這台機器上不支援此操作。它是受限機器。",
         signupDisabled: '此Home已停用新帳號註冊。請使用現有帳號登入，或聯絡Home管理員開啟註冊。',
         accountDisabled: ({ home }: { home: string }) => `此帳號在 ${home} 上已停用。請聯絡 Home 管理員。`,
         recoveryKeyAccountNotFound: ({ home }: { home: string }) => `${home} 上沒有使用此復原金鑰的帳號。請檢查金鑰，或確認這是正確的 Home。`,

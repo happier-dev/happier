@@ -8986,6 +8986,8 @@ const enErrors = {
   operationFailed: 'Operation failed',
   machineActionUnsupported: "This machine’s Happier needs an update to do this.",
   machineOperationUnsupported: "The selected machine doesn’t support this action. Choose another machine.",
+  restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Not available on a Restricted Machine. ${machine} doesn't get your Account key, which this needs.`,
+  restrictedMachineOperationUnsupported: "Not available on this Machine. It's Restricted.",
   signupDisabled:
     'This Home has new account sign-ups disabled. Sign in with an existing account, or ask the Home admin to enable sign-ups.',
   accountDisabled: ({ home }: { home: string }) =>

@@ -29,7 +29,7 @@ import { discussionFailureLabel } from '@/components/discussions/discussionFailu
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
-import { resolveMachineAvailabilityReasonCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveMachineAvailabilityReasonCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { getUiFeatureDefinition } from '@/sync/domains/features/featureRegistry';
 import { readSessionInputHeldCauseV1, type SessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -132,6 +132,7 @@ export function readRuntimeActionDisabledReason(value: unknown): Readonly<{ fami
 
 export type FailurePresentationOptions = Readonly<{ safeToRetry?: boolean; notAppliedMessage?: string; closedCodesOnly?: boolean;
     detailsAudience?: 'recipient';
+    machine?: MachineUnsupportedOperationContext;
     serviceCommand?: Readonly<{ service: string; machine: string }> }>;
 
 /** The Machine itself did not answer: its daemon is offline or its socket is gone. */
@@ -262,10 +263,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     }
     const custodyCopy = resolveMachineCustodyRefusalCopy(code, cause);
     if (custodyCopy) return custodyCopy;
-    if (code === 'target_unavailable' && cause?.phase === 'execution_authorization'
-        && cause.errorCode === 'unsupported_operation') {
-        return t('errors.machineOperationUnsupported');
-    }
+    const machineUnsupported = resolveMachineUnsupportedOperationReasonCopy(code, cause, options?.machine);
+    if (machineUnsupported) return machineUnsupported;
     if (cause && !('kind' in cause) && cause.errorCode !== null && cause.errorCode !== code) {
         const causeMessage = readFailureFallbackMessage({ code: cause.errorCode, failureCause: cause }, options);
         if (causeMessage) return causeMessage;

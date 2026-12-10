@@ -11,7 +11,7 @@ import { t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 import { Modal } from '@/modal';
 import { createPluginActionCallerContext } from '@/components/plugins/surfaces/pluginActionCallerContext';
-import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { getMachineSentenceName, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { presentMachineAgentStartRefusal, presentMachineAgentUpdateNotice } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -2556,7 +2556,11 @@ export function useCreateNewSession(params: Readonly<{
                     // Action failure; ordinary UI creation never falls back. A
                     // presented Session already says it on its first message.
                     if (!launcherLeftForDestination) {
-                        alertActionFailure({ reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details'),
+                        const machine = current.selectedMachine?.id === spawnInput.executionTarget.machineId
+                            ? current.selectedMachine : undefined;
+                        alertActionFailure({ reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details', machine && {
+                            accessClass: machine.accessClass, displayName: readDisplayedMachineName(machine),
+                        }),
                             code: actionResult.errorCode, requestId: actionResult.requestId,
                             failureCause: actionResult.failureCause, context: spawnFailureContext,
                         }, launchDialogs.alert);

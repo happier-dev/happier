@@ -8720,6 +8720,8 @@ localTailscale: {
       operationFailed: "操作に失敗しました",
       machineActionUnsupported: "このマシンの Happier を更新する必要があります。",
       machineOperationUnsupported: "選択したマシンではこの操作に対応していません。別のマシンを選んでください。",
+      restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `制限付きマシンでは利用できません。この操作にはアカウントキーが必要ですが、${machine} には渡されません。`,
+      restrictedMachineOperationUnsupported: "このマシンでは利用できません。制限付きマシンです。",
       signupDisabled: "このHomeでは新規アカウントの作成が無効になっています。既存のアカウントでサインインするか、Home管理者に登録の有効化を依頼してください。",
       accountDisabled: ({ home }: { home: string }) => `このアカウントは ${home} で無効になっています。Home の管理者にお問い合わせください。`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `${home} にこの復元キーを使うアカウントはありません。キーと、正しい Home かどうかを確認してください。`,

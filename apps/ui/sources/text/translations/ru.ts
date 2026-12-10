@@ -8159,6 +8159,8 @@ export const ru: TranslationStructure = {
       operationFailed: "Операция не выполнена",
       machineActionUnsupported: "Happier на этой машине нужно обновить, чтобы сделать это.",
       machineOperationUnsupported: "Выбранная машина не поддерживает это действие. Выберите другую машину.",
+      restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Недоступно на машине с ограниченным доступом. Машина ${machine} не получает ключ вашего аккаунта, необходимый для этого действия.`,
+      restrictedMachineOperationUnsupported: "Недоступно на этой машине. У неё ограниченный доступ.",
       signupDisabled: "На этом Home отключено создание новых аккаунтов. Войдите в существующий аккаунт или попросите администратора Home включить регистрацию.",
       accountDisabled: ({ home }: { home: string }) => `Этот аккаунт отключён в ${home}. Обратитесь к администратору Home.`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `В ${home} нет аккаунта с этим ключом восстановления. Проверьте ключ или что это нужный Home.`,

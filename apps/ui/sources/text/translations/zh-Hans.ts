@@ -8128,6 +8128,8 @@ export const zhHans: TranslationStructure = {
       operationFailed: "操作失败",
       machineActionUnsupported: "这台机器上的 Happier 需要更新才能执行此操作。",
       machineOperationUnsupported: "所选机器不支持此操作。请选择其他机器。",
+      restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `受限机器上不支持此操作。此操作需要你的账户密钥，但 ${machine} 不会收到它。`,
+      restrictedMachineOperationUnsupported: "这台机器上不支持此操作。它是受限机器。",
       signupDisabled: "该Home已禁用新账户注册。请使用现有账户登录，或联系Home管理员开启注册。",
       accountDisabled: ({ home }: { home: string }) => `此账户在 ${home} 上已被禁用。请联系 Home 管理员。`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `${home} 上没有使用此恢复密钥的账户。请检查密钥，或确认这是正确的 Home。`,
