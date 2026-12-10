@@ -1159,7 +1159,7 @@ describe('parseActionCliInput without a declared command path', () => {
     // `--intent` derives run-shape defaults; they yield to the canonical JSON value.
     expect(composeCompiled(['session', 'run', 'start'], [
       '--input-json', JSON.stringify({ sessionId: 'session_1', retentionPolicy: 'resumable', runClass: 'long_lived' }),
-      '--intent', 'delegate', '--agent', 'codex',
+      '--intent', 'delegate', '--agent', 'codex', '--instructions', 'Inspect the changes.',
     ])).toMatchObject({
       ok: true,
       input: { retentionPolicy: 'resumable', runClass: 'long_lived', intent: 'delegate', permissionMode: 'workspace_write' },
@@ -1167,7 +1167,7 @@ describe('parseActionCliInput without a declared command path', () => {
     // An explicitly typed `--retention` is a second source for the same canonical field.
     expect(composeCompiled(['session', 'run', 'start'], [
       '--input-json', JSON.stringify({ sessionId: 'session_1', retentionPolicy: 'resumable' }),
-      '--intent', 'delegate', '--agent', 'codex', '--retention', 'ephemeral',
+      '--intent', 'delegate', '--agent', 'codex', '--instructions', 'Inspect the changes.', '--retention', 'ephemeral',
     ])).toMatchObject({ ok: false, code: 'invalid_arguments', message: expect.stringContaining('either with friendly arguments or with --input-json') });
     // Without JSON the intent defaults and explicit overrides are unchanged.
     expect(composeCompiled(['session', 'run', 'start'], ['session_1', '--intent', 'review', '--agent', 'codex']))

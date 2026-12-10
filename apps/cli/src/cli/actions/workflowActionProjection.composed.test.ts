@@ -260,7 +260,10 @@ describe('workflow Action projections', () => {
     expect(await executor.execute(id, bound.input, { ...context,
       // The transport check below represents the host's approved human replay.
       bypassApprovals: id === 'workflow.authoring.draft.discard' }))
-      .toEqual(id.startsWith('workflow.library.') ? { ok: false, errorCode: 'unavailable', error: 'noClient' }
+      .toEqual(id.startsWith('workflow.library.') ? {
+        ok: false, errorCode: 'unavailable', error: 'noClient',
+        failureCause: { phase: 'action.client_delivery', errorClass: 'RpcError', errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, httpStatus: null },
+      }
         : { ok: true, result: { status: 'unavailable' } });
   });
   it('derives every friendly workflow command from the canonical Action catalog', () => {
