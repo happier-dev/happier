@@ -848,9 +848,10 @@ window closes that worker's SSH custody lifeline and records
 exact request and retry the unfinished rolling scope.
 
 Waiters that have waited past their class’s longest recorded successful run
-are served first in arrival order. Once such a waiter is blocked at the head,
-the broker stops admitting smaller jobs until the head fits. Classes with no
-recorded duration use the existing head-reservation rules.
+are served first in arrival order. A waiter must be eligible to hold capacity
+before its age can block smaller admissions. Waiters above achievable memory
+keep their queue age and floor while eligible jobs use free capacity. Classes
+with no recorded duration use the existing head-reservation rules.
 The broker evaluates a compiler's minimum host headroom against physical memory
 and its job reservation against the jobs slice. A host headroom request above
 physical RAM receives a capacity refusal. Before recording the compiler grant,

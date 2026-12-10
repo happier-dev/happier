@@ -1321,14 +1321,14 @@ export function createAdmissionBroker({ root,
           if (resources.publicationBlocked) {
             item.blocked = true;
             item.resourceSnapshot = resources.snapshot;
-          } else if (!isCommitEntry(item)) {
+          } else if (canReserveHead(item, budget.memoryWithinBoundKiB, now)) {
             if (!foundCapacityWaiter) {
               foundCapacityWaiter = true;
               if (pastLearnedDuration(item, now)) {
                 backfillBlockedBy = item.waitingForMemory ? 'HSTACK_MEMORY_BUSY' : 'HSTACK_CPU_BUSY';
               }
             }
-            if (!head && canReserveHead(item, budget.memoryWithinBoundKiB, now)) {
+            if (!head) {
               assignHead(item);
               if (item.waitingForMemory) backfillBlockedBy = 'HSTACK_MEMORY_BUSY';
             }

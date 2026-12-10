@@ -143,6 +143,36 @@ test('a head past its class learned duration stops focused backfill until it can
   await late.admit();
 });
 
+test('an overdue producer beyond achievable memory does not serialize fitting validation jobs', { ...linux, timeout: 6000 }, async t => {
+  const gib = 1024 * 1024;
+  const clock = captureRecoveryClock(t);
+  const now = Date.now();
+  let availableMemoryKiB = 0;
+  const { root } = await fixture(t, { cpuCores: 12, readCpuPressure: () => 0,
+    readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 20 * gib }) });
+  const className = 'source-bundle';
+  const history = JSON.stringify([className, '.', 'node prior-source-bundle.mjs', []]);
+  await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [history]: [1000] }));
+  const producer = await acquire(root, 19 * gib, t, { className, arrivedAt: now - 60_000 });
+  const first = await acquire(root, 4 * gib, t, { className: 'validation', cpuCost: 2 });
+  const second = await acquire(root, 4 * gib, t, { className: 'validation', cpuCost: 2 });
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 3);
+
+  availableMemoryKiB = 18 * gib;
+  await clock.tick();
+  const sample = await requestAdmissionSample(root);
+  assert.equal(sample.activeCount, 2, 'both validation jobs fit simultaneously outside the unachievable producer floor');
+  assert.equal(sample.waitingCount, 1);
+  const firstSlot = await first.admit();
+  const secondSlot = await second.admit();
+
+  availableMemoryKiB = 19 * gib;
+  await firstSlot.release();
+  await secondSlot.release();
+  const producerSlot = await producer.admit();
+  await producerSlot.release();
+});
+
 test('status flags each admitted slot past four times its own recorded p99 and never releases it', linux, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
