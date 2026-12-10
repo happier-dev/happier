@@ -1,23 +1,44 @@
 import type { UsageAnalyticsTokens, UsageAnalyticsContribution, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageAnalyticsSummary, UsageObservationTokens } from './usageAnalyticsContracts.js';
 import { addUsageMeasuredTokens, addUsageTokens, createEmptyUsageTokens } from './usageAggregation.js';
-import { sameQualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { buildQualifiedPluginContributionKey } from '../plugins/contributionKey.js';
 
 type Totals = Pick<UsageAnalyticsQueryResponse['totals'], 'tokens' | 'eventCount' | 'context'>;
 type AccountRows = { ref: NonNullable<UsageAnalyticsContribution['connectedAccount']>; rows: UsageAnalyticsContribution[] };
 
-export function groupUsageSummaryAccounts(rows: readonly UsageAnalyticsContribution[]): AccountRows[] {
+export function projectUsageSummaryAccounts(rows: readonly UsageAnalyticsContribution[]) {
     const groups: AccountRows[] = [];
-    for (const row of rows) if (row.providerAttribution === 'known' && row.connectedAccount) {
-        let group = groups.find(group => sameQualifiedConnectedAccountRef(group.ref, row.connectedAccount!));
-        if (!group) { group = { ref: row.connectedAccount, rows: [] }; groups.push(group); }
+    const groupsByService = new Map<string, Map<string, AccountRows>>();
+    let unknownContributionCount = 0;
+    for (const row of rows) {
+        if (row.providerAttribution !== 'known') {
+            unknownContributionCount++;
+            continue;
+        }
+        const ref = row.connectedAccount;
+        if (!ref) {
+            if (row.providerSource !== 'provider' && !(row.providerSource === 'native' && ref === null)) {
+                unknownContributionCount++;
+            }
+            continue;
+        }
+        const serviceKey = buildQualifiedPluginContributionKey(ref.service);
+        let serviceGroups = groupsByService.get(serviceKey);
+        if (!serviceGroups) {
+            serviceGroups = new Map();
+            groupsByService.set(serviceKey, serviceGroups);
+        }
+        const { accountId } = ref;
+        let group = serviceGroups.get(accountId);
+        if (!group) {
+            group = { ref, rows: [] };
+            serviceGroups.set(accountId, group);
+            groups.push(group);
+        }
         group.rows.push(row);
     }
-    return groups;
+    return { groups, unknownContributionCount };
 }
-export function countUsageSummaryUnknownAccounts(rows: readonly UsageAnalyticsContribution[]): number {
-    return rows.filter(row => row.providerAttribution !== 'known'
-        || !row.connectedAccount && row.providerSource !== 'provider' && !(row.providerSource === 'native' && row.connectedAccount === null)).length;
-}
+
 export function projectUsageSummaryObservationRange(rows: readonly Pick<UsageAnalyticsContribution, 'observedAtMs'>[]): UsageAnalyticsSummary['observationRange'] {
     if (rows.length === 0) return undefined;
     let startMs = Infinity;

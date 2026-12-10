@@ -13,7 +13,7 @@ import { compareUsageRankedLeaders, decorateUsageBreakdownList, groupUsageLeader
 import { addUsageMoney, readUsageMoney, usageMoneyFromNumber, usageMoneyToNumber } from './usageMoney.js';
 import { buildUsageSummaryCalendarPricing, repriceUsageSummaryCalendarPricing } from './usageSummaryCalendarPricing.js';
 import { hasCompleteUsageCostEvidence, repriceUsageAnalyticsCoverage } from './usageAnalyticsDemandProjection.js';
-import { countUsageSummaryUnknownAccounts, groupUsageSummaryAccounts, projectUsageSummaryObservationRange } from './usageActivityProjectionFacts.js';
+import { projectUsageSummaryAccounts, projectUsageSummaryObservationRange } from './usageActivityProjectionFacts.js';
 import { createUsagePricingReuse, type UsagePricingReuse } from './usagePricingReuse.js';
 
 type RankedPricing = NonNullable<UsageAnalyticsSummary['rankedPricing']>;
@@ -202,7 +202,7 @@ export function* prepareUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryRes
     const mode = query.costMode ?? 'auto';
     const rows = value.contributions;
     const endMs = query.dateRange?.endMs ?? value.coverage?.range.endMs;
-    const accountRows = groupUsageSummaryAccounts(rows);
+    const { groups: accountRows, unknownContributionCount } = projectUsageSummaryAccounts(rows);
     const observationRange = projectUsageSummaryObservationRange(rows);
     yield;
     const period = endMs === undefined ? undefined : resolveUsageAccountingCalendarPeriod({ accounting: value,
@@ -233,7 +233,7 @@ export function* prepareUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryRes
             period, timeZoneOffsetMinutes: query.timeZoneOffsetMinutes, costMode: mode }).projection) : undefined;
     if (publicProfileAccounting) yield;
     const accounts: UsageAnalyticsSummary['accounts'] = {
-        unknownContributionCount: countUsageSummaryUnknownAccounts(rows),
+        unknownContributionCount,
         values: [],
     };
     for (const [index, group] of accountRows.entries()) {

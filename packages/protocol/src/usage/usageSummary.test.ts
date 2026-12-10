@@ -911,6 +911,46 @@ describe('compact Usage summary', () => {
         expect(usageCost.projectUsagePageCost(actual, 'auto').amountUsd).toEqual(usageCost.projectUsagePageCost(expected, 'auto').amountUsd);
     });
 
+    it('reads each contribution attribution and qualified Account identity once when preparing compact Account groups', () => {
+        let attributionReads = 0;
+        let identityReads = 0;
+        const services = [
+            { pluginId: 'acme.accounts', localId: 'native' },
+            { pluginId: 'example.accounts', localId: 'native' },
+            { pluginId: 'acme.accounts', localId: 'native/secondary' },
+        ];
+        const rows = Array.from({ length: 252 }, (_, index) => {
+            const ref = { service: services[index % services.length]!, get accountId() {
+                identityReads++;
+                return `account-${index % 7}`;
+            } };
+            const row = contribution(index, { providerSource: 'native', connectedAccount: ref });
+            return Object.defineProperty(row, 'providerAttribution', { get() {
+                attributionReads++;
+                return 'known';
+            } });
+        });
+        rows.push(
+            contribution(252, { providerAttribution: 'unknown', providerSource: 'native', connectedAccount: null }),
+            contribution(253, { providerAttribution: 'known', providerSource: 'native', connectedAccount: null }),
+            contribution(254, { providerAttribution: 'known', providerSource: 'provider', connectedAccount: null }),
+        );
+        const rich = response(rows);
+        identityReads = 0;
+        attributionReads = 0;
+        const projection = usageSummary.prepareUsageAnalyticsSummarySteps({ ...rich, contributions: rows }, query);
+        expect(projection.next().done).toBe(false);
+        const admittedIdentityReads = identityReads;
+        let step = projection.next();
+        while (!step.done) step = projection.next();
+        expect(step.value?.accounts.unknownContributionCount).toBe(1);
+        expect(step.value?.accounts.values.map(group => [
+            group.ref.service, group.ref.accountId, group.contributionCount,
+        ])).toEqual(Array.from({ length: 21 }, (_, index) => [services[index % 3], `account-${index % 7}`, 12]));
+        expect.soft(attributionReads, 'tracked attribution reads across compact Account projection').toBe(252);
+        expect(admittedIdentityReads, 'Account identity reads while admitting known rows').toBe(252);
+    });
+
     it('preserves attributed Plans contribution counts while repricing compact account values', () => {
         const ref = { service: { pluginId: 'acme.accounts', localId: 'native' }, accountId: 'account' };
         const rows = [contribution(1, { providerAttribution: 'known', providerSource: 'native', connectedAccount: ref }),
