@@ -126,6 +126,7 @@ describe('ApiSessionClient Pending custody before a claim', () => {
                 markPendingQueueMaterializedLocalId(localId: string): void;
             };
             snapshotReadConnectionEpoch: number | null;
+            snapshotSyncInFlight: Promise<boolean> | null;
             sessionConnectionEpoch: number;
         };
         const applyLivePendingVersion = (pendingVersion: number) => fixture.materializationRuntime.applyPendingQueueState({
@@ -140,6 +141,12 @@ describe('ApiSessionClient Pending custody before a claim', () => {
 
             await expect(client.reconcilePendingProviderInputCustodyBeforeMaterialization({ beforeClaim: true })).resolves.toBe(false);
             expect(pendingListReads()).toBe(1);
+
+            // An unrelated tuple refresh cannot stale the distinct live Pending witness.
+            fixture.snapshotSyncInFlight = Promise.resolve(false);
+            await expect(client.reconcilePendingProviderInputCustodyBeforeMaterialization({ beforeClaim: true })).resolves.toBe(false);
+            expect(pendingListReads()).toBe(1);
+            fixture.snapshotSyncInFlight = null;
 
             homeVersion = 8;
             applyLivePendingVersion(8);

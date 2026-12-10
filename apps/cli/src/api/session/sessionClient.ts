@@ -5755,9 +5755,9 @@ export class ApiSessionClient extends EventEmitter {
         const localIds = this.readPendingProviderInputCustodyLocalIds();
         if (localIds.length === 0) return true;
         if (opts?.beforeClaim === true && !this.hasUnsettledPendingProviderInputCustody(opts.retainedFollowWakeLocalIds)) return true;
-        // A live Session snapshot and its pushes witness the current Pending version.
+        // A live baseline and monotonic Pending pushes stay current during a tuple refresh.
         let observedPendingVersion = opts?.pushedPendingVersion;
-        if (opts?.beforeClaim && !this.snapshotSyncInFlight && this.isSnapshotCurrentOnThisConnection()) {
+        if (opts?.beforeClaim && this.isSnapshotCurrentOnThisConnection()) {
             const pending = this.getPendingQueueState();
             if (pending.known) observedPendingVersion = pending.pendingVersion;
         }
