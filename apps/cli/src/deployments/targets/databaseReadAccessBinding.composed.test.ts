@@ -1,4 +1,3 @@
-import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { randomUUID } from 'node:crypto';
 import axios, { type AxiosRequestConfig } from 'axios';
 import nacl from 'tweetnacl';
@@ -92,8 +91,14 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
         }
       : {}),
   });
+  const issuer = { homeId: serverId, accountId: home.accountId };
   const lifetime = new AbortController();
   try {
+    const { xWingPublicKey } = await machineSecretGrantTestKeys(home.keys.secretKey);
+    await db.machine.update({
+      where: { id: home.machineId },
+      data: { installationXWingPublicKey: Buffer.from(xWingPublicKey) },
+    });
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(
       installationStore,
@@ -264,7 +269,8 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
       return {
         ref: formatSharedSavedSecretRefV1(resourceId),
         resourceRevision: 1,
-        grant: await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer,
+        grant: await sealMachineSecretGrant({
+          issuer,
           subject: {
             v: 1,
             kind: 'secret',
@@ -274,7 +280,7 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
             resourceId,
             resourceRevision: 1,
           },
-          installationXWingPublicKey: (await machineSecretGrantTestKeys(home.keys.secretKey)).xWingPublicKey,
+          installationXWingPublicKey: xWingPublicKey,
           content: { kind: 'secret', value },
         }),
       };
@@ -323,6 +329,7 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
       await inTx((tx) =>
         syncEnvironmentSecretGrantsInTx(tx, {
           environmentId: environment.id,
+          issuer,
           grants: writers.map((writer) => writer.saved.grant),
         }),
       ),
