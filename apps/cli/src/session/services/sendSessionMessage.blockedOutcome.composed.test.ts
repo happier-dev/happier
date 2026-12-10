@@ -34,6 +34,10 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     { target: 'session', reason: 'team_access_removed', uncertain: true, committedRefusal: true, refusalDuringRead: true },
     { target: 'session', reason: 'team_access_removed', uncertain: true, committedRefusal: true, exactWithdrawal: true },
     { target: 'execution_run', reason: 'team_access_removed', uncertain: true },
+    { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true },
+    { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true, refusalDuringRead: true },
+    { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, providerRefusal: true, refusalDuringRead: true, materializedBeforeRefusal: true },
+    { target: 'session', reason: 'runtime_config_blocked', uncertain: false, runtimeConfigBlock: true },
     { target: 'session', reason: 'session_input_target_unavailable', uncertain: false },
     { target: 'execution_run', reason: 'session_input_target_unavailable', uncertain: false },
   ] as const)('$target: projects $reason (committed refusal: $committedRefusal, during read: $refusalDuringRead)', async row => {
@@ -45,6 +49,10 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       failureCause: 'exactWithdrawal' in row ? new SessionTurnPublicationRejectedError({
         code: 'session_team_credential_binding_rejected', reason: 'access_removed',
       }).failureCause : { phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: 'team_access_removed' },
+    } : undefined;
+    const providerIssue: SessionRuntimeIssueV1 | undefined = 'providerRefusal' in row ? {
+      v: 1, scope: 'primary_session', status: 'failed', code: 'model_not_found',
+      source: 'agent_session_error', occurredAt: 2,
     } : undefined;
     const app = fastify();
     const origin = 'http://send-blocked.test';
@@ -73,6 +81,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     });
     app.get(`/v2/sessions/${sessionId}/messages/by-local-id/:localId`, async () => {
       expect(accepted.has(localId)).toBe(true);
+      if ((providerIssue && !('materializedBeforeRefusal' in row)) || 'runtimeConfigBlock' in row) return { message: null };
       // The incident's user row was already committed when Turn publication
       // failed after native acceptance; a committed row cannot decide effects.
       return { message: { id: 'committed-input', seq: 3, localId, createdAt: 1, updatedAt: 1,
@@ -80,7 +89,13 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
         ...(inputDeliveryIssue && refusalCommitted ? { inputDeliveryIssue } : {}),
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Run pwd' } } } } };
     });
-    app.get(`/v2/sessions/${sessionId}/messages/by-local-id/:localId/reply`, async () => ({ v: 1, status: 'unavailable' }));
+    const providerReply = { v: 1 as const, mode: 'wait', disposition: 'observing',
+      outcome: { kind: 'failed', runtimeIssueV1: providerIssue } };
+    const replyPath = `/v2/sessions/${sessionId}/messages/by-local-id/:localId/reply`;
+    app.get(replyPath, async () => providerIssue
+      ? { v: 1, status: 'available', progress: refusalCommitted ? providerReply : { v: 1, mode: 'wait', disposition: 'observing' } }
+      : { v: 1, status: 'unavailable' });
+    app.post(replyPath, async () => ({ v: 1, ok: true, progress: { ...providerReply, disposition: 'inline' } }));
     app.get(`/v2/sessions/${sessionId}/messages/reply-capability`, async () => ({ v: 1, protocolVersions: [1] }));
     app.get(pendingPath, async () => {
       refusalCommitted = true;
@@ -108,8 +123,8 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
         status: 'failed', localId, code: 'session_input_turn_failed', runtimeIssueV1: inputDeliveryIssue,
       };
       const sent = await send(true, localId);
-      expect(sent).toMatchObject({ ok: false, code: 'wait_failed', admissionResult });
-      if (inputDeliveryIssue) {
+      if (!providerIssue && !('runtimeConfigBlock' in row)) expect(sent).toMatchObject({ ok: false, code: 'wait_failed', admissionResult });
+      if (inputDeliveryIssue || providerIssue || 'runtimeConfigBlock' in row) {
         const credentials = { token: 'requester', encryption: null };
         const deps = createCliActionDeps({
           credentials, token: credentials.token, mode: 'plain', ctx: null, sessionId, serverHttpBaseUrl: origin,
@@ -134,14 +149,20 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
         expect(control, JSON.stringify(control)).toMatchObject({ ok: true, result: {
           status: 'accepted', localId: 'action-admission-control',
         } });
-        expect.soft(sent).toMatchObject({ settlementResult });
+        if (inputDeliveryIssue) expect.soft(sent).toMatchObject({ settlementResult });
         if ('refusalDuringRead' in row) refusalCommitted = false;
         const action = await execute('wait', localId);
-        expect.soft(action, JSON.stringify(action)).toMatchObject({ ok: true,
-          result: 'exactWithdrawal' in row ? settlementResult : { ...admissionResult, settlementResult },
-        });
+        if ('runtimeConfigBlock' in row) {
+          expect(action, JSON.stringify(action)).toMatchObject({ ok: false, errorCode: reason,
+            details: { admission: { status: 'accepted', localId } } });
+        } else {
+          expect(action, JSON.stringify(action)).toMatchObject({ ok: true,
+            result: providerIssue ? { status: 'replied', localId, outcome: { kind: 'failed', runtimeIssueV1: providerIssue } }
+              : 'exactWithdrawal' in row ? settlementResult : { ...admissionResult, settlementResult },
+          });
+        }
       }
-      if (!recipient) {
+      if (!recipient && !providerIssue && !('runtimeConfigBlock' in row)) {
         for (const observeReply of [false, true]) {
           expect(await runWithServerHttpBaseUrl(origin, () => waitForSessionInputResult({
             credentials: { token: 'requester', encryption: null }, idOrPrefix: sessionId,

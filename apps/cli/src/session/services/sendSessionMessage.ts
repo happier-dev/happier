@@ -184,6 +184,7 @@ export type WaitForSessionInputReplyResult = Exclude<WaitForSessionInputResult, 
   ok: true; sessionId: string; localId: string; inputMessageRef?: SessionMessageRefV1;
   result: SessionInputResultV1 | Readonly<{ kind: 'fulfilled'; outcome: SessionMessageReplyOutcomeV1 }>;
   blockedSend?: Extract<SendSessionMessageResult, { ok: false }>;
+  blockedReason?: PendingQueueDeliveryBlockedReason;
   replyOutcome?: SessionMessageReplyOutcomeV1;
   replyObservation?: 'no_obligation';
   pendingSendToolOutcome?: SessionPendingSendToolOutcomeV1;
@@ -689,28 +690,27 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
   const ownsEvents = !params.events;
   const events = params.events ?? openSessionEventSource({ ...params, watch });
   if (!ownsEvents) events.setWatch(watch);
+  const readTerminalReply = async () => {
+    if (!params.replyCredentials) return;
+    try {
+      const original = await readOriginalReply({ ...params, credentials: params.replyCredentials });
+      params.signal?.throwIfAborted();
+      if (original.status !== 'available' || isPublishedWorkflowDiscussionAnswer(original.progress)) return;
+      const { outcome, acceptedTurnId } = original.progress;
+      if (outcome && !('result' in outcome)) {
+        return { observation: { kind: 'fulfilled', outcome } as const, acceptedTurnId };
+      }
+    } catch {
+      // Unavailable custody is not completion; the original input remains observable.
+      params.signal?.throwIfAborted();
+    }
+  };
   try {
     while (!params.signal?.aborted) {
       const revision = events.currentRevision();
       await params.beforeInputObservation?.();
       params.signal?.throwIfAborted();
-      let terminalReply: FulfilledReplyObservation | undefined;
-      if (params.replyCredentials) {
-        try {
-          const original = await readOriginalReply({ ...params, credentials: params.replyCredentials });
-          const outcome = original.status === 'available' ? original.progress.outcome : undefined;
-          params.signal?.throwIfAborted();
-          // Pre-provider failure/cancellation can settle original Pending custody
-          // without ever producing a committed transcript input or answer.
-          if (outcome && !('result' in outcome)
-            && !(original.status === 'available' && isPublishedWorkflowDiscussionAnswer(original.progress))) {
-            terminalReply = { kind: 'fulfilled', outcome };
-          }
-        } catch {
-          // Unavailable custody is not completion; reuse the input change wait.
-          params.signal?.throwIfAborted();
-        }
-      }
+      let terminalReply = await readTerminalReply();
       // Read custody after reply progress so a concurrent pre-provider refusal
       // cannot be observed as a generic failed reply before its discard reason.
       const deliveryStatus = await readPromptDeliveryStatus(params);
@@ -734,9 +734,15 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
       if (deliveryStatus?.status === 'discarded' && isPreDispatchInputRejectionCodeV1(deliveryStatus.reason)) {
         return { kind: 'rejected', code: deliveryStatus.reason };
       }
+      if (!terminalReply && deliveryStatus?.status === 'blocked'
+        && deliveryStatus.reason === 'provider_rejected_before_acceptance') {
+        // Home stores the diagnostic with the refusal. The first Reply read can precede that commit.
+        terminalReply = await readTerminalReply();
+      }
       if (terminalReply) {
-        // A committed input settles through its accepted turn, which owns the input ref and typed cause.
-        return materialized ? { kind: 'materialized', message: materialized } : terminalReply;
+        // An accepted turn owns the input ref and transcript diagnostic. A pre-dispatch failure owns only its original Reply.
+        return materialized && (terminalReply.acceptedTurnId || deliveryStatus?.status !== 'blocked')
+          ? { kind: 'materialized', message: materialized } : terminalReply.observation;
       }
       if (deliveryStatus?.status === 'discarded' && deliveryStatus.reason === 'session_input_cancelled') return { kind: 'cancelled' };
       if (deliveryStatus?.status === 'blocked') return { kind: 'blocked', reason: deliveryStatus.reason };
@@ -1323,7 +1329,8 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
         // A definitive Home publication refusal settles this observation even
         // though it cannot establish what the native Agent did with the input.
         result,
-        ...(params.observeReply && sendResult.settlementResult ? { blockedSend: sendResult } : {}),
+        ...(params.observeReply ? sendResult.settlementResult
+          ? { blockedSend: sendResult } : { blockedReason: promptDelivery.reason } : {}),
       };
     }
     if (promptDelivery.kind === 'missing') {

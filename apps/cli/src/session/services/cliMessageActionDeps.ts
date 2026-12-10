@@ -670,6 +670,7 @@ export function createCliMessageActionDeps(
             await release();
             return blocked;
           }
+          if (observed.blockedReason) return await failObservation(observed.blockedReason);
           if (observed.pendingSendToolOutcome) {
             await release();
             return { status: 'replied', localId: admission.localId, outcome: observed.pendingSendToolOutcome,

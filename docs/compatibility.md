@@ -13301,6 +13301,12 @@ typed `SessionRuntimeIssueV1`, taken from the same exact-turn reader as
 direct cut; an older strict reader rejects the added variant. The inspected `../0.2`
 frontier has no inline reply projection.
 
+When a provider refuses before dispatch, the waiting Send returns the typed
+failure stored on the original Reply, even if a transcript copy of the input
+exists. If Home records only a Pending block, the Action returns that block
+reason and the original admission receipt so the caller can recover the same
+input. Both results use the existing Action reply and error shapes.
+
 In unreleased 0.3, `session.input.result.get` failure results add optional
 `failureCause` using the existing closed `ActionFailureCauseV1` projection.
 The exact-input reader retains actual HTTP lookup and read failures, including
