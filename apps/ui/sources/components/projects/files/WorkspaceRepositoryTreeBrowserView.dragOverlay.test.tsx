@@ -215,9 +215,12 @@ describe('WorkspaceRepositoryTreeBrowserView (drag overlay)', () => {
     it('retires a native picker awaiting OS selection before transferring under another Account', async () => {
         const { Platform } = await import('react-native');
         Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
-        let finishSelection!: (value: unknown) => void;
         let nativeCredentials: import('@/auth/storage/tokenStorage').HomeCredentialWriteRollback | null = null;
-        nativeDocumentPickerBoundary.mockImplementationOnce(() => new Promise(resolve => { finishSelection = resolve; }));
+        const pickerOpened = new Promise<(value: unknown) => void>(resolveOpened => {
+            nativeDocumentPickerBoundary.mockImplementationOnce(() => new Promise(resolveSelection => {
+                resolveOpened(resolveSelection);
+            }));
+        });
         try {
             // The fixture restored on web; native admission reads the device keychain.
             const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -225,13 +228,20 @@ describe('WorkspaceRepositoryTreeBrowserView (drag overlay)', () => {
                 fixture.home.serverUrl, { serverId: fixture.scope.serverId }, fixture.credentials,
             );
             if (!nativeCredentials) throw new Error('Expected native Home credential fixture');
+            const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            expect(await getServerFeaturesSnapshot({ serverId: fixture.scope.serverId })).toMatchObject({ status: 'ready' });
             const { admission } = await renderBrowser();
             const requested = invokeRepositoryUploadPick({
                 scope: { serverId: fixture.scope.serverId, accountId: 'alice' },
                 workspace: fixture.scope,
                 kind: 'files', destinationDir: 'requested/subdir',
             });
-            await vi.waitFor(() => expect(finishSelection, admission()).toBeTypeOf('function'));
+            const finishSelection = await Promise.race([
+                pickerOpened,
+                requested.then(result => {
+                    throw new Error(`Native picker settled before OS selection: ${JSON.stringify(result)} (${admission()})`);
+                }),
+            ]);
             const { getStorage } = await import('@/sync/domains/state/storage');
             await act(async () => getStorage().setState({ profileScope: { serverId: fixture.scope.serverId, accountId: 'other-account' } }));
             await act(async () => {
