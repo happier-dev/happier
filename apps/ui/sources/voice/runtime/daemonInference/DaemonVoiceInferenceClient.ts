@@ -32,6 +32,7 @@ import {
 } from '@happier-dev/protocol/daemon/voiceInference';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { decodeBase64 } from '@/encryption/base64';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 
@@ -93,18 +94,7 @@ function throwIfErrorResponse<T extends Readonly<{
 }
 
 function decodeBase64Bytes(value: string): Uint8Array {
-    const bufferCtor = (globalThis as typeof globalThis & {
-        Buffer?: { from: (value: string, encoding: 'base64') => Uint8Array };
-    }).Buffer;
-    if (bufferCtor) {
-        return new Uint8Array(bufferCtor.from(value, 'base64'));
-    }
-    const binary = globalThis.atob(value);
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) {
-        bytes[index] = binary.charCodeAt(index);
-    }
-    return bytes;
+    return decodeBase64(value, 'base64');
 }
 
 export type DaemonVoiceInferenceMachineTarget = Readonly<{

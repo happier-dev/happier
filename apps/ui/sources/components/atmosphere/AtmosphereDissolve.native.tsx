@@ -86,22 +86,30 @@ export function AtmosphereDissolve(props: AtmosphereDissolveProps) {
     });
     return () => animation.stop();
   }, [leave, opacity, reducedMotion, visible, maskReady, props.height, progress, finishClimb]);
+  const containerStyle = React.useMemo(() => [props.style, { opacity }], [opacity, props.style]);
+  const maskedViewStyle = React.useMemo(() => ({ width: '100%' as const, height: props.height }), [props.height]);
+  const maskSource = React.useMemo(() => (maskUri ? { uri: maskUri } : null), [maskUri]);
+  const handleMaskLoad = React.useCallback(() => setMaskReady(true), []);
+  const maskHeight = dissolve.mask.cssHeight;
+  const maskElement = React.useMemo(() => (
+    <View style={{ width, height: props.height }}>
+      <View style={{ position: 'absolute', left: 0, top: 0, width, height: props.height, backgroundColor: '#000', opacity: climbing ? 0 : 1 }} />
+      {maskSource ? <Reanimated.Image source={maskSource} resizeMode="stretch" onLoad={handleMaskLoad} style={[{ width, height: maskHeight }, maskStyle]} /> : null}
+    </View>
+  ), [climbing, handleMaskLoad, maskHeight, maskSource, maskStyle, props.height, width]);
   if (maskError) throw maskError;
   return (
     <Animated.View
       pointerEvents="none"
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
-      style={[props.style, { opacity }]}
+      style={containerStyle}
       onLayout={handleLayout}
     >
       {/* Hardware (the default), never "software": RNCMaskedView re-applies its layer type on every draw,
           and a software layer invalidates on each re-apply, so the atmosphere redrew ~60 frames/s at rest.
           The Skia canvases inside are TextureViews, which also cannot draw into a software layer. */}
-      <MaskedView style={{ width: '100%', height: props.height }} maskElement={<View style={{ width, height: props.height }}>
-        <View style={{ position: 'absolute', left: 0, top: 0, width, height: props.height, backgroundColor: '#000', opacity: climbing ? 0 : 1 }} />
-        {maskUri ? <Reanimated.Image source={{ uri: maskUri }} resizeMode="stretch" onLoad={() => setMaskReady(true)} style={[{ width, height: dissolve.mask.cssHeight }, maskStyle]} /> : null}
-      </View>}>
+      <MaskedView style={maskedViewStyle} maskElement={maskElement}>
         {props.children}
       </MaskedView>
     </Animated.View>

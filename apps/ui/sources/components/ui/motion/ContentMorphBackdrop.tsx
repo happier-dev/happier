@@ -11,6 +11,7 @@ const stylesheet = {
     // Behind the content, anchored to the bottom edge of its parent so a taller state grows upward
     // (a dock), and centred by the parent's own alignment so a wider state grows from both sides.
     backdrop: { position: 'absolute', bottom: 0 } as ViewStyle,
+    hidden: { opacity: 0 } as ViewStyle,
 };
 
 function webMorphStyle(size: Size, animate: boolean): ViewStyle {
@@ -42,8 +43,8 @@ export function ContentMorphBackdrop(props: Readonly<{
     const reducedMotion = useReducedMotionPreference();
     const [size, setSize] = React.useState<Size | null>(null);
     const placedRef = React.useRef(false);
-    const width = React.useRef(new Animated.Value(0)).current;
-    const height = React.useRef(new Animated.Value(0)).current;
+    const [width] = React.useState(() => new Animated.Value(0));
+    const [height] = React.useState(() => new Animated.Value(0));
 
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         const next = { width: event.nativeEvent.layout.width, height: event.nativeEvent.layout.height };
@@ -61,17 +62,23 @@ export function ContentMorphBackdrop(props: Readonly<{
             return;
         }
         const timing = { duration: motionTokens.durationMs.base, easing: motionTokens.easing.standard, useNativeDriver: false };
-        Animated.parallel([
+        const animation = Animated.parallel([
             Animated.timing(width, { ...timing, toValue: size.width }),
             Animated.timing(height, { ...timing, toValue: size.height }),
-        ]).start();
+        ]);
+        animation.start();
+        return () => animation.stop();
     }, [animate, height, size, width]);
 
+    const nativeBackdropStyle = React.useMemo(
+        () => ({ width, height }) as unknown as ViewStyle,
+        [height, width],
+    );
     const backdropStyle: StyleProp<ViewStyle> = size === null
-        ? { opacity: 0 }
+        ? stylesheet.hidden
         : Platform.OS === 'web'
             ? webMorphStyle(size, animate)
-            : { width, height } as unknown as ViewStyle;
+            : nativeBackdropStyle;
 
     return (
         <>

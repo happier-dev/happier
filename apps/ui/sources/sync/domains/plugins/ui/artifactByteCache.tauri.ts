@@ -115,7 +115,7 @@ function readBinaryNativeRecord(
     // Empty binary response represents a cache miss (`None`).
     if (frame.byteLength === 0) return null;
     if (frame.byteLength < 4) return null;
-    const headLen = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(0, true);
+    const headLen = (frame[0]! | (frame[1]! << 8) | (frame[2]! << 16) | (frame[3]! << 24)) >>> 0;
     const bodyStart = 4 + headLen;
     if (bodyStart > frame.byteLength) return null;
 
@@ -228,7 +228,11 @@ function encodeBinaryWriteFrame(
         totalBodyBytes += file.bytes.byteLength;
     }
     const frame = new Uint8Array(4 + headBytes.byteLength + totalBodyBytes);
-    new DataView(frame.buffer).setUint32(0, headBytes.byteLength, true);
+    const headLen = headBytes.byteLength;
+    frame[0] = headLen & 0xff;
+    frame[1] = (headLen >>> 8) & 0xff;
+    frame[2] = (headLen >>> 16) & 0xff;
+    frame[3] = (headLen >>> 24) & 0xff;
     frame.set(headBytes, 4);
     let offset = 4 + headBytes.byteLength;
     for (const file of record.files) {
@@ -303,7 +307,10 @@ export function createTauriPluginUiPersistentArtifactStore(input: Readonly<{
     let loadingInvoke: Promise<TauriArtifactCacheInvoke> | null = null;
     const resolveInvoke = async (): Promise<TauriArtifactCacheInvoke> => {
         if (invoke) return invoke;
-        loadingInvoke ??= import('@tauri-apps/api/core').then((module) => module.invoke);
+        loadingInvoke ??= import('@tauri-apps/api/core').then((module) => module.invoke).catch((error) => {
+            loadingInvoke = null;
+            throw error;
+        });
         invoke = await loadingInvoke;
         return invoke;
     };

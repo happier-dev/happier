@@ -534,8 +534,15 @@ function tryReadBinarySnapshotFrameBytes(payload: unknown): Uint8Array | null {
         return new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
     }
     // macOS postMessage IPC fallback can serialize raw host responses as a byte array.
-    if (Array.isArray(payload) && payload.length >= 4 && payload.every((v) => typeof v === 'number')) {
-        return Uint8Array.from(payload as number[]);
+    if (Array.isArray(payload) && payload.length >= 4) {
+        const len = payload.length;
+        const out = new Uint8Array(len);
+        for (let i = 0; i < len; i += 1) {
+            const value = payload[i];
+            if (typeof value !== 'number') return null;
+            out[i] = value;
+        }
+        return out;
     }
     return null;
 }
@@ -546,7 +553,7 @@ function decodeBinarySnapshotIpcFrame(
     if (frame.byteLength < 4) {
         return null;
     }
-    const headLength = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(0, true);
+    const headLength = (frame[0]! | (frame[1]! << 8) | (frame[2]! << 16) | (frame[3]! << 24)) >>> 0;
     if (headLength === 0 || 4 + headLength > frame.byteLength) {
         return null;
     }

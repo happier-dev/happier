@@ -53,13 +53,14 @@ export const GlyphSurface = React.memo(function GlyphSurface({
     const onReadyRef = React.useRef(onReady);
     onReadyRef.current = onReady;
     const [cellW, cellH] = cell ?? defaultCell;
-    const dimensions = React.useRef({ width, height });
+    const [dimensions] = React.useState(() => ({ width, height }));
     const admission = warmup && 'pending' in warmup && warmup.dpr === dpr && cellW === defaultCell[0] && cellH === defaultCell[1] ? warmup : undefined;
 
     React.useLayoutEffect(() => {
-        dimensions.current = { width, height };
+        dimensions.width = width;
+        dimensions.height = height;
         painterRef.current?.reserveSpriteBatch(width, height);
-    }, [width, height]);
+    }, [dimensions, width, height]);
 
     const readiness = reduced && available ? 'still' : available;
     const paintedStatus = React.useRef<GlyphSurfaceReadiness | null>(null);
@@ -89,8 +90,10 @@ export const GlyphSurface = React.memo(function GlyphSurface({
         }
         onPaint?.();
     }, [cellH, cellW, composePicture, dpr, height, onPaint, sample, scene, theme, width]);
-    const drawRef = React.useRef({ draw, reduced, warmWhenHidden });
-    drawRef.current = { draw, reduced, warmWhenHidden };
+    const [drawState] = React.useState(() => ({ draw, reduced, warmWhenHidden }));
+    drawState.draw = draw;
+    drawState.reduced = reduced;
+    drawState.warmWhenHidden = warmWhenHidden;
     const primed = React.useRef<{ draw: typeof draw; status: GlyphSurfaceReadiness } | null>(null);
 
     React.useLayoutEffect(() => {
@@ -106,15 +109,15 @@ export const GlyphSurface = React.memo(function GlyphSurface({
                 try {
                     const painter = result.createPainter();
                     painterRef.current = painter;
-                    painter.reserveSpriteBatch(dimensions.current.width, dimensions.current.height);
+                    painter.reserveSpriteBatch(dimensions.width, dimensions.height);
                     if (!result.lowPower) status = 'ready';
                 } catch {
                     painterRef.current?.dispose();
                     painterRef.current = null;
                 }
             }
-            if (admission && drawRef.current.warmWhenHidden) {
-                const { draw, reduced } = drawRef.current;
+            if (admission && drawState.warmWhenHidden) {
+                const { draw, reduced } = drawState;
                 const firstStatus = reduced ? 'still' : status;
                 draw(0, 0, firstStatus);
                 if (paintedStatus.current === firstStatus) primed.current = { draw, status: firstStatus };
@@ -142,7 +145,9 @@ export const GlyphSurface = React.memo(function GlyphSurface({
     React.useImperativeHandle(drawAtRef, () => readiness ? paint : (() => {}), [paint, readiness]);
     useGlyphClock(motion, readiness, paint, warmWhenHidden, viewport, digitCadence);
 
-    return <Canvas pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" testID={testID} style={[style, { width, height }]}>
+    const canvasStyle = React.useMemo(() => [style, { width, height }], [height, style, width]);
+
+    return <Canvas pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" testID={testID} style={canvasStyle}>
         {picture ? <Picture picture={picture} /> : null}
     </Canvas>;
 });

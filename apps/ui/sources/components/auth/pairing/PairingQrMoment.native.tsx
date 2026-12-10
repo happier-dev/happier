@@ -61,10 +61,12 @@ export const PairingQrMomentCanvas = React.memo(function PairingQrMomentCanvas(p
         return () => fade.stop();
     }, [opacity, previous]);
     React.useEffect(() => () => { retired.current?.dispose(); retired.current = null; }, []);
-    return <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ width: size, height: size }}>
+    const boxStyle = React.useMemo(() => ({ width: size, height: size }), [size]);
+    const overlayStyle = React.useMemo(() => [StyleSheet.absoluteFill, { opacity }], [opacity]);
+    return <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={boxStyle}>
         <GlyphSurface width={size} height={size} scene={layers} motion={motion} theme={theme} cell={pairingGlyphCell} composePicture={composePicture} />
-        {previous ? <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity }]}>
-            <Canvas style={{ width: size, height: size }}><Picture picture={previous} /></Canvas>
+        {previous ? <Animated.View pointerEvents="none" style={overlayStyle}>
+            <Canvas style={boxStyle}><Picture picture={previous} /></Canvas>
         </Animated.View> : null}
     </View>;
 });

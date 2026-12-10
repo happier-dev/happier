@@ -1,6 +1,4 @@
-import { getCurrentWindow } from '@tauri-apps/api/window';
-
-import { desktopHostKind, type DesktopHostKind } from '@/utils/platform/desktopHost';
+import { desktopHostKind, getDesktopHostWindowLabel, type DesktopHostKind } from '@/utils/platform/desktopHost';
 
 export const PERSONAL_HOME_TAURI_MAIN_WINDOW_LABEL = 'main';
 
@@ -13,12 +11,8 @@ export function resolvePersonalHomeBootstrapHost(input: Readonly<{
 }
 
 function readCurrentTauriWindowLabel(): string | null {
-    try {
-        const label = getCurrentWindow().label;
-        return typeof label === 'string' && label.length > 0 ? label : null;
-    } catch {
-        return null;
-    }
+    const label = getDesktopHostWindowLabel();
+    return label && label.length > 0 ? label : null;
 }
 
 /**

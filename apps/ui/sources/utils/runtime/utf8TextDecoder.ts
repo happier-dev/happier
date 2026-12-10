@@ -9,11 +9,15 @@
 const UTF8_LABELS = new Set(['unicode-1-1-utf-8', 'unicode11utf8', 'unicode20utf8', 'utf-8', 'utf8', 'x-unicode20utf8']);
 const CHUNK_CODE_UNITS = 4096;
 const REPLACEMENT = 0xfffd;
+const EMPTY_BYTES = new Uint8Array(0);
+// decode() is synchronous and non-reentrant, so one module-scope scratch buffer avoids per-call Uint16Array allocations.
+const SHARED_UNITS = new Uint16Array(CHUNK_CODE_UNITS + 1);
 
 type DecoderInput = ArrayBuffer | ArrayBufferView | SharedArrayBuffer;
 
 function toBytes(input: DecoderInput | undefined): Uint8Array {
-    if (input === undefined) return new Uint8Array(0);
+    if (input === undefined) return EMPTY_BYTES;
+    if (input instanceof Uint8Array) return input;
     if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
     return new Uint8Array(input);
 }
@@ -40,11 +44,16 @@ export class Utf8TextDecoder {
         if (!this.streaming) this.reset();
         this.streaming = options.stream === true;
         const bytes = toBytes(input);
-        const units = new Uint16Array(Math.min(CHUNK_CODE_UNITS + 1, bytes.length + 2));
+        const length = bytes.length;
+        if (length === 0 && (this.streaming || this.bytesNeeded === 0)) return '';
+        const units = SHARED_UNITS;
         let parts = '';
         let count = 0;
+        const appendChunk = (chunk: string) => {
+            parts = parts.length === 0 ? chunk : parts + chunk;
+        };
         const flush = () => {
-            parts += String.fromCharCode.apply(null, units.subarray(0, count) as unknown as number[]);
+            appendChunk(String.fromCharCode.apply(null, units.subarray(0, count) as unknown as number[]));
             count = 0;
         };
         const emit = (codePoint: number) => {
@@ -66,13 +75,38 @@ export class Utf8TextDecoder {
             }
             emit(REPLACEMENT);
         };
-        for (let index = 0; index < bytes.length; index += 1) {
+        for (let index = 0; index < length; index += 1) {
             const byte = bytes[index]!;
             if (this.bytesNeeded === 0) {
                 if (byte <= 0x7f) {
-                    // ASCII fast path: no BOM and no surrogate work can apply.
-                    if (this.bomResolved && count < CHUNK_CODE_UNITS) units[count++] = byte;
-                    else emit(byte);
+                    // Any ASCII lead byte resolves BOM once and needs no surrogate encoding.
+                    this.bomResolved = true;
+                    if (count === 0) {
+                        const maxEnd = Math.min(length, index + CHUNK_CODE_UNITS);
+                        let runEnd = index + 1;
+                        while (runEnd < maxEnd && bytes[runEnd]! <= 0x7f) runEnd += 1;
+                        if (runEnd === length || runEnd - index === CHUNK_CODE_UNITS) {
+                            appendChunk(String.fromCharCode.apply(null, bytes.subarray(index, runEnd) as unknown as number[]));
+                            index = runEnd - 1;
+                            continue;
+                        }
+                        for (let p = index; p < runEnd; p += 1) {
+                            units[count++] = bytes[p]!;
+                        }
+                        index = runEnd - 1;
+                        continue;
+                    }
+                    if (count >= CHUNK_CODE_UNITS) flush();
+                    const maxEnd = Math.min(length, index + (CHUNK_CODE_UNITS - count));
+                    units[count++] = byte;
+                    let runEnd = index + 1;
+                    while (runEnd < maxEnd) {
+                        const nextByte = bytes[runEnd]!;
+                        if (nextByte > 0x7f) break;
+                        units[count++] = nextByte;
+                        runEnd += 1;
+                    }
+                    index = runEnd - 1;
                 } else if (byte >= 0xc2 && byte <= 0xdf) {
                     this.bytesNeeded = 1;
                     this.codePoint = byte & 0x1f;

@@ -101,19 +101,24 @@ export function createVoiceRuntimeLevelStore(
     outputSourceActive: false,
   });
 
-  const read = (channel: VoiceRuntimeLevelChannel): VoiceRuntimeLevelChannelSnapshot => channel === 'input'
-    ? { level: snapshot.inputLevel, sourceActive: snapshot.inputSourceActive }
-    : { level: snapshot.outputLevel, sourceActive: snapshot.outputSourceActive };
+  const readLevel = (channel: VoiceRuntimeLevelChannel): number =>
+    channel === 'input' ? snapshot.inputLevel : snapshot.outputLevel;
+  const readSourceActive = (channel: VoiceRuntimeLevelChannel): boolean =>
+    channel === 'input' ? snapshot.inputSourceActive : snapshot.outputSourceActive;
 
-  const publish = (channel: VoiceRuntimeLevelChannel, next: VoiceRuntimeLevelChannelSnapshot): void => {
-    const previous = read(channel);
-    if (Object.is(previous.level, next.level) && previous.sourceActive === next.sourceActive) return;
+  const publish = (channel: VoiceRuntimeLevelChannel, nextLevel: number, nextSourceActive: boolean): void => {
+    const previousLevel = readLevel(channel);
+    const previousSourceActive = readSourceActive(channel);
+    if (Object.is(previousLevel, nextLevel) && previousSourceActive === nextSourceActive) return;
     snapshot = Object.freeze(channel === 'input'
-      ? { ...snapshot, inputLevel: next.level, inputSourceActive: next.sourceActive }
-      : { ...snapshot, outputLevel: next.level, outputSourceActive: next.sourceActive });
-    const published = Object.freeze({ ...next });
-    for (const listener of listeners[channel]) listener(published);
-    if (previous.sourceActive !== next.sourceActive) {
+      ? { ...snapshot, inputLevel: nextLevel, inputSourceActive: nextSourceActive }
+      : { ...snapshot, outputLevel: nextLevel, outputSourceActive: nextSourceActive });
+    const channelListeners = listeners[channel];
+    if (channelListeners.size > 0) {
+      const published = Object.freeze({ level: nextLevel, sourceActive: nextSourceActive });
+      for (const listener of channelListeners) listener(published);
+    }
+    if (previousSourceActive !== nextSourceActive) {
       sourceActivitySnapshot = Object.freeze({
         inputSourceActive: snapshot.inputSourceActive,
         outputSourceActive: snapshot.outputSourceActive,
@@ -131,7 +136,7 @@ export function createVoiceRuntimeLevelStore(
   const resetIfOwned = (channel: VoiceRuntimeLevelChannel, token: symbol): void => {
     if (activeToken[channel] !== token) return;
     cancelStaleTimer(channel);
-    publish(channel, { level: 0, sourceActive: true });
+    publish(channel, 0, true);
   };
 
   return Object.freeze({
@@ -141,21 +146,21 @@ export function createVoiceRuntimeLevelStore(
       const token = Symbol(`${channel}:${normalizedSourceId}`);
       cancelStaleTimer(channel);
       activeToken[channel] = token;
-      publish(channel, { level: 0, sourceActive: true });
+      publish(channel, 0, true);
 
       return Object.freeze({
         write: (sample: number) => {
           if (activeToken[channel] !== token) return;
           lastWriteAt[channel] = Date.now();
-          const next = smoothLevel(read(channel).level, normalizeVoiceRuntimeLevel(sample));
-          publish(channel, { level: next, sourceActive: true });
+          const next = smoothLevel(readLevel(channel), normalizeVoiceRuntimeLevel(sample));
+          publish(channel, next, true);
           if (next > 0 && staleTimer[channel] === null) {
             const expire = (): void => {
               staleTimer[channel] = null;
               if (activeToken[channel] !== token) return;
               const remaining = staleAfterMs - (Date.now() - lastWriteAt[channel]);
               if (remaining > 0) staleTimer[channel] = setTimer(expire, remaining);
-              else publish(channel, { level: 0, sourceActive: true });
+              else publish(channel, 0, true);
             };
             staleTimer[channel] = setTimer(expire, staleAfterMs);
           }
@@ -165,7 +170,7 @@ export function createVoiceRuntimeLevelStore(
           if (activeToken[channel] !== token) return;
           cancelStaleTimer(channel);
           activeToken[channel] = null;
-          publish(channel, { level: 0, sourceActive: false });
+          publish(channel, 0, false);
         },
       });
     },

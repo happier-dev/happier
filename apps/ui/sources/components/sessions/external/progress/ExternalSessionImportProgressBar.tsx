@@ -14,7 +14,7 @@ export const ExternalSessionImportProgressBar = React.memo(function ExternalSess
     const reducedMotion = useReducedMotionPreference();
     const initialRatio = props.ratio === null ? 0 : Math.max(0, Math.min(1, props.ratio));
     const greatestRatioRef = React.useRef(initialRatio);
-    const animatedRatio = React.useRef(new Animated.Value(initialRatio)).current;
+    const [animatedRatio] = React.useState(() => new Animated.Value(initialRatio));
 
     React.useEffect(() => {
         if (props.ratio === null) return;
@@ -59,6 +59,19 @@ export const ExternalSessionImportProgressBar = React.memo(function ExternalSess
         );
     }
 
+    const determinateFillStyle = React.useMemo(
+        () => [
+            styles.determinateFill,
+            {
+                width: animatedRatio.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: ['0%', '100%'],
+                }),
+            },
+        ],
+        [animatedRatio],
+    );
+
     return (
         <View
             testID="external-session-operation-progress-determinate"
@@ -67,17 +80,7 @@ export const ExternalSessionImportProgressBar = React.memo(function ExternalSess
             accessibilityLabel={props.accessibilityLabel}
             accessibilityValue={accessibilityValue}
         >
-            <Animated.View
-                style={[
-                    styles.determinateFill,
-                    {
-                        width: animatedRatio.interpolate({
-                            inputRange: [0, 1],
-                            outputRange: ['0%', '100%'],
-                        }),
-                    },
-                ]}
-            />
+            <Animated.View style={determinateFillStyle} />
         </View>
     );
 });

@@ -4,7 +4,7 @@ import {
   type VoicePcmCapture,
   type VoicePcmCaptureLease,
 } from '@happier-dev/audio-stream-native';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64 } from '@/encryption/base64';
 import { VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT } from '@happier-dev/protocol/voice/runtimeConfig';
 
 import { classifyVoiceMachineError, createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
@@ -43,14 +43,22 @@ function normalizePositiveInteger(value: number | null | undefined, fallback: nu
 
 function decodePcm16Base64(value: unknown): Uint8Array | null {
   if (typeof value !== 'string') return null;
-  const normalized = value.trim();
+  const rawLength = value.length;
+  if (rawLength === 0) return null;
+  const normalized = value.charCodeAt(0) <= 32 || value.charCodeAt(rawLength - 1) <= 32
+    ? value.trim()
+    : value;
   // Native capture produces base64; its decoder owns alphabet handling.
   if (normalized.length === 0 || normalized.length % 4 !== 0) return null;
   const padding = normalized.endsWith('==') ? 2 : normalized.endsWith('=') ? 1 : 0;
   const byteLength = normalized.length / 4 * 3 - padding;
   if (byteLength <= 0 || byteLength % 2 !== 0) return null;
-  const decoded = decodeBase64(normalized, 'base64');
-  return decoded.byteLength === byteLength && decoded.byteLength % 2 === 0 ? decoded : null;
+  try {
+    const decoded = decodeBase64(normalized, 'base64');
+    return decoded.byteLength === byteLength && decoded.byteLength % 2 === 0 ? decoded : null;
+  } catch {
+    return null;
+  }
 }
 
 export function createDaemonSpeechPcmCapture(options: DaemonSpeechPcmCaptureOptions): DaemonSpeechPcmCapture {

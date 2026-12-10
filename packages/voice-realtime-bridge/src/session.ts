@@ -10,7 +10,35 @@ export type Providers = { stt: Stt; llm: Llm; tts: TtsSession | null };
 type Output = { id: string; message: { role: 'assistant'; content: string; tool_calls?: ToolCall[] }; segments: { endMs: number; text: string }[] };
 type Send = (type: string, fields?: object) => void;
 
-const CANONICAL_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$/;
+const BASE64_VALUE_TABLE = (() => {
+  const table = new Int8Array(128).fill(-1);
+  for (let i = 0; i < 26; i += 1) table[65 + i] = i;
+  for (let i = 0; i < 26; i += 1) table[97 + i] = 26 + i;
+  for (let i = 0; i < 10; i += 1) table[48 + i] = 52 + i;
+  table[43] = 62; // +
+  table[47] = 63; // /
+  return table;
+})();
+
+function isCanonicalPaddedBase64(value: string): boolean {
+  const length = value.length;
+  if (length === 0 || (length & 3) !== 0) return false;
+  const padding = value.charCodeAt(length - 1) === 61
+    ? (value.charCodeAt(length - 2) === 61 ? 2 : 1)
+    : 0;
+  const dataEnd = length - padding;
+  for (let i = 0; i < dataEnd; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 128 || BASE64_VALUE_TABLE[code]! < 0) return false;
+  }
+  if (padding === 2) {
+    return (BASE64_VALUE_TABLE[value.charCodeAt(dataEnd - 1)]! & 0x0f) === 0;
+  }
+  if (padding === 1) {
+    return (BASE64_VALUE_TABLE[value.charCodeAt(dataEnd - 1)]! & 0x03) === 0;
+  }
+  return true;
+}
 // {"messages":,"tools":} is 22 ASCII bytes; used for exact byte-length context budgeting.
 const CONTEXT_ENVELOPE_OVERHEAD_BYTES = 22;
 
@@ -400,15 +428,18 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         case 'input_audio_buffer.append': {
           if (dictation && input?.committed) throw new Error();
           const audio = string(event.audio);
-          if (audio.length === 0 || audio.length % 4 !== 0 || !CANONICAL_BASE64_RE.test(audio)) throw new Error();
+          if (!isCanonicalPaddedBase64(audio)) throw new Error();
           const pcm = Buffer.from(audio, 'base64');
           if (pcm.length === 0 || pcm.length % 2 !== 0) throw new Error();
           if (!admitAudio(pcm.length)) return stop('voice_audio_rate_limit');
           if (inputAudioBytes + pcm.length > limits.maxBufferedAudioBytes) return stop('voice_audio_buffer_limit');
           inputAudioBytes += pcm.length;
-          const refusal = providerBudgetRefusal({ ...usage, sttAudioBytes: usage.sttAudioBytes + pcm.length }, budget);
-          if (refusal) return stop(refusal);
           usage.sttAudioBytes += pcm.length;
+          const refusal = providerBudgetRefusal(usage, budget);
+          if (refusal) {
+            usage.sttAudioBytes -= pcm.length;
+            return stop(refusal);
+          }
           input ??= { id: randomUUID(), speaking: false, committed: false, requested: false, partial: '' };
           stt ??= providers.stt(onStt, { detectTurns, finishOnCommit: dictation });
           stt.append(pcm);

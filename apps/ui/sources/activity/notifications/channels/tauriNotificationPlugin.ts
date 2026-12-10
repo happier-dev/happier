@@ -1,8 +1,4 @@
-import {
-    isPermissionGranted as pluginIsPermissionGranted,
-    requestPermission as pluginRequestPermission,
-    sendNotification as pluginSendNotification,
-} from '@tauri-apps/plugin-notification';
+import type { requestPermission as pluginRequestPermission } from '@tauri-apps/plugin-notification';
 import { invokeDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -31,23 +27,33 @@ type TauriNotificationModule = {
     sendNotification: (payload: { title: string; body: string }) => void;
 };
 
-const plugin: TauriNotificationModule = {
-    isPermissionGranted: pluginIsPermissionGranted,
-    requestPermission: pluginRequestPermission,
-    sendNotification: pluginSendNotification,
-};
+let notificationPluginPromise: Promise<TauriNotificationModule> | null = null;
+
+function loadTauriNotificationPlugin(): Promise<TauriNotificationModule> {
+    if (!notificationPluginPromise) {
+        notificationPluginPromise = import('@tauri-apps/plugin-notification').then((mod) => ({
+            isPermissionGranted: mod.isPermissionGranted,
+            requestPermission: mod.requestPermission,
+            sendNotification: mod.sendNotification,
+        })).catch((error) => {
+            notificationPluginPromise = null;
+            throw error;
+        });
+    }
+    return notificationPluginPromise;
+}
 
 export async function isPermissionGranted(): Promise<boolean> {
-    return await plugin.isPermissionGranted();
+    return await (await loadTauriNotificationPlugin()).isPermissionGranted();
 }
 
 export async function requestPermission(): Promise<NotificationPermission> {
-    return await plugin.requestPermission();
+    return await (await loadTauriNotificationPlugin()).requestPermission();
 }
 
 export async function sendNotification(payload: { title: string; body: string; interaction?: DesktopNotificationInteraction }): Promise<void> {
     if (!payload.interaction) {
-        plugin.sendNotification(payload);
+        (await loadTauriNotificationPlugin()).sendNotification(payload);
         return;
     }
     const serverId = payload.interaction.data.serverId;

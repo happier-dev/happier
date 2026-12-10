@@ -1,3 +1,4 @@
+import { decodeBase64 } from '@/encryption/base64';
 import {
     captureDesktopBrowserSnapshot,
     type DesktopBrowserCaptureSnapshotResult,
@@ -8,19 +9,7 @@ import type { BrowserAnnotationCaptureProvider } from './types';
 
 function decodeBase64ToBytes(base64: string): Uint8Array | null {
     try {
-        if (typeof atob === 'function') {
-            const binary = atob(base64);
-            const bytes = new Uint8Array(binary.length);
-            for (let i = 0; i < binary.length; i += 1) {
-                bytes[i] = binary.charCodeAt(i);
-            }
-            return bytes;
-        }
-        const globalBuffer = (globalThis as { Buffer?: { from(data: string, encoding: string): Uint8Array } }).Buffer;
-        if (globalBuffer) {
-            return new Uint8Array(globalBuffer.from(base64, 'base64'));
-        }
-        return null;
+        return decodeBase64(base64, 'base64');
     } catch {
         return null;
     }

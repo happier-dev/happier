@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View, type ViewStyle } from 'react-native';
-import Animated, { runOnJS, useAnimatedStyle, useFrameCallback, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { runOnJS, useAnimatedStyle, useFrameCallback, useSharedValue, withTiming, type FrameInfo } from 'react-native-reanimated';
 import type { BotMotion } from '@happier-dev/protocol/account/settings/accountSettings';
 
 import { createSessionFinishedRippleObserver } from '@/components/atmosphere/sessionFinishedRippleObserver';
@@ -113,7 +113,7 @@ export function BotFaceMotion(props: Readonly<{
   const looks = props.look === true;
   const [look, setLook] = React.useState<-1 | 0 | 1>(0);
   const lastLook = useSharedValue<-1 | 0 | 1>(0);
-  const latest = React.useRef<{ eligible: boolean; start: (kind: BotFaceReaction) => void }>({ eligible, start: () => {} });
+  const latest = React.useRef<{ eligible: boolean; start: (kind: BotFaceReaction) => void } | null>(null);
   const [mouths, setMouths] = React.useState({ from: props.mood, to: props.mood });
   const restingMouth = React.useRef(props.mood);
   restingMouth.current = props.mood;
@@ -144,7 +144,7 @@ export function BotFaceMotion(props: Readonly<{
     setMouths(restMouths);
     frameRef.current?.setActive(false);
   }, []);
-  const frame = useFrameCallback(info => {
+  const onFrame = React.useCallback((info: FrameInfo) => {
     'worklet';
     const kind = reaction.get();
     elapsed.set(elapsed.get() + (info.timeSincePreviousFrame ?? 16));
@@ -167,7 +167,8 @@ export function BotFaceMotion(props: Readonly<{
       currentPose.set(BOT_FACE_REST);
       runOnJS(finish)();
     }
-  }, false);
+  }, [currentPose, elapsed, faceSize, finish, from, grain, lastLook, lastPose, looks, posed, reaction, restingFade]);
+  const frame = useFrameCallback(onFrame, false);
   frameRef.current = frame;
   const start = React.useCallback((kind: BotFaceReaction) => {
     from.set(currentPose.get());
@@ -180,7 +181,12 @@ export function BotFaceMotion(props: Readonly<{
     setPlaying(true);
     frame.setActive(true);
   }, [currentPose, elapsed, frame, from, reaction]);
-  latest.current = { eligible, start };
+  if (latest.current === null) {
+    latest.current = { eligible, start };
+  } else {
+    latest.current.eligible = eligible;
+    latest.current.start = start;
+  }
   // Hiding the app only pauses the frame clock: a moment holds where it is and resumes on return, so no face renders
   // (or swaps in its loop) for nobody. Losing on-screen eligibility still ends the moment at rest.
   useHostActivelyViewedEffect((viewed) => {
@@ -212,7 +218,7 @@ export function BotFaceMotion(props: Readonly<{
       if (hovered.current) return;
       hovered.current = true;
     }
-    if (!latest.current.eligible) return;
+    if (!latest.current?.eligible) return;
     const playing = reaction.get();
     if (playing === 'working' || playing === 'needsYou' || playing === 'done' || playing === 'failed') return;
     latest.current.start('perk');
@@ -221,8 +227,8 @@ export function BotFaceMotion(props: Readonly<{
 
   const observe = React.useMemo(() => createSessionFinishedRippleObserver(
     () => {},
-    () => latest.current.start('done'),
-    () => latest.current.start('failed'),
+    () => latest.current?.start('done'),
+    () => latest.current?.start('failed'),
   ), []);
   React.useEffect(() => {
     const changed = previousMood.current !== props.mood;
@@ -257,7 +263,7 @@ export function BotFaceMotion(props: Readonly<{
     const handle = registerBotFaceBrain({
       seed, mode: brainMode, turns, mood: restingMouth.current,
       onLook: setBrainLook,
-      onGesture: gesture => { if (reaction.get() === null) latest.current.start(gesture); },
+      onGesture: gesture => { if (reaction.get() === null) latest.current?.start(gesture); },
       locate: () => {
         const node = ref.current as unknown as { getBoundingClientRect?: () => DOMRect } | null;
         const box = node?.getBoundingClientRect?.();
@@ -274,7 +280,7 @@ export function BotFaceMotion(props: Readonly<{
       if (host?.matches?.(':focus-visible') === false) return; // a click's focus is not keyboard focus
       handle.setFocused(true);
       const playing = reaction.get();
-      if (latest.current.eligible && playing !== 'working' && playing !== 'needsYou' && playing !== 'done' && playing !== 'failed') latest.current.start('perk');
+      if (latest.current?.eligible && playing !== 'working' && playing !== 'needsYou' && playing !== 'done' && playing !== 'failed') latest.current.start('perk');
     };
     const onBlur = () => handle.setFocused(false);
     host?.addEventListener('focus', onFocus);
@@ -354,6 +360,7 @@ export function BotFaceMotion(props: Readonly<{
     const kind = reaction.get();
     return { opacity: kind && elapsed.get() < (botFaceMoment(kind).markerAtMs ?? 0) ? 0 : 1 };
   }, [elapsed, reaction]);
+  const markerOverlayStyle = React.useMemo(() => [MARKER_OVERLAY_STYLE, markerStyle], [markerStyle]);
   return <>
     <Animated.View ref={ref} collapsable={false} onLayout={measure} style={style}
       onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}
@@ -366,6 +373,6 @@ export function BotFaceMotion(props: Readonly<{
       {props.children(mouths.to, pose ? { channels: pose.channels, from: mouths.from, to: mouths.to, u: pose.u } : null, layers)}
     </Animated.View> : null}
     </Animated.View>
-    {props.marker ? <Animated.View pointerEvents="none" style={[MARKER_OVERLAY_STYLE, markerStyle]}>{props.marker}</Animated.View> : null}
+    {props.marker ? <Animated.View pointerEvents="none" style={markerOverlayStyle}>{props.marker}</Animated.View> : null}
   </>;
 }

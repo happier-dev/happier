@@ -151,6 +151,26 @@ export const HomeOrbitBotMoon = React.memo(function HomeOrbitBotMoon(
     setSparking(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eligible]);
+  React.useEffect(() => () => {
+    frame.setActive(false);
+    cancelAnimation(sparkProgress);
+    cancelAnimation(park);
+  }, [frame, park, sparkProgress]);
+  const moonStyle = React.useMemo(
+    () => [styles.moon, { width: size, height: size }, style],
+    [size, style],
+  );
+  const labelBoxStyle = React.useMemo(
+    () => [
+      styles.label,
+      {
+        top: size + HOME_ORBIT_BOT_LABEL_GAP_PX,
+        left: size / 2 - moon.labelWidth / 2,
+        width: moon.labelWidth,
+      },
+    ],
+    [moon.labelWidth, size],
+  );
   return (
     <>
       {moon.speed > 0 && moon.park === null
@@ -186,7 +206,7 @@ export const HomeOrbitBotMoon = React.memo(function HomeOrbitBotMoon(
           ))
         : null}
       <Animated.View
-        style={[styles.moon, { width: size, height: size }, style]}
+        style={moonStyle}
         pointerEvents="box-none"
       >
         <Pressable
@@ -202,10 +222,7 @@ export const HomeOrbitBotMoon = React.memo(function HomeOrbitBotMoon(
         {props.label && moon.labelWidth > 0 ? (
           <View
             pointerEvents="none"
-            style={[
-              styles.label,
-              { top: size + HOME_ORBIT_BOT_LABEL_GAP_PX, left: size / 2 - moon.labelWidth / 2, width: moon.labelWidth },
-            ]}
+            style={labelBoxStyle}
           >
             <Text
               variant="meta"

@@ -15,11 +15,11 @@ export const WallpaperHaze = React.memo(function WallpaperHaze(props: Readonly<{
     const request = backdropRenderRequest({ source: props.source, size: quarter, ...props.job }, 1);
     const key = backdropRequestKey(request);
     const [renderedSource, setRenderedSource] = React.useState<{ uri: string; render: NativeBackdropRender } | null>(null);
-    const owned = React.useRef(new Set<NativeBackdropRender>());
+    const [owned] = React.useState(() => new Set<NativeBackdropRender>());
     React.useLayoutEffect(() => {
-        for (const render of owned.current) if (render !== renderedSource?.render) { render.release(); owned.current.delete(render); }
-    }, [renderedSource]);
-    React.useEffect(() => () => { for (const render of owned.current) render.release(); owned.current.clear(); }, []);
+        for (const render of owned) if (render !== renderedSource?.render) { render.release(); owned.delete(render); }
+    }, [owned, renderedSource]);
+    React.useEffect(() => () => { for (const render of owned) render.release(); owned.clear(); }, [owned]);
     const source = useImage(renderedSource?.uri ?? null);
     const [image, setImage] = React.useState<SkImage | null>(null);
     const [error, setError] = React.useState<unknown>(null);
@@ -31,11 +31,11 @@ export const WallpaperHaze = React.memo(function WallpaperHaze(props: Readonly<{
         const render = acquireNativeBackdrop(latest.current);
         void render.promise.then(uri => {
             if (!live) return;
-            owned.current.add(render);
+            owned.add(render);
             setRenderedSource({ uri, render });
         }, error => { render.release(); if (live) setError(error); });
-        return () => { live = false; if (!owned.current.has(render)) render.release(); };
-    }, [key, props.source, state.visible, resizing]);
+        return () => { live = false; if (!owned.has(render)) render.release(); };
+    }, [key, owned, props.source, state.visible, resizing]);
     const { width, height } = state.geometry.size;
     const { x, y } = props.focus;
     // The composition is derived each render; its content, not its identity, decides a redraw.

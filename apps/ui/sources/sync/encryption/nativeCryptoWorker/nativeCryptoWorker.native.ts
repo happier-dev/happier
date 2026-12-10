@@ -1,5 +1,5 @@
 import { requireNativeModule } from 'expo-modules-core';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import type { XWingBoxOpenInput } from '@happier-dev/protocol/crypto/xWingBoxV1';
