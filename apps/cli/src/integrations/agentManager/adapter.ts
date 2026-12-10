@@ -30,7 +30,7 @@ export function createAgentManagerTerminalHostAdapter(params: Readonly<{
   async function dispose(handle: TerminalHostHandle): Promise<void> {
     const identity = readAgentManagerTerminalIdentity(handle);
     if (!identity) throw new Error('Agent Manager terminal identity is incomplete');
-    await params.client.closeTerminal(identity.terminalId);
+    await params.client.closeTerminal(identity.terminalId, identity.socketPath);
     const liveness = await tmuxFor(handle).evaluateLiveness(handle);
     if (liveness.paneDead !== true || liveness.probeInconclusive) {
       throw new Error('Agent Manager could not confirm the terminal stopped');

@@ -119,7 +119,7 @@ vi.mock('node:child_process', async (importOriginal) => {
             });
             return child;
         }), {
-            [Symbol.for('nodejs.util.promisify.custom')]: async (binary: string, args: readonly string[]) => {
+            [Symbol.for('nodejs.util.promisify.custom')]: async (binary: string, args: readonly string[], options?: { env?: NodeJS.ProcessEnv }) => {
                 if (binary === 'tmux' && !inventory.tmuxEnabled) throw Object.assign(new Error('not installed'), { code: 'ENOENT' });
                 const manager = inventory.agentManager;
                 if (manager && binary === 'agent-manager') {
@@ -130,7 +130,10 @@ vi.mock('node:child_process', async (importOriginal) => {
                     }
                     if (args[0] === 'terminal' && args[2] === '0123abcd') {
                         if (args[1] === 'send') manager.command = args[args.indexOf('--command') + 1];
-                        if (args[1] === 'close') manager.live = false;
+                        // Agent Manager can remove the row even if tmux looks on the wrong server.
+                        if (args[1] === 'close' && options?.env?.TMUX_TMPDIR === dirname(dirname(manager.socketPath))) {
+                            manager.live = false;
+                        }
                         return { stdout: '', stderr: '' };
                     }
                     throw new Error('Unexpected Agent Manager command');
@@ -968,10 +971,10 @@ describe('plugin terminal-host creation rollback', () => {
         }));
     });
 
-    it.skipIf(process.platform === 'win32')('creates and retires a Claude session terminal in Agent Manager', async () => {
+    it.skipIf(process.platform === 'win32')('retires a Claude Agent Manager terminal on its recorded socket despite a different ambient root', async () => {
         await withTempDir('plugin-agent-manager-', async happyHomeDir => {
             const sessionId = 'claude-on-agent-manager';
-            const manager = { socketPath: join(happyHomeDir, 'agentmgr'), live: false,
+            const manager = { socketPath: join(happyHomeDir, 'tmux-root', `tmux-${process.getuid?.()}`, 'agentmgr'), live: false,
                 command: undefined as string | undefined, specPath: undefined as string | undefined };
             inventory.agentManager = manager;
             inventory.tmuxEnabled = true;

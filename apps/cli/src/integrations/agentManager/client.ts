@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { basename, dirname } from 'node:path';
 import { promisify } from 'node:util';
 import {
   AGENT_MANAGER_TERMINAL_ID_PATTERN, readAgentManagerTerminalIdentity, type AgentManagerTerminalIdentity,
@@ -29,27 +30,37 @@ export async function resolveAgentManagerRuntimeBinary(environment: NodeJS.Proce
   }
 }
 
-export type AgentManagerExec = (file: string, args: readonly string[]) => Promise<string>;
+export type AgentManagerExec = (file: string, args: readonly string[], environment: NodeJS.ProcessEnv) => Promise<string>;
 
 export function createAgentManagerClient(params: Readonly<{
   binary: string | (() => Promise<string | null>);
   environment: NodeJS.ProcessEnv;
   exec?: AgentManagerExec;
 }>) {
-  const exec: AgentManagerExec = params.exec ?? (async (file, args) => (await execFileAsync(file, [...args], {
-    env: params.environment, timeout: resolveTmuxCommandTimeoutMs(params.environment), windowsHide: true,
+  const exec: AgentManagerExec = params.exec ?? (async (file, args, environment) => (await execFileAsync(file, [...args], {
+    env: environment, timeout: resolveTmuxCommandTimeoutMs(environment), windowsHide: true,
   })).stdout);
-  const execute = async (args: readonly string[]) => {
+  const execute = async (args: readonly string[], environment = params.environment) => {
     const binary = typeof params.binary === 'string' ? params.binary : await params.binary();
     if (!binary) throw new Error(AGENT_MANAGER_INSTALLATION_REQUIRED);
-    return await exec(binary, args);
+    return await exec(binary, args, environment);
   };
   const requireTerminalId = (id: string) => {
     if (!AGENT_MANAGER_TERMINAL_ID_PATTERN.test(id)) throw new Error('Invalid Agent Manager terminal id');
     return id;
   };
-  const closeTerminal = async (terminalId: string): Promise<void> => {
-    await execute(['terminal', 'close', requireTerminalId(terminalId)]);
+  const closeTerminal = async (terminalId: string, socketPath?: string): Promise<void> => {
+    const args = ['terminal', 'close', requireTerminalId(terminalId)];
+    if (!socketPath) {
+      await execute(args);
+      return;
+    }
+    // A close on the wrong tmux server can discard the vendor row and leave the pane alive.
+    const socketDirectory = dirname(socketPath);
+    if (basename(socketPath) !== AGENT_MANAGER_TMUX_SOCKET || basename(socketDirectory) !== `tmux-${process.getuid?.()}`) {
+      throw new Error('Agent Manager terminal socket does not match the local named server');
+    }
+    await execute(args, { ...params.environment, TMUX_TMPDIR: dirname(socketDirectory) });
   };
 
   return {
@@ -67,7 +78,7 @@ export function createAgentManagerClient(params: Readonly<{
         const [socketPath, paneId] = (await exec(tmux, [
           ...args, '-L', AGENT_MANAGER_TMUX_SOCKET, 'display-message', '-p', '-t',
           `=${sessionName}:`, '#{socket_path}\t#{window_id}',
-        ])).trimEnd().split('\t');
+        ], params.environment)).trimEnd().split('\t');
         const identity = readAgentManagerTerminalIdentity({ terminalId, sessionName, paneId, socketPath });
         if (!identity) throw new Error('Agent Manager did not report the new terminal window');
         return identity;

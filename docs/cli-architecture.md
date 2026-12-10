@@ -9900,8 +9900,9 @@ binds their terminal or provider-attach surface into the existing mode loop.
 Agent Manager is an explicit terminal-host preference. Its adapter creates a terminal
 row, uses the one-shot private launch handoff, and records the row id, its tmux
 session and window, and the private server socket. The existing tmux transport
-services control and liveness against that exact socket. Cleanup closes the Agent
-Manager row and requires positive absence at the recorded tmux target.
+services control and liveness against that exact socket. Cleanup uses the recorded
+socket to select Agent Manager’s tmux root for Close and confirms the terminal
+is gone at the same target.
 
 Herdr Core is an explicit terminal-host preference for the unified Claude
 runtime. The daemon checks the exact endpoint selected by the Session's launch
