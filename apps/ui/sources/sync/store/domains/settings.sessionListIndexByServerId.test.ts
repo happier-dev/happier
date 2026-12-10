@@ -5,64 +5,21 @@ beforeEach(() => {
     vi.clearAllMocks();
 });
 
-function mockSettingsDomainPersistence(): void {
-    vi.doMock('../../domains/state/persistence', () => ({
-        loadSettings: vi.fn(() => ({
-            settings: {
-                preferredLanguage: 'en',
-                groupInactiveSessionsByProject: false,
-                sessionListActiveGroupingV1: 'project',
-                sessionListInactiveGroupingV1: 'date',
-            },
-            version: 1,
-        })),
-        saveSettings: vi.fn(),
-        loadLocalSettings: vi.fn(() => ({})),
-        saveLocalSettings: vi.fn(),
-        loadPurchases: vi.fn(() => ({})),
-        savePurchases: vi.fn(),
-        loadProfile: vi.fn(() => ({ id: 'account-a' })),
-        saveProfile: vi.fn(),
-        loadSessionDrafts: vi.fn(() => ({})),
-        loadSessionLastViewed: vi.fn(() => ({})),
-        loadSessionModelModeUpdatedAts: vi.fn(() => ({})),
-        loadSessionModelModes: vi.fn(() => ({})),
-        loadSessionPermissionModeUpdatedAts: vi.fn(() => ({})),
-        loadSessionPermissionModes: vi.fn(() => ({})),
-        loadSessionReviewCommentsDrafts: vi.fn(() => ({})),
-        loadWorkspaceReviewCommentsDrafts: vi.fn(() => ({})),
-        saveSessionDrafts: vi.fn(),
-        saveSessionLastViewed: vi.fn(),
-        saveSessionModelModeUpdatedAts: vi.fn(),
-        saveSessionModelModes: vi.fn(),
-        saveSessionPermissionModeUpdatedAts: vi.fn(),
-        saveSessionPermissionModes: vi.fn(),
-        saveSessionReviewCommentsDrafts: vi.fn(),
-        saveWorkspaceReviewCommentsDrafts: vi.fn(),
-    }));
-    vi.doMock('../../domains/state/accountSettingsPersistence', () => ({
-        prepareAccountSettingsScopeForActivation: vi.fn(),
-        loadAccountSettings: vi.fn(() => ({
-            settings: {
-                preferredLanguage: 'en',
-                groupInactiveSessionsByProject: true,
-                sessionListActiveGroupingV1: 'project',
-                sessionListInactiveGroupingV1: 'project',
-            },
-            version: 2,
-        })),
-        saveAccountSettings: vi.fn(),
-    }));
+async function seedSettingsDomainPersistence(): Promise<void> {
     vi.doMock('@/track', () => ({
         tracking: {
             capture: vi.fn(),
         },
     }));
+    const { clearPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+    const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+    const { saveSettings } = await import('@/sync/domains/state/settingsPersistence');
+    clearPersistenceStorage();
+    saveSettings({ ...settingsDefaults, sessionListLayoutV1: 'recent_activity' }, 1);
 }
 
 describe('settings domain: sessionListIndexByServerId', () => {
     it('updates sessionListIndexByServerId for the active server when session-list settings change', async () => {
-        mockSettingsDomainPersistence();
         vi.doMock('@/sync/domains/state/storageStore', () => ({
             storage: {
                 getState: vi.fn(() => ({})),
@@ -73,6 +30,7 @@ describe('settings domain: sessionListIndexByServerId', () => {
             getActiveServerSnapshot: () => ({ serverId: 'server-active', serverUrl: 'https://example.com', generation: 1 }),
         }));
 
+        await seedSettingsDomainPersistence();
         const { createSettingsDomain } = await import('./settings');
 
         type TestState = {
@@ -93,8 +51,7 @@ describe('settings domain: sessionListIndexByServerId', () => {
         let state: any = {
             settings: {
                 preferredLanguage: 'en',
-                sessionListActiveGroupingV1: 'project',
-                sessionListInactiveGroupingV1: 'date',
+                sessionListLayoutV1: 'recent_activity',
             },
             settingsVersion: 1,
             localSettings: {},
@@ -140,14 +97,13 @@ describe('settings domain: sessionListIndexByServerId', () => {
         // rebuild the session-list index.
         expect(state.sessionListIndexByServerId['server-active']).toBeUndefined();
 
-        state.applySettingsLocal({ sessionListInactiveGroupingV1: 'project' });
+        state.applySettingsLocal({ sessionListLayoutV1: 'projects' });
 
         expect(Array.isArray(state.sessionListIndexByServerId['server-active'])).toBe(true);
         expect(state.sessionListIndexByServerId['server-active']?.length ?? 0).toBeGreaterThan(0);
     });
 
     it('updates sessionListIndexByServerId for the active server when scope activation changes session-list settings', async () => {
-        mockSettingsDomainPersistence();
         vi.doMock('@/sync/domains/state/storageStore', () => ({
             storage: {
                 getState: vi.fn(() => ({})),
@@ -158,13 +114,17 @@ describe('settings domain: sessionListIndexByServerId', () => {
             getActiveServerSnapshot: () => ({ serverId: 'server-active', serverUrl: 'https://example.com', generation: 1 }),
         }));
 
+        await seedSettingsDomainPersistence();
+        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+        const { saveAccountSettings, loadActiveAccountSettingsScope } = await import('@/sync/domains/state/accountSettingsPersistence');
+        const scope = { serverId: 'server-active', accountId: 'account-b' };
+        saveAccountSettings(scope, { ...settingsDefaults, sessionListLayoutV1: 'projects' }, 2);
         const { createSettingsDomain } = await import('./settings');
 
         let state: any = {
             settings: {
                 preferredLanguage: 'en',
-                sessionListActiveGroupingV1: 'project',
-                sessionListInactiveGroupingV1: 'date',
+                sessionListLayoutV1: 'recent_activity',
             },
             settingsVersion: 1,
             settingsScope: null,
@@ -205,8 +165,9 @@ describe('settings domain: sessionListIndexByServerId', () => {
         const domain = createSettingsDomain<any>({ set, get });
         state = { ...state, ...domain };
 
-        await state.activateSettingsScope({ serverId: 'server-active', accountId: 'account-b' });
+        await state.activateSettingsScope(scope);
 
+        expect(loadActiveAccountSettingsScope()).toEqual(scope);
         expect(Array.isArray(state.sessionListIndexByServerId['server-active'])).toBe(true);
         expect(state.sessionListIndexByServerId['server-active']?.length ?? 0).toBeGreaterThan(0);
     });
