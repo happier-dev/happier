@@ -205,6 +205,10 @@ function loadingMarkSweepAt(rhythm, since, readySince, R) {
 let sweepPrStamp = new Int32Array(0);
 let sweepPrVal = new Float64Array(0);
 let sweepStampId = 0;
+let sweepColStamp = new Int32Array(0);
+let sweepColIdx = new Int32Array(0);
+let sweepColDx2 = new Float64Array(0);
+let sweepColStampId = 0;
 
 function applySweepPass(out, sweptFrom, sweep, cx, cy, toward) {
     const count = out.count;
@@ -251,6 +255,24 @@ function applySweepPass(out, sweptFrom, sweep, cx, cy, toward) {
     }
     const cxMinusCy = cx - cy;
     const sdf = markSdfField();
+    const outW = out.width;
+    let colStampId = 0;
+    if (outW > 0 && outW <= 8192) {
+        if (sweepColStamp.length < outW) {
+            sweepColStamp = new Int32Array(outW);
+            sweepColIdx = new Int32Array(outW);
+            sweepColDx2 = new Float64Array(outW);
+            sweepColStampId = 0;
+        }
+        colStampId = ++sweepColStampId;
+        if (colStampId === 0x7fffffff) {
+            sweepColStamp.fill(0);
+            colStampId = sweepColStampId = 1;
+        }
+    }
+    let prevAy = -1;
+    let prevRowOff = 0;
+    let prevDy2 = 0;
     for (let at = sweptFrom; at < count; at++) {
         const at2 = at * 2;
         const ax = outAt[at2], ay = outAt[at2 + 1];
@@ -262,7 +284,7 @@ function applySweepPass(out, sweptFrom, sweep, cx, cy, toward) {
             if (sweepPrStamp[slot] === stampId) {
                 pr = sweepPrVal[slot];
             } else {
-                const u = (diff / dpr - cxMinusCy) / denom + 0.5;
+                const u = ((dpr === 1 ? diff : diff * 0.5) - cxMinusCy) / denom + 0.5;
                 const d = u - centre;
                 const sx = (d < 0 ? -d : d) / sweepHalf;
                 if (sx >= 1.6) {
@@ -308,12 +330,38 @@ function applySweepPass(out, sweptFrom, sweep, cx, cy, toward) {
             outGlyph[at] = glyphRampFirstTile + (next < 0 ? 0 : next >= rampLevels ? rampLevels - 1 : next);
             push = 0.15 * pr;
         } else if (glyph === glyphLatticeTile) {
-            const x = ax / dpr - cx, y = ay / dpr - cy;
-            const my = y / sweepR / markFit;
-            const by = my < -markReach ? -markReach : my > markReach ? markReach : my;
-            const dy = my - by;
-            const rowOff = Math.round((by + markTraceExtent) / markSdfSpan * markSdfMax) * markTraceSize;
-            const depth = outlineDepthMark1Row(x / sweepR, rowOff, dy * dy, sdf);
+            if (ay !== prevAy) {
+                prevAy = ay;
+                const y = (dpr === 1 ? ay : dpr === 2 ? ay * 0.5 : ay / dpr) - cy;
+                const my = y / sweepR / markFit;
+                const by = my < -markReach ? -markReach : my > markReach ? markReach : my;
+                const dy = my - by;
+                prevDy2 = dy * dy;
+                prevRowOff = Math.round((by + markTraceExtent) / markSdfSpan * markSdfMax) * markTraceSize;
+            }
+            let depth;
+            if (colStampId > 0 && ax < outW) {
+                let colIdx, dx2;
+                if (sweepColStamp[ax] === colStampId) {
+                    colIdx = sweepColIdx[ax];
+                    dx2 = sweepColDx2[ax];
+                } else {
+                    const x = (dpr === 1 ? ax : dpr === 2 ? ax * 0.5 : ax / dpr) - cx;
+                    const mx = x / sweepR / markFit;
+                    const bx = mx < -markReach ? -markReach : mx > markReach ? markReach : mx;
+                    const dx = mx - bx;
+                    dx2 = dx * dx;
+                    colIdx = Math.round((bx + markTraceExtent) / markSdfSpan * markSdfMax);
+                    sweepColStamp[ax] = colStampId;
+                    sweepColIdx[ax] = colIdx;
+                    sweepColDx2[ax] = dx2;
+                }
+                const val = sdf[prevRowOff + colIdx];
+                depth = (dx2 === 0 && prevDy2 === 0 ? val : val - Math.sqrt(dx2 + prevDy2)) * markFit;
+            } else {
+                const x = ax / dpr - cx;
+                depth = outlineDepthMark1Row(x / sweepR, prevRowOff, prevDy2, sdf);
+            }
             if (depth > 0) alpha *= 1 + 0.5 * pr;
             else {
                 const pk = -depth / 0.14;
@@ -594,7 +642,11 @@ function greyPalette(theme, ink) {
     let known = greyPalettes.get(ink);
     if (!known) greyPalettes.set(ink, known = {});
     if (known[theme]) return known[theme];
-    const { primary, secondary, tertiary, canvas } = ink;
+    // Clone potentially frozen RGB tuples into plain arrays so V8 keeps planet.mjs gradient/shadePlanetDot ICs monomorphic.
+    const primary = [ink.primary[0], ink.primary[1], ink.primary[2]];
+    const secondary = [ink.secondary[0], ink.secondary[1], ink.secondary[2]];
+    const tertiary = [ink.tertiary[0], ink.tertiary[1], ink.tertiary[2]];
+    const canvas = [ink.canvas[0], ink.canvas[1], ink.canvas[2]];
     const light = theme === 'light';
     const deep = mixRgb(primary, [0, 0, 0], markGreyLight.deepen);
     known[theme] = {
@@ -1026,7 +1078,7 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
             }
             const sx = at[0], sy = at[1];
             const crossesLimb = (soft || mark > 0) && Math.abs(depth) <= halfEdge;
-            const outerHaloOnly = !look && !crossesLimb && depth < washMinDepth && depth <= glyphMinDepth && distance >= 1;
+            const outerHaloOnly = !crossesLimb && depth < washMinDepth && depth <= glyphMinDepth && distance >= 1;
             if (outerHaloOnly && distance > maxHaloActiveDist) continue;
             let presence = 1;
             if (look) {
@@ -1047,7 +1099,7 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
             }
             const rx = sx * cosine - sy * sine, ry = sx * sine + sy * cosine;
             const shade = look
-                ? shadeMixedAt(rx, ry, i, j, shadeOut, -2)
+                ? shadeMixedAt(rx, ry, i, j, shadeOut, cellMinLight)
                 : shadePlanetDot(rx, ry, i, j, sample, shadeOut, cellMinLight);
             if (!shade) continue;
             const appearance = assembly === 1 ? 1 : radial

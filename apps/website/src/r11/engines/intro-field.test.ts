@@ -273,4 +273,51 @@ describe('intro field', () => {
     });
     expect(fillStyles).toContain(loadingMarkInkHex('light').secondary);
   });
+
+  it('remnant steady-state frames clear only drawn glyph bounds instead of full viewport', async () => {
+    media(false);
+    vi.useFakeTimers();
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 });
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { check: () => true } });
+    const clearCalls: Array<[number, number, number, number]> = [];
+    const ctx = {
+      setTransform: vi.fn(),
+      clearRect: vi.fn((x: number, y: number, w: number, h: number) => {
+        clearCalls.push([x, y, w, h]);
+      }),
+      drawImage: vi.fn(),
+      fillText: vi.fn(),
+      globalAlpha: 1,
+      textAlign: 'center',
+      textBaseline: 'middle',
+      font: '',
+      fillStyle: '',
+    };
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      ctx as unknown as CanvasRenderingContext2D,
+    );
+    const F = await load();
+    const r = F.createRemnant({
+      start: 3.5,
+      theme: () => 'dark',
+      free: () => () => true,
+      hero: document.body,
+    })!;
+    r.mount();
+    // Advance 3 steady-state frames and measure cleared pixel area on the 3rd frame.
+    for (let f = 0; f < 3; f++) {
+      clearCalls.length = 0;
+      now += 70;
+      vi.advanceTimersByTime(70);
+    }
+    const clearedArea = clearCalls.reduce((sum, [, , w, h]) => sum + w * h, 0);
+    const fullViewportArea = 1440 * 900;
+    expect(clearCalls.length).toBeGreaterThan(0);
+    expect(clearedArea).toBeLessThan(fullViewportArea * 0.05);
+    r.destroy();
+  });
 });

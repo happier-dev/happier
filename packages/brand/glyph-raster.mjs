@@ -527,7 +527,48 @@ export function warmGlyphMaskGeometry(mask) {
  * Software-composites `sprites` in source-over order into an initially-clear `image` buffer using
  * compiled stride-indexed atlas tiles. Returns whether any pixel was written and populates `dirtyOut`.
  */
-function rasterSpritesInto(image, u32, atlas, sprites, dirtyOut) {
+function measureSpriteBounds(atlas, sprites, frameW, frameH, out) {
+  const { at, glyph, rgba } = sprites;
+  const tiles = atlas.tiles;
+  const tileCount = tiles.length;
+  const spriteCount = glyph.length;
+  const halfW = atlas.W / 2;
+  const halfH = atlas.H / 2;
+  let minX = frameW;
+  let minY = frameH;
+  let maxX = 0;
+  let maxY = 0;
+  for (let i = 0; i < spriteCount; i++) {
+    if (rgba[i * 4 + 3] === 0) continue;
+    const glyphIndex = glyph[i];
+    if (glyphIndex >= tileCount) continue;
+    const tile = tiles[glyphIndex];
+    if (tile.count === 0) continue;
+    const left = Math.floor(at[i * 2] - halfW);
+    const top = Math.floor(at[i * 2 + 1] - halfH);
+    const bx0 = left + tile.minX;
+    const bx1 = left + tile.maxX;
+    const by0 = top + tile.minY;
+    const by1 = top + tile.maxY;
+    if (bx1 <= 0 || bx0 >= frameW || by1 <= 0 || by0 >= frameH) continue;
+    const c0x = bx0 < 0 ? 0 : bx0;
+    const c1x = bx1 > frameW ? frameW : bx1;
+    const c0y = by0 < 0 ? 0 : by0;
+    const c1y = by1 > frameH ? frameH : by1;
+    if (c0x < minX) minX = c0x;
+    if (c1x > maxX) maxX = c1x;
+    if (c0y < minY) minY = c0y;
+    if (c1y > maxY) maxY = c1y;
+  }
+  if (minX >= maxX || minY >= maxY) return false;
+  out.minX = minX;
+  out.minY = minY;
+  out.maxX = maxX;
+  out.maxY = maxY;
+  return true;
+}
+
+function rasterSpritesInto(image, u32, atlas, sprites, dirtyOut, originX = 0, originY = 0) {
   const { data, width, height } = image;
   const { at, glyph, rgba } = sprites;
   const tiles = atlas.tiles;
@@ -552,8 +593,8 @@ function rasterSpritesInto(image, u32, atlas, sprites, dirtyOut) {
     const count = tile.count;
     if (count === 0) continue;
 
-    const left = Math.floor(at[i * 2] - halfW);
-    const top = Math.floor(at[i * 2 + 1] - halfH);
+    const left = Math.floor(at[i * 2] - halfW) - originX;
+    const top = Math.floor(at[i * 2 + 1] - halfH) - originY;
     const boxMinX = left + tile.minX;
     const boxMaxX = left + tile.maxX;
     const boxMinY = top + tile.minY;
@@ -707,19 +748,27 @@ export function createGlyphFrameRaster({ doc = document, composed = doc.createEl
   let bc = null;
   let maskScratch = null;
   let msc = null;
+  let fadeCanvas = null;
+  let fc = null;
   let bodyImage = null;
   let clipCache = null;
 
   let image = null;
   let u32 = null;
+  let spriteOriginX = 0;
+  let spriteOriginY = 0;
   let prevSpriteMinY = 0;
   let prevSpriteMaxY = 0;
   let hasPrevSpriteDirty = false;
   let hasPrevComposedDirty = false;
+  let hasPrevFadeDirty = false;
   const prevComposedDirty = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  const prevFadeDirty = { w: 0, h: 0 };
+  const spriteBounds = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
   const spriteDirty = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
   const bodyBounds = { x0: 0, y0: 0, x1: 0, y1: 0 };
   const resultDirty = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  const ceil32 = (v) => ((v + 31) & ~31);
 
   function ensureClipCanvas(mask) {
     if (clipCache?.mask === mask) return clipCache.canvas;
@@ -850,30 +899,58 @@ export function createGlyphFrameRaster({ doc = document, composed = doc.createEl
     return true;
   }
 
-  function ensureSpriteImage(width, height) {
+  function ensureSpriteImage(needW, needH, allocW, allocH, maxW, maxH) {
     if (!spc) return false;
-    if (spriteCanvas.width !== width || spriteCanvas.height !== height) {
-      spriteCanvas.width = width;
-      spriteCanvas.height = height;
-      image = spc.createImageData(width, height);
+    let curW = spriteCanvas.width;
+    let curH = spriteCanvas.height;
+    const needGrow = !image || curW < needW || curH < needH;
+    const needShrink = !needGrow && (curW > maxW || curH > maxH);
+    if (needGrow || needShrink) {
+      const targetW = needGrow ? Math.max(curW, allocW) : allocW;
+      const targetH = needGrow ? Math.max(curH, allocH) : allocH;
+      const nextW = Math.min(maxW, ceil32(targetW));
+      const nextH = Math.min(maxH, ceil32(targetH));
+      if (spriteCanvas.width !== nextW || spriteCanvas.height !== nextH) {
+        spriteCanvas.width = nextW;
+        spriteCanvas.height = nextH;
+      }
+      image = spc.createImageData(nextW, nextH);
       u32 = LITTLE_ENDIAN && image.data?.buffer ? new Uint32Array(image.data.buffer) : null;
       hasPrevSpriteDirty = false;
       return true;
     }
-    if (!image || image.width !== width || image.height !== height) {
-      image = spc.createImageData(width, height);
-      u32 = LITTLE_ENDIAN && image.data?.buffer ? new Uint32Array(image.data.buffer) : null;
-      hasPrevSpriteDirty = false;
-    } else if (hasPrevSpriteDirty) {
-      image.data.fill(0, prevSpriteMinY * width * 4, prevSpriteMaxY * width * 4);
+    if (hasPrevSpriteDirty) {
+      if (u32) {
+        u32.fill(0, prevSpriteMinY * curW, prevSpriteMaxY * curW);
+      } else {
+        image.data.fill(0, prevSpriteMinY * curW * 4, prevSpriteMaxY * curW * 4);
+      }
       hasPrevSpriteDirty = false;
     }
     return true;
   }
 
   function prepareSprites(frame, atlas, sprites) {
-    if (!sprites.glyph.length || !ensureSpriteImage(frame.width, frame.height)) return false;
-    const hasSprites = rasterSpritesInto(image, u32, atlas, sprites, spriteDirty);
+    if (!sprites.glyph.length) return false;
+    if (!measureSpriteBounds(atlas, sprites, frame.width, frame.height, spriteBounds)) return false;
+    const ox = spriteBounds.minX;
+    const oy = spriteBounds.minY;
+    const bw = spriteBounds.maxX - ox;
+    const bh = spriteBounds.maxY - oy;
+    const clipRect = frame.body?.clip?.rect;
+    // Size with mark-halo headroom on first grow so steady-state breathing never resizes spriteCanvas.
+    const allocW = Math.min(
+      frame.width,
+      Math.max(bw + atlas.W, clipRect ? Math.ceil(clipRect.width * 1.36) : 0),
+    );
+    const allocH = Math.min(
+      frame.height,
+      Math.max(bh + atlas.H, clipRect ? Math.ceil(clipRect.height * 1.52) : 0),
+    );
+    if (!ensureSpriteImage(bw, bh, allocW, allocH, frame.width, frame.height)) return false;
+    spriteOriginX = ox;
+    spriteOriginY = oy;
+    const hasSprites = rasterSpritesInto(image, u32, atlas, sprites, spriteDirty, ox, oy);
     if (!hasSprites) return false;
     prevSpriteMinY = spriteDirty.minY;
     prevSpriteMaxY = spriteDirty.maxY;
@@ -915,14 +992,16 @@ export function createGlyphFrameRaster({ doc = document, composed = doc.createEl
     if (field && prepareSprites(frame, atlas, field.sprites)) {
       const dw = spriteDirty.maxX - spriteDirty.minX;
       const dh = spriteDirty.maxY - spriteDirty.minY;
+      const dx = spriteOriginX + spriteDirty.minX;
+      const dy = spriteOriginY + spriteDirty.minY;
       cc.drawImage(
         spriteCanvas,
         spriteDirty.minX,
         spriteDirty.minY,
         dw,
         dh,
-        spriteDirty.minX,
-        spriteDirty.minY,
+        dx,
+        dy,
         dw,
         dh,
       );
@@ -941,7 +1020,7 @@ export function createGlyphFrameRaster({ doc = document, composed = doc.createEl
         cc.drawImage(maskScratch, 0, 0, maskExtent[0], maskExtent[1]);
         cc.globalCompositeOperation = 'source-over';
       }
-      include(spriteDirty.minX, spriteDirty.minY, spriteDirty.maxX, spriteDirty.maxY);
+      include(dx, dy, dx + dw, dy + dh);
     }
 
     if (body && paintBodyOnto(cc, frame, body, 0, 0)) {
@@ -951,18 +1030,20 @@ export function createGlyphFrameRaster({ doc = document, composed = doc.createEl
     if (sprites.glyph.length > 0 && prepareSprites(frame, atlas, sprites)) {
       const dw = spriteDirty.maxX - spriteDirty.minX;
       const dh = spriteDirty.maxY - spriteDirty.minY;
+      const dx = spriteOriginX + spriteDirty.minX;
+      const dy = spriteOriginY + spriteDirty.minY;
       cc.drawImage(
         spriteCanvas,
         spriteDirty.minX,
         spriteDirty.minY,
         dw,
         dh,
-        spriteDirty.minX,
-        spriteDirty.minY,
+        dx,
+        dy,
         dw,
         dh,
       );
-      include(spriteDirty.minX, spriteDirty.minY, spriteDirty.maxX, spriteDirty.maxY);
+      include(dx, dy, dx + dw, dy + dh);
     }
 
     if (dMinX < dMaxX && dMinY < dMaxY) {
@@ -999,8 +1080,8 @@ export function createGlyphFrameRaster({ doc = document, composed = doc.createEl
           spriteDirty.minY,
           dw,
           dh,
-          destX + spriteDirty.minX,
-          destY + spriteDirty.minY,
+          destX + spriteOriginX + spriteDirty.minX,
+          destY + spriteOriginY + spriteDirty.minY,
           dw,
           dh,
         );
@@ -1009,8 +1090,92 @@ export function createGlyphFrameRaster({ doc = document, composed = doc.createEl
       return drew;
     }
 
-    // Group-opacity path (`alpha < 1` or masked field): composite into `composed` first so body
-    // and sprites fade together as one layer, then blit only the tight populated dirty rectangle.
+    // Group-opacity path without a masked field: composite into a tight grow-only `fadeCanvas`
+    // sized to the active mark/sprite union instead of allocating a full-viewport `composed` buffer.
+    if (!frame.field) {
+      const hasSprites = frame.sprites.glyph.length > 0 && prepareSprites(frame, atlas, frame.sprites);
+      let uMinX = frame.width;
+      let uMinY = frame.height;
+      let uMaxX = 0;
+      let uMaxY = 0;
+      if (hasSprites) {
+        uMinX = spriteOriginX + spriteDirty.minX;
+        uMinY = spriteOriginY + spriteDirty.minY;
+        uMaxX = spriteOriginX + spriteDirty.maxX;
+        uMaxY = spriteOriginY + spriteDirty.maxY;
+      }
+      if (frame.body) {
+        if (frame.body.clip && !frame.body.fadeMask) {
+          const { rect, mask } = frame.body.clip;
+          const geom = getMaskGeometry(mask);
+          if (!geom.empty && rect.width > 0 && rect.height > 0) {
+            const bx0 = Math.max(0, Math.floor(rect.x + geom.u0 * rect.width));
+            const by0 = Math.max(0, Math.floor(rect.y + geom.v0 * rect.height));
+            const bx1 = Math.min(frame.width, Math.ceil(rect.x + (geom.u0 + geom.uw) * rect.width));
+            const by1 = Math.min(frame.height, Math.ceil(rect.y + (geom.v0 + geom.vh) * rect.height));
+            if (bx0 < uMinX) uMinX = bx0;
+            if (by0 < uMinY) uMinY = by0;
+            if (bx1 > uMaxX) uMaxX = bx1;
+            if (by1 > uMaxY) uMaxY = by1;
+          }
+        } else {
+          uMinX = 0;
+          uMinY = 0;
+          uMaxX = frame.width;
+          uMaxY = frame.height;
+        }
+      }
+      if (uMinX >= uMaxX || uMinY >= uMaxY) return false;
+      const uw = uMaxX - uMinX;
+      const uh = uMaxY - uMinY;
+      if (!fadeCanvas) {
+        fadeCanvas = doc.createElement('canvas');
+        fc = fadeCanvas.getContext('2d');
+      }
+      if (fc) {
+        const curW = fadeCanvas.width;
+        const curH = fadeCanvas.height;
+        if (curW < uw || curH < uh || curW > frame.width || curH > frame.height) {
+          fadeCanvas.width = Math.min(frame.width, ceil32(Math.max(curW < uw ? uw : curW, uw)));
+          fadeCanvas.height = Math.min(frame.height, ceil32(Math.max(curH < uh ? uh : curH, uh)));
+          hasPrevFadeDirty = false;
+        } else if (hasPrevFadeDirty) {
+          fc.clearRect(0, 0, prevFadeDirty.w, prevFadeDirty.h);
+          hasPrevFadeDirty = false;
+        }
+        let drew = false;
+        if (frame.body && paintBodyOnto(fc, frame, frame.body, -uMinX, -uMinY)) {
+          drew = true;
+        }
+        if (hasSprites) {
+          const dw = spriteDirty.maxX - spriteDirty.minX;
+          const dh = spriteDirty.maxY - spriteDirty.minY;
+          fc.globalAlpha = 1;
+          fc.drawImage(
+            spriteCanvas,
+            spriteDirty.minX,
+            spriteDirty.minY,
+            dw,
+            dh,
+            spriteOriginX + spriteDirty.minX - uMinX,
+            spriteOriginY + spriteDirty.minY - uMinY,
+            dw,
+            dh,
+          );
+          drew = true;
+        }
+        if (!drew) return false;
+        prevFadeDirty.w = uw;
+        prevFadeDirty.h = uh;
+        hasPrevFadeDirty = true;
+        targetCtx.globalAlpha = alpha;
+        targetCtx.drawImage(fadeCanvas, 0, 0, uw, uh, destX + uMinX, destY + uMinY, uw, uh);
+        targetCtx.globalAlpha = 1;
+        return true;
+      }
+    }
+
+    // Masked field fallback: composite into `composed` first, then blit the populated dirty rectangle.
     const { canvas, dirty } = draw(frame, atlas);
     if (!dirty) return false;
     const dw = dirty.maxX - dirty.minX;
@@ -1036,11 +1201,13 @@ export function createGlyphFrameRaster({ doc = document, composed = doc.createEl
     releaseCanvas(bodyCanvas);
     releaseCanvas(bodyScratch);
     releaseCanvas(maskScratch);
+    releaseCanvas(fadeCanvas);
     if (clipCache) releaseCanvas(clipCache.canvas);
-    bodyCanvas = bc = maskScratch = msc = bodyImage = clipCache = null;
+    bodyCanvas = bc = maskScratch = msc = fadeCanvas = fc = bodyImage = clipCache = null;
     image = u32 = null;
     hasPrevSpriteDirty = false;
     hasPrevComposedDirty = false;
+    hasPrevFadeDirty = false;
   }
 
   return { canvas: composed, draw, paint, release };

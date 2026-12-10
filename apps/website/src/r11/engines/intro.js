@@ -311,7 +311,13 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
       const g = !carry && gathers(n, share);
       let S2 = null;
       if (g) { const [fx, fy] = pos(particle(GATHER_ID + n, VW), emit, VW, VH); S2 = [fx, fy - lift]; gatherList.push({ n, emit }); }
-      cells.push({ n, x: X, y: Y, row, a: 0.64 + 0.34 * a, d: Math.floor(h(n, 3) * 10), at, emit, S: S2 ?? edgeStart(VW, VH, VW / 2, cy, X, Y, n), g, arc: (h(n, 17) - 0.5) * 0.35,
+      const Spt = S2 ?? edgeStart(VW, VH, VW / 2, cy, X, Y, n);
+      const arc = (h(n, 17) - 0.5) * 0.35;
+      const cdx = X - Spt[0], cdy = Y - Spt[1];
+      const ctrlX = (Spt[0] + X) / 2 - cdy * arc;
+      const ctrlY = (Spt[1] + Y) / 2 + cdx * arc;
+      const invFlyDur = 1 / (at - emit);
+      cells.push({ n, x: X, y: Y, row, a: 0.64 + 0.34 * a, d: Math.floor(h(n, 3) * 10), at, emit, invFlyDur, sx: Spt[0], sy: Spt[1], ctrlX, ctrlY, S: Spt, g, arc,
         dep: T.leave0 + T.leave * (0.65 * h(n, 21) + 0.35 * (1 - row / Math.max(1, rows - 1))) });
     }
     // Release: the digits stream into the planet (flights in the frame's own pixels, drawn at the frame's offset).
@@ -363,30 +369,74 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
       }
       S.glassDrawn = true;
     }
-    washCanvas.style.opacity = (seg(tt, 0.7, 1.1) * (1 - seg(tt, T.leave0 - 0.05, T.leave0 + T.leave * 0.6))).toFixed(3);
+    const washOp = (seg(tt, 0.7, 1.1) * (1 - seg(tt, T.leave0 - 0.05, T.leave0 + T.leave * 0.6))).toFixed(3);
+    if (washOp !== S.washOp) { S.washOp = washOp; washCanvas.style.opacity = washOp; }
     if (S.lock) { const m0 = performance.now(); drawLock(tt); const K = S.lock; K.frames = (K.frames || 0) + 1; K.ms = (K.ms || 0) + performance.now() - m0; K.glyphs = (K.glyphs || 0) + Math.max(0, K.drawn); }
     // While the finished line holds, nothing in it moves: draw it once and leave the canvas alone.
     const holding = tt > T.asm1 + 0.02 && tt < T.leave0; if (holding && S.heldDrawn) return; S.heldDrawn = holding;
     const ctx2 = digitCtx; if (!ctx2) return; ctx2.setTransform(1, 0, 0, 1, 0, 0); ctx2.clearRect(0, 0, digitCanvas.width, digitCanvas.height);
-    ctx2.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
-    const [gw, gh] = S.sheetCell; const g2 = (d, tone, X, Y, a) => { if (a <= 0.01) return; ctx2.globalAlpha = a; ctx2.drawImage(S.sheet, d * gw * S.dpr, tone * gh * S.dpr, gw * S.dpr, gh * S.dpr, X - gw / 2, Y - gh / 2, gw, gh); };
-    for (const c of S.cells) {
+    const dpr = S.dpr;
+    ctx2.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const [gw, gh] = S.sheetCell;
+    const sw = gw * dpr, sh = gh * dpr, halfGw = gw * 0.5, halfGh = gh * 0.5;
+    const sheetImg = S.sheet;
+    const cells = S.cells;
+    let lastAlpha = -1;
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i];
       if (tt >= c.dep || tt < c.emit) continue;
-      if (tt >= c.at) { g2(c.d, 0, c.x, c.y, c.a); continue; }
-      const u = (tt - c.emit) / (c.at - c.emit), qq = crit(u ** 1.4); const dx = c.x - c.S[0], dy = c.y - c.S[1], len = Math.hypot(dx, dy) || 1, nx = -dy / len, ny = dx / len;
-      const C = [(c.S[0] + c.x) / 2 + nx * c.arc * len, (c.S[1] + c.y) / 2 + ny * c.arc * len];
+      if (tt >= c.at) {
+        if (c.a > 0.01) {
+          if (c.a !== lastAlpha) { ctx2.globalAlpha = c.a; lastAlpha = c.a; }
+          ctx2.drawImage(sheetImg, c.d * sw, 0, sw, sh, c.x - halfGw, c.y - halfGh, gw, gh);
+        }
+        continue;
+      }
+      const u = (tt - c.emit) * c.invFlyDur, qq = crit(u ** 1.4);
+      const om = 1 - qq;
+      const X = om * om * c.sx + 2 * om * qq * c.ctrlX + qq * qq * c.x;
+      const Y = om * om * c.sy + 2 * om * qq * c.ctrlY + qq * qq * c.y;
       // A glyph from the field cross-fades in over 0.3 s while its particle fades out (the cell size changes under it).
-      g2(c.d, 0, bez(c.S[0], C[0], c.x, qq), bez(c.S[1], C[1], c.y, qq), c.a * (0.55 + 0.45 * u) * seg(tt - c.emit, 0, c.g ? 0.3 : 0.06));
+      const a = c.a * (0.55 + 0.45 * u) * seg(tt - c.emit, 0, c.g ? 0.3 : 0.06);
+      if (a > 0.01) {
+        if (a !== lastAlpha) { ctx2.globalAlpha = a; lastAlpha = a; }
+        ctx2.drawImage(sheetImg, c.d * sw, 0, sw, sh, X - halfGw, Y - halfGh, gw, gh);
+      }
     }
     // Into the planet, in the frame's pixels.
-    ctx2.setTransform(S.dpr, 0, 0, S.dpr, S.fr.left * S.dpr, S.fr.top * S.dpr);
-    for (const f of S.fly) {
-      const u = (tt - f.dep) / f.dur; if (u <= 0 || u >= 1) continue;
-      const Q = planetAt(Math.min(tt, f.dep + f.dur)); const ex = Q.cx + f.lx * Q.R, ey = Q.cy + f.ly * Q.R;
-      const qq = inOutSine(u); const dx = ex - f.sx, dy = ey - f.sy, len = Math.hypot(dx, dy) || 1, nx = -dy / len, ny = dx / len;
-      const C = [(f.sx + ex) / 2 + nx * f.arc * len, (f.sy + ey) / 2 + ny * f.arc * len];
-      let X = bez(f.sx, C[0], ex, qq), Y = bez(f.sy, C[1], ey, qq); const sn = seg(u, 0.8, 1); X = mix(X, (Math.floor(X / STAGE_GRID[0]) + 0.5) * STAGE_GRID[0], sn); Y = mix(Y, (Math.floor(Y / STAGE_GRID[1]) + 0.5) * STAGE_GRID[1], sn);
-      const a = f.a * 0.85 * (1 - seg(u, 0.9, 1)), k = seg(u, 0.05, 0.55); g2(f.d, f.from, X, Y, a * (1 - k)); g2(f.d, f.tone, X, Y, a * k);
+    const fly = S.fly;
+    if (fly.length > 0 && tt > T.leave0) {
+      ctx2.setTransform(dpr, 0, 0, dpr, S.fr.left * dpr, S.fr.top * dpr);
+      const Q = planetAt(tt);
+      const qCx = Q.cx, qCy = Q.cy, qR = Q.R;
+      const sg0 = STAGE_GRID[0], sg1 = STAGE_GRID[1];
+      for (let i = 0; i < fly.length; i++) {
+        const f = fly[i];
+        const u = (tt - f.dep) / f.dur; if (u <= 0 || u >= 1) continue;
+        const ex = qCx + f.lx * qR, ey = qCy + f.ly * qR;
+        const qq = inOutSine(u);
+        const cx = (f.sx + ex) * 0.5 - (ey - f.sy) * f.arc;
+        const cy = (f.sy + ey) * 0.5 + (ex - f.sx) * f.arc;
+        const om = 1 - qq;
+        let X = om * om * f.sx + 2 * om * qq * cx + qq * qq * ex;
+        let Y = om * om * f.sy + 2 * om * qq * cy + qq * qq * ey;
+        const sn = seg(u, 0.8, 1);
+        if (sn > 0) {
+          X = mix(X, (Math.floor(X / sg0) + 0.5) * sg0, sn);
+          Y = mix(Y, (Math.floor(Y / sg1) + 0.5) * sg1, sn);
+        }
+        const a = f.a * 0.85 * (1 - seg(u, 0.9, 1)), k = seg(u, 0.05, 0.55);
+        const a0 = a * (1 - k);
+        if (a0 > 0.01) {
+          if (a0 !== lastAlpha) { ctx2.globalAlpha = a0; lastAlpha = a0; }
+          ctx2.drawImage(sheetImg, f.d * sw, f.from * sh, sw, sh, X - halfGw, Y - halfGh, gw, gh);
+        }
+        const a1 = a * k;
+        if (a1 > 0.01) {
+          if (a1 !== lastAlpha) { ctx2.globalAlpha = a1; lastAlpha = a1; }
+          ctx2.drawImage(sheetImg, f.d * sw, f.tone * sh, sw, sh, X - halfGw, Y - halfGh, gw, gh);
+        }
+      }
     }
     ctx2.globalAlpha = 1;
   }
@@ -409,10 +459,32 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
     const alpha = 1 - smooth(seg(tt, MARK_LEAVE[0], MARK_LEAVE[0] + MARK_LEAVE[1]));
     const c = markCtx; if (!c) return;
     c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, markCanvas.width, markCanvas.height);
-    const line = { x0: K.inkBox.x0, x1: K.inkBox.x1, y0: K.inkBox.y0 + dy, y1: K.inkBox.y1 + dy };
-    K.drawn = K.field(c, { theme: S.dark ? 'dark' : 'light', dpr: S.dpr, t: since, wt: tt, quiet: { line, mark: { cx: S.VW / 2, cy: markCy, R: MARK_R }, Q: S.VW < 600 ? 48 : 72 },
-      free: K.free, feed: K.feed, markAlpha: 1 - clamp((tt - MARK_LEAVE[0]) / MARK_LEAVE[1]) });
-    if (K.mark && alpha > 0.002) K.mark.draw(c, { since, theme: S.dark ? 'dark' : 'light', dpr: S.dpr, x: S.VW / 2 - MARK_BOX / 2, y: markCy - MARK_BOX / 2, alpha, waits: K.feed?.waits, gatherFrom: K.feed?.gatherFrom });
+    let fOpts = K.fieldOpts;
+    if (!fOpts) {
+      fOpts = K.fieldOpts = {
+        theme: 'dark', dpr: 1, t: 0, wt: 0,
+        quiet: { line: { x0: 0, x1: 0, y0: 0, y1: 0 }, mark: { cx: 0, cy: 0, R: MARK_R }, Q: 72 },
+        free: null, feed: null, markAlpha: 1,
+      };
+      K.markOpts = { since: 0, theme: 'dark', dpr: 1, x: 0, y: 0, alpha: 1, waits: null, gatherFrom: null };
+    }
+    const th = S.dark ? 'dark' : 'light';
+    fOpts.theme = th; fOpts.dpr = S.dpr; fOpts.t = since; fOpts.wt = tt;
+    const ql = fOpts.quiet.line;
+    ql.x0 = K.inkBox.x0; ql.x1 = K.inkBox.x1; ql.y0 = K.inkBox.y0 + dy; ql.y1 = K.inkBox.y1 + dy;
+    const qm = fOpts.quiet.mark;
+    qm.cx = S.VW / 2; qm.cy = markCy; qm.R = MARK_R;
+    fOpts.quiet.Q = S.VW < 600 ? 48 : 72;
+    fOpts.free = K.free; fOpts.feed = K.feed;
+    fOpts.markAlpha = 1 - clamp((tt - MARK_LEAVE[0]) / MARK_LEAVE[1]);
+    K.drawn = K.field(c, fOpts);
+    if (K.mark && alpha > 0.002) {
+      const mOpts = K.markOpts;
+      mOpts.since = since; mOpts.theme = th; mOpts.dpr = S.dpr;
+      mOpts.x = S.VW / 2 - MARK_BOX / 2; mOpts.y = markCy - MARK_BOX / 2;
+      mOpts.alpha = alpha; mOpts.waits = K.feed?.waits; mOpts.gatherFrom = K.feed?.gatherFrom;
+      K.mark.draw(c, mOpts);
+    }
   }
 
   function paintOverlayCopy(tt) {

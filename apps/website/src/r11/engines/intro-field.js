@@ -236,18 +236,19 @@ function sheetFor(theme, dpr) {
  * free(x, y), feed: markFeed() or null, markAlpha }. Returns the glyphs drawn, or -1 while the face is loading.
  */
 export function createIntroField(plan) {
+  const spanW = plan.W + 48;
+  const spanH = plan.H + 48;
   const parts = Array.from(
     { length: ambientCount(plan.W, plan.H) },
     (_, i) => {
       const p = particle(i, plan.W);
-      return { p, gather: null, remnant: isRemnant(p) };
+      return { p, baseX: p.bx * spanW, baseY: p.by * spanH, gather: null, remnant: isRemnant(p) };
     },
   );
-  for (const g of plan.gather)
-    parts.push({ p: particle(GATHER_ID + g.n, plan.W), gather: g, remnant: false });
-
-  const spanW = plan.W + 48;
-  const spanH = plan.H + 48;
+  for (const g of plan.gather) {
+    const p = particle(GATHER_ID + g.n, plan.W);
+    parts.push({ p, baseX: p.bx * spanW, baseY: p.by * spanH, gather: g, remnant: false });
+  }
 
   return function draw(ctx, o) {
     const sheet = sheetFor(o.theme, o.dpr);
@@ -290,10 +291,10 @@ export function createIntroField(plan) {
 
       const pt = remnant ? rt : wt;
       const sw = Math.sin(pt * p.omega + p.ph) * p.amp;
-      let x = (p.bx * spanW + p.vx * (pt + 1) + sw) % spanW;
+      let x = (entry.baseX + p.vx * (pt + 1) + sw) % spanW;
       if (x < 0) x += spanW;
       x -= 24;
-      let y = (p.by * spanH + p.vy * (pt + 1) + sw * 0.6) % spanH;
+      let y = (entry.baseY + p.vy * (pt + 1) + sw * 0.6) % spanH;
       if (y < 0) y += spanH;
       y -= 24;
 
@@ -474,10 +475,24 @@ export function createRemnant({ start, theme, free, hero }) {
     timer = 0,
     onScreen = true,
     running = false,
-    frames = 0;
+    frames = 0,
+    needsFullClear = true,
+    prevCount = 0,
+    prevCw = 0,
+    prevCh = 0;
+  let prevX = new Int32Array(32);
+  let prevY = new Int32Array(32);
   function paint() {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (needsFullClear) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      needsFullClear = false;
+    } else if (prevCount > 0) {
+      for (let i = 0; i < prevCount; i++) {
+        ctx.clearRect(prevX[i], prevY[i], prevCw, prevCh);
+      }
+    }
+    prevCount = 0;
     frames++;
     const th = theme(),
       sheet = sheetFor(th, dpr);
@@ -489,6 +504,12 @@ export function createRemnant({ start, theme, free, hero }) {
       remK = REMNANT[th] ?? 0.4,
       spanW = W + 48,
       spanH = H + 48;
+    if (parts.length > prevX.length) {
+      prevX = new Int32Array(parts.length);
+      prevY = new Int32Array(parts.length);
+    }
+    prevCw = cw;
+    prevCh = ch;
     let lastAlpha = -1;
     for (let i = 0; i < parts.length; i++) {
       const p = parts[i];
@@ -510,17 +531,12 @@ export function createRemnant({ start, theme, free, hero }) {
       let lv = level(p, rt);
       if (lv < 1) lv = 1;
       else if (lv > 4) lv = 4;
-      ctx.drawImage(
-        sheetCanvas,
-        lv * cw,
-        0,
-        cw,
-        ch,
-        Math.round((x - HALF_CELL_X) * dpr),
-        Math.round((y - HALF_CELL_Y) * dpr),
-        cw,
-        ch,
-      );
+      const dx = Math.round((x - HALF_CELL_X) * dpr);
+      const dy = Math.round((y - HALF_CELL_Y) * dpr);
+      ctx.drawImage(sheetCanvas, lv * cw, 0, cw, ch, dx, dy, cw, ch);
+      prevX[prevCount] = dx;
+      prevY[prevCount] = dy;
+      prevCount++;
     }
     ctx.globalAlpha = 1;
   }
@@ -558,6 +574,8 @@ export function createRemnant({ start, theme, free, hero }) {
       : null;
   io?.observe(hero);
   const onResize = () => {
+    needsFullClear = true;
+    prevCount = 0;
     size();
     paint();
   };
