@@ -566,7 +566,7 @@ it('brings the addressed Settings section into view: Open backups lands on Backu
 it.each([true, false])('opens configured Backups with Database route available: %s', async hasDatabasePage => {
   let historyBoundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
   let historyReads = 0;
-  const serverIdentityId = `srv_${(hasDatabasePage ? 'b' : 'c').repeat(32)}`;
+  const serverIdentityId = `srv_${(hasDatabasePage ? 'b1' : 'c1').repeat(16)}`;
   const base = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId }) });
   const environmentId = base.environment.id;
   const detail = createDeploymentEnvironmentDetailV1({ ...base, content: { ...base.content,
@@ -639,7 +639,7 @@ it('defers backup schedule and history reads while Settings Backups is hidden an
   let historyBoundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
   let historyReads = 0;
   let triggerQueries = 0;
-  const serverIdentityId = `srv_${'d'.repeat(32)}`;
+  const serverIdentityId = `srv_${'d1'.repeat(16)}`;
   const base = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId }) });
   const environmentId = base.environment.id;
   const detail = createDeploymentEnvironmentDetailV1({ ...base, content: { ...base.content,
