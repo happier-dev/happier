@@ -93,6 +93,7 @@ function installWorkflowRoleAccount(credentials: Readonly<{ token: string; encry
   resetActiveAccountSettingsSnapshotForTests();
   setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network',
     settings, rawSettings: {}, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: Date.now(),
+    approvalProfileCatalog: [],
     promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
 }
 
@@ -178,7 +179,12 @@ function installSessionCreationTransport(events?: string[], agentMissing = false
   // are replaced. Target preparation, creator, nonce settlement and schemas run.
   vi.spyOn(fs, 'access').mockResolvedValue(undefined);
   vi.spyOn(fs, 'stat').mockResolvedValue(statSync(process.cwd()));
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'account-1' }), { status: 200 })));
+  const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {
+    serverIdentity: { serverIdentityId: 'server-1' },
+    encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' },
+  } });
+  vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => new Response(JSON.stringify(
+    String(url).includes('/features') ? features : { id: 'account-1' }), { status: 200 })));
   const launches: ReturnType<typeof SpawnDaemonSessionRequestSchema.parse>[] = [];
   let readySessionId = 'new-session';
   readiness.callMachineRpc.mockClear();
@@ -516,8 +522,12 @@ describe('workflow Session step executor', () => {
       sessionPlacement: { kind: 'machine' as const, target: { serverId: 'server-1', machineId: 'other-machine' } },
       allowed: false },
   ])('$name', async ({ isolationPolicyV1, allowed, sessionPlacement }) => {
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`,
+      encryption: null, credentialProvenance: 'api_token' as const };
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     const launches = installSessionCreationTransport();
-    const credentials = { token: 'token', encryption: null };
+    installWorkflowRoleAccount(credentials, accountSettingsParse({ actionsSettingsV1: { v: 1,
+      approvalWaivedSurfaces: { 'session.spawn_new': ['agent'] } } }));
     const scope = { accountId: 'account-1', machineId: 'machine-1' };
     const operations = createHostActionOperationRuntime({ machineId: scope.machineId,
       resolveAccountId: async () => scope.accountId });
