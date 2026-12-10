@@ -9,6 +9,7 @@ import {
 } from '@/dev/testkit/harness/chatListHarness';
 import { installChatListHarnessCommonModuleMocks } from '@/dev/testkit/harness/chatListHarnessModuleMocks';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { isBundledAgentId, readRuntimeCapabilitiesForSession, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -227,6 +228,10 @@ describe('ChatList rollback action', () => {
 
         const screen = await renderRollbackChatListSession();
         const before = requireCapturedLegendListProps();
+        const initialUserRow = capturedMessageViewProps.find((rowProps) => rowProps.message.id === 'u1');
+        expect(initialUserRow).toBeDefined();
+        expect(initialUserRow?.rollbackAction ?? null).toBeNull();
+        capturedMessageViewProps = [];
 
         chatListHarnessState.sessionState = {
             ...chatListHarnessState.sessionState,
@@ -236,9 +241,8 @@ describe('ChatList rollback action', () => {
 
         const after = requireCapturedLegendListProps();
         expect(after.data).toBe(before.data);
-        expect(after.renderItem).not.toBe(before.renderItem);
-        // The new row renderer reaches mounted cells through the renderer's per-cell subscription, not by
-        // invalidating the list-wide extraData (which would redraw every mounted cell).
+        // Eligibility reaches the mounted cell through its subscription while list inputs stay stable.
+        expect(after.renderItem).toBe(before.renderItem);
         expect(after.extraData).toBe(before.extraData);
         const updatedUserRow = [...capturedMessageViewProps]
             .reverse()
@@ -279,7 +283,7 @@ describe('ChatList rollback action', () => {
         const messages = [
             { kind: 'user-text', id: 'u1', localId: null, createdAt: 1, text: 'first', seq: 1 },
             { kind: 'agent-text', id: 'a1', localId: null, createdAt: 2, text: 'reply', seq: 2, isThinking: false },
-            { kind: 'tool-call', id: 't1', localId: null, createdAt: 3, tool: { id: 'tool-1' }, children: [], seq: 3 },
+            createToolCallMessageFixture({ id: 't1', createdAt: 3, seq: 3 }),
         ];
         chatListHarnessState.sessionMessagesState = { isLoaded: true, messages };
         buildChatListItemsMock.mockImplementation((opts: any) => (
@@ -300,6 +304,7 @@ describe('ChatList rollback action', () => {
             restoredDraftText: 'first',
         });
         expect(byId.get('a1')?.rollbackAction ?? null).toBeNull();
+        expect(byId.has('t1')).toBe(true);
         expect(byId.get('t1')?.rollbackAction ?? null).toBeNull();
 
         await screen.unmount();
@@ -506,8 +511,12 @@ describe('ChatList rollback action', () => {
                             unified_diff: 'diff --git a/src/app.ts b/src/app.ts\n',
                         }],
                         _happier: {
-                            v: 2,
+                            v: 3,
+                            protocol: 'native',
+                            agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
                             provider: 'scm:git',
+                            rawToolName: 'CodexDiff',
+                            canonicalToolName: 'Diff',
                             sessionChangeScope: 'turn',
                             turnId: 'turn-1',
                             sessionId: 'session-1',
@@ -596,7 +605,10 @@ describe('ChatList rollback action', () => {
                         }],
                         _happier: {
                             v: 2,
+                            protocol: 'codex',
                             provider: 'scm:git',
+                            rawToolName: 'CodexDiff',
+                            canonicalToolName: 'Diff',
                             sessionChangeScope: 'turn',
                             turnId: 'turn-1',
                             sessionId: 'session-1',
