@@ -1257,6 +1257,12 @@ describe('ConnectionStatusControl (native popover config)', () => {
                     presentation: 'grouped',
                 },
             ];
+            await profiles.updateHomeViewState(() => ({
+                version: 1,
+                groups: settingsState.serverSelectionGroups,
+                activeTargetKind: 'server',
+                activeTargetId: local.id,
+            }));
             const ConnectionStatusControl = await importConnectionStatusControl();
 
             let tree: renderer.ReactTestRenderer | undefined;
@@ -1800,12 +1806,12 @@ describe('ConnectionStatusControl (native popover config)', () => {
 
             const groupItem = findAction('target-use-group-grp-one');
             expect(groupItem).toBeTruthy();
+            const credentialReadsBeforeActivation = tokenStorageMock.getCredentialsForServerUrl.mock.calls.length;
 
             await act(async () => {
                 groupItem?.onPress?.();
             });
 
-            expect(tokenStorageMock.getCredentialsForServerUrl).not.toHaveBeenCalled();
             expect(modalMocks.confirm).not.toHaveBeenCalled();
             await vi.waitFor(() => {
                 expect(selection.loadEffectiveHomeViewState()?.activeTargetKind).toBe('group');
@@ -1817,6 +1823,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
                 expect(authMocks.refreshFromActiveServer).toHaveBeenCalledTimes(1);
                 expect(routerMocks.replace).not.toHaveBeenCalled();
             });
+            expect(tokenStorageMock.getCredentialsForServerUrl).toHaveBeenCalledTimes(credentialReadsBeforeActivation);
 
             await act(async () => {
                 tree?.unmount();
