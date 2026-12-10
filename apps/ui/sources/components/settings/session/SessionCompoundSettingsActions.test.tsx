@@ -4,12 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 
 import { renderSettingsView, type SettingsViewHarness } from '@/dev/testkit/harness/settingsViewHarness';
-import { standardCleanup } from '@/dev/testkit';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createDeferred, flushHookEffects, standardCleanup } from '@/dev/testkit';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { Modal } from '@/modal';
 import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { getCurrentAuth, setCurrentAuth } from '@/auth/context/currentAuth';
@@ -23,8 +25,12 @@ vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/ico
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
-installDisconnectedServerSocketBoundary();
+installDisconnectedServerSocketBoundary(socket => configureConnectedServerSocketBoundary(socket));
 await loadSyncSingletonForTests();
+await import('@/sync/ops/actions/defaultActionExecutor');
+const { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } =
+    await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+const { useSettingActionWriter } = await import('@/components/settings/catalog/useSettingActionWriter');
 const { SessionHandoffSettingsView } = await import('./SessionHandoffSettingsView');
 const { ToolRenderingSettingsView } = await import('./ToolRenderingSettingsView');
 const { SessionProviderLimitsSettingsView } = await import('./SessionProviderLimitsSettingsView');
@@ -32,8 +38,37 @@ const { ProviderUsageGaugeSettingsGroup } = await import('@/components/settings/
 
 const originalState = storage.getState();
 let previousAuth: ReturnType<typeof getCurrentAuth>;
-beforeEach(() => { previousAuth = getCurrentAuth(); });
+beforeEach(() => {
+    previousAuth = getCurrentAuth();
+    vi.mocked(Modal.confirm).mockReset();
+    vi.mocked(Modal.alert).mockClear();
+});
 afterEach(() => { standardCleanup(); setCurrentAuth(previousAuth); storage.setState(originalState, true); });
+
+function accountCredentials(id: string) {
+    return { accountId: id, serverUrl: `https://${id}.example.test`, token: createAccountTokenForTests(id, { currentAccount: true }) };
+}
+
+async function renderAccountSettings(element: React.ReactElement, account: Awaited<ReturnType<typeof createSecretSettingsTestHarness>>) {
+    let isCurrent: (() => boolean) | undefined;
+    function Ready() {
+        isCurrent = useSettingActionWriter().isCurrent;
+        return null;
+    }
+    function AccountSettingsBoundary({ children }: React.PropsWithChildren) {
+        const { serverId } = account.scope;
+        const state = useServerCredentialAccountScopeBinding(serverId);
+        return <InjectedAuthProvider credentials={account.credentials}>
+            <ServerCredentialAccountScopeBindingProvider serverId={serverId} state={state}>
+                <Ready />
+                {children}
+            </ServerCredentialAccountScopeBindingProvider>
+        </InjectedAuthProvider>;
+    }
+    const screen = await renderSettingsView(element, { wrapper: AccountSettingsBoundary });
+    await vi.waitFor(() => expect(isCurrent?.()).toBe(true));
+    return screen;
+}
 
 function control(screen: SettingsViewHarness, testID: string, handler: string): ReactTestInstance {
     const match = screen.findAll(node => (node.props.testID === testID || node.props.itemTrigger?.itemProps?.testID === testID)
@@ -113,56 +148,74 @@ const scenarios: readonly Scenario[] = [
 
 describe('compound Session preference Action ingress', () => {
     it('keeps both tool choices when another row is changed before the first Action settles', async () => {
-        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+        const account = await createSecretSettingsTestHarness({ ...accountCredentials('compound-concurrent-writes'), settings: settingsParse({
             toolViewDetailLevelByToolName: { Bash: 'summary', Read: 'title' },
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
         }) });
         try {
-            const screen = await renderSettingsView(<ToolRenderingSettingsView />);
+            const screen = await renderAccountSettings(<ToolRenderingSettingsView />, account);
             await act(async () => {
                 control(screen, 'settings-tool-rendering-collapsed-Bash', 'onSelect').props.onSelect('full');
                 control(screen, 'settings-tool-rendering-collapsed-Read', 'onSelect').props.onSelect('full');
             });
-            await vi.waitFor(() => expect(account.persistedSettings.toolViewDetailLevelByToolName).toEqual({ Bash: 'full', Read: 'full' }));
+            await waitForHomeGovernance(() => expect(account.persistedSettings.toolViewDetailLevelByToolName).toEqual({ Bash: 'full', Read: 'full' }));
             expect(storage.getState().settings.toolViewDetailLevelByToolName).toEqual({ Bash: 'full', Read: 'full' });
         } finally { standardCleanup(); await account.dispose(); }
     });
 
     it.each(scenarios)('admits $name under Off, Ask/rejection/approval and Allowed without replacing neighbors', async scenario => {
         const account = await createSecretSettingsTestHarness({
+            ...accountCredentials(`compound-${scenario.name.toLowerCase().replaceAll(' ', '-')}`),
             settings: settingsParse({ ...scenario.initial, actionsSettingsV1: { v: 1,
                 actions: { 'settings.set': { disabledSurfaces: ['ui'] } } } }),
             features: createRootLayoutFeaturesResponse({ features: { sessions: { usageLimitRecovery: { enabled: true } } } }),
         });
+        const rejected = createDeferred<boolean>();
+        const approved = createDeferred<boolean>();
         try {
-            const screen = await renderSettingsView(<scenario.Component />);
+            const screen = await renderAccountSettings(<scenario.Component />, account);
             await act(async () => { scenario.choose(screen); });
+            await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalledWith(
+                expect.stringContaining('actionConfirmations.turnedOffTitle'), 'actionConfirmations.turnedOffMessage', expect.any(Array),
+            ));
             expectPreferences(account.persistedSettings, scenario.initial);
             expect(account.settingsWrites).toEqual([]);
+            expect(Modal.confirm).not.toHaveBeenCalled();
 
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
             })); });
+            vi.mocked(Modal.confirm).mockReturnValueOnce(rejected.promise);
             await act(async () => { scenario.choose(screen); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(Modal.confirm).toHaveBeenCalledOnce());
             expectPreferences(account.persistedSettings, scenario.initial);
-            await act(async () => { await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'reject'); });
+            expect(account.settingsWrites).toEqual([]);
+            await act(async () => { rejected.resolve(false); await flushHookEffects(); });
             expectPreferences(account.persistedSettings, scenario.initial);
             expect(account.settingsWrites).toEqual([]);
 
+            vi.mocked(Modal.confirm).mockReturnValueOnce(approved.promise);
             await act(async () => { scenario.choose(screen); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(2));
-            await act(async () => { await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[1]!.id, 'approve'); });
-            await vi.waitFor(() => expectPreferences(account.persistedSettings, scenario.changed));
+            await waitForHomeGovernance(() => expect(Modal.confirm).toHaveBeenCalledTimes(2));
+            expectPreferences(account.persistedSettings, scenario.initial);
+            expect(account.settingsWrites).toEqual([]);
+            await act(async () => { approved.resolve(true); });
+            await waitForHomeGovernance(() => expectPreferences(account.persistedSettings, scenario.changed));
             expectPreferences(storage.getState().settings, scenario.changed);
 
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
             })); });
             await act(async () => { scenario.neighbor(screen); });
-            await vi.waitFor(() => expectPreferences(account.persistedSettings, scenario.neighborChanged));
+            await waitForHomeGovernance(() => expectPreferences(account.persistedSettings, scenario.neighborChanged));
             expectPreferences(storage.getState().settings, scenario.neighborChanged);
-            expect(account.artifacts.list()).toHaveLength(2);
-        } finally { standardCleanup(); await account.dispose(); }
+            expect(Modal.confirm).toHaveBeenCalledTimes(2);
+            expect(account.artifacts.list()).toEqual([]);
+        } finally {
+            rejected.resolve(false);
+            approved.resolve(false);
+            standardCleanup();
+            await account.dispose();
+        }
     });
 });
