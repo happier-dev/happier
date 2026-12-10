@@ -24,6 +24,9 @@ import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppR
 import type { HomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
+
 enableReactActEnvironment();
 
 const routerMock = createRouterMock();
