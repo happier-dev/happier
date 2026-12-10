@@ -23,19 +23,27 @@ function asRecordArray(value: unknown): MetadataRecord[] {
     return Array.isArray(value) ? value.map(asRecord).filter((entry): entry is MetadataRecord => Boolean(entry)) : [];
 }
 
-/** Resolve browser references before the native codec; plugins never read host media paths. */
+/** Verify managed uploads and resolve browser references before the native codec. */
 export async function resolveCodexBrowserImageStructuredInput(
     value: unknown,
     inputFiles?: AgentSessionInputFilesService,
     signal?: AbortSignal,
 ): Promise<unknown> {
     const envelope = asRecord(value);
+    const listedImages = asRecordArray(envelope?.imageInputs);
+    if (listedImages.length === 0 && asRecordArray(envelope?.attachments).length === 0) return value;
+
+    // Use the codec's normalization for managed uploads, including the legacy attachments alias.
+    const localImages = readStructuredInput(envelope)?.imageInputs?.filter((image) => image.kind === 'localImage') ?? [];
     const isBrowserImage = (image: unknown) =>
         asRecord(asRecord(image)?.provenance)?.kind === 'browserSessionMedia';
-    if (!asRecordArray(envelope?.imageInputs).some(isBrowserImage)) return value;
-    const references = readAgentInputImageReferences(envelope);
-    const browserImages = references?.filter(isBrowserImage) ?? null;
-    const verifiedImages = await resolveVerifiedAgentInputImages(browserImages, inputFiles, { signal });
+    const references = listedImages.some(isBrowserImage) ? readAgentInputImageReferences(envelope) : [];
+    const browserImages = references?.filter(isBrowserImage);
+    const verifiedImages = await resolveVerifiedAgentInputImages(
+        browserImages ? [...browserImages, ...localImages] : null, inputFiles, { signal },
+    );
+    if (!browserImages?.length) return value;
+
     let browserIndex = 0;
     const imageInputs = references?.map((image) => {
         if (!isBrowserImage(image)) return image;
@@ -53,15 +61,8 @@ function readString(value: unknown): string | null {
     return trimmed.length > 0 ? trimmed : null;
 }
 
-/**
- * The host verifies uploaded attachment bytes (digest and size) before a structured input envelope
- * can reach a plugin runtime: `sessionUserMessageSend` resolves the trusted upload paths at
- * admission, and the session queue re-reads the envelope through the canonical meta reader. A
- * plugin runtime cannot reach that verifier, so the envelope's own declared upload paths are the
- * trust basis here. Sanitization still enforces the upload-path shape and the upload provenance
- * stamp, so a crafted envelope cannot promote an arbitrary local file to an image item.
- */
-function readHostVerifiedLocalImagePaths(envelope: MetadataRecord): ReadonlySet<string> {
+/** Declare the candidate paths for codec normalization. The host service verifies the bytes. */
+function readDeclaredLocalImagePaths(envelope: MetadataRecord): ReadonlySet<string> {
     const paths = new Set<string>();
     for (const entry of [
         ...asRecordArray(envelope.imageInputs),
@@ -78,7 +79,7 @@ function readStructuredInput(value: unknown): HappierStructuredInputV1 | null {
     if (!envelope) return null;
     try {
         return sanitizeHappierStructuredInputV1(envelope, {
-            allowedLocalImagePaths: readHostVerifiedLocalImagePaths(envelope),
+            allowedLocalImagePaths: readDeclaredLocalImagePaths(envelope),
         });
     } catch {
         // `AgentSessionInput.structuredInput` also carries execution-run intent payloads

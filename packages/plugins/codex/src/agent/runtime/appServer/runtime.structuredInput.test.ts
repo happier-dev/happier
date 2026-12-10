@@ -1,11 +1,23 @@
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
-import type { AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentRuntimeJsonValueSchema, type AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAttachmentMessageMeta, buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
+import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { createAgentInputFilesService } from '@/session/attachments/createAgentInputFilesService';
+import { resolveTrustedSessionAttachmentLocalImagePaths } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
+import { admitSessionStructuredInputV1 } from '@/session/services/admitSessionStructuredInputV1';
 import { createCodexAppServerRpcError } from './compatibility.js';
 import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 const UPLOAD_PATH = '.happier/uploads/messages/m1/screenshot.png';
+const VERIFIED_INPUT_FILES: AgentSessionInputFilesService = {
+  readVerifiedImage: async () => ({ url: 'data:image/png;base64,verified-pixels', mimeType: 'image/png' }),
+};
 
 const clientState = vi.hoisted(() => {
   const requests: Array<{ method: string; params: unknown }> = [];
@@ -131,7 +143,7 @@ function createRuntime(inputFiles?: AgentSessionInputFilesService, mcpCapture?: 
   mcpServers: Record<string, unknown>;
   debug: (message: string, fields?: Readonly<Record<string, unknown>>) => void;
   nativeVersion: string;
-}) {
+}, directory = '/workspace') {
   const exec = Object.freeze({}) as unknown as ExecService;
   return createCodexAppServerRuntime({
     host: {
@@ -161,7 +173,7 @@ function createRuntime(inputFiles?: AgentSessionInputFilesService, mcpCapture?: 
         return mcpCapture ? { ...client, launchFeatures: { ...client.launchFeatures, nativeVersion: mcpCapture.nativeVersion } } : client;
       },
     },
-    directory: '/workspace',
+    directory,
     happierSessionId: 'session-1',
     mcpServers: mcpCapture?.mcpServers,
   });
@@ -181,6 +193,8 @@ const STRUCTURED_INPUT = {
       kind: 'localImage',
       mimeType: 'image/png',
       path: UPLOAD_PATH,
+      sha256: 'a'.repeat(64),
+      sizeBytes: 68,
       provenance: { kind: 'sessionAttachmentUpload' },
     },
   ],
@@ -267,7 +281,7 @@ describe('Codex app-server structured input dispatch', () => {
   });
 
   it('forwards skill mentions, vendor plugin mentions and verified image attachments to turn/start', async () => {
-    const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(), 'session-1');
+    const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(VERIFIED_INPUT_FILES), 'session-1');
     const metadata = SessionOwnerMetadataV1Schema.parse({ v: 1, runtime: {
       agentRuntimeCapabilitiesV1: runtime.runtimeCapabilities,
     } });
@@ -287,8 +301,75 @@ describe('Codex app-server structured input dispatch', () => {
     ]);
   });
 
+  it.each([
+    { delivery: 'newTurn', method: 'turn/start', stale: 'removed' },
+    { delivery: 'steer', method: 'turn/steer', stale: 'replaced' },
+    { delivery: 'newTurn', method: 'turn/start', stale: 'legacy attachment replaced' },
+  ] as const)('refuses a $stale managed upload after admission before $method', async ({ delivery, method, stale }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-codex-stale-upload-'));
+    const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(createAgentInputFilesService({
+      directory, signal: new AbortController().signal, sessionId: 'session-1',
+    }), undefined, directory), 'session-1');
+    try {
+      const file = join(directory, UPLOAD_PATH);
+      const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=', 'base64');
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, bytes);
+      const upload = buildUploadedAttachment({
+        id: 'admitted-upload', name: 'screenshot.png', path: UPLOAD_PATH, mimeType: 'image/png',
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        sizeBytes: bytes.length,
+      });
+      const meta = buildAttachmentMessageMeta([upload]);
+      const allowedLocalImagePaths = await resolveTrustedSessionAttachmentLocalImagePaths({ cwd: directory, metadata: meta });
+      expect(allowedLocalImagePaths.has(UPLOAD_PATH)).toBe(true);
+      const admitted = admitSessionStructuredInputV1({ text: 'Inspect the upload', meta, admissionPolicy: { allowedLocalImagePaths } });
+      const persisted = readAdmittedHappierStructuredInputV1FromMeta(JSON.parse(JSON.stringify(admitted.meta)));
+      if (persisted.status !== 'admitted') throw new Error('The ordinary upload must be durably admissible');
+      expect(persisted.structuredInput.imageInputs).toEqual([expect.objectContaining({ path: UPLOAD_PATH, sha256: upload.sha256 })]);
+      const structuredInput = AgentRuntimeJsonValueSchema.parse(stale === 'legacy attachment replaced'
+        ? { v: 1, attachments: persisted.structuredInput.imageInputs }
+        : persisted.structuredInput);
+
+      if (delivery === 'steer') {
+        await expect(runtime.send({
+          inputIds: ['primary'], input: { text: 'First prompt' },
+          delivery: { kind: 'newTurn', turnId: 'turn-original' },
+        })).resolves.toEqual({ status: 'admitted' });
+      }
+
+      if (stale === 'removed') {
+        await rm(file);
+      } else {
+        const replacement = Buffer.from(bytes);
+        replacement[replacement.length - 1] = replacement[replacement.length - 1]! ^ 0x01;
+        await writeFile(file, replacement);
+      }
+
+      const deliveryTarget = { kind: delivery, turnId: delivery === 'steer' ? 'turn-original' : 'turn-stale' } as const;
+      const result = await runtime.send({
+        inputIds: ['stale-upload'], input: { text: admitted.text, structuredInput }, delivery: deliveryTarget,
+      });
+      expect({ result, requests: clientState.readTurnInputs(method) }).toEqual({
+        result: expect.objectContaining({
+          status: 'rejected', retryable: false, diagnostic: expect.objectContaining({ code: 'browser_media_unavailable' }),
+        }),
+        requests: [],
+      });
+
+      await writeFile(file, bytes);
+      await expect(runtime.send({
+        inputIds: ['restored-upload'], input: { text: admitted.text, structuredInput }, delivery: deliveryTarget,
+      })).resolves.toEqual({ status: 'admitted' });
+      expect(clientState.readTurnInput(method)).toContainEqual({ type: 'localImage', path: UPLOAD_PATH });
+    } finally {
+      await runtime.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('forwards structured input on a steer delivery', async () => {
-    const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(), 'session-1');
+    const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(VERIFIED_INPUT_FILES), 'session-1');
 
     await expect(runtime.send({
       inputIds: ['input-1'],
@@ -312,7 +393,7 @@ describe('Codex app-server structured input dispatch', () => {
 
   it('refuses unsupported image input instead of retrying a text-only turn', async () => {
     clientState.rejectStructuredTurnInput();
-    const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(), 'session-1');
+    const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(VERIFIED_INPUT_FILES), 'session-1');
 
     await expect(runtime.send({
       inputIds: ['input-1'],
@@ -327,7 +408,7 @@ describe('Codex app-server structured input dispatch', () => {
   });
 
   it('refuses unsupported image input instead of retrying text-only steer', async () => {
-    const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(), 'session-1');
+    const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(VERIFIED_INPUT_FILES), 'session-1');
 
     await expect(runtime.send({
       inputIds: ['input-1'],
