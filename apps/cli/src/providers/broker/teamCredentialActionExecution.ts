@@ -4,7 +4,7 @@ import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { readMachineProvisionerActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/composition/executableTypes';

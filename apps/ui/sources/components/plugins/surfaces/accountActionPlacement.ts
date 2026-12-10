@@ -8,7 +8,7 @@ import { ActionExecuteResultSchema, actionTargetUnavailable } from '@happier-dev
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { PluginActionExecutionV2 } from '@happier-dev/protocol/plugins/actions/v2';
-import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';

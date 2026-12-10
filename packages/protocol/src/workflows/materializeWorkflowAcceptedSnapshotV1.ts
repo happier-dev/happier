@@ -373,13 +373,23 @@ function actionItemContexts(definition: WorkflowDefinitionV1, blockId: string, c
 export async function readWorkflowAcceptedAgentStartLeavesV1(snapshot: Pick<WorkflowAcceptedSnapshotV1,
   'machineId' | 'workspaceTarget' | 'materializedLeaves' | 'authoredDefinition' | 'frozenChildren' | 'inputs' | 'origin'>): Promise<readonly MaterializedWorkflowLeafV1[]> {
   const result: MaterializedWorkflowLeafV1[] = [];
+  const authoredLeavesBySourceKey = new Map<string, ReadonlyMap<string, WorkflowLeafV1>>();
+  const getAuthoredLeaf = (sourceKey: string, definition: WorkflowDefinitionV1 | undefined, blockId: string): WorkflowLeafV1 | undefined => {
+    if (!definition) return undefined;
+    let byId = authoredLeavesBySourceKey.get(sourceKey);
+    if (!byId) {
+      byId = new Map(leavesOf(definition).map((block) => [block.id, block] as const));
+      authoredLeavesBySourceKey.set(sourceKey, byId);
+    }
+    return byId.get(blockId);
+  };
   for (const leaf of snapshot.materializedLeaves) {
     for (const selected of listWorkflowAcceptedLeafSelectionsV1(leaf)) {
       const agent = agentLeaf(snapshot, selected);
       if (agent) result.push(agent);
     }
     const definition = leaf.sourceKey === '$root' ? snapshot.authoredDefinition : snapshot.frozenChildren[leaf.sourceKey];
-    const authored = definition && leavesOf(definition).find((block) => block.id === leaf.blockId);
+    const authored = getAuthoredLeaf(leaf.sourceKey, definition, leaf.blockId);
     const context = { inputs: leaf.sourceKey === '$root' ? snapshot.inputs : {}, origin: snapshot.origin };
     const items = definition !== undefined && leaf.kind === 'action' && authored?.kind === 'action' && hasUnresolvedValue(leaf.actionInput)
       ? actionItemContexts(definition, leaf.blockId, context) : null;
@@ -497,12 +507,13 @@ export function freezeWorkflowLoopLimitsV1(
   inputs: WorkflowResolvedInputsV1,
 ): WorkflowDefinitionV1 | null {
   const definition = structuredClone(authored);
+  const declaredInputsByName = new Map(authored.inputs.map((input) => [input.name, input] as const));
   for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
     if (block.kind === 'loop') {
       const repetition = block.repetition;
       if ((repetition.kind === 'until' || repetition.kind === 'evaluate') && typeof repetition.maxIterations !== 'number') {
         const name = repetition.maxIterations.name;
-        const declared = authored.inputs.find((input) => input.name === name);
+        const declared = declaredInputsByName.get(name);
         const value = Object.prototype.hasOwnProperty.call(inputs, name) ? inputs[name] : declared?.default;
         if (declared?.valueType !== 'number' || typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) return null;
         Object.assign(block, { repetition: { ...repetition, maxIterations: value } });
@@ -665,6 +676,10 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     }
   }
   const materializedLeaves: WorkflowMaterializedLeafV1[] = [];
+  const materializedLeafByKey = new Map<string, WorkflowMaterializedLeafV1>();
+  const frozenLeafByKey = replay
+    ? new Map<string, WorkflowMaterializedLeafV1>(replay.snapshot.materializedLeaves.map((entry) => [`${entry.sourceKey}\u0000${entry.blockId}`, entry]))
+    : undefined;
   const profiles = new Map<string, AiLaunchProfile | null>();
   for (const [sourceKey, authored] of definitions) {
     // Child inputs are bound at the inline frame's admission, not the parent's.
@@ -712,7 +727,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     const targetById = new Map<string, WorkflowRunExecutionTargetV1>();
     // Semantic validation already proves producer order and lexical visibility.
     for (const leaf of leaves) {
-      const frozen = replay?.snapshot.materializedLeaves.find(entry => entry.sourceKey === sourceKey && entry.blockId === leaf.id);
+      const leafKey = `${sourceKey}\u0000${leaf.id}`;
+      const frozen = frozenLeafByKey?.get(leafKey);
       if (replay && (!frozen || frozen.kind !== leaf.kind)) return invalidInput(leaf.id);
       if (leaf.kind === 'finish') {
         const executionTarget = frozen?.executionTarget ?? input.context.executionTarget;
@@ -726,6 +742,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         };
         targetById.set(leaf.id, executionTarget);
         materializedLeaves.push(sidecar);
+        materializedLeafByKey.set(leafKey, sidecar);
         continue;
       }
       if (!replay && leaf.kind === 'step' && leaf.retry && leaf.retry.maxAttempts > 1 && !leaf.retry.allowSideEffects) {
@@ -743,8 +760,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           ? await readRoleSelection() : input.roleSelection;
         const conversation = leaf.execution?.conversation ?? definition.defaults.conversation;
         const engine = readWorkflowEngineChoiceV1(definition.defaults, leaf.execution);
-        const producer = conversation?.kind === 'from_step' ? materializedLeaves.find(candidate => candidate.sourceKey === sourceKey
-          && candidate.blockId === conversation.producer.blockId) : undefined;
+        const producer = conversation?.kind === 'from_step'
+          ? materializedLeafByKey.get(`${sourceKey}\u0000${conversation.producer.blockId}`)
+          : undefined;
         const binding = participantBinding ? undefined : engine && 'kind' in engine ? engine : producer?.engineBindings?.reference;
         const frameInputs = sourceInputs.get(sourceKey) ?? [];
         if (participantBinding && purpose === 'run') {
@@ -1138,6 +1156,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       } else leaf.execution = selection;
       targetById.set(leaf.id, executionTarget);
       materializedLeaves.push(sidecar);
+      materializedLeafByKey.set(leafKey, sidecar);
     }
     const { engine: _engine, roleId: _roleId, participant: _participant, executionTarget: _target, ...defaults } = definition.defaults;
     concrete.set(sourceKey, { ...definition, defaults });
@@ -1176,7 +1195,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   }
   if (input.admission.kind !== 'user') {
     for (const leaf of agentStartLeaves) {
-      const owner = materializedLeaves.find(sidecar => sidecar.sourceKey === leaf.sourceKey && sidecar.blockId === leaf.blockId);
+      const owner = materializedLeafByKey.get(`${leaf.sourceKey}\u0000${leaf.blockId}`);
       const role = (owner ? listWorkflowAcceptedLeafSelectionsV1(owner) : []).find(selected => selected.role?.roleId === leaf.roleId)?.role;
       const admitted = await input.admission.admitLeaf(leaf, { permissionCeiling, ...(role ? { role } : {}) });
       // Known forbidden selections reject the definition too, including when
@@ -1203,26 +1222,55 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   // explicit origin conversation makes that source a placement requirement.
   const implicitOriginSessionId = cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle'
     && cause.evidence.sourceSessionId === originSessionId ? undefined : originSessionId;
+  const leafAvailabilityChecks: Array<Readonly<{
+    blockId: string;
+    selected: Parameters<WorkflowMaterializationEffectsV1['resolveTargetAvailability']>[0];
+    sessionIds: readonly string[];
+  }>> = [];
   for (const leaf of materializedLeaves) {
     for (const selected of listWorkflowAcceptedLeafSelectionsV1(leaf)) {
       const sessionIds = readWorkflowLeafTargetSessionIdsV1(selected.selection,
         selected.selection.conversation?.kind === 'origin_session' ? originSessionId : implicitOriginSessionId);
       if (leaf.kind === 'step' || leaf.kind === 'action' || sessionIds.length > 0) {
-        const availability = await input.effects.resolveTargetAvailability(selected, { sessionIds });
-        if (availability !== true) return unavailable(leaf.blockId, availability === false ? undefined : availability);
+        leafAvailabilityChecks.push({ blockId: leaf.blockId, selected, sessionIds });
       }
     }
   }
+  if (leafAvailabilityChecks.length > 0) {
+    const leafAvailabilities = await Promise.all(
+      leafAvailabilityChecks.map((check) => input.effects.resolveTargetAvailability(check.selected, { sessionIds: check.sessionIds })),
+    );
+    for (let index = 0; index < leafAvailabilityChecks.length; index += 1) {
+      const availability = leafAvailabilities[index]!;
+      if (availability !== true) return unavailable(leafAvailabilityChecks[index]!.blockId, availability === false ? undefined : availability);
+    }
+  }
+  const actionStartAvailabilityChecks: Array<Readonly<{
+    blockId: string;
+    selected: Parameters<WorkflowMaterializationEffectsV1['resolveTargetAvailability']>[0];
+  }>> = [];
   for (const leaf of agentStartLeaves) {
     if (leaf.kind !== 'action' || !leaf.facts.agentTarget || leaf.facts.agentTarget.kind === 'unresolved') continue;
     if (leaf.facts.agentTarget.kind !== 'agent') return unavailable(leaf.blockId);
-    const selected = materializedLeaves.find((sidecar) => sidecar.sourceKey === leaf.sourceKey && sidecar.blockId === leaf.blockId && sidecar.kind === 'action');
-    if (!selected) return unavailable(leaf.blockId);
-    const availability = await input.effects.resolveTargetAvailability({ blockId: leaf.blockId,
-      selection: { ...selected.selection, agentTarget: leaf.facts.agentTarget },
-      executionTarget: leaf.runsAs.kind === 'session' ? { kind: 'session' } : { kind: 'detached_run' },
-    }, { sessionIds: [] });
-    if (availability !== true) return unavailable(leaf.blockId, availability === false ? undefined : availability);
+    const selected = materializedLeafByKey.get(`${leaf.sourceKey}\u0000${leaf.blockId}`);
+    if (!selected || selected.kind !== 'action') return unavailable(leaf.blockId);
+    actionStartAvailabilityChecks.push({
+      blockId: leaf.blockId,
+      selected: {
+        blockId: leaf.blockId,
+        selection: { ...selected.selection, agentTarget: leaf.facts.agentTarget },
+        executionTarget: leaf.runsAs.kind === 'session' ? { kind: 'session' } : { kind: 'detached_run' },
+      },
+    });
+  }
+  if (actionStartAvailabilityChecks.length > 0) {
+    const actionStartAvailabilities = await Promise.all(
+      actionStartAvailabilityChecks.map((check) => input.effects.resolveTargetAvailability(check.selected, { sessionIds: [] })),
+    );
+    for (let index = 0; index < actionStartAvailabilityChecks.length; index += 1) {
+      const availability = actionStartAvailabilities[index]!;
+      if (availability !== true) return unavailable(actionStartAvailabilityChecks[index]!.blockId, availability === false ? undefined : availability);
+    }
   }
   if (purpose === 'definition') return { ok: true, agentStartLeaves, materializedLeaves, permissionCeiling };
   // A new Run accepts the program again; a prior parent's person approval is

@@ -507,7 +507,7 @@ export async function assertControllerDominates(
   }
 
   if (args.context.authority !== 'present_user') {
-    if (JSON.stringify(current.principal) !== JSON.stringify(accepted.authorization.principal)) {
+    if (!sameStrictJsonValue(current.principal, accepted.authorization.principal)) {
       throw workflowError('run_access_denied');
     }
     if (accepted.authorization.sourceAuthority
@@ -2326,17 +2326,17 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
     }
 
-    const graph = new Map<string, PriorInvocationRow>();
-    for (const [id, expected] of indexById) {
-      if (!applicable.has(id)) continue;
+    const applicableEntries = [...indexById].filter(([id]) => applicable.has(id));
+    const loadedRows = await Promise.all(applicableEntries.map(async ([id, expected]) => {
       const row = await readPriorProgress(runId, id, encryption, signal);
       if (row.index.id !== id || row.index.runId !== runId || row.index.parentRecordId !== expected.parentRecordId
         || row.index.memberOrdinal !== expected.memberOrdinal || row.index.attempt !== expected.attempt
         || row.index.lifecycle !== expected.lifecycle || row.index.contentRevision !== expected.contentRevision) {
         throw workflowError('currentness_conflict');
       }
-      graph.set(id, row);
-    }
+      return [id, row] as const;
+    }));
+    const graph = new Map<string, PriorInvocationRow>(loadedRows);
     return resolveCurrentInvocationGraph(graph);
   };
 
@@ -2344,10 +2344,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     // Reuse the admitted graph: resolving effective ancestry adds no storage
     // reads and never rewrites an authenticated physical parent binding.
     const children = new Map<string | null, PriorInvocationRow[]>();
+    const childrenByParentOrdinal = new Map<string, PriorInvocationRow[]>();
     for (const row of graph.values()) {
       const siblings = children.get(row.index.parentRecordId) ?? [];
       siblings.push(row);
       children.set(row.index.parentRecordId, siblings);
+      const ordinalKey = `${row.index.parentRecordId ?? ''}\u0000${row.index.memberOrdinal}`;
+      const byOrdinal = childrenByParentOrdinal.get(ordinalKey);
+      if (byOrdinal) byOrdinal.push(row);
+      else childrenByParentOrdinal.set(ordinalKey, [row]);
     }
     const roots = children.get(null) ?? [];
     const currentRoot = roots.reduce<PriorInvocationRow | undefined>((selected, row) => !selected
@@ -2365,8 +2370,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const ancestry = await readWorkflowCurrentInvocationAncestryV1({ invocation: row,
         currentRootRecordId: currentRoot?.index.id,
         readInvocation: async id => graph.get(id), readCurrentRoot: async () => currentRoot,
-        readChildren: async (parents, ordinal) => parents.flatMap(id => children.get(id) ?? [])
-          .filter(child => child.index.memberOrdinal === ordinal) });
+        readChildren: async (parents, ordinal) => parents.flatMap(id => childrenByParentOrdinal.get(`${id}\u0000${ordinal}`) ?? []) });
       if (ancestry?.at(-1)?.index.id === row.index.id && row.index.lifecycle !== 'superseded') {
         currentParents.set(row.index.id, ancestry.at(-2)?.index.id ?? null);
       }

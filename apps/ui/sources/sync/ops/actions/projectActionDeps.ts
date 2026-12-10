@@ -6,7 +6,7 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readAdmittedProjectActionMachineV1, resolveProjectActionMachineV1 } from '@happier-dev/protocol/actions/executor/projectActionPlacement';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { readHostReviewedParentV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomUUID } from '@/platform/randomUUID';
 import { createProjectTrustClientForAccount } from '@/sync/api/account/apiProjectTrust';

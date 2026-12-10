@@ -1,5 +1,7 @@
-import { createHostReviewedChildPortV1, readHostAdmittedReviewedChildPlanV1, readHostAdmittedReviewedParentV1, retainManagedOpaquePresetCustodianAdmissionV1, type ActionExecutorContext,
-  type ActionExecuteResult, type HostReviewedChildPortV1, type ManagedOpaquePresetCustodianAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createHostReviewedChildPortV1, readHostAdmittedReviewedChildPlanV1, readHostAdmittedReviewedParentV1, retainManagedOpaquePresetCustodianAdmissionV1,
+  type ManagedOpaquePresetCustodianAdmissionV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import type { ActionExecutorContext, HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
 import { prepareHostReviewedChildPolicyV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleApproval';
 import { readMachineProvisionerActionRolesV1, type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';

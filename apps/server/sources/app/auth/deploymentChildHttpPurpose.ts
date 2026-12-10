@@ -1,7 +1,9 @@
 import * as deploymentActionIds from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import * as managedIds from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { DeploymentEnvironmentGetInputV1Schema, DeploymentReceiptGetInputV1Schema, DeploymentReceiptListInputV1Schema, DeploymentTransitionInputV1Schema,
-    DeploymentDomainListInputV1Schema, type DeploymentChildRoutingV1, type DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol';
+    DeploymentDomainListInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
+import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readMemberDeploymentDomainContentInTx } from '@/app/deployments/deploymentDomainService';
 import { getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';

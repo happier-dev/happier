@@ -117,25 +117,32 @@ export async function executeWorkflowDiscussionRoundProjectV1(input: unknown, co
       ...(origin ? { context: StrictJsonValueSchema.parse({ discussion: origin.discussion, throughSeq,
         messages: messages.sort((left, right) => left.seq - right.seq) }) } : {}) }) };
   }
-  const collectionPages = await Promise.all([...new Set(request.collections)].map(blockId => readBlock(scopeParentId, blockId)));
+  const [collectionPages, preparationRows] = await Promise.all([
+    Promise.all([...new Set(request.collections)].map(blockId => readBlock(scopeParentId, blockId))),
+    readBlock(scopeParentId, request.preparationBlockId),
+  ]);
   const collections = collectionPages.flat().filter(row => row.progress.blockKind === 'loop' && !row.progress.frame
     && request.collections.includes(row.progress.invocationPath.blockId)
     && sameStrictJsonValue(row.progress.invocationPath.scope, invocation.progress.invocationPath.scope)
     && row.index.lifecycle === 'completed');
   if (collections.length !== 1) return unavailable();
   const collection = collections[0]!;
-  const prepared = (await readBlock(scopeParentId, request.preparationBlockId)).find(row =>
+  const prepared = preparationRows.find(row =>
     row.progress.blockKind === 'action' && row.index.lifecycle === 'completed'
     && sameStrictJsonValue(row.progress.invocationPath.scope, invocation.progress.invocationPath.scope));
   const descendants: typeof collections = [];
   const visited = new Set([collection.index.id]);
   let parents = [collection.index.id];
   while (parents.length) {
-    const members = await readInheritedMembers(parents);
+    const [members, parentRows] = await Promise.all([
+      readInheritedMembers(parents),
+      Promise.all(parents.map(parentId => readInvocation(parentId))),
+    ]);
     // Completed item collections declare their exact membership. A missing
     // page/slot cannot become an empty, all-passed round.
-    for (const parentId of parents) {
-      const parent = await readInvocation(parentId);
+    for (let index = 0; index < parents.length; index += 1) {
+      const parentId = parents[index]!;
+      const parent = parentRows[index];
       if (!parent) return unavailable();
       const container = parent.progress.container;
       if (!parent.progress.frame && container?.kind === 'loop' && container.mode === 'items'
@@ -155,13 +162,21 @@ export async function executeWorkflowDiscussionRoundProjectV1(input: unknown, co
   }
   descendants.sort((left, right) => BigInt(left.index.sequence) < BigInt(right.index.sequence) ? -1
     : BigInt(left.index.sequence) > BigInt(right.index.sequence) ? 1 : 0);
+  const materializedLeafByKey = new Map<string, (typeof opened.acceptedContext.materializedLeaves)[number]>(opened.acceptedContext.materializedLeaves.map(leaf => [`${leaf.sourceKey}\u0000${leaf.blockId}`, leaf]));
+  const structures = await Promise.all(descendants.map(row => resolveWorkflowInvocationStructureV1({
+    definition: opened.definition,
+    inputs: opened.acceptedContext.inputs,
+    frozenChildren: opened.acceptedContext.frozenChildren,
+    invocation: row,
+    readInvocation,
+    keyOfInvocation: item => item.index.id,
+  })));
   const outcomeReferences: ReturnType<typeof WorkflowDiscussionRoundProjectResultV1Schema.parse>['outcomeReferences'] = [];
-  for (const row of descendants) {
-    const structure = await resolveWorkflowInvocationStructureV1({ definition: opened.definition,
-      inputs: opened.acceptedContext.inputs, frozenChildren: opened.acceptedContext.frozenChildren, invocation: row,
-      readInvocation, keyOfInvocation: row => row.index.id });
+  for (let index = 0; index < descendants.length; index += 1) {
+    const row = descendants[index]!;
+    const structure = structures[index];
     if (!structure || structure.leaf.kind !== 'step') return unavailable();
-    const leaf = opened.acceptedContext.materializedLeaves.find(leaf => leaf.sourceKey === structure.sourceKey && leaf.blockId === structure.leaf.id);
+    const leaf = materializedLeafByKey.get(`${structure.sourceKey}\u0000${structure.leaf.id}`);
     if (!leaf?.participantBindings) return unavailable();
     const selected = resolveWorkflowAcceptedStepSelectionV1(leaf, structure.frame.item?.value, structure.inputs);
     const participant = leaf.participantBindings.selections.find(choice => sameStrictJsonValue(choice.participant, selected.participant))?.value;

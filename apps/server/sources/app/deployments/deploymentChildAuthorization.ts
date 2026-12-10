@@ -4,7 +4,8 @@ import * as deploymentActionIds from '@happier-dev/protocol/deployments/deployme
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
-    DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, type DeploymentChildRoutingV1 } from '@happier-dev/protocol';
+    DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import type { DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { isDeploymentDomainRemoveActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { matchesDeploymentDomainReviewRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { DeploymentStateV1Schema, getDeploymentTargetLinkLineageV1, isDeploymentRollbackSourceEligibleV1 } from '@happier-dev/deployments/contracts/v1';
@@ -26,7 +27,7 @@ import { resolveMachineAdmissionInTx, resolveMachineAdmissionsWithPrincipalAcces
 import { readDeploymentAcceptedExecution, readAcceptedDeploymentReceiptInTx } from './deploymentAcceptedExecution';
 import { readProjectSourceCustodyInTx, readProjectSourcesCustodyInTx } from '@/app/projects/sources/projectSourceService';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol';
+import { deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readAcceptedDeploymentDomainInTx, hasCurrentDeploymentDomainCaptureInTx, hasCurrentTemporaryDeploymentDomainInTx, readDeploymentDomainCollectorPlacementInTx,
     type DeploymentDomainJobAdmission } from './deploymentDomainService';
 import { readTemplateDeploymentEnvironmentIdInTx, readAdmittedCreateDeploymentEnvironmentCustodyInTx,

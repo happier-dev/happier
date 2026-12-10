@@ -9,7 +9,7 @@ import { t } from '@/text';
 import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
 import { readPluginEventTriggerApprovalEnvironmentId, readPluginEventTriggerApprovalSummary } from './approvalFieldValues';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
+import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary } from './actionApprovalPresentation';
 import { readPluginInstallApprovalChange, readPluginInstallSourceName } from './pluginInstallApprovalFacts';

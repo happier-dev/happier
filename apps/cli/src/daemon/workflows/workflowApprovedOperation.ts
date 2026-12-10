@@ -1,6 +1,7 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
-import { invokeHostReviewedChildV1, resolveApprovalSurface,
-  type ActionApprovedOperationAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { resolveApprovalSurface } from '@happier-dev/protocol/actions/actionApprovalSurface';
+import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import type { ActionApprovedOperationAdmissionV1 } from '@happier-dev/protocol/actions/executor/types';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -21,6 +22,8 @@ import { createWorkflowActionAdmissionReader, readWorkflowStepAdmissionWitness }
 import { readDeploymentBackupOccurrenceV1 } from '@happier-dev/protocol/workflows/builtins/backupExamples';
 import { DeploymentBackupPolicyV1Schema, DeploymentBackupRunInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+
+const StrictJsonRecordSchema = z.record(z.string(), StrictJsonValueSchema);
 
 export function readTriggerApprovedOperationForRun(
   approvals: readonly Readonly<{ triggerId: string; operation: WorkflowApprovedOperationV1 }>[] | undefined,
@@ -116,7 +119,7 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
       operation = { ...operation, steps: operation.steps.map(step => {
         if (step.actionId !== 'action.invoke' || step.binding) return step;
         const operand = workflowActionOperand(step.actionId, step.input);
-        const input = z.record(z.string(), StrictJsonValueSchema).safeParse(operand?.input);
+        const input = StrictJsonRecordSchema.safeParse(operand?.input);
         return operand?.actionId && input.success ? { actionId: operand.actionId, input: input.data } : step;
       }) };
       const admitted = matchedWitness ? matchedWitness.actionInvocation : await admission.readActionInvocation(phase);
@@ -207,8 +210,8 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
             return row?.progress.invocationPath.blockId === blockId && sameStrictJsonValue(row.path.scope, scope) ? row : undefined;
           },
         } });
-        const actual = z.record(z.string(), StrictJsonValueSchema).safeParse(semanticInput ?? input);
-        const prepared = z.record(z.string(), StrictJsonValueSchema).safeParse(input);
+        const actual = StrictJsonRecordSchema.safeParse(semanticInput ?? input);
+        const prepared = StrictJsonRecordSchema.safeParse(input);
         if (!actual.success || !prepared.success || index.lifecycle === 'admitting'
           && (execution?.kind !== 'action' || execution.actionId !== actionId || execution.actionRequestId !== requestId
             || !sameStrictJsonValue(execution.input, actual.data))
@@ -270,7 +273,7 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
       if (index.lifecycle === 'admitting') {
         if (execution?.kind !== 'action' || execution.actionRequestId !== requestId) return null;
         originalActionId = execution.actionId;
-        originalInput = z.record(z.string(), StrictJsonValueSchema).parse(execution.input);
+        originalInput = StrictJsonRecordSchema.parse(execution.input);
         matchingSteps = operation.steps.filter(step => matchesApprovedOperationStepV1(step, execution.actionId, execution.input));
       } else {
         if (execution !== undefined) return null;
@@ -290,7 +293,7 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
       context.signal?.throwIfAborted();
       if (!actionId) return { ...operation, steps: matchingSteps };
       const preparedActionId = actionId;
-      const prepared = z.record(z.string(), StrictJsonValueSchema).safeParse(input);
+      const prepared = StrictJsonRecordSchema.safeParse(input);
       if (preparedActionId !== originalActionId || !prepared.success
         || matchingSteps.some(step => step.binding) && semanticInput === undefined
         || !sameStrictJsonValue(semanticInput ?? input, originalInput)

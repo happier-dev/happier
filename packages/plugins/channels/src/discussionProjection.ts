@@ -52,14 +52,17 @@ export async function projectConversationDiscussionPage(input: Readonly<{
   if (!current.enabled || current.deletionState !== 'none' || current.target.kind !== 'discussion') {
     return { kind: 'unavailable', reason: 'bindingUnavailable' };
   }
-  const parent = await readConversationBindingParentEligibility({ collection: input.stateCollection, binding: current, signal: input.signal });
-  if (parent.kind !== 'eligible') return { kind: 'unavailable', reason: 'bindingUnavailable' };
   const binding: ConversationDiscussionProjectionBinding = { bindingId: input.bindingId,
     revision: input.bindingRow.revision, connectionId: current.connectionId,
     target: { discussionId: current.target.discussionId, deliveryMode: current.target.policy.deliveryMode } };
-  input.observeDiscussion?.(binding.target.discussionId, binding.bindingId);
   const frontierId = createConversationSessionProjectionFrontierRowId(binding.bindingId);
-  const frontierRow = asChannelStateRow(await input.stateCollection.get(frontierId, { signal: input.signal }));
+  const [parent, rawFrontierRow] = await Promise.all([
+    readConversationBindingParentEligibility({ collection: input.stateCollection, binding: current, signal: input.signal }),
+    input.stateCollection.get(frontierId, { signal: input.signal }),
+  ]);
+  if (parent.kind !== 'eligible') return { kind: 'unavailable', reason: 'bindingUnavailable' };
+  input.observeDiscussion?.(binding.target.discussionId, binding.bindingId);
+  const frontierRow = asChannelStateRow(rawFrontierRow);
   const payload = frontierRow?.value.payload;
   if (frontierRow === undefined || !isChannelStateJsonRecord(payload)
     || frontierRow.value['record-kind'] !== CHANNEL_STATE_RECORD_KIND.projectionFrontier

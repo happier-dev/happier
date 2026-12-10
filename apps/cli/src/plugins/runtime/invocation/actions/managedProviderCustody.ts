@@ -4,7 +4,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { MACHINE_PROVISIONER_EFFECT_ROLES_V1, readMachineProvisionerActionRolesV1, type MachineProvisionerRoleV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { readAccessProviderActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
-import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { PluginProcessHandle, PluginProcessOutput } from '@happier-dev/plugin-sdk/exec';
 import type { ResolvedActionContribution, ResolvedContributionRegistry } from '@/plugins/projection/registry/types';

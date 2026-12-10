@@ -49,7 +49,37 @@ export async function selectSessionPullRequestRelations(
     context.signal.throwIfAborted();
     return { result: { kind: 'relations' as const, links: [] }, connectionIds };
   }
-  const { contribution } = await readSessionPullRequestProvider({ targetedContributions: context.services.targetedContributions, signal: context.signal });
+  const uniqueConnectionIds = new Set<string>();
+  for (const { binding } of bindingRows) uniqueConnectionIds.add(binding.connectionId);
+  const loadConnectionRows = async (): Promise<Map<string, StateRow>> => {
+    const rowsById = new Map<string, StateRow>();
+    if (uniqueConnectionIds.size === 1) {
+      const [onlyConnectionId] = uniqueConnectionIds;
+      if (onlyConnectionId !== undefined) {
+        const witness = await collection.get(onlyConnectionId, { signal: context.signal });
+        if (witness !== null) rowsById.set(onlyConnectionId, witness as StateRow);
+      }
+    } else if (uniqueConnectionIds.size >= 2) {
+      const candidates = [...uniqueConnectionIds];
+      for (let start = 0; start < candidates.length && !context.signal.aborted; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+        const chunk = candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
+        const page = await collection.query({
+          index: CHANNEL_STATE_INDEX_ID.byKind,
+          prefixes: chunk.map((id) => [CHANNEL_STATE_RECORD_KIND.connection, id]),
+          order: 'asc',
+          limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+        }, { signal: context.signal });
+        for (const witness of page.rows) {
+          rowsById.set(witness.rowId, witness as StateRow);
+        }
+      }
+    }
+    return rowsById;
+  };
+  const [{ contribution }, connectionRowsById] = await Promise.all([
+    readSessionPullRequestProvider({ targetedContributions: context.services.targetedContributions, signal: context.signal }),
+    loadConnectionRows(),
+  ]);
   const native = contribution.descriptor.pullRequests!;
   const repositoryIds = new Map<string, string>();
   const pullRequestFilter = 'pullRequest' in input ? input.pullRequest : undefined;
@@ -76,30 +106,6 @@ export async function selectSessionPullRequestRelations(
     failures.set(sessionId, { sessionId, code, ...(requestId === undefined ? {} : { requestId }) });
   };
   const links: Array<Extract<SessionPullRequestBindingResultV1, { kind: 'relations' }>['links'][number]> = [];
-  const uniqueConnectionIds = new Set<string>();
-  for (const { binding } of bindingRows) uniqueConnectionIds.add(binding.connectionId);
-  const connectionRowsById = new Map<string, StateRow>();
-  if (uniqueConnectionIds.size === 1) {
-    const [onlyConnectionId] = uniqueConnectionIds;
-    if (onlyConnectionId !== undefined) {
-      const witness = await collection.get(onlyConnectionId, { signal: context.signal });
-      if (witness !== null) connectionRowsById.set(onlyConnectionId, witness as StateRow);
-    }
-  } else if (uniqueConnectionIds.size >= 2) {
-    const candidates = [...uniqueConnectionIds];
-    for (let start = 0; start < candidates.length && !context.signal.aborted; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
-      const chunk = candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
-      const page = await collection.query({
-        index: CHANNEL_STATE_INDEX_ID.byKind,
-        prefixes: chunk.map((id) => [CHANNEL_STATE_RECORD_KIND.connection, id]),
-        order: 'asc',
-        limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
-      }, { signal: context.signal });
-      for (const witness of page.rows) {
-        connectionRowsById.set(witness.rowId, witness as StateRow);
-      }
-    }
-  }
   for (const { row, binding } of bindingRows) {
     connectionIds.add(binding.connectionId);
     const sessionId = binding.target.kind === 'session' ? binding.target.sessionId : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.sessionId : undefined;

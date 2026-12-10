@@ -9,7 +9,7 @@ import { ApprovalRequestV2Schema } from "@happier-dev/protocol/approvals/approva
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
-} from "@happier-dev/protocol";
+} from "@happier-dev/protocol/storage/artifactStoredContent";
 import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
 import {
     getActionSpec,

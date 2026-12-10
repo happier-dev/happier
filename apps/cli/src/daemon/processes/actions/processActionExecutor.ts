@@ -78,6 +78,20 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
     });
     const nativeRow = (view: CurrentOwnership, pid: number) => view.snapshot.rows.find(row => row.pid === pid && row.state !== 'zombie');
     const resolvedRow = (view: CurrentOwnership, pid: number) => view.rows.find(row => row.pid === pid);
+    const indexNativeRows = (rows: readonly ProcessCensusRow[]) => {
+        const byPid = new Map<number, ProcessCensusRow>();
+        for (const row of rows) {
+            if (row.state !== 'zombie' && !byPid.has(row.pid)) byPid.set(row.pid, row);
+        }
+        return byPid;
+    };
+    const indexResolvedRows = (rows: readonly ResolvedProcessOwnership[]) => {
+        const byPid = new Map<number, ResolvedProcessOwnership>();
+        for (const row of rows) {
+            if (!byPid.has(row.pid)) byPid.set(row.pid, row);
+        }
+        return byPid;
+    };
     const endedMemberMemory = (members: readonly ProcessCensusRow[], after: CurrentOwnership) => {
         const current = new Map(after.snapshot.rows.map(row => [row.pid, row]));
         const unreadable = new Set(after.snapshot.partial?.map(row => row.pid));
@@ -128,16 +142,18 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
             const index = indexCensus(view.snapshot.rows);
             const selected = request.tree ? descendantsOf(index, [current.native.pid]) : [];
             const members = [current.native, ...selected];
+            const resolvedByPid = indexResolvedRows(view.rows);
+            const protectedRows = protectedSet(index, selfPid, { signalExtent: 'process' });
             const authorized = new Map<number, { native: ProcessCensusRow; ownership: ResolvedProcessOwnership }>();
             let failure: string | undefined;
             for (const member of members) {
-                const owner = resolvedRow(view, member.pid);
+                const owner = resolvedByPid.get(member.pid);
                 if (!owner || owner.level === 'unknown' || owner.level === 'not_happier' && member.pid !== current.native.pid) { failure = 'ownership_unavailable'; break; }
                 if (!allowedOwner(owner.owner, requester, view.roots)) { failure = 'access_denied'; break; }
                 const nativeControl = resolveRawProcessControlRefusal(owner.owner);
                 if (nativeControl) { failure = nativeControl; break; }
                 if (compareProcessPrincipals(member.principal, current.native.principal) !== 'self') { failure = 'other_principal'; break; }
-                if (protectedSet(index, selfPid, { signalExtent: 'process' }).has(member.pid)) { failure = 'protected_process'; break; }
+                if (protectedRows.has(member.pid)) { failure = 'protected_process'; break; }
                 authorized.set(member.pid, { native: member, ownership: owner });
             }
             if (failure) { outcomes.push(refused(target.ref, failure)); continue; }
@@ -155,10 +171,12 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                 if (!await isCurrent(execution)) return false;
                 const fresh = await input.ownership.resolveSnapshot(snapshot);
                 if (fresh.status !== 'ok') return false;
+                const freshNativeByPid = indexNativeRows(fresh.snapshot.rows);
+                const freshResolvedByPid = indexResolvedRows(fresh.rows);
                 for (const { native: member, ownership: expected } of authorized.values()) {
-                    const now = nativeRow(fresh, member.pid);
+                    const now = freshNativeByPid.get(member.pid);
                     if (!now) continue;
-                    const actual = resolvedRow(fresh, member.pid);
+                    const actual = freshResolvedByPid.get(member.pid);
                     if (!equalProcessStart(now.start, member.start) || !actual || !expected
                         || actual.level !== expected.level || (actual.owner ? processOwnerKey(actual.owner) : null) !== (expected.owner ? processOwnerKey(expected.owner) : null)
                         || !allowedOwner(actual.owner, requester, fresh.roots)) return false;
@@ -169,19 +187,19 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                 // that same fresh membership, not just the initially selected PID list.
                 const freshIndex = indexCensus(snapshot.rows);
                 const liveMembers = [...authorized.values()].filter(member => {
-                    const now = nativeRow(fresh, member.native.pid);
+                    const now = freshNativeByPid.get(member.native.pid);
                     return now && equalProcessStart(now.start, member.native.start);
                 }).map(member => member.native.pid);
                 const discovered = request.tree ? descendantsOf(freshIndex, liveMembers) : [];
-                const protectedRows = protectedSet(freshIndex, selfPid, { signalExtent: 'process' });
-                const self = nativeRow(fresh, selfPid);
+                const freshProtectedRows = protectedSet(freshIndex, selfPid, { signalExtent: 'process' });
+                const self = freshNativeByPid.get(selfPid);
                 for (const member of discovered) {
-                    const actual = resolvedRow(fresh, member.pid);
+                    const actual = freshResolvedByPid.get(member.pid);
                     if (!actual || actual.level === 'unknown' || actual.level === 'not_happier'
                         || resolveRawProcessControlRefusal(actual.owner)
                         || !allowedOwner(actual.owner, requester, fresh.roots)
                         || !self || compareProcessPrincipals(member.principal, self.principal) !== 'self'
-                        || protectedRows.has(member.pid)) return false;
+                        || freshProtectedRows.has(member.pid)) return false;
                     authorized.set(member.pid, { native: member, ownership: actual });
                 }
                 const newRunners = discovered.filter(member => !prepared.has(member.pid)
@@ -217,14 +235,18 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
                         if (listener.status !== 'succeeded') { outcomes.push(refused(target.ref, listener.reasonCode ?? 'port_release_unverified')); continue; }
                         const after = await input.ownership.readOwners({ freshness: 'fresh' });
                         if (after.status !== 'ok') { outcomes.push(refused(target.ref, 'termination_unverified')); continue; }
-                        const survivor = nativeRow(after, current.native.pid);
+                        const afterNativeByPid = indexNativeRows(after.snapshot.rows);
+                        const afterPartialPids = after.snapshot.partial?.length
+                            ? new Set(after.snapshot.partial.map(item => item.pid))
+                            : undefined;
+                        const survivor = afterNativeByPid.get(current.native.pid);
                         if (root && (survivor ? !equalProcessStart(survivor.start, current.native.start)
-                            : !after.snapshot.partial?.some(item => item.pid === current.native.pid))) input.onRootEnded?.(root);
-                        if ([...authorized.keys()].some(pid => !nativeRow(after, pid) && after.snapshot.partial?.some(item => item.pid === pid))) {
+                            : !afterPartialPids?.has(current.native.pid))) input.onRootEnded?.(root);
+                        if (afterPartialPids && [...authorized.keys()].some(pid => !afterNativeByPid.has(pid) && afterPartialPids.has(pid))) {
                             outcomes.push(refused(target.ref, 'termination_unverified')); continue;
                         }
                         const survivingMember = [...authorized.values()].some(member => {
-                            const now = nativeRow(after, member.native.pid);
+                            const now = afterNativeByPid.get(member.native.pid);
                             return now && equalProcessStart(now.start, member.native.start);
                         });
                         outcomes.push(survivingMember || survivor && equalProcessStart(survivor.start, current.native.start)

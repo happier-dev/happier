@@ -256,14 +256,19 @@ export const imapSmtpConnectedAccountRuntime: ConnectedAccountRuntime = {
   async materialize(request, context, options) {
     if (request.kind !== 'environment') throw new EmailCredentialError('invalidConfiguration');
     const env: Record<string, string> = {};
-    if (request.keys.includes(IMAP_SMTP_ENVIRONMENT_KEY)) {
-      const account = await readAccount(context, options?.signal ?? context.signal);
+    const signal = options?.signal ?? context.signal;
+    const needsAccount = request.keys.includes(IMAP_SMTP_ENVIRONMENT_KEY);
+    const needsResendKey = request.keys.includes(RESEND_API_KEY_ENVIRONMENT_KEY);
+    const [account, resendKey] = await Promise.all([
+      needsAccount ? readAccount(context, signal) : Promise.resolve(undefined),
+      needsResendKey ? context.credentials.get(RESEND_API_KEY_FIELD, { signal }) : Promise.resolve(undefined),
+    ]);
+    if (account !== undefined) {
       // Application secrets remain in Connected Accounts; callers receive only the current bearer.
       env[IMAP_SMTP_ENVIRONMENT_KEY] = JSON.stringify(account);
     }
-    if (request.keys.includes(RESEND_API_KEY_ENVIRONMENT_KEY)) {
-      const key = await context.credentials.get(RESEND_API_KEY_FIELD, { signal: options?.signal ?? context.signal });
-      if (isResendApiKey(key)) env[RESEND_API_KEY_ENVIRONMENT_KEY] = key;
+    if (needsResendKey && isResendApiKey(resendKey)) {
+      env[RESEND_API_KEY_ENVIRONMENT_KEY] = resendKey;
     }
     return { kind: 'environment', env };
   },

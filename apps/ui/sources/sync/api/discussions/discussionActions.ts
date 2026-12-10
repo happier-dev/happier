@@ -187,25 +187,37 @@ async function openSummary(options: AdapterOptions, row: DiscussionSummaryV1, se
     workClass: CryptoWorkerWorkClass = 'interactive', openedKey?: ResourceDataKey | null) {
     const key = openedKey === undefined ? await resourceKey(options, row, workClass) : openedKey;
     const storedContext = resourceStoredContentContext(key);
-    const title = await openTitle(key, row.titleContent);
-    const latestOpened = row.latestMessage.content === undefined || hasProtectedDiscussionActionContextV1(context) ? null
-        : await openSessionStoredContent(storedContext, row.latestMessage.content);
-    const latestContent = latestOpened?.status === 'ready' ? DiscussionMessageContentV1StoredSchema.safeParse(latestOpened.value) : null;
     const { titleContent: _titleContent, firstMessage, taskKey: _taskKey, ...projection } = row;
+    const [title, latestOpened, openedFirstMessage] = await Promise.all([
+        openTitle(key, row.titleContent),
+        row.latestMessage.content === undefined || hasProtectedDiscussionActionContextV1(context)
+            ? Promise.resolve(null)
+            : openSessionStoredContent(storedContext, row.latestMessage.content),
+        firstMessage === undefined || firstMessage === null || key === null
+            ? Promise.resolve(null)
+            : openMessage(serverId, key, firstMessage),
+    ]);
+    const latestContent = latestOpened?.status === 'ready' ? DiscussionMessageContentV1StoredSchema.safeParse(latestOpened.value) : null;
     return DiscussionOpenedSummaryV1Schema.parse({ ...projection, title,
-        ...(firstMessage === undefined ? {} : { firstMessage: firstMessage === null || key === null
-            ? null : await openMessage(serverId, key, firstMessage) }),
+        ...(firstMessage === undefined ? {} : { firstMessage: openedFirstMessage }),
         latestMessage: { ...row.latestMessage, ...(row.latestMessage.content === undefined ? {}
             : { content: latestContent?.success ? latestContent.data : null }) } });
 }
 async function openMessage(serverId: string, key: ResourceDataKey | null, row: DiscussionMessageV1) {
     const storedContext = resourceStoredContentContext(key);
-    const opened = await openSessionStoredContent(storedContext, row.content);
-    const content = opened.status === 'ready' ? DiscussionMessageContentV1StoredSchema.safeParse(opened.value) : null;
     const { reactions, ...message } = row;
+    const [opened, openedReactions] = await Promise.all([
+        openSessionStoredContent(storedContext, row.content),
+        reactions
+            ? (storedContext
+                ? openMessageReactions({ targetKind: 'discussion_message', targetId: row.id },
+                    reactions, fact => openReactionWithContentContext(fact, storedContext, key?.dataKey ?? null))
+                : Promise.resolve([]))
+            : Promise.resolve(undefined),
+    ]);
+    const content = opened.status === 'ready' ? DiscussionMessageContentV1StoredSchema.safeParse(opened.value) : null;
     return DiscussionOpenedMessageV1Schema.parse({ ...message, content: content?.success ? content.data : null,
-        ...(reactions ? { reactions: storedContext ? await openMessageReactions({ targetKind: 'discussion_message', targetId: row.id },
-            reactions, fact => openReactionWithContentContext(fact, storedContext, key?.dataKey ?? null)) : [] } : {}),
+        ...(openedReactions !== undefined ? { reactions: openedReactions } : {}),
         messageRef: createDiscussionMessageRefV1({ serverId, discussionId: row.discussionId }, row) });
 }
 async function getRawDiscussion(options: AdapterOptions, discussionId: string, signal?: AbortSignal) {
@@ -385,8 +397,11 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 const attention = readDiscussionMentionedParticipantIdsV1(content);
                 const mentionedAccountIds = args.firstMessage.mentionedAccountIds ?? attention.mentionedAccountIds;
                 const mentionedSessionIds = args.firstMessage.mentionedSessionIds ?? attention.mentionedSessionIds;
-                const titleContent = await sealSessionStoredContent(resourceStoredContentContext(key), StrictJsonValueSchema.parse(title));
-                const messageContent = await sealSessionStoredContent(resourceStoredContentContext(key), StrictJsonValueSchema.parse(content));
+                const sealContext = resourceStoredContentContext(key);
+                const [titleContent, messageContent] = await Promise.all([
+                    sealSessionStoredContent(sealContext, StrictJsonValueSchema.parse(title)),
+                    sealSessionStoredContent(sealContext, StrictJsonValueSchema.parse(content)),
+                ]);
                 if (titleContent.status !== 'ready' || messageContent.status !== 'ready') return failure('discussion_encryption_mode_mismatch');
                 body = buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId, titleContent: titleContent.content,
                     creationEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title,
@@ -497,7 +512,11 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     await prepareDiscussionRecipients(options, value.discussion, signal);
                     preparingRecipients = false;
                 }
-                return DiscussionCreateResultV1Schema.parse({ ...envelope, discussion: await openSummary(options, value.discussion, serverId, context, 'interactive', mutationKey), firstMessage: await openMessage(serverId, mutationKey, value.firstMessage) });
+                const [discussion, firstMessage] = await Promise.all([
+                    openSummary(options, value.discussion, serverId, context, 'interactive', mutationKey),
+                    openMessage(serverId, mutationKey, value.firstMessage),
+                ]);
+                return DiscussionCreateResultV1Schema.parse({ ...envelope, discussion, firstMessage });
             }
             if (actionId === 'discussion.post' || actionId === 'discussion.reply') {
                 const args = DiscussionPostInputV1Schema.parse(input);
@@ -720,8 +739,11 @@ export async function readDiscussionExactMessages(options: AdapterOptions, messa
         const discussions = await Promise.all(value.discussions.map(async group => {
             if (group.messages.some(message => message.discussionId !== group.discussionId)) throw refusal('discussion_invalid_content');
             const key = await resourceKey(options, group.keyContext, 'bulk');
-            return { discussionId: group.discussionId, title: await openTitle(key, group.titleContent),
-                messages: await Promise.all(group.messages.map(row => openMessage(options.scope.serverId, key, row))) };
+            const [title, openedMessages] = await Promise.all([
+                openTitle(key, group.titleContent),
+                Promise.all(group.messages.map(row => openMessage(options.scope.serverId, key, row))),
+            ]);
+            return { discussionId: group.discussionId, title, messages: openedMessages };
         }));
         signal?.throwIfAborted();
         return { kind: 'succeeded', value: { discussions } };
