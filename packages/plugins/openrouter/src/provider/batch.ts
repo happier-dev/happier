@@ -49,7 +49,7 @@ function encodeBatchRequest(operation: Parameters<ProviderBatchHandler>[0]): Par
   const path = `${batchPath}/${encodeURIComponent(operation.batchId)}`;
   if (operation.operation === 'cancel') return { method: 'POST', path: `${path}/cancel` };
   if (operation.operation === 'status') return { method: 'GET', path };
-  const search = operation.cursor ? `?${new URLSearchParams({ cursor: operation.cursor })}` : '';
+  const search = operation.cursor ? `?cursor=${encodeURIComponent(operation.cursor)}` : '';
   return { method: 'GET', path: `${path}/results${search}` };
 }
 

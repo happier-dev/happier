@@ -60,7 +60,7 @@ describe('OpenRouter plugin manifest', () => {
             requests.push(`${method} ${path}`);
             return Response.json({ error: { message: 'Vendor refused cancellation', code: httpStatus } }, { status: httpStatus });
           },
-        })).resolves.toEqual({ status: 'vendor_refused', httpStatus,
+        })).resolves.toEqual({ status: 'vendor_refused', httpStatus, cancellationStatusUnconfirmed: true,
           error: { message: 'Vendor refused cancellation', code: httpStatus } });
       }
       expect(requests).toEqual(['GET /api/v1/batches/batch-fixture/results?cursor=part%2B1%2F2%3D',
