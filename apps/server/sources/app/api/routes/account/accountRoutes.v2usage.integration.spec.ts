@@ -777,6 +777,12 @@ describe("accountRoutes v2 usage", () => {
                 });
                 expect(second.statusCode).toBe(200);
 
+                const delta = await db.usageEvent.findFirst({
+                    where: { accountId: account.id, sessionId: session.id, totalTokens: 5 },
+                    select: { reportedCostUsd: true },
+                });
+                expect(delta?.reportedCostUsd).toBe(0.05);
+
                 const query = await app.inject({
                     method: "POST",
                     url: "/v2/usage/query",
