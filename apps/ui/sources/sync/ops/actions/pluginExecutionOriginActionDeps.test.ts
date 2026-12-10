@@ -6,7 +6,9 @@ import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/ar
 import { normalizePluginUiDestinationBindingV1, PluginUiDestinationBindingV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { Modal } from '@/modal';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
@@ -17,7 +19,6 @@ import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStore
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -29,6 +30,7 @@ import { createPluginExecutionOriginActionDeps } from './pluginExecutionOriginAc
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 const { URL: NodeURL } = getVitestNodeBuiltin<typeof import('node:url')>('node:url');
 afterEach(async () => { await standardCleanup(); });
@@ -84,13 +86,11 @@ describe('answering-client plugin origin preferences', () => {
         const admittedAtMs = Date.now();
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(admittedAtMs);
-        const machine = createMachineFixture({ id: 'machine', active: true, activeAt: Date.now() });
+        const machine = createMachineFixture({ id: 'machine', active: true, activeAt: admittedAtMs, presenceProtocolVersion: 1 });
         const origin = { serverIdentityId: 'srv_origin', sourceRef: { machineId: machine.id, pluginId,
             sourceCustody: { kind: 'development' as const, registeredRootId: 'root' } } };
-        storage.setState({ profileScope: scope, settingsScope: scope, settingsVersion: version, isDataReady: true,
-            machines: { machine }, machineListByServerId: { [connection.home.id]: [machine] },
-            machineListStatusByServerId: { [connection.home.id]: 'idle' },
-            settings: { ...storage.getState().settings } });
+        storage.setState({ settingsScope: scope, settingsVersion: version, isDataReady: true });
+        await publishMachineInventoryForTest(scope, [machine]);
         const binding = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: 'home', rendererId: 'home',
             container: 'appPage', target: { kind: 'app' } });
         if (!binding) throw new Error('Destination fixture missing');
@@ -173,6 +173,7 @@ describe('answering-client plugin origin preferences', () => {
                 ...readPluginUiExecutionOriginCandidates({ pluginId, projection }),
                 readSourceCandidates: () => readPluginUiExecutionOriginCandidates({ pluginId, projection: hasSource ? projection : null }).sourceCandidates,
             }));
+            expect(hook.getCurrent().state).toMatchObject({ kind: 'selected', selectionSource: 'auto', origin });
             const secondMachine = createMachineFixture({ id: 'second-machine', active: true, activeAt: admittedAtMs + 1 });
             const secondOrigin = { ...origin, sourceRef: { ...origin.sourceRef, machineId: secondMachine.id } };
             const members = [
@@ -186,8 +187,7 @@ describe('answering-client plugin origin preferences', () => {
             projection = unionPluginUiProjections(members).pluginUiProjection;
             if (!projection) throw new Error('Paired source projection was not admitted');
             candidatePublication.publish(projection, members, [pluginId]);
-            await act(async () => { storage.setState({ machines: { machine, [secondMachine.id]: secondMachine },
-                machineListByServerId: { [connection.home.id]: [machine, secondMachine] } }); });
+            await act(async () => { await publishMachineInventoryForTest(scope, [machine, secondMachine]); });
             await hook.rerender();
             expect(hook.getCurrent().candidates).toHaveLength(2);
             expect(hook.getCurrent().selectedOrigin).toEqual(origin);
@@ -206,14 +206,13 @@ describe('answering-client plugin origin preferences', () => {
             await act(async () => { storage.setState({ settings: { ...storage.getState().settings, ...obsoleteSelections } }); });
             expect(hook.getCurrent().selectedOrigin).toEqual(origin);
             expect(storage.getState().settings.machineAdministrationTargetsLocalV1).toBe(remembered);
-            const offlineMachine = { ...machine, active: false, activeAt: 0 };
-            await act(async () => { storage.setState({ machines: { machine: offlineMachine },
-                machineListByServerId: { [connection.home.id]: [offlineMachine] } }); });
+            const offlineMachine = { ...machine, active: false, activeAt: admittedAtMs + 2 };
+            await act(async () => { await publishMachineInventoryForTest(scope, [offlineMachine]); });
             expect(hook.getCurrent().state).toMatchObject({ kind: 'unavailable',
                 storedTarget: { serverIdentityId: 'srv_origin', machineId: machine.id } });
             expect(hook.getCurrent().resolveExecutionOrigin()).toBeNull();
-            await act(async () => { storage.setState({ machines: { machine },
-                machineListByServerId: { [connection.home.id]: [machine] } }); });
+            const returnedMachine = { ...machine, activeAt: admittedAtMs + 3 };
+            await act(async () => { await publishMachineInventoryForTest(scope, [returnedMachine]); });
             expect(await invokeUiPreference(() => hook.getCurrent().clearOrigin())).toMatchObject({ status: 'applied' });
             expect(raw).toEqual(retainedAccountSettings);
             await hook.rerender();
@@ -229,23 +228,21 @@ describe('answering-client plugin origin preferences', () => {
             await act(async () => { installPolicy({ 'plugins.execution_origin.set': { disabledSurfaces: ['ui'] },
                 'plugins.execution_origin.clear': { disabledSurfaces: ['ui'] } }); });
             await hook.rerender();
-            expect(await invokeUiPreference(() => hook.getCurrent().selectOrigin(origin))).toMatchObject({ status: 'unavailable' });
-            expect(await invokeUiPreference(() => hook.getCurrent().clearOrigin())).toMatchObject({ status: 'unavailable' });
+            expect(await invokeUiPreference(() => hook.getCurrent().selectOrigin(origin))).toEqual({ status: 'refused', errorCode: 'action_disabled' });
+            expect(await invokeUiPreference(() => hook.getCurrent().clearOrigin())).toEqual({ status: 'refused', errorCode: 'action_disabled' });
             expect(writes).toBe(0);
             await act(async () => { installPolicy({ 'plugins.execution_origin.set': { approvalRequiredSurfaces: ['ui'] } }); });
             await hook.rerender();
-            const pending = await invokeUiPreference(() => hook.getCurrent().selectOrigin(origin));
-            expect(pending).toMatchObject({ status: 'approvalPending' });
-            expect(writes).toBe(0);
-            const created = artifacts.list().map(row => ({ id: row.id,
-                request: ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(row.id) ?? 'null')) }))
-                .find(({ request }) => request.actionId === 'plugins.execution_origin.set');
-            expect(created?.request).toMatchObject({ status: 'open', actionArgs: { pluginId, origin } });
-            if (!created) throw new Error('Preference approval missing');
-            expect(await invokeUiPreference(() => createDefaultActionExecutor().execute('approval.request.decide', {
-                artifactId: created.id, decision: 'approve',
-            }, { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId })))
-                .toMatchObject({ ok: true, result: { status: 'executed' } });
+            expect(await invokeUiPreference(() => hook.getCurrent().clearOrigin())).toMatchObject({ status: 'applied' });
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+            expect(await invokeUiPreference(() => hook.getCurrent().selectOrigin(origin)))
+                .toEqual({ status: 'refused', errorCode: 'approval_canceled' });
+            expect(storage.getState().settings.machineAdministrationTargetsLocalV1).toEqual({});
+            expect(await invokeUiPreference(() => hook.getCurrent().selectOrigin(origin))).toMatchObject({ status: 'applied' });
+            expect(Object.values(storage.getState().settings.machineAdministrationTargetsLocalV1))
+                .toContainEqual({ serverIdentityId: 'srv_origin', machineId: machine.id });
+            expect(Modal.confirm).toHaveBeenCalledTimes(2);
+            expect(artifacts.list()).toEqual([]);
             expect(writes).toBe(0);
             expect(raw.machineAdministrationSelectionsV1).toEqual(retainedAccountSettings.machineAdministrationSelectionsV1);
             const capturedUiSelection = hook.getCurrent().selectOrigin;
