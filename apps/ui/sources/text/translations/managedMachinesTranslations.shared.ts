@@ -5,8 +5,10 @@ import { requesterMachineNoticeEnglish } from '@happier-dev/protocol/machines/ma
  * and receipt, presets, the created machine's detail and its lifecycle states. English is the shape
  * every locale block (`features/managedMachines.<locale>.ts`) must match.
  */
-/** "Server" reads "server" mid-sentence; an acronym ("VM") keeps its capitals. */
-const lowerKind = (kind: string): string => (kind === kind.toLocaleUpperCase('en') ? kind : kind.toLocaleLowerCase('en'));
+const PROPER_NOUN_KIND_WORDS: Readonly<Record<string, string>> = { linux: 'Linux', windows: 'Windows', macos: 'macOS', ios: 'iOS', android: 'Android' };
+/** "Server" reads "server" mid-sentence; an acronym ("VM") and an operating system's name ("Linux machine") keep their capitals. */
+const lowerKind = (kind: string): string => (kind === kind.toLocaleUpperCase('en') ? kind
+    : kind.toLocaleLowerCase('en').replace(/[a-z]+/g, word => PROPER_NOUN_KIND_WORDS[word] ?? word));
 /** "an E2B", "an SSH remote host": a vowel, or an acronym spelled from a letter whose name starts with one. */
 const indefiniteArticle = (word: string): string => (/^[aeiou]/i.test(word) || /^[FHLMNRSX][A-Z0-9]/.test(word) ? 'an' : 'a');
 

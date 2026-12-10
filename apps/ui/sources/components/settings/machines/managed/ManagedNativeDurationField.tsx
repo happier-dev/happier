@@ -30,7 +30,7 @@ export function ManagedNativeDurationField(props: Readonly<{
     return <HappierField label={label} description={props.description} theme={pluginTheme}>
         <PolicyValueSelect testID={props.testID} label={label} value={value}
             choices={id === null ? [] : [{ id, title: value }]} selectedId={id}
-            onSelect={selected => props.onChange(Number(selected))} disabled={props.disabled} fieldSpan="content"
+            onSelect={selected => props.onChange(Number(selected))} disabled={props.disabled} fieldSpan="row"
             onCustom={async () => {
                 const next = await askPolicyCustomValue({ title: label, body: t('managedRetention.durationCustomBody'),
                     invalid: t('managedRetention.durationCustomInvalid'),

@@ -344,6 +344,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
                 && (readiness.canConfigure || readiness.kind === 'unavailable' || repairAction !== undefined),
             ...(readiness.kind !== 'ready' ? { needsSetup: true as const } : {}),
             ...(outcome ? { readiness: readiness.kind } : {}),
+            ...(!outcome && readiness.kind === 'unverified' && !offline && !needsApp && !placement.requiresController ? { checking: true as const } : {}),
             ...(placement.requiresController ? { requiresController: true as const } : {}),
             ...(readiness.homeUnreachable ? { homeUnreachable: true as const } : {}),
             ...(readiness.repair ? { repairAction: readiness.repair.action,

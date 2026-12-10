@@ -40,6 +40,8 @@ export type ManagedProvisionerCard = Readonly<{
   needsSetup?: true;
   /** The readiness owner's answer for this kind, once its check has one (`needsSetup` with an account is still connected). */
   readiness?: ManagedProvisionerReadiness['kind'];
+  /** Its check has not answered yet: step 1 keeps the catalog's order until every such kind has settled. */
+  checking?: true;
   /** Only one of your machines can run it, and none is there to choose yet (the placement owner's `requiresController`). */
   requiresController?: true;
   /** What it needs is the Home's own address, not a tool: no install here can fix it (its repair sets the address). */

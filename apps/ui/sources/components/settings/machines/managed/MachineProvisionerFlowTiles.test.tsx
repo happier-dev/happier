@@ -127,6 +127,18 @@ describe('the one-off flow’s where step (lab machine-pick-1204 o-1)', () => {
     expect(order()).toEqual(['vercel', 'checking', 'daytona', 'e2b', 'upstash', 'agent37']);
   });
 
+  it('holds the catalog order while any kind is still checking, then sorts once they have answered (REREVIEW-H P3-7)', async () => {
+    const checking = card('boat', { checking: true, needsSetup: true, status: { tone: 'none', label: 'Checking' },
+      action: { kind: 'choose', label: 'Choose', disabled: true, onPress: vi.fn() } });
+    const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
+    const order = (screen: Awaited<ReturnType<typeof renderTiles>>['screen']) => screen.tree.findAllByType(SelectionTiles)
+      .find((node) => node.props.testIdPrefix === `${TID}.cloud`)!.props.options.map((option: { id: string }) => option.id);
+    const pending = await renderTiles([checking, needsAccount('e2b'), card('vercel')]);
+    expect(order(pending.screen)).toEqual(['boat', 'e2b', 'vercel']);
+    const settled = await renderTiles([{ ...checking, checking: undefined, readiness: 'ready', status: { tone: 'ready', label: 'Ready' } }, needsAccount('e2b'), card('vercel')]);
+    expect(order(settled.screen)).toEqual(['boat', 'vercel', 'e2b']);
+  });
+
   it('never folds a connected kind behind "+N more"', async () => {
     const connected = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((id) => card(id));
     const { screen } = await renderTiles([...connected, needsAccount('x'), needsAccount('y')]);

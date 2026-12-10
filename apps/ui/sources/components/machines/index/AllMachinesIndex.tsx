@@ -476,11 +476,12 @@ function AllMachinesIndexBody() {
                 anatomy={anatomy}
                 useRowItem={useRowItem}
                 accessibilityLabel={t('allMachines.rowTitle')}
-                presentation={view === 'grid' ? 'grid' : 'list'}
+                // With no machine to list there are no columns to head: the table's "Machine / Status" over nothing is dropped.
+                presentation={view === 'grid' || items.length === 0 && !answerPending ? 'grid' : 'list'}
                 detail="none"
                 // The page list windows its rows in the page (a fleet is user-sized data); the grid's cards still scroll
                 // with the page, every card mounted, since Collection windows only lists, tables and directories there.
-                scroll={view === 'grid' ? 'page' : 'page-virtualized'}
+                scroll={view === 'grid' || items.length === 0 && !answerPending ? 'page' : 'page-virtualized'}
                 minListWidth={LIST_MIN_WIDTH_PX}
                 minDetailWidth={LIST_MIN_WIDTH_PX}
                 preferredListRatio={1}

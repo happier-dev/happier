@@ -192,8 +192,9 @@ export const MachineProvisionerFlowTiles = React.memo(
     // REREVIEW-E-1208 #1); each keeps the catalog's order. "In the cloud · your account is billed" holds only kinds that
     // declare the provider bills the person's account; the rest (SSH, Coder, Crabbox, or a kind that declares nothing)
     // get the group whose aside claims no bill.
-    const cloud = React.useMemo(() => byFlowRank(props.cards.filter((card) => card.location === 'cloud' && card.billing === 'cloud')), [props.cards]);
-    const own = React.useMemo(() => byFlowRank(props.cards.filter((card) => card.location === 'cloud' && card.billing !== 'cloud')), [props.cards]);
+    const settled = !props.cards.some((card) => card.checking);
+    const cloud = React.useMemo(() => byFlowRank(props.cards.filter((card) => card.location === 'cloud' && card.billing === 'cloud'), settled), [props.cards, settled]);
+    const own = React.useMemo(() => byFlowRank(props.cards.filter((card) => card.location === 'cloud' && card.billing !== 'cloud'), settled), [props.cards, settled]);
     const local = React.useMemo(() => props.cards.filter((card) => card.location === 'local'), [props.cards]);
     const group = (cards: readonly ManagedProvisionerCard[], key: 'cloud' | 'own' | 'local', label: string, aside: string) => {
       if (cards.length === 0) return null;
@@ -278,7 +279,9 @@ function flowRank(card: ManagedProvisionerCard): 0 | 1 | 2 {
   return connected ? 0 : 1;
 }
 
-function byFlowRank(cards: readonly ManagedProvisionerCard[]): ManagedProvisionerCard[] {
+/** Until every check has answered the tiles hold the catalog's order, so a kind doesn't jump as its readiness arrives. */
+function byFlowRank(cards: readonly ManagedProvisionerCard[], settled: boolean): ManagedProvisionerCard[] {
+  if (!settled) return [...cards];
   return ([0, 1, 2] as const).flatMap((rank) => cards.filter((card) => flowRank(card) === rank));
 }
 
