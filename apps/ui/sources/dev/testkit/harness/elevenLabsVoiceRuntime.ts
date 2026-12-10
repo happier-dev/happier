@@ -12,10 +12,16 @@ type ElevenLabsVoiceRuntimeScope = Readonly<{
     providerId: string;
 }>;
 
+const ELEVENLABS_QA_AGENT_ID = 'qa-elevenlabs-agent';
+const ELEVENLABS_QA_API_KEY = 'qa-elevenlabs-api-key';
+const ELEVENLABS_API_ORIGIN = 'https://api.elevenlabs.io';
+
 /**
- * The existing generated ElevenLabs recipe. Callers install the genuine native,
- * Socket and vendor SDK boundaries before entering this scope; this module has
- * no mock-registration or native-platform side effects.
+ * The existing generated ElevenLabs recipe, on the supported bring-your-own
+ * path: a saved API key in the Account Settings, an agent id, and the host's
+ * mediated Account operations reaching the ElevenLabs HTTP API. Callers install
+ * the genuine native, Socket and vendor SDK boundaries before entering this
+ * scope; this module has no mock-registration or native-platform side effects.
  */
 export async function withGeneratedElevenLabsVoiceRuntime(
     exercise: (scope: ElevenLabsVoiceRuntimeScope) => Promise<void>,
@@ -35,10 +41,20 @@ export async function withGeneratedElevenLabsVoiceRuntime(
     const { serveAccountHomes: serveHomes } = await import('./actionHomesHttpHarness');
     const { createSessionMetadataHttpBoundary } = await import('./sessionMetadataHttpBoundary');
     const { createSessionReadBatchHttpBoundary } = await import('./sessionReadBatchHttpBoundary');
+    const { createConnectedPurposeCatalogHttpBoundary } = await import('./connectedAccountCatalogBoundary');
     const { answerVoiceRealtimePreparationHttpRequest } = await import('./voiceRealtimePreparationHttpBoundary');
     const { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } = await import('@/voice/registry/generatedBundledVoiceRuntimeEntries');
     const { createBuiltinVoiceAdapterAssembly } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
     const { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } = await import('../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index');
+    const { ELEVENLABS_AGENT_CLIENT_EVENTS } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/operations');
+    const { applySettings } = await import('@/sync/domains/settings/settings');
+    const { voiceSettingsParse, writeVoiceProviderSettingsConfig } = await import('@/sync/domains/settings/voiceSettings');
+    const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+    const { saveAndUseAccountVoiceCredential } = await import('@/voice/credentials/accountVoiceCredential');
+    const { normalizeAccountSettingsForServerStorage } = await import('@/sync/domains/settings/accountSettingsNormalization');
+    const { normalizeVoiceSettingsServerDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+    const { resolveDeviceLocalSettingsSecretsKey } = await import('@/auth/storage/deviceLocalSecretKey');
+    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     const { getVoiceAdapterRegistry, registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
     const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
     const { buildVoiceTranscriptHistorySessionMetadata, VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } = await import('@/voice/persistence/voiceTranscriptHistorySession');
@@ -53,6 +69,8 @@ export async function withGeneratedElevenLabsVoiceRuntime(
     if (!entry) throw new Error('Missing generated ElevenLabs contribution');
     const metadata = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
     const transcriptAcknowledgements = new Map<string, { id: string; seq: number; localId: string; createdAt: number }>();
+    // A saved API key binds no connected Account; the Home still serves its empty purpose catalog.
+    const purposes = createConnectedPurposeCatalogHttpBoundary();
     const features = createRootLayoutFeaturesResponse();
     features.capabilities.session.pendingInput = { protocolVersion: 1 };
     const home = await serveHomes({
@@ -66,10 +84,11 @@ export async function withGeneratedElevenLabsVoiceRuntime(
             const overridden = await options.route?.(request);
             if (overridden) return overridden;
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features);
+            const purposeResponse = await purposes.handle(request.url, { method: request.method, headers: request.headers,
+                body: request.body === undefined ? undefined : JSON.stringify(request.body) });
+            if (purposeResponse) return purposeResponse;
             const preparation = answerVoiceRealtimePreparationHttpRequest(request.url, storage.getState().settings);
             if (preparation) return preparation;
-            if (request.path === '/v1/voice/token') return Response.json({ allowed: true, token: 'hosted-token', leaseId: 'qa-lease', bindingNonce: 'qa-nonce', expiresAtMs: Date.now() + 60_000 });
-            if (request.path === '/v1/voice/session/complete' || request.path === '/v1/voice/session/release') return Response.json({ ok: true });
             if (request.path === '/v1/sessions' && request.method === 'POST') {
                 return metadata.createSessionFromPost('qa-history', { method: request.method, body: JSON.stringify(request.body) });
             }
@@ -118,6 +137,34 @@ export async function withGeneratedElevenLabsVoiceRuntime(
     const unsubscribeLifecycle = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot()));
     try {
         disconnect = await home.restoreActiveConnection();
+        // The ElevenLabs API is the external provider: only its HTTP edge is
+        // answered here. Credential selection, Account operation admission and
+        // artifact parsing stay real, and the Home transport is composed, not replaced.
+        const providerAuth = { token: 'qa-conversation-token', signedUrl: 'wss://api.elevenlabs.io/v1/convai/conversation' };
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.origin !== ELEVENLABS_API_ORIGIN) return await home.fetch(input, init);
+            expect(new Headers(init?.headers).get('xi-api-key')).toBe(ELEVENLABS_QA_API_KEY);
+            if (url.pathname === `/v1/convai/agents/${ELEVENLABS_QA_AGENT_ID}`) {
+                return Response.json({
+                    agent_id: ELEVENLABS_QA_AGENT_ID,
+                    tags: ['happier_voice_config_v2'],
+                    conversation_config: { conversation: { client_events: ELEVENLABS_AGENT_CLIENT_EVENTS } },
+                    platform_settings: {
+                        auth: { enable_auth: true },
+                        overrides: { conversation_config_override: {
+                            agent: { first_message: true, language: true, prompt: { prompt: true } },
+                            conversation: { text_only: true },
+                            tts: { voice_id: true },
+                        } },
+                    },
+                });
+            }
+            expect(url.searchParams.get('agent_id')).toBe(ELEVENLABS_QA_AGENT_ID);
+            if (url.pathname === '/v1/convai/conversation/token') return Response.json({ token: providerAuth.token });
+            if (url.pathname === '/v1/convai/conversation/get-signed-url') return Response.json({ signed_url: providerAuth.signedUrl });
+            throw new Error(`Unexpected ElevenLabs operation: ${url.pathname}`);
+        });
         const credentials = await TokenStorage.getCredentialsForServerUrl(home.homes.qa!.serverUrl);
         if (!credentials || JSON.stringify(await TokenStorage.getCredentials()) !== JSON.stringify(credentials)) {
             throw new Error('Missing current admitted ElevenLabs Account');
@@ -127,6 +174,31 @@ export async function withGeneratedElevenLabsVoiceRuntime(
         // requesting the unrelated full manual-refresh census immediately afterward.
         await sync.awaitBootstrapForegroundAcquisition();
         await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
+        // Select the saved API key through the canonical Account settings owner, then
+        // publish it like any other Settings write so Sync hydrates the real document.
+        const credentialSlot = entry.declaration.credentials?.slot;
+        const { settingsVersion } = storage.getState();
+        if (!credentialSlot || settingsVersion === null) throw new Error('ElevenLabs credential custody is not hydrated');
+        const settingsSecretsKey = await resolveDeviceLocalSettingsSecretsKey({ serverId: home.homes.qa!.id, accountId: 'qa-account' });
+        if (!settingsSecretsKey) throw new Error('ElevenLabs fixture could not initialize device-local secret custody');
+        const hydrated = storage.getState().settings;
+        const byoSettings = applySettings(hydrated, normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({
+            ...writeVoiceProviderSettingsConfig(hydrated.voice, entry.providerId, {
+                ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS, billingMode: 'byo', agentId: ELEVENLABS_QA_AGENT_ID,
+            }),
+            providerId: entry.providerId,
+        }) }, hydrated));
+        const credentialSettings = saveAndUseAccountVoiceCredential({
+            settings: byoSettings,
+            contribution: { pluginId: entry.pluginId, localId: entry.declaration.id },
+            credentialSlotId: credentialSlot.id, currentDeclaration: entry.declaration,
+            expectedSettingsVersion: settingsVersion, value: ELEVENLABS_QA_API_KEY,
+            generateId: () => 'qa-elevenlabs-secret', now: 1, expectedSecretId: null, expectedSecretUpdatedAt: null,
+        }).settings;
+        home.replaceAccountSettings('qa', { version: settingsVersion + 1, settings: normalizeAccountSettingsForServerStorage({
+            raw: credentialSettings, mode: 'plain', settingsSecretsKey, normalizeServerRaw: normalizeVoiceSettingsServerDelta,
+        }).value });
+        await sync.refreshAccountSettingsFromServer(settingsVersion + 1, storage.getState().settingsScope);
         storage.setState({ sessions: {} });
         await sync.ensureHostedSystemSession({
             tag: VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG,
