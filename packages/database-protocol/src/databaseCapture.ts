@@ -69,13 +69,14 @@ export function databaseEndpointKey(endpoint: CaptureDatabaseEndpoint): string {
     ]);
 }
 
-export function selectUniqueCaptureDatabaseBindings(bindings: readonly CaptureDatabaseBinding[], demand: true | ReadonlySet<string>) {
+export function selectUniqueCaptureDatabaseBindings(bindings: readonly CaptureDatabaseBinding[], demand: true | ReadonlySet<string>): CaptureDatabaseBinding[] {
     const matches = new Map<string, CaptureDatabaseBinding | null>();
     for (const binding of bindings) {
         const key = databaseEndpointKey(binding);
         matches.set(key, matches.has(key) ? null : binding);
     }
-    return [...matches.values()].filter(binding => binding !== null && (demand === true || demand.has(binding.subject.target.bindingId)));
+    return [...matches.values()].filter((binding): binding is CaptureDatabaseBinding =>
+        binding !== null && (demand === true || demand.has(binding.subject.target.bindingId)));
 }
 
 export function buildProductionCaptureFindingDismissalInputV1(finding: DatabaseCaptureFindingDetailV1) {

@@ -2,8 +2,9 @@ import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, databaseEndpointKey } from '@happier-dev/database-protocol';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
-import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { AutomationEventSourceDefinitionV1Schema, type AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -20,9 +21,9 @@ describe('Environment Capture binding demand', () => {
         const resourceIds = [...ids, native];
         const savedSecretRevisions = resourceIds.map(resourceId => ({ resourceId, revision: 1 }));
         const managedBindings = ids.map(targetLinkId => ({ purpose: 'dataRole' as const, targetLinkId, role: 'write' as const,
-            source: { ref: formatSharedSavedSecretRefV1(targetLinkId), resourceRevision: 1 } }));
+            source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(targetLinkId), resourceRevision: 1 } }));
         const bindings = [...managedBindings, { purpose: 'dataRole' as const, service: 'database', role: 'write' as const,
-            source: { ref: formatSharedSavedSecretRefV1(native), resourceRevision: 1 } }];
+            source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(native), resourceRevision: 1 } }];
         const readEnvironment = vi.fn(async () => ({
             ...stored.state.environment, content: { ...content!, bindings, template: {
                 templateRef: { sourceId: 'catalog', itemId: 'postgres', version: '1', ref: { kind: 'version' as const, version: '1' } },
@@ -34,8 +35,10 @@ describe('Environment Capture binding demand', () => {
         const host = { ...stored.host, readEnvironment };
         const connectionUrl = (hostname: string) => `postgresql://writer:fixture@${hostname}/orders`;
         let siblingHost = 'separate.internal';
-        const readMaterials = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => ({
-            status: 200, data: { resources: resourceIds.filter(resourceId => config?.params?.resourceIds?.includes(resourceId)).map(resourceId => ({
+        const readMaterials = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => {
+            const params = config?.params;
+            const requested = isRecord(params) && Array.isArray(params.resourceIds) ? params.resourceIds : [];
+            return { status: 200, data: { resources: resourceIds.filter(resourceId => requested.includes(resourceId)).map(resourceId => ({
                 resourceId, encryptionMode: 'plain', recipientEnvelope: null,
                 entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner',
                     name: resourceId, kind: 'token', ownerAccountId: 'custody-account', revision: 1, materialStatus: 'ready',
@@ -43,8 +46,8 @@ describe('Environment Capture binding demand', () => {
                 storedContent: { t: 'plain', v: { v: 1, name: resourceId, kind: 'token',
                     // A native writer password can resemble a URL without identifying a database endpoint.
                     value: connectionUrl(resourceId === 'sibling' ? siblingHost : 'db.internal') } },
-            })) },
-        }));
+            })) } };
+        });
         try {
             await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
                 setActiveAccountSettingsSnapshot({
@@ -77,12 +80,20 @@ describe('Environment Capture binding demand', () => {
             'production', new AbortController().signal, new Set())).resolves.toEqual([]);
     });
 
+    it('leaves attribution unresolved when the admitted Environment has no content', async () => {
+        const stored = createDeploymentTargetRoleAdmissionFixture();
+        const environment = { ...stored.state.environment, content: null };
+        const host = { ...stored.host, readEnvironment: async () => environment };
+        await expect(readCollectorDatabaseBindings(host, environment.environment.id,
+            new AbortController().signal, true)).resolves.toEqual([]);
+    });
+
     it('uses only adopted Workbench sources addressed to the collector Home and Machine', () => {
         const sourceScope = { serverId: 'home', machineId: 'collector' };
         const subject = projectAutomationDatabaseFindingSubjectV1(sourceScope.serverId, {
             kind: 'environment_binding', environmentId: 'production', address: { service: 'orders' },
         });
-        const definition = {
+        const definition = AutomationEventSourceDefinitionV1Schema.parse({
             automationId: '11111111-1111-4111-8111-111111111111', triggerId: 'trigger', triggerRevision: 1,
             eventRef: DATABASE_FINDING_EVENT_REF, sourceContractVersion: DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
             sourceInstanceId: 'finding-source', sourceSelectorId: '22222222-2222-4222-8222-222222222222',
@@ -92,7 +103,7 @@ describe('Environment Capture binding demand', () => {
                     pluginId: DATABASE_FINDING_EVENT_REF.pluginId, machineId: sourceScope.machineId, materializationId: 'installed',
                 },
             },
-        } satisfies AutomationEventSourceDefinitionV1;
+        });
         const elsewhere = { ...definition, sourceConfig: { v: 1, sourceScope: { ...sourceScope, machineId: 'elsewhere' } } };
         const wrongHome = { ...definition, sourceConfig: { v: 1, sourceScope: { ...sourceScope, serverId: 'another-home' } } };
         const unrelated = { ...definition, eventRef: { pluginId: 'happier.telemetry', localId: 'production-finding-observed' } };

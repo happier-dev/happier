@@ -41,6 +41,7 @@ export async function readCollectorDatabaseBindings(host: DeploymentTargetRoleAd
     const { credentials, serverId, serverHttpBaseUrl } = host;
     const context = { signal };
     const { content, targetLinks, savedSecretRevisions } = await host.readEnvironment({ environmentId, context });
+    if (!content) return [];
     const admitted = new Map(savedSecretRevisions?.map(({ resourceId, revision }) => [formatSharedSavedSecretRefV1(resourceId), revision]));
     const candidates = content.bindings.flatMap(binding => {
         // An own-server service binding contains the role password. Only managed bindings supply a connection URL.
