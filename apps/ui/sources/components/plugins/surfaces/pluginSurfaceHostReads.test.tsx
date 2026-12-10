@@ -12,6 +12,7 @@ import { decodePluginUiManagedMachineInventory } from '@happier-dev/plugin-sdk/u
 import type { PluginUiResourceEntry } from '@happier-dev/plugin-ui/advanced';
 import { PluginHostApiProviderInternal } from '../../../../../../packages/plugin-ui/src/hostApi/context';
 import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { connectHostedWebActionClient } from '@/dev/testkit/connectHostedWebActionClient';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -747,26 +748,32 @@ describe('mounted native and hosted host reads', () => {
         } finally { frame.dispose(); native.dispose(); }
     });
 
-    it('refuses Team quota at public Resource admission on native and hosted read and watch', async () => {
+    it('carries the public Team quota refusal through native and the hosted SDK without reading personal quota', async () => {
         const resource = {
             hostRead: 'connectedServices.quota.get', input: { teamCredential: { resourceId: 'team-share-42' } },
         } satisfies PluginUiHostReadReferenceV1;
         const { controller, native } = await mount(() => undefined);
-        const frame = hosted(controller);
         const code = 'plugin_quota_personal_scope_required';
         try {
             await expect(native.api.readResource(resource)).rejects.toMatchObject({ code });
             await expect(native.api.watchResource(resource, () => {})).rejects.toMatchObject({ code });
-            await frame.send({ kind: 'negotiate', apiRange: '*' });
-            const requests: PluginUiJsonObjectV1[] = [
-                { kind: 'request', method: 'readResource', requestId: 'team-quota-read', payload: { resource } },
-                { kind: 'subscribe', method: 'watchResource', requestId: 'team-quota-watch', subscriptionId: 'team-quota-watch', payload: { resource } },
-            ];
-            for (const message of requests) {
-                expect((await frame.send(message)).payload).toMatchObject({ kind: 'error', error: { code } });
-            }
+            const { client, handler } = await connectHostedWebActionClient({
+                requestSurface: controller.surfaceContext,
+                surface: createPluginSurfaceContextFixture({
+                    mount: { kind: 'destination', destination: { pluginId: 'acme.usage', localId: 'summary' }, container: 'appPage' },
+                    target: { kind: 'app' },
+                }),
+                identity: { instanceId: 'usage-frame', mountNonce: 'usage-frame-nonce' },
+                methods: controller.installedMethods,
+                handleRequest: controller.hostApi.handleRequest,
+                withPushChannel: true,
+            });
+            try {
+                await expect(client.readResource(resource)).rejects.toMatchObject({ code });
+                await expect(client.watchResource(resource, () => {})).rejects.toMatchObject({ code });
+            } finally { handler.dispose(); }
             expect(home!.requests.filter(request => request.path.includes('/provider-account-usage/'))).toEqual([]);
-        } finally { frame.dispose(); native.dispose(); }
+        } finally { native.dispose(); }
     });
 
     it('borrows the canonical quota entry for native hooks and hosted reads and watches', async () => {
