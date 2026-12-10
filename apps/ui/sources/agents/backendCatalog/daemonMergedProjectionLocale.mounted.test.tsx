@@ -7,6 +7,7 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
 const machineRpc = vi.hoisted(() => vi.fn());
 
@@ -84,8 +85,8 @@ describe('mounted locale-narrowed daemon projection readers', () => {
         storage.setState({
             profileScope: accountScope, settingsScope: accountScope, settingsVersion: null,
             settings: { ...settingsDefaults }, endpointStatus: 'online',
-            machines: { 'machine-1': createMachineFixture({ activeAt: Date.now() }) },
         });
+        await publishMachineInventoryForTest(accountScope, [createMachineFixture({ active: true, activeAt: Date.now() })]);
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         applyRemoteLanguage('en', 1);
         machineRpc.mockReset();
@@ -104,10 +105,10 @@ describe('mounted locale-narrowed daemon projection readers', () => {
     });
 
     it('describes each Machine revision once across mounted projection callers and ignores unrelated revision pushes', async () => {
-        storage.setState({ machines: {
-            ...storage.getState().machines,
-            'machine-2': createMachineFixture({ id: 'machine-2', activeAt: Date.now() }),
-        } });
+        await publishMachineInventoryForTest(accountScope, [
+            ...Object.values(storage.getState().machines),
+            createMachineFixture({ id: 'machine-2', active: true, activeAt: Date.now() }),
+        ]);
         let generation = 41;
         machineRpc.mockImplementation(async ({ payload }: { payload: { locale: string } }) => ({
             protocolVersion: 1,
