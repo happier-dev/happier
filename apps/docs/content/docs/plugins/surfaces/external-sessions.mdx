@@ -1131,6 +1131,13 @@ descriptors carry the required `changeObservation` disposition:
 `watch_file_changes` descriptor supplies the strict
 `ExternalAgentObservationWatchFileChangesV1` shape.
 
+For file-backed transcripts in 0.3 development, use
+`createExternalSessionFileObservation` from `@happier-dev/plugin-sdk/sessions/external`.
+Provide the native resource identity and resolve its transcript files from the
+linked source. The helper supplies the observation facet. The host checks the
+manifest's workspace read grant and confines watches to the resolved source.
+File changes can refresh the transcript, while native turn phase stays unsupported.
+
 `observeResource` receives host-owned `requestReconcile()` and
 `requestTranscriptRefresh(linkKey)` callbacks. `reconcileResource` receives
 and returns the same required `purpose` discriminant:
