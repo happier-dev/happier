@@ -1,9 +1,10 @@
 import { expect, it } from 'vitest';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { placeDesignBlock, refreshDesignBlockInstance, stampDesignBlockProvenance } from './designBlocks.js';
 import { importDesignHtml } from './designMarkup.js';
 import { DesignSystemV1Schema } from './designSystemV1.js';
-import { editLayers } from './designWorkV1.js';
+import { editDesignWorkLayers, editLayers, type DesignWorkV1 } from './designWorkV1.js';
+import { duplicateDesignLayers } from '../ui/editor/designLayerCommands.js';
 
 const ref = { systemId: 'system', blockId: 'hero', revision: 1 };
 const elementWithSlot = (html: string, assetId: string) => {
@@ -95,4 +96,80 @@ it('DESIGN-R2: does not copy a surviving sibling text into a deleted base child 
     expect(textByTag(editedTree, 'h1')).toBe('Default v2');
     expect(textByTag(editedTree, 'p')).toBe('Custom footer');
     expect(refreshedEdited.localChangesKept).toBe(1);
+});
+
+it('remaps placement parameter bindings, base identities, and work parameters across duplicate and refresh', () => {
+    const block = {
+        id: 'hero',
+        title: 'Hero',
+        revision: 1,
+        parameters: [
+            { kind: 'text' as const, key: 'headline', label: 'Headline', defaultValue: 'Default' },
+            { kind: 'color' as const, key: 'accent', label: 'Accent', defaultValue: '#112233' },
+        ],
+        layerTree: importDesignHtml('<section style="--param-accent:#112233;color:var(--param-accent)"><h1 data-design-param="headline">Default</h1></section>'),
+    };
+    let seq = 0;
+    const placed = placeDesignBlock(block, 'system', () => `original-${++seq}`);
+    const firstRoot = placed.layerTree.roots[0]!;
+    const firstText = Object.keys(placed.layerTree.nodes).find(id => placed.layerTree.nodes[id]!.kind === 'text')!;
+    let work: DesignWorkV1 = {
+        v: 1,
+        kind: DESIGN_WORK_ARTIFACT_KIND_V1,
+        roots: ['frame'],
+        nodes: { frame: { kind: 'frame', title: 'Main', children: [] } },
+        frames: { frame: { frameId: 'frame', frameRevision: 1, layerTree: placed.layerTree, stylesheet: '', styles: {} } },
+        viewports: [],
+        themeModes: [],
+        assets: [],
+        parameters: placed.parameters,
+    };
+
+    // Customize the original headline before duplicating.
+    work = editDesignWorkLayers(work, 'frame', [{ op: 'set_text', nodeId: firstText, text: 'My custom headline' }], 2).work;
+
+    // 1. UI duplicateDesignLayers path
+    const duplicated = duplicateDesignLayers(work.frames.frame!.layerTree, [firstRoot]);
+    const afterUiDup = editDesignWorkLayers(work, 'frame', duplicated.operations, 3);
+    work = afterUiDup.work;
+    const copiedRoot = duplicated.ids[0]!;
+    const bindings = Object.values(work.frames.frame!.layerTree.nodes)
+        .filter(node => node.kind === 'element' && node.attributes['data-design-param'])
+        .map(node => (node as Extract<typeof node, { kind: 'element' }>).attributes['data-design-param']);
+    expect(bindings).toHaveLength(2);
+    expect(new Set(bindings).size).toBe(2);
+    expect(work.parameters?.map(p => p.key)).toEqual(expect.arrayContaining([
+        `headline-${firstRoot}`,
+        `accent-${firstRoot}`,
+        `headline-${copiedRoot}`,
+        `accent-${copiedRoot}`,
+    ]));
+    const copiedSection = work.frames.frame!.layerTree.nodes[copiedRoot]!;
+    expect(copiedSection.kind === 'element' && copiedSection.styles.color).toContain(`--param-accent-${copiedRoot}`);
+
+    // Refresh the duplicated placement to v2: custom headline must survive.
+    const refreshed = refreshDesignBlockInstance(work.frames.frame!.layerTree, copiedRoot, { ...block, revision: 2 }, 'system');
+    const nextFrame = editLayers(work.frames.frame!, refreshed.operations, 4).frame;
+    const refreshedRoot = nextFrame.layerTree.nodes[copiedRoot]!;
+    const refreshedHeading = refreshedRoot.kind === 'element' ? nextFrame.layerTree.nodes[refreshedRoot.children[0]!]! : undefined;
+    const refreshedText = refreshedHeading?.kind === 'element' ? nextFrame.layerTree.nodes[refreshedHeading.children[0]!]! : undefined;
+    expect(refreshedText).toEqual({ kind: 'text', text: 'My custom headline' });
+    expect(refreshed.localChangesKept).toBeGreaterThanOrEqual(1);
+    expect(refreshed.droppedSlots).toEqual([]);
+
+    // Undo of UI duplicate restores original parameters cleanly.
+    const undone = editDesignWorkLayers(work, 'frame', afterUiDup.inverse, 4).work;
+    expect(undone.parameters).toEqual(placed.parameters);
+
+    // 2. Domain op: 'duplicate' path also remaps independently and preserves overrides across refresh.
+    const afterDomainDup = editDesignWorkLayers(undone, 'frame', [{ op: 'duplicate', nodeId: firstRoot, parentId: null }], 5);
+    const domainCopiedRoot = afterDomainDup.work.frames.frame!.layerTree.roots.find(id => id !== firstRoot)!;
+    const domainRefreshed = refreshDesignBlockInstance(afterDomainDup.work.frames.frame!.layerTree, domainCopiedRoot, { ...block, revision: 2 }, 'system');
+    const domainNextFrame = editLayers(afterDomainDup.work.frames.frame!, domainRefreshed.operations, 6).frame;
+    const domainRoot = domainNextFrame.layerTree.nodes[domainCopiedRoot]!;
+    const domainHeading = domainRoot.kind === 'element' ? domainNextFrame.layerTree.nodes[domainRoot.children[0]!]! : undefined;
+    const domainText = domainHeading?.kind === 'element' ? domainNextFrame.layerTree.nodes[domainHeading.children[0]!]! : undefined;
+    expect(domainText).toEqual({ kind: 'text', text: 'My custom headline' });
+    expect(domainRefreshed.localChangesKept).toBeGreaterThanOrEqual(1);
+    expect(domainRefreshed.droppedSlots).toEqual([]);
 });

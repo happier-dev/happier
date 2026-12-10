@@ -4,7 +4,7 @@ import { designBlockProvenanceAttribute, designBlockProvenanceAttributes, Design
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import type { DesignParameterV1 } from './designParameterSchema.js';
 import type { DesignBlockV1 } from './designSystemV1.js';
-import { collectDesignLayerCopy, collectDesignLayerSubtree, designLayerLocation, remapDesignLayerIds, type DesignLayerEditV1 } from './designWorkV1.js';
+import { collectDesignLayerCopy, collectDesignLayerSubtree, designLayerLocation, designPlacementScopedKey, remapDesignLayerIds, type DesignLayerEditV1 } from './designWorkV1.js';
 
 const { system: systemAttribute, block: blockAttribute, revision: revisionAttribute, base: baseAttribute } = designBlockProvenanceAttribute;
 const parameterAttribute = 'data-design-param';
@@ -82,10 +82,6 @@ export function designBlockParameters(tree: DesignLayerTreeV1, parameters?: read
     return parameters?.filter(field => keys.has(field.key));
 }
 
-function scopedParameterKey(key: string, rootId: string) {
-    return `${key}-${rootId.replace(/[^a-zA-Z0-9_-]/gu, '_')}`;
-}
-
 const baseSchema = z.strictObject({ tree: DesignLayerTreeV1Schema, sourceIds: z.record(z.string(), z.string()) });
 
 /** Keep the placed revision locally so refresh can distinguish overrides from library defaults in one read. */
@@ -100,7 +96,7 @@ export function placeDesignBlock(block: DesignBlockV1, systemId: string, allocat
         return id;
     });
     const rootId = tree.roots[0]!;
-    const keys = new Map(block.parameters?.map(field => [field.key, scopedParameterKey(field.key, rootId)]));
+    const keys = new Map(block.parameters?.map(field => [field.key, designPlacementScopedKey(field.key, rootId)]));
     const cssKeys = new Map(block.parameters?.flatMap(field => field.kind === 'color' || field.kind === 'enum' || field.kind === 'range'
         ? [[field.token ?? `--param-${field.key}`, `--param-${keys.get(field.key)!}`] as const] : []));
     for (const layer of Object.values(tree.nodes)) {

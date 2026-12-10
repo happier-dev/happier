@@ -50,6 +50,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1,
         } });
         const item = await writeArtifact(deriveArtifactStoredKindV1({ kind: 'markdown' }));
+        const folderOnly = await writeArtifact(deriveArtifactStoredKindV1({ kind: 'markdown' }));
         const approval = await writeArtifact(`v1:other:${APPROVAL_ARTIFACT_KINDS_V1.builtIn}`);
         const review = await writeArtifact(`v1:other:${REVIEW_ARTIFACT_KIND_V1}`);
         await db.reviewMetadata.create({ data: { artifactId: review.id, subjectKind: 'repository', sourceKind: 'direct',
@@ -119,9 +120,18 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect((await reparent(owner, root, child)).statusCode).toBe(409);
 
             expect((await move(item.id, child)).statusCode).toBe(200);
+            expect((await move(folderOnly.id, child)).statusCode).toBe(200);
             expect((await move(approval.id, child)).statusCode).toBe(200);
             const reviewMoved = await move(review.id, child);
             expect(reviewMoved.statusCode, reviewMoved.body).toBe(200);
+            const batchHintPayload = { items: [{ artifactId: folderOnly.id, kind: deriveArtifactStoredKindV1({ kind: 'markdown' }), expectedHeaderVersion: 1 }] };
+            const editorBatchHint = await request(editor, 'POST', '/v1/artifacts/query-hints/batch', batchHintPayload);
+            expect(editorBatchHint.statusCode, editorBatchHint.body).toBe(200);
+            expect(editorBatchHint.json()).toEqual({ items: [{ artifactId: folderOnly.id, success: true }] });
+            const readerBatchHint = await request(reader, 'POST', '/v1/artifacts/query-hints/batch', batchHintPayload);
+            expect(readerBatchHint.statusCode, readerBatchHint.body).toBe(200);
+            expect(readerBatchHint.json()).toEqual({ items: [{ artifactId: folderOnly.id, success: false, error: 'Artifact not found' }] });
+            expect((await move(folderOnly.id, null)).statusCode).toBe(200);
             expect((await exact(reader)).json()).toMatchObject({ access: 'comment' });
             expect((await exact(reader, approval.id)).statusCode).toBe(404);
             expect((await teamList(reader)).json()).toMatchObject({ items: [{ id: item.id }] });

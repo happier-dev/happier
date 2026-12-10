@@ -204,24 +204,35 @@ export async function readAccessibleArtifactIdsInTx(tx: Tx, input: Readonly<{
     return admitted;
 }
 
+/** Rows without direct grants, folder membership, or Project Source custody only need owner identity. */
+export function isUnsharedArtifactRow(row: Readonly<{ sharedFolderId: string | null; kind: string | null; grantCount?: number }>): boolean {
+    return row.sharedFolderId === null && (row.grantCount ?? 0) === 0 && !isProjectSourceContentStoredKind(row.kind);
+}
+
 /**
  * Hint writes use the owner fence and read Account currentness separately.
- * Artifacts without grants or Project Source custody only need owner identity.
+ * Artifacts without grants, folder membership, or Project Source custody only need owner identity.
  */
-export async function readArtifactHintAccessFactsInTx(tx: Tx, artifactIds: readonly string[]) {
+export async function readArtifactHintAccessFactsInTx(tx: Tx, artifactIds: readonly string[], admittingKindWrite = false) {
     const unshared = new Map<string, ResourceGrantAccessFacts>();
     for (const ids of portableQueryChunks({ values: artifactIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         const rows = await tx.artifact.findMany({
-            where: { id: { in: [...ids] }, ...artifactVisibleWhere, grants: { none: {} } },
-            select: { id: true, accountId: true, kind: true },
+            where: { id: { in: [...ids] }, ...artifactVisibleWhere, sharedFolderId: null, grants: { none: {} } },
+            select: { id: true, accountId: true, kind: true, sharedFolderId: true },
         });
         for (const row of rows) {
-            if (!isProjectSourceContentStoredKind(row.kind)) unshared.set(row.id, artifactGrantFacts({
+            if (isUnsharedArtifactRow(row)) unshared.set(row.id, artifactGrantFacts({
                 ...row, grants: [], sourceReaderAccounts: [],
             }));
         }
     }
-    const shared = await artifactGrantStorageAdapter.readAccessFactsBatchInTx(tx, artifactIds.filter(id => !unshared.has(id)));
+    const remaining = artifactIds.filter(id => !unshared.has(id));
+    if (remaining.length === 0) return unshared;
+    const sharedRows: StoredArtifactAccessFacts[] = [];
+    for (const ids of portableQueryChunks({ values: [...new Set(remaining)], bindingsPerValue: 1, fixedBindings: 0 })) {
+        sharedRows.push(...await readArtifactAccessFactsBatchInTx(tx, ids));
+    }
+    const shared = new Map((await withArtifactAccessFactsInTx(tx, sharedRows)).map(row => [row.id, artifactGrantFacts(row, admittingKindWrite)]));
     return new Map([...unshared, ...shared]);
 }
 

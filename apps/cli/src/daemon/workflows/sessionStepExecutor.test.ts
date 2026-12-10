@@ -1892,6 +1892,113 @@ describe('workflow Session step executor', () => {
       recovery: { conversation: 'fresh_agent', input: { kind: 'original' } } } })).rejects.toMatchObject({ code: 'workflow_recovery_conversation_unsupported' });
   });
 
+  it('enforces the same tool-free and approval-profile reuse compatibility for origin_session as existing_session', async () => {
+    const target = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    let existingSession = {
+      sessionId: 'frozen-origin', machineId: 'machine-1', directory: '/origin/cwd', agentTarget: target,
+      runtimeSelection: { allowedTools: ['terminal'], unlistedTools: 'allow' as const } as {
+        allowedTools?: string[]; unlistedTools?: 'allow' | 'deny' | 'ask'; approvalProfileId?: string | null;
+      },
+    };
+    const conversations = createProductionWorkflowConversationOwner({
+      machineId: 'machine-1',
+      createFreshConversation: async () => { throw new Error('origin cannot be replaced'); },
+      resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null,
+      resolveExistingSessionConversation: async () => existingSession,
+    });
+    const decisionStep = {
+      kind: 'step' as const, id: 'classify',
+      document: { text: 'Classify input.', references: [], attachments: [] },
+      input: [], result: { kind: 'text' as const }, decisionMode: { kind: 'yesno' as const },
+    };
+    const base = {
+      runId: 'run-1', originSessionId: 'frozen-origin',
+      invocation: { kind: 'happier.workflow-progress.v1' as const, blockKind: 'step' as const, invocationPath: { blockId: 'classify', scope: [] }, attempt: '0', logicalInvocationRecordId: 'logical-1' },
+      step: decisionStep, tools: [],
+      execution: { conversation: { kind: 'origin_session' as const }, agentTarget: target },
+      executionTarget: { kind: 'session' as const },
+      authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } },
+      onOriginInputOffered: async () => {},
+    };
+
+    // Tool-bearing origin session is refused for a tool-free decision step (same as existing_session).
+    await expect(conversations.prepare(base)).rejects.toMatchObject({
+      code: 'workflow_conversation_unavailable',
+      details: { code: 'workflow_conversation_unavailable', reason: 'allowedTools' },
+    });
+
+    // Compatible tool-free origin session is accepted and receives rendered decision instructions.
+    existingSession = {
+      ...existingSession,
+      runtimeSelection: { allowedTools: [], unlistedTools: 'deny' },
+    };
+    await expect(conversations.prepare(base)).resolves.toMatchObject({
+      inputPath: 'origin_session',
+      existing: { sessionId: 'frozen-origin' },
+    });
+
+    const offeredText: string[] = [];
+    const execute = createWorkflowSessionStepExecutor({
+      credentials: { token: 'token', encryption: null },
+      prepareConversation: async () => ({ kind: 'workflow_session_conversation', inputPath: 'origin_session',
+        existing: { sessionId: 'frozen-origin', machineId: 'machine-1', directory: '/origin/cwd',
+          runtimeSelection: { allowedTools: [], unlistedTools: 'deny' } } }),
+      materializeConversation: async () => ({ sessionId: 'frozen-origin',
+        machineAdmissionTransport: async () => { throw new Error('origin must not enqueue'); } }),
+      sessionInput: {
+        enqueue: async () => { throw new Error('origin must not enqueue'); },
+        observe: async ({ sessionId, localId }) => ({ ok: true, sessionId, localId, result: { kind: 'final_text', text: '{"decision":"yes"}' } }),
+      },
+    });
+    await expect(execute({
+      ...base,
+      invocationRecordId: 'inv-1',
+      input: { text: 'Classify input.', references: [], attachments: [], values: [] },
+      workspace: { machineId: 'machine-1', directory: '/origin/cwd', checkoutRootPath: '/origin/cwd' },
+      beforeInputAdmission: async () => {},
+      onOriginInputOffered: async (_value, text) => { offeredText.push(text); },
+      onInputAccepted: async () => { throw new Error('offered input is not yet admitted by the host'); },
+    })).resolves.toEqual({ kind: 'completed', result: '{"decision":"yes"}' });
+    expect(offeredText[0]).toContain('"type":"boolean"');
+
+    // Origin session without requested approvalProfileId is refused (both explicit execution and origin actionPolicy).
+    const profileStep = {
+      kind: 'step' as const, id: 'external-delivery',
+      document: { text: 'Read external input.', references: [], attachments: [] },
+      input: [], result: { kind: 'text' as const },
+    };
+    const { tools: _ignoredTools, ...profileBase } = base;
+    await expect(conversations.prepare({
+      ...profileBase, step: profileStep,
+      execution: { conversation: { kind: 'origin_session' as const }, agentTarget: target, approvalProfileId: 'builtin:external_restricted' },
+    })).rejects.toMatchObject({
+      code: 'workflow_conversation_unavailable',
+      details: { code: 'workflow_conversation_unavailable', reason: 'approvalProfileId' },
+    });
+    await expect(conversations.prepare({
+      ...profileBase, step: profileStep,
+      execution: { conversation: { kind: 'origin_session' as const }, agentTarget: target },
+      origin: { actionPolicy: { approvalProfileId: 'builtin:external_restricted' } },
+    })).rejects.toMatchObject({
+      code: 'workflow_conversation_unavailable',
+      details: { code: 'workflow_conversation_unavailable', reason: 'approvalProfileId' },
+    });
+
+    // Compatible origin session carrying the requested approvalProfileId is accepted.
+    existingSession = {
+      ...existingSession,
+      runtimeSelection: { approvalProfileId: 'builtin:external_restricted' },
+    };
+    await expect(conversations.prepare({
+      ...profileBase, step: profileStep,
+      execution: { conversation: { kind: 'origin_session' as const }, agentTarget: target, approvalProfileId: 'builtin:external_restricted' },
+    })).resolves.toMatchObject({
+      inputPath: 'origin_session',
+      existing: { sessionId: 'frozen-origin' },
+    });
+  });
+
   it('FIX75 prepares a live configured origin without requiring inactive native resume identity', async () => {
     const read = readiness.get.getMockImplementation()!;
     readiness.get.mockImplementation(async (url: string) => url.includes('/v2/sessions/origin')

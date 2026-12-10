@@ -969,6 +969,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         try {
           await onOriginInputOffered({ kind: 'session', sessionId: prepared.existing.sessionId, localInputId: localId },
             renderWorkflowSessionStepInput({ input: params.input, result: params.step.result,
+              ...(params.step.decisionMode !== undefined ? { decisionMode: params.step.decisionMode } : {}),
               roleInstructions: deps.resolveRoleInstructions?.(params) }));
         } catch (error) {
           if (params.signal?.aborted && classifyWorkflowAbort(params.signal) !== 'interrupted') {
@@ -1349,9 +1350,15 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
           params.originSessionId ? { kind: 'session', ids: [params.originSessionId] } : { kind: 'available' },
           existing ? { kind: 'session', ids: [existing.sessionId] } : { kind: 'unavailable' });
       }
-      const effectiveSelection = ('tools' in params && params.tools !== undefined) || params.step.decisionMode !== undefined
-        ? { ...params.execution, allowedTools: [] as string[], unlistedTools: 'deny' as const }
+      const admittedApprovalProfileId = params.execution.approvalProfileId !== undefined
+        ? params.execution.approvalProfileId
+        : params.origin?.actionPolicy?.approvalProfileId;
+      const baseSelection = admittedApprovalProfileId !== undefined && params.execution.approvalProfileId === undefined
+        ? { ...params.execution, approvalProfileId: admittedApprovalProfileId }
         : params.execution;
+      const effectiveSelection = ('tools' in params && params.tools !== undefined) || params.step.decisionMode !== undefined
+        ? { ...baseSelection, allowedTools: [] as string[], unlistedTools: 'deny' as const }
+        : baseSelection;
       if (existing && selection?.kind !== 'existing_session' && !isOrigin) {
         const actual = resolution.kind === 'retained' ? existing : await readExisting({
           sessionId: existing.sessionId, machineId: existing.machineId,
@@ -1360,7 +1367,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         if (!actual) throw workflowConversationUnavailable('session_unavailable', { kind: 'session', ids: [existing.sessionId] });
         existing = actual;
         assertWorkflowSessionReuseCompatible(effectiveSelection, actual);
-      } else if (existing && selection?.kind === 'existing_session') {
+      } else if (existing && (selection?.kind === 'existing_session' || isOrigin)) {
         assertWorkflowSessionReuseCompatible(effectiveSelection, existing, true);
       }
       params.signal?.throwIfAborted();

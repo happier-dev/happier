@@ -2,7 +2,7 @@ import { z } from 'zod/v4';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { designId, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, replaceDesignCssValue,
+import { DESIGN_BLOCK_BASE_ATTRIBUTE, designId, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, replaceDesignCssValue,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema, type DesignTokenModeV1 } from './designSystemV1.js';
 import { DesignParametersV1Schema, type DesignParameterV1 } from './designParameterSchema.js';
@@ -228,12 +228,97 @@ export function collectDesignLayerCopy(tree: DesignLayerTreeV1, root: string): D
     return subtree;
 }
 
+const designBlockBaseSchema = z.strictObject({
+    tree: DesignLayerTreeV1Schema,
+    sourceIds: z.record(z.string(), z.string()),
+});
+const designParameterAttribute = 'data-design-param';
+
+function sanitizePlacementRootId(rootId: string) {
+    return rootId.replace(/[^a-zA-Z0-9_-]/gu, '_');
+}
+
+export function designPlacementScopedKey(key: string, rootId: string) {
+    return `${key}-${sanitizePlacementRootId(rootId)}`;
+}
+
+function remapPlacementSuffix(value: string, oldSuffix: string, newSuffix: string): string {
+    return value.endsWith(oldSuffix) ? `${value.slice(0, -oldSuffix.length)}${newSuffix}` : value;
+}
+
+function remapPlacementParametersInLayer(layer: DesignLayerV1, oldSuffix: string, newSuffix: string) {
+    if (layer.kind !== 'element' || oldSuffix === newSuffix) return;
+    const param = layer.attributes[designParameterAttribute];
+    if (param && param.endsWith(oldSuffix)) {
+        layer.attributes[designParameterAttribute] = remapPlacementSuffix(param, oldSuffix, newSuffix);
+    }
+    const styles: Record<string, string> = {};
+    let changed = false;
+    for (const [name, rawValue] of Object.entries(layer.styles)) {
+        const nextName = name.startsWith('--param-') && name.endsWith(oldSuffix)
+            ? remapPlacementSuffix(name, oldSuffix, newSuffix)
+            : name;
+        let nextValue = rawValue;
+        const matches = rawValue.matchAll(/var\((--param-[^),\s]+)/gu);
+        for (const match of matches) {
+            const token = match[1]!;
+            if (!token.endsWith(oldSuffix)) continue;
+            const replacement = remapPlacementSuffix(token, oldSuffix, newSuffix);
+            nextValue = replaceDesignCssValue(nextValue, `var(${token})`, `var(${replacement})`);
+            if (nextValue.includes(`var(${token},`)) {
+                nextValue = nextValue.replaceAll(`var(${token},`, `var(${replacement},`);
+            }
+        }
+        if (nextName !== name || nextValue !== rawValue) changed = true;
+        styles[nextName] = nextValue;
+    }
+    if (changed) layer.styles = styles;
+}
+
+function collectPlacementDescendantIds(tree: DesignLayerTreeV1, rootId: string): string[] {
+    const result: string[] = [];
+    const pending = [rootId];
+    while (pending.length) {
+        const id = pending.pop()!;
+        const layer = tree.nodes[id];
+        if (!layer) continue;
+        result.push(id);
+        if (layer.kind === 'element') {
+            for (const child of layer.children) pending.push(child);
+        }
+    }
+    return result;
+}
+
 export function remapDesignLayerIds(subtree: DesignLayerTreeV1, nextId: (index: number) => string): DesignLayerTreeV1 {
     const ids = new Map(Object.keys(subtree.nodes).map((id, index) => [id, nextId(index)]));
+    let nextExtraIndex = ids.size;
     const grades = new Map<string, string>();
     for (const [id, layer] of Object.entries(subtree.nodes)) {
         if (layer.kind !== 'element' || layer.tag !== 'filter' || !isDesignGradeId(layer.attributes.id)) continue;
         grades.set(id, designGradeId(ids.get(id)!));
+    }
+    const placements = new Map<string, { oldSuffix: string; newSuffix: string; base: z.infer<typeof designBlockBaseSchema> }>();
+    const nodeSuffixRemaps = new Map<string, Array<{ oldSuffix: string; newSuffix: string }>>();
+    for (const [id, layer] of Object.entries(subtree.nodes)) {
+        if (layer.kind !== 'element') continue;
+        const rawBase = layer.attributes[DESIGN_BLOCK_BASE_ATTRIBUTE];
+        if (!rawBase) continue;
+        let parsedBase: z.infer<typeof designBlockBaseSchema>;
+        try {
+            parsedBase = designBlockBaseSchema.parse(JSON.parse(rawBase));
+        } catch {
+            continue;
+        }
+        const newRootId = ids.get(id)!;
+        const oldSuffix = `-${sanitizePlacementRootId(id)}`;
+        const newSuffix = `-${sanitizePlacementRootId(newRootId)}`;
+        placements.set(id, { oldSuffix, newSuffix, base: parsedBase });
+        for (const descendantId of collectPlacementDescendantIds(subtree, id)) {
+            const list = nodeSuffixRemaps.get(descendantId) ?? [];
+            list.push({ oldSuffix, newSuffix });
+            nodeSuffixRemaps.set(descendantId, list);
+        }
     }
     return {
         roots: subtree.roots.map(id => ids.get(id)!),
@@ -247,6 +332,46 @@ export function remapDesignLayerIds(subtree: DesignLayerTreeV1, nextId: (index: 
                 const replacement = grade ? grades.get(grade.filterId) : undefined;
                 if (grade && replacement)
                     copy.styles.filter = remapDesignGradeReference(copy.styles.filter!, grade.url, replacement);
+                const remaps = nodeSuffixRemaps.get(id);
+                if (remaps) {
+                    for (const { oldSuffix, newSuffix } of remaps) {
+                        remapPlacementParametersInLayer(copy, oldSuffix, newSuffix);
+                    }
+                }
+                const placement = placements.get(id);
+                if (placement) {
+                    const { oldSuffix, newSuffix, base } = placement;
+                    const baseIds = new Map<string, string>();
+                    for (const baseNodeId of Object.keys(base.tree.nodes)) {
+                        baseIds.set(baseNodeId, ids.get(baseNodeId) ?? nextId(nextExtraIndex++));
+                    }
+                    const remappedBaseTree: DesignLayerTreeV1 = {
+                        roots: base.tree.roots.map(rootId => baseIds.get(rootId)!),
+                        nodes: Object.fromEntries(Object.entries(base.tree.nodes).map(([baseNodeId, baseLayer]) => {
+                            const baseCopy = structuredClone(baseLayer);
+                            if (baseCopy.kind === 'element') {
+                                baseCopy.children = baseCopy.children.map(child => baseIds.get(child)!);
+                                const baseGradeDef = grades.get(baseNodeId);
+                                if (baseGradeDef) baseCopy.attributes.id = baseGradeDef;
+                                const baseGrade = grades.size ? locateDesignGrade(base.tree, baseNodeId) : undefined;
+                                const baseGradeRepl = baseGrade ? grades.get(baseGrade.filterId) : undefined;
+                                if (baseGrade && baseGradeRepl) {
+                                    baseCopy.styles.filter = remapDesignGradeReference(baseCopy.styles.filter!, baseGrade.url, baseGradeRepl);
+                                }
+                                remapPlacementParametersInLayer(baseCopy, oldSuffix, newSuffix);
+                            }
+                            return [baseIds.get(baseNodeId)!, baseCopy];
+                        })),
+                    };
+                    const remappedSourceIds: Record<string, string> = Object.create(null);
+                    for (const [baseNodeId, sourceId] of Object.entries(base.sourceIds)) {
+                        remappedSourceIds[baseIds.get(baseNodeId) ?? baseNodeId] = sourceId;
+                    }
+                    copy.attributes[DESIGN_BLOCK_BASE_ATTRIBUTE] = JSON.stringify({
+                        tree: remappedBaseTree,
+                        sourceIds: remappedSourceIds,
+                    });
+                }
             }
             return [ids.get(id)!, copy];
         })),
@@ -433,6 +558,48 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
         structuralChanged = true;
         return { op: 'insert_layers' as const, ...source, layerTree };
     }
+    const hasExplicitParametersEdit = operations.some(edit => edit.op === 'set_parameters');
+    function reconcileCopiedPlacementParameters(layers: DesignLayerTreeV1): DesignLayerEditV1 | undefined {
+        if (hasExplicitParametersEdit || !nextParameters || nextParameters.length === 0) return undefined;
+        const existingKeys = new Set(nextParameters.map(parameter => parameter.key));
+        const added: DesignParameterV1[] = [];
+        for (const [rootId, layer] of Object.entries(layers.nodes)) {
+            if (layer.kind !== 'element' || !layer.attributes[DESIGN_BLOCK_BASE_ATTRIBUTE]) continue;
+            const suffix = `-${sanitizePlacementRootId(rootId)}`;
+            const discoveredKeys = new Set<string>();
+            for (const id of collectPlacementDescendantIds(layers, rootId)) {
+                const descendant = layers.nodes[id];
+                if (!descendant || descendant.kind !== 'element') continue;
+                const param = descendant.attributes[designParameterAttribute];
+                if (param && param.endsWith(suffix)) discoveredKeys.add(param);
+                for (const [styleName, styleValue] of Object.entries(descendant.styles)) {
+                    if (styleName.startsWith('--param-') && styleName.endsWith(suffix)) {
+                        discoveredKeys.add(styleName.slice('--param-'.length));
+                    }
+                    for (const match of styleValue.matchAll(/var\((--param-[^),\s]+)/gu)) {
+                        const token = match[1]!;
+                        if (token.endsWith(suffix)) discoveredKeys.add(token.slice('--param-'.length));
+                    }
+                }
+            }
+            for (const newKey of discoveredKeys) {
+                if (existingKeys.has(newKey)) continue;
+                const baseKey = newKey.slice(0, -suffix.length);
+                const template = nextParameters.find(parameter =>
+                    parameter.key === baseKey || parameter.key.startsWith(`${baseKey}-`));
+                if (!template) continue;
+                existingKeys.add(newKey);
+                added.push('token' in template && template.token !== undefined
+                    ? { ...template, key: newKey, token: `--param-${newKey}` }
+                    : { ...template, key: newKey });
+            }
+        }
+        if (added.length === 0) return undefined;
+        const previous = [...nextParameters];
+        nextParameters = [...nextParameters, ...added];
+        parametersChanged = true;
+        return { op: 'set_parameters', parameters: previous };
+    }
     function insert(at: { parentId: string | null; index?: number }, layers: DesignLayerTreeV1): DesignLayerEditV1[] {
         checkLock(at.parentId);
         const list = mutableChildren(at.parentId);
@@ -449,7 +616,9 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
         }
         list.splice(index, 0, ...layers.roots);
         structuralChanged = true;
-        return layers.roots.map(nodeId => ({ op: 'delete', nodeId }));
+        const parameterInverse = reconcileCopiedPlacementParameters(layers);
+        const deleteInverse: DesignLayerEditV1[] = layers.roots.map(nodeId => ({ op: 'delete', nodeId }));
+        return parameterInverse ? [...deleteInverse, parameterInverse] : deleteInverse;
     }
 
     for (const edit of operations) {

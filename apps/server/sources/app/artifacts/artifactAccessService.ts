@@ -42,7 +42,7 @@ import { artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArt
 import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, resourceGrantAccessSqlPredicate,
     resourceGrantSharedPageSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { artifactEnvelopeUsesAccountRecipient, artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, readArtifactHintAccessFactsInTx, withArtifactAccessFactsInTx, resolveArtifactInheritedAudienceAccessFromFacts,
+import { artifactEnvelopeUsesAccountRecipient, artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, isUnsharedArtifactRow, readArtifactHintAccessFactsInTx, withArtifactAccessFactsInTx, resolveArtifactInheritedAudienceAccessFromFacts,
     matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
 import { readArtifactSourcePublicationReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
@@ -352,6 +352,7 @@ type ArtifactHintAccessRow = Readonly<{
     id: string;
     accountId: string;
     kind: string | null;
+    sharedFolderId: string | null;
     _count: { grants: number };
 }>;
 
@@ -362,7 +363,7 @@ export async function admitArtifactHintBatchInTx<Row extends ArtifactHintAccessR
 ) {
     const sqlite = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite';
     const captured = sqlite ? [] : [...new Set([actorAccountId,
-        ...[...(await readArtifactHintAccessFactsInTx(tx, artifactIds)).values()].flatMap(resolveResourceGrantAudienceFromFacts)])];
+        ...[...(await readArtifactHintAccessFactsInTx(tx, artifactIds, true)).values()].flatMap(resolveResourceGrantAudienceFromFacts)])];
     if (!sqlite) {
         await acquireAccountChangePublicationLocksInTx(tx, captured, { includeSingleAccount: true, intent });
         await lockArtifactWriteRowsInTx(tx, artifactIds);
@@ -371,7 +372,7 @@ export async function admitArtifactHintBatchInTx<Row extends ArtifactHintAccessR
     const dynamicAudienceIds: string[] = [];
     const access = new Map<string, ArtifactAccess | null>();
     for (const row of rows) {
-        if (row._count.grants > 0 || isProjectSourceContentStoredKind(row.kind)) dynamicAudienceIds.push(row.id);
+        if (!isUnsharedArtifactRow({ sharedFolderId: row.sharedFolderId, kind: row.kind, grantCount: row._count.grants })) dynamicAudienceIds.push(row.id);
         else access.set(row.id, resolveResourceGrantAccessFromFacts(
             artifactGrantFacts({ ...row, grants: [], sourceReaderAccounts: [] }), actorAccountId,
         ));
@@ -391,7 +392,7 @@ export async function admitArtifactHintBatchInTx<Row extends ArtifactHintAccessR
             if (sqlite || (dynamicAudienceIds.length === 0 && changedSourceIds.length === 0)) return;
             const revalidate = [...new Set([...dynamicAudienceIds, ...changedSourceIds])];
             beforeAccountChangePublication(tx, captured, async () => {
-                const facts = await readArtifactHintAccessFactsInTx(tx, revalidate);
+                const facts = await readArtifactHintAccessFactsInTx(tx, revalidate, true);
                 assertAccountChangePublicationAudienceInTx(tx, [...facts.values()].flatMap(resolveResourceGrantAudienceFromFacts));
             });
         },
