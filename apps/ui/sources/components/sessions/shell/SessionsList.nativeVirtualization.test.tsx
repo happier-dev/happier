@@ -2530,7 +2530,7 @@ describe('SessionsList (native virtualization)', () => {
 
         expect(keyboardRegistration).not.toBeNull();
 
-        act(() => {
+        await act(async () => {
             expect(keyboardRegistration?.executeCommand('session.visible.next')).toBe(true);
         });
 
@@ -2543,7 +2543,7 @@ describe('SessionsList (native virtualization)', () => {
         const rowC = { ...rowB, session: createSessionListRenderableSessionFixture({ ...sessionB, id: 'sess_c' }) };
         mockVisibleSessionListViewData = [header, { ...rowA, occurrenceRole: 'needsYou' }, rowB, rowA, rowC];
         const screen = await renderSessionsList();
-        act(() => {
+        await act(async () => {
             expect(keyboardRegistration?.executeCommand('session.visible.next')).toBe(true);
             expect(keyboardRegistration?.executeCommand('session.visible.next')).toBe(true);
             expect(keyboardRegistration?.executeCommand('session.visible.next')).toBe(true);
@@ -2557,7 +2557,7 @@ describe('SessionsList (native virtualization)', () => {
         const baseB = buildSessionListIndexNodeId({ type: 'session', sessionId: 'sess_b', serverId: 'srv_server_a' });
         const baseC = buildSessionListIndexNodeId({ type: 'session', sessionId: 'sess_c', serverId: 'srv_server_a' });
         await act(async () => { store.setFocusedKey(baseB); });
-        act(() => { expect(keyboardRegistration?.executeCommand('session.visible.next')).toBe(true); });
+        await act(async () => { expect(keyboardRegistration?.executeCommand('session.visible.next')).toBe(true); });
         expect(routerNavigateSpy).toHaveBeenLastCalledWith('/session/sess_a?serverId=srv_server_a', expect.any(Object));
         await act(async () => { store.replaceWith(baseA); store.selectRange(baseC); });
         const { buildServerScopedSessionKey } = await import('@/sync/domains/session/navigation/sessionNavigationOrder');
@@ -2578,7 +2578,7 @@ describe('SessionsList (native virtualization)', () => {
 
         expect(keyboardRegistration).not.toBeNull();
 
-        act(() => {
+        await act(async () => {
             expect(keyboardRegistration?.executeCommand('session.mru.next')).toBe(true);
         });
 
