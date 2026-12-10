@@ -96,6 +96,7 @@ const SessionSpawnNewErrorCodeV1Schema = lazyZodSchema(() => z.union([
     'target_unavailable',
     'machine_offline',
     'incompatible_target',
+    'cloud_placement_unsupported',
     'organization_unavailable',
     'organization_invalid',
     'creation_conflict',

@@ -4,6 +4,7 @@ import { expect, it } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -20,11 +21,11 @@ const cases = [
     caller: { kind: 'session', sessionId: 'parent-session', starterDepth: 0, turnDepth: 0 } },
 ] as const;
 
-it.each(cases)('requires the native Cloud payer to be the requester before launching $agentId', async ({ agentId, environment, caller }) => {
+it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolled managed Machine controller', async ({ agentId, environment, caller }) => {
   const custodianAccountId = 'installed-owner';
   const serverId = 'srv_native_cloud_fixture';
   const serverHttpBaseUrl = 'https://native-cloud.fixture.test';
-  const machineId = 'shared-controller';
+  const machineId = 'enrolled-managed-controller';
   const executionTarget = { serverId, machineId };
   const settings = accountSettingsParse({ memoryUpkeepInNewBots: false });
   const run = async (actorAccountId: string, useSandboxPolicy = false) => {
@@ -51,7 +52,9 @@ it.each(cases)('requires the native Cloud payer to be the requester before launc
             },
             workKinds: { sessions: { kind: 'sandbox', configuredSandboxId: 'local', lifecycle: 'fresh' },
               botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } },
-          } } : {},
+          } } : { isolationV1: { environment: 'managed-guest', provisionerId: buildQualifiedPluginContributionKey({
+            pluginId: 'fixture.machine', localId: 'managed',
+          }) } },
         }),
         prepare: async () => {
           effects.preparation++;

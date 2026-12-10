@@ -13,6 +13,7 @@ import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/o
 import { applyMachineSetupBeforeAgent } from '@/machines/setup/applyMachineSetupBeforeAgent';
 import { resolveInheritedApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
+import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { prepareSessionAgentReadiness } from './prepareSessionAgentReadiness';
@@ -92,6 +93,8 @@ function captureSpawnIsolation(resolve: () => SessionSpawnIsolationDecision | nu
   try { return { ok: true as const, value: resolve() }; }
   catch (error) { return { ok: false as const, error }; }
 }
+
+const cloudPlacementRefusal = { type: 'error', code: 'cloud_placement_unsupported', retryable: false } as const;
 
 const admittedSpawnIsolation = Symbol('admittedSpawnIsolation');
 type SpawnIsolationContext = ActionExecutorContext & Readonly<{
@@ -301,6 +304,20 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
 
     return readSessionCreationTargetPreparationResultV1(rawPreparedTarget);
   };
+  const admitSpawnPlacement = (
+    input: Pick<SessionSpawnNewInputV2, 'configuration' | 'managedTargetPlacement' | 'sessionPlacement'>,
+    context?: ActionExecutorContext,
+  ) => {
+    const placement = params.sessionSpawnBirthContext?.sessionPlacement ?? input.sessionPlacement;
+    const cloudSelection = readAgentSessionCloudLaunchV1(input.configuration);
+    // A selected preset acquires a target for this invocation. An enrolled Machine
+    // can still serve as the controller when selected directly.
+    if (cloudSelection && (input.managedTargetPlacement || placement?.kind === 'in_place'
+      || placement?.kind === 'preset' || context?.sessionCreationDefaults?.managedPresetAcquisition)) {
+      return { type: 'error', result: cloudPlacementRefusal } as const;
+    }
+    return { type: 'accepted', placement, cloudSelection } as const;
+  };
   const readPreparedPresetPlacement = async (context?: ActionExecutorContext) => {
     if (context?.sessionCreationPresetPlacement) return context.sessionCreationPresetPlacement;
     const binding = context?.externalActionExecutionAuthorization?.binding;
@@ -361,7 +378,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           result: { type: 'error' as const, code: 'target_unavailable' as const, retryable: false },
         };
       }
-      const placement = params.sessionSpawnBirthContext?.sessionPlacement ?? input.sessionPlacement;
+      const admission = admitSpawnPlacement(input, context);
+      if (admission.type === 'error') return admission;
+      const { placement } = admission;
       const presetPlacement = await readPreparedPresetPlacement(context);
       if (presetPlacement?.placement.kind === 'remote') return { type: 'not_required' as const, presetPlacement };
       if (placement?.kind === 'in_place' || needsEnrolledSessionProjectFilesOpenV1({
@@ -388,6 +407,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         : { type: 'not_required' as const, preparedTarget, presetPlacement };
     },
     sessionSpawnNew: async (input, continuation) => {
+      const admission = admitSpawnPlacement(input, input.context);
+      if (admission.type === 'error') return admission.result;
+      const { placement: sessionPlacement, cloudSelection } = admission;
       const [{ resolveSessionSpawnManagedDefaults }, { createAccountServerActionDeps },
         { requireSessionSpawnConnectedServicesPurposeCatalog },
         { readSessionCreationAgentTarget }] = await Promise.all([
@@ -398,12 +420,6 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const reviewedOpinionSpawn = input.context?.externalActionExecutionAuthorization?.binding.actionId === 'discussion.second_opinion.start';
       const providerSelection = input.configuration?.providerSessionResume;
       const retainedProviderId = readRetainedProviderSessionIdV1(providerSelection);
-      const cloudSelection = readAgentSessionCloudLaunchV1(input.configuration);
-      const cloudPlacementRefusal = { type: 'error', code: 'cloud_placement_unsupported', retryable: false } as const;
-      if (cloudSelection && (input.managedTargetPlacement
-        || (params.sessionSpawnBirthContext?.sessionPlacement ?? input.sessionPlacement)?.kind === 'in_place')) {
-        return cloudPlacementRefusal;
-      }
       const needsTargetAction = cloudSelection !== undefined && params.sessionSpawnDirectTargetTransport?.machineId !== input.executionTarget.machineId;
       if (!continuation && input.admittedInput && params.credentials
         && params.credentials.credentialProvenance !== 'api_token'
@@ -540,7 +556,6 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           failureCause: readActionFailureCauseV1({ phase: 'session.creation.authorization', errorClass: 'Error', errorCode: 'permission_denied', httpStatus: null }) };
       }
       const birthContext = params.sessionSpawnBirthContext;
-      const sessionPlacement = birthContext?.sessionPlacement ?? input.sessionPlacement;
       const { projectFiles: effectiveProjectFiles, projectFilesSource } = readSessionPlacementProjectFilesV1(
         sessionPlacement, birthContext?.projectFiles,
       );
@@ -1141,8 +1156,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       // Resolve policy once. A retained Session may rejoin despite a later policy
       // refusal, so the fresh-only callback consumes the captured outcome.
       const isolationDecision = reviewedIsolation?.decision ?? captureSpawnIsolation(defaults.resolveIsolation);
-      if (cloudSelection && (context?.sessionCreationDefaults?.managedPresetAcquisition
-        || (isolationDecision.ok && isolationDecision.value?.choice.kind === 'sandbox'))) {
+      if (cloudSelection && isolationDecision.ok && isolationDecision.value?.choice.kind === 'sandbox') {
         return cloudPlacementRefusal;
       }
       const prepareProjectFiles = needsEnrolledSessionProjectFilesOpenV1({ placement: sessionPlacement,
