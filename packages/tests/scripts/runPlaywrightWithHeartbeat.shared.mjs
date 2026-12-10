@@ -41,6 +41,8 @@ export function createPlaywrightSpawnOptions(env) {
   const nextEnv = {
     ...env,
     PLAYWRIGHT_HTML_OPEN: 'never',
+    // Playwright's synchronous transform loses named workspace exports on Node 24.
+    PLAYWRIGHT_FORCE_ASYNC_LOADER: env.PLAYWRIGHT_FORCE_ASYNC_LOADER ?? '1',
   };
   return {
     stdio: 'inherit',

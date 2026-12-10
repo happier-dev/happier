@@ -8,10 +8,20 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { createPlaywrightSpawnOptions } from './runPlaywrightWithHeartbeat.shared.mjs';
+
 const execFileAsync = promisify(execFile);
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const wrapper = 'packages/tests/scripts/run-playwright-with-heartbeat.mjs';
 const launcher = 'apps/stack/bin/hstack-exec';
+
+test('managed Playwright defaults to the asynchronous workspace loader', () => {
+  const options = createPlaywrightSpawnOptions({});
+  assert.equal(options.env.PLAYWRIGHT_FORCE_ASYNC_LOADER, '1');
+
+  const overridden = createPlaywrightSpawnOptions({ PLAYWRIGHT_FORCE_ASYNC_LOADER: '' });
+  assert.equal(overridden.env.PLAYWRIGHT_FORCE_ASYNC_LOADER, '');
+});
 
 test('direct Playwright entry takes validation admission before launching the browser runner', {
   skip: process.platform !== 'linux',
