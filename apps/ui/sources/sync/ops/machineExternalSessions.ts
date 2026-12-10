@@ -479,9 +479,9 @@ async function runCloudExternalSessionTranscriptAction(
         ...(opts?.signal ? { signal: opts.signal } : {}),
         defaultSessionMachineId: input.machineId,
         ...(opts?.linkedSessionId ? { defaultSessionId: opts.linkedSessionId } : {}),
-        externalActionTarget: actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID && opts?.linkedSessionId
-            ? { kind: 'session', sessionId: opts.linkedSessionId }
-            : { kind: 'machine', machineId: input.machineId },
+        ...(actionId === EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID
+            ? { externalActionTarget: { kind: 'machine', machineId: input.machineId } as const }
+            : {}),
     });
     requireActionSuccess(result, actionId);
     return result.result;
