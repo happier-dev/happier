@@ -1,8 +1,36 @@
+import { execFile } from 'node:child_process';
+import { resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 
 import { normalizeCliArgv, parseCliArgs, readCliProcessArgs } from './parseArgs';
 
 describe('parseCliArgs', () => {
+    it('parses admitted terminal flags without loading the Agents package entry point', async () => {
+        const repo = resolve(import.meta.dirname, '../../../..');
+        const script = `
+            import { registerHooks } from 'node:module';
+            const loaded = [];
+            registerHooks({ load(url, context, next) {
+                if (url.endsWith('/packages/agents/src/index.ts')) loaded.push(url);
+                return next(url, context);
+            } });
+            const { parseCliArgs } = await import('./apps/cli/src/cli/parseArgs.ts');
+            const parsed = parseCliArgs([
+                'claude', '--happy-terminal-mode', 'plain', '--happy-terminal-requested', 'herdr_core',
+            ]);
+            console.log(JSON.stringify({ parsed, loaded }));
+        `;
+        const { stdout } = await promisify(execFile)(process.execPath, [
+            '--conditions=happier-source', '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'),
+            '--input-type=module', '-e', script,
+        ], { cwd: repo, env: { ...process.env, TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
+        expect(JSON.parse(stdout.trim())).toEqual({
+            parsed: { args: ['claude'], terminalRuntime: { mode: 'plain', requested: 'herdr_core' } },
+            loaded: [],
+        });
+    }, 120_000);
+
     it.each([
         ['bun', 'C:\\runtime\\index.exe', 'C:\\runtime\\package-dist\\index.mjs', '--version'],
         ['node', '/repo/apps/cli/bin/happier-dev.mjs', 'src/index.ts', '-v'],

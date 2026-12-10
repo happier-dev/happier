@@ -1,6 +1,6 @@
 import { posix as pathPosix } from 'node:path';
 import type { SessionAuthoringTerminalV1 } from '@happier-dev/protocol/sessions/authoring/creationFieldsV1';
-import { MULTIPLEXER_TERMINAL_HOSTS, type TerminalHostKind } from '@happier-dev/agents';
+import { MULTIPLEXER_TERMINAL_HOSTS, type TerminalHostKind } from '@happier-dev/agents/runtime/terminal/inputInjection';
 
 
 export const TERMINAL_MODES = ['plain', ...MULTIPLEXER_TERMINAL_HOSTS, 'windows_terminal', 'windows_console', 'pty'] as const;
