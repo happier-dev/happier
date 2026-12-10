@@ -211,7 +211,6 @@ overrides:
   '@prisma/config>effect': 3.22.2
   fast-xml-parser@5.7.0>fast-xml-builder: 1.1.7
   '@socket.io/redis-streams-adapter': 0.3.1
-  libmime: 5.4.7
   socket.io: 4.8.4
   socket.io-adapter: 2.5.9
   vite-node: 3.2.4
@@ -269,6 +268,7 @@ patchedDependencies:
   expo@58.1.2: f40540eff014a593b60fb0ac74775d510a70da885343e35ec8e566d4b567fee5
   jiti@2.7.0: f482083d3e7992457b4e4ccbc3299aacad91124063456e4403af46c5ba8f3214
   libmime@5.4.7: cf1c063659759d7ba5fa082fd5e2df7899ed94bb7bcfb977da03dc1cbcd89693
+  libmime@5.6.5: c94d6864f19fec2b7cadc6c7fcac10d1fdd44906ed8c00aad65eff036e8e2fc6
   metro-config@0.88.1: a5bdf2b9dc82c1ff13cfe03ac854b7da10d0c73a61b0bfb28e2ec01a247e6b5b
   metro-file-map@0.88.1: 0c2172e350908951378aae5332d1e78953ef98a788d64780e812a19768922d95
   metro-runtime@0.88.1: eb035437172dc44cb34b6a59ce6ff24f4ea0641228fc94395ed1c77da860e67f
@@ -1268,8 +1268,8 @@ importers:
         specifier: ^8.0.7
         version: 8.0.7
       nodemailer:
-        specifier: 10.0.0
-        version: 10.0.0
+        specifier: 10.6.4
+        version: 10.6.4
       octokit:
         specifier: ^5.0.3
         version: 5.0.5
@@ -2914,14 +2914,14 @@ importers:
         specifier: ^2.4.0
         version: 2.4.0
       mailparser:
-        specifier: ^3.7.4
-        version: 3.9.38
+        specifier: 3.15.2
+        version: 3.15.2
       marked:
         specifier: ^16.3.0
         version: 16.4.2
       nodemailer:
-        specifier: ^7.0.10
-        version: 7.0.13
+        specifier: 10.6.4
+        version: 10.6.4
       turndown:
         specifier: ^7.2.0
         version: 7.2.4
@@ -2935,12 +2935,6 @@ importers:
       '@types/css-tree':
         specifier: ^3.2.0
         version: 3.2.0
-      '@types/mailparser':
-        specifier: ^3.4.6
-        version: 3.9.0
-      '@types/nodemailer':
-        specifier: ^7.0.2
-        version: 7.0.12
       '@types/smtp-server':
         specifier: ^3.5.12
         version: 3.5.13
@@ -3019,9 +3013,6 @@ importers:
       '@happier-dev/plugins-scm-github':
         specifier: 0.0.0
         version: link:../scm-github
-      '@types/mailparser':
-        specifier: ^3.4.6
-        version: 3.9.0
       '@types/node':
         specifier: '>=20'
         version: 22.20.5
@@ -3032,8 +3023,8 @@ importers:
         specifier: 0.27.2
         version: 0.27.2
       mailparser:
-        specifier: ^3.7.4
-        version: 3.9.38
+        specifier: 3.15.2
+        version: 3.15.2
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -11406,9 +11397,6 @@ packages:
   '@types/lodash@4.17.27':
     resolution: {integrity: sha512-VenMRv/eKNrspX9v3H4dbmjsrnCOYdYBG3kxXKk3dG6X+urBGcj2Prww3xw1U5K4FV/mE4h5GbWd0szEKf+9ew==}
 
-  '@types/mailparser@3.9.0':
-    resolution: {integrity: sha512-YnhrRiRVDiEAphFvd72hKa1n8y2b9Q3rgSQiONZQyhQz67h5g4MZHNApET3XWXVEFdInWtHqDHKEwnyjxU3QVw==}
-
   '@types/mdast@4.0.4':
     resolution: {integrity: sha512-kGaNbPh1k7AFzgpud/gMdvIm5xuECykRR+JnWKQno9TAXVa6WIVCGTPvYGekIDL4uwCZQSYbUxNBSb1aUo79oA==}
 
@@ -11800,6 +11788,10 @@ packages:
 
   '@zone-eu/mailsplit@5.4.20':
     resolution: {integrity: sha512-6B2w0zRBWOwbO5h7SL5N/2z1AuNchTP3OT33MObUr4/cz9bWPrZ6KadLKxnSrOZG0AGu7Q03p4X7eQhZHc1u/A==}
+
+  '@zone-eu/mailsplit@5.4.31':
+    resolution: {integrity: sha512-P031SeyobwXE/aZf1f/hN9RZm/t8ZSibCUYA7Us6Fory4b1p5HxNEA08YcfTynkPnvJ3nFjMFguwSp30TXc4Tw==}
+    engines: {node: '>=20.0.0'}
 
   abort-controller-x@0.5.0:
     resolution: {integrity: sha512-yTt9CI0x+nRfX6BFMenEGP8ooPvErGH6AbFz20C2IeOLIlDsrw/VHpgne3GsCEuTA410IiFiaLVFKmgM4bKEPQ==}
@@ -13190,6 +13182,10 @@ packages:
 
   encoding-japanese@2.4.0:
     resolution: {integrity: sha512-PE0KjlsDy9JSsoU4C2Q8NXb1kC4c+bZRac9ZvHXUE4q1Ht63gScKMdEy9jst9+Fi3M4eDkqzkEhBZvix4blP2A==}
+    engines: {node: '>=18.0.0'}
+
+  encoding-japanese@2.5.0:
+    resolution: {integrity: sha512-5TKhaMWTUF777NQ16OrAkJFuEd1uOnEBw8ODeXFTc/Y9csZZQ6/jiIS5r4aFuzfowu9gLGrE51zqI2H0dLwlmg==}
     engines: {node: '>=18.0.0'}
 
   encoding-sniffer@0.2.1:
@@ -15066,11 +15062,23 @@ packages:
   libbase64@1.3.2:
     resolution: {integrity: sha512-fFCoI0ceXhTu/0QiJ6Uf6BV9k7X/8QW2/D4BR1vw3BPrHcIjLbGLH+U7inQ4SeWrfNCOmpGE09Qt4XjSFfus0g==}
 
+  libbase64@1.4.1:
+    resolution: {integrity: sha512-Nyh3H90B3gRtrcxIe56Ayy7635J0jmh6AbxbQgQae8wrSPQMH5wFqJChiMTB13yKG512L3YspbA5DzumhFTITA==}
+    engines: {node: '>=20.0.0'}
+
   libmime@5.4.7:
     resolution: {integrity: sha512-r1ENu4wMVSB52AAORwaW4L/MeQJr9rryzHLRpcjud3zcUPWXh1Xkgn+tAqL8oTnRO/LW7y5xxPBE20ta5amtMA==}
 
+  libmime@5.6.5:
+    resolution: {integrity: sha512-2mbKYlwUP2mWys7kUE0MBHNdOndOe++8TIdmGXtt/hMYWSgbjHkSIXyC4jCpVSc/sAox3GSxWn1dSmyiQimLNA==}
+    engines: {node: '>=20.0.0'}
+
   libqp@2.1.2:
     resolution: {integrity: sha512-rp+U80tl9Os4K7GnVbPzPRmghPu6eqB8rcF+ontvNAnoga0JhMFG/bkTD/reC8yoznKMgOc5/ttZHJasiWeFPw==}
+
+  libqp@3.0.2:
+    resolution: {integrity: sha512-24oL5vCMpFd6lGLbD3vPrmcAEGFScDPX9eARY8TXsRVBSde93xP2iG7+8pg5M56Yiu9Uy14hCVN1E+yj5LMtyQ==}
+    engines: {node: '>=20.0.0'}
 
   libsodium-sumo@0.7.16:
     resolution: {integrity: sha512-x6atrz2AdXCJg6G709x9W9TTJRI6/0NcL5dD0l5GGVqNE48UJmDsjO4RUWYTeyXXUpg+NXZ2SHECaZnFRYzwGA==}
@@ -15174,8 +15182,8 @@ packages:
   lines-and-columns@1.2.4:
     resolution: {integrity: sha512-7ylylesZQ/PV29jhEDl3Ufjo6ZX7gCqJr5F7PKrqc93v7fzSymt1BpwEU8nAUXs8qzzvqhbjhK5QZg6Mt/HkBg==}
 
-  linkify-it@5.0.2:
-    resolution: {integrity: sha512-ONTm2jCMAVZjgQa/Fy1kScXsuOoF5NPTsoFBdE1KVIZ2vAh/r9+Bqo+0jINCBYnavTPQZz38QzFTme79ENoN3Q==}
+  linkify-it@6.1.0:
+    resolution: {integrity: sha512-wJ/TwpSDTLepCrQoYWYIExIKg5Zchex2Nn5yk2mFnB+6PtdkHtyLx742md9csRjjOnGkKIS/RrbY7l8D6gT9Vw==}
 
   linkifyjs@4.3.3:
     resolution: {integrity: sha512-P8aEP5U/D1/IlTY2OeYsErdwh9bGuLE30NcXtKEjgdHcahveQoQwM2yZNsioQHsWFz0P7KKudisbrzCgR0sDHg==}
@@ -15329,8 +15337,8 @@ packages:
   magic-string@1.4.5:
     resolution: {integrity: sha512-oLLC2+YvQUfAa+vxoufE/yc1icb87M9iXIRqAoR/2EhE/8cb3SF/+Gi0c2By1B+5Vz2e2vQtUvHiu1+63Znh+w==}
 
-  mailparser@3.9.38:
-    resolution: {integrity: sha512-CeSx2cx6MgFzuFPx2bnyGNmJABiMWvGJbrotOv6Ve47aQhlfCHO7cGd2CJHGVC3klfWjjcJ9itXDOdj2xXZFYg==}
+  mailparser@3.15.2:
+    resolution: {integrity: sha512-tS6nQnVwMGmoUhfkIERk/5K30I2pI0TjhiTKMnXTT+UVWuGF43OUIrOh09L+tGeW2iWXgnAIZwktgFNu7o5u5g==}
     engines: {node: '>=20.0.0'}
 
   make-dir@3.1.0:
@@ -15889,17 +15897,17 @@ packages:
   node-releases@2.0.27:
     resolution: {integrity: sha512-nmh3lCkYZ3grZvqcCH+fjmQ7X+H0OeZgP40OierEaAptX4XofMh5kwNbWh7lBduUzCcV/8kZ+NDLCwm2iorIlA==}
 
-  nodemailer@10.0.0:
-    resolution: {integrity: sha512-wdv+hXBg0iIPIOf108FaZyTxqjQpCvQeAJt9pHHTooPy/y3vQtI9eiImM9AIVKR3e/0FeMA1oueNfBjFJcaK+Q==}
-    engines: {node: '>=20.0.0'}
-
   nodemailer@10.1.0:
     resolution: {integrity: sha512-fXW8AulB25aOTuwfRYV6lqHyfz2VM4rr4SGXH03mE7x5znEUpzL5mu6anARUpZN7744Ziwkmr4AxSLPJsBQspg==}
     engines: {node: '>=20.0.0'}
 
-  nodemailer@7.0.13:
-    resolution: {integrity: sha512-PNDFSJdP+KFgdsG3ZzMXCgquO7I6McjY2vlqILjtJd0hy8wEvtugS9xKRF2NWlPNGxvLCXlTNIae4serI7dinw==}
-    engines: {node: '>=6.0.0'}
+  nodemailer@10.6.3:
+    resolution: {integrity: sha512-Dv3Q5hYfKOhVzrs6NeJDJm29wurE9pgoVLu7u/o7yvyRQxh1TFTVMPmBtgAZA7SS3SP2nC3RcwMf7vgxlyc21g==}
+    engines: {node: '>=20.0.0'}
+
+  nodemailer@10.6.4:
+    resolution: {integrity: sha512-uyC6SAynzDI8ANWhtOHb0crABGYgcCGXDLaavYYIH/NqL8upzRfAL/SW8LXPPx93JVFAqKMV6TFTPTc1HfRvxQ==}
+    engines: {node: '>=20.0.0'}
 
   normalize-path@3.0.0:
     resolution: {integrity: sha512-6eZs5Ls3WtCisHWp9S2GUy8dqkpGi4BVSz3GaqiE6ezub0512ESztXUwUB6C6IKbQkY2Pnb/mD4WYojCRwcwLA==}
@@ -18347,8 +18355,8 @@ packages:
     resolution: {integrity: sha512-LbBDqdIC5s8iROCUjMbW1f5dJQTEFB1+KO9ogbvlb3nm9n4YHa5p4KTvFPWvh2Hs8gZMBuiB1/8+pdfe/tDPug==}
     hasBin: true
 
-  uc.micro@2.1.0:
-    resolution: {integrity: sha512-ARDJmphmdvUk6Glw7y9DQ2bFkKBHwQHLi2lsaH6PPmz/Ka9sFOBsBluozhDltWmnv9u/cF6Rt87znRTPV+yp/A==}
+  uc.micro@3.0.0:
+    resolution: {integrity: sha512-U3PppEkleoTnIfi8BozMx3yju3qc/L6SwqWo2Sw+54PX+PX0q9I+r1Um5HCmqD7n9VDX5/v3vQH/AjA6deDdtw==}
 
   ufo@1.6.3:
     resolution: {integrity: sha512-yDJTmhydvl5lJzBmy/hyOAA0d+aqCBuwl818haVdYCRrWV84o7YyeVm4QlVHStqNrrJSTb6jKuFAVqAFsr+K3Q==}
@@ -25733,11 +25741,6 @@ snapshots:
 
   '@types/lodash@4.17.27': {}
 
-  '@types/mailparser@3.9.0':
-    dependencies:
-      '@types/node': 22.20.5
-      iconv-lite: 0.6.3
-
   '@types/mdast@4.0.4':
     dependencies:
       '@types/unist': 3.0.3
@@ -26122,6 +26125,12 @@ snapshots:
       libbase64: 1.3.2
       libmime: 5.4.7(patch_hash=cf1c063659759d7ba5fa082fd5e2df7899ed94bb7bcfb977da03dc1cbcd89693)
       libqp: 2.1.2
+
+  '@zone-eu/mailsplit@5.4.31':
+    dependencies:
+      libbase64: 1.4.1
+      libmime: 5.6.5(patch_hash=c94d6864f19fec2b7cadc6c7fcac10d1fdd44906ed8c00aad65eff036e8e2fc6)
+      libqp: 3.0.2
 
   abort-controller-x@0.5.0: {}
 
@@ -27626,6 +27635,8 @@ snapshots:
   encodeurl@2.0.0: {}
 
   encoding-japanese@2.4.0: {}
+
+  encoding-japanese@2.5.0: {}
 
   encoding-sniffer@0.2.1:
     dependencies:
@@ -30321,6 +30332,8 @@ snapshots:
 
   libbase64@1.3.2: {}
 
+  libbase64@1.4.1: {}
+
   libmime@5.4.7(patch_hash=cf1c063659759d7ba5fa082fd5e2df7899ed94bb7bcfb977da03dc1cbcd89693):
     dependencies:
       encoding-japanese: 2.4.0
@@ -30328,7 +30341,16 @@ snapshots:
       libbase64: 1.3.2
       libqp: 2.1.2
 
+  libmime@5.6.5(patch_hash=c94d6864f19fec2b7cadc6c7fcac10d1fdd44906ed8c00aad65eff036e8e2fc6):
+    dependencies:
+      encoding-japanese: 2.5.0
+      iconv-lite: 0.7.3
+      libbase64: 1.4.1
+      libqp: 3.0.2
+
   libqp@2.1.2: {}
+
+  libqp@3.0.2: {}
 
   libsodium-sumo@0.7.16: {}
 
@@ -30407,9 +30429,9 @@ snapshots:
 
   lines-and-columns@1.2.4: {}
 
-  linkify-it@5.0.2:
+  linkify-it@6.1.0:
     dependencies:
-      uc.micro: 2.1.0
+      uc.micro: 3.0.0
 
   linkifyjs@4.3.3: {}
 
@@ -30533,16 +30555,15 @@ snapshots:
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  mailparser@3.9.38:
+  mailparser@3.15.2:
     dependencies:
-      '@zone-eu/mailsplit': 5.4.20
-      encoding-japanese: 2.4.0
+      '@zone-eu/mailsplit': 5.4.31
       he: 1.2.0
       html-to-text: 10.0.1
-      iconv-lite: 0.7.3
-      libmime: 5.4.7(patch_hash=cf1c063659759d7ba5fa082fd5e2df7899ed94bb7bcfb977da03dc1cbcd89693)
-      linkify-it: 5.0.2
-      nodemailer: 10.1.0
+      htmlparser2: 10.1.0
+      libmime: 5.6.5(patch_hash=c94d6864f19fec2b7cadc6c7fcac10d1fdd44906ed8c00aad65eff036e8e2fc6)
+      linkify-it: 6.1.0
+      nodemailer: 10.6.3
       punycode.js: 2.3.1
       tlds: 1.261.0
 
@@ -31511,11 +31532,11 @@ snapshots:
 
   node-releases@2.0.27: {}
 
-  nodemailer@10.0.0: {}
-
   nodemailer@10.1.0: {}
 
-  nodemailer@7.0.13: {}
+  nodemailer@10.6.3: {}
+
+  nodemailer@10.6.4: {}
 
   normalize-path@3.0.0: {}
 
@@ -34496,7 +34517,7 @@ snapshots:
 
   ua-parser-js@1.0.41: {}
 
-  uc.micro@2.1.0: {}
+  uc.micro@3.0.0: {}
 
   ufo@1.6.3: {}
 

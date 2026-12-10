@@ -1,0 +1,56 @@
+diff --git a/dist/cjs/libmime.js b/dist/cjs/libmime.js
+--- a/dist/cjs/libmime.js
++++ b/dist/cjs/libmime.js
+@@ -146,7 +146,7 @@
+         // flattens) the whole paragraph each time, which is quadratic on long soft-wrapped bodies.
+         let parts = [], partsLength = 0, 
+         // quote depth and the original quote prefix ("> ", ">>" ...) of the current paragraph
+-        depth = 0, prefix = '';
++        depth = 0, prefix = '', previousIsFlowed = false;
+         let pushPart = (part) => {
+             if (part) {
+                 parts.push(part);
+@@ -168,9 +168,12 @@
+             let content = line.slice(prefixLength);
+             // the last piece is never empty, so it holds the last character of the paragraph
+             let last = parts.length ? parts[parts.length - 1] : '';
+-            // Lines never contain a line break, so a signature separator can only be the whole
+-            // paragraph (without its quote marker) being exactly "-- "
+-            let isSoftBreak = lineDepth === depth && last.endsWith(' ') && !(partsLength === 3 && parts.join('') === '-- ');
++            // Work from the physical line so an empty line ends the flow and a
++            // signature delimiter is fixed even when preceded by a soft break.
++            let lineContent = lineDepth ? content : content.replace(/^ /, '');
++            let isSignature = lineContent === '-- ';
++            let isSoftBreak = lineDepth === depth && previousIsFlowed && !isSignature;
++            previousIsFlowed = lineContent.endsWith(' ') && !isSignature;
+             if (isSoftBreak) {
+                 if (delSp) {
+                     // delsp adds space to text to be able to fold it
+diff --git a/dist/esm/libmime.js b/dist/esm/libmime.js
+--- a/dist/esm/libmime.js
++++ b/dist/esm/libmime.js
+@@ -107,7 +107,7 @@
+         // flattens) the whole paragraph each time, which is quadratic on long soft-wrapped bodies.
+         let parts = [], partsLength = 0, 
+         // quote depth and the original quote prefix ("> ", ">>" ...) of the current paragraph
+-        depth = 0, prefix = '';
++        depth = 0, prefix = '', previousIsFlowed = false;
+         let pushPart = (part) => {
+             if (part) {
+                 parts.push(part);
+@@ -129,9 +129,12 @@
+             let content = line.slice(prefixLength);
+             // the last piece is never empty, so it holds the last character of the paragraph
+             let last = parts.length ? parts[parts.length - 1] : '';
+-            // Lines never contain a line break, so a signature separator can only be the whole
+-            // paragraph (without its quote marker) being exactly "-- "
+-            let isSoftBreak = lineDepth === depth && last.endsWith(' ') && !(partsLength === 3 && parts.join('') === '-- ');
++            // Work from the physical line so an empty line ends the flow and a
++            // signature delimiter is fixed even when preceded by a soft break.
++            let lineContent = lineDepth ? content : content.replace(/^ /, '');
++            let isSignature = lineContent === '-- ';
++            let isSoftBreak = lineDepth === depth && previousIsFlowed && !isSignature;
++            previousIsFlowed = lineContent.endsWith(' ') && !isSignature;
+             if (isSoftBreak) {
+                 if (delSp) {
+                     // delsp adds space to text to be able to fold it

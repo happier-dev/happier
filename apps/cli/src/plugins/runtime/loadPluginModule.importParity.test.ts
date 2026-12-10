@@ -153,8 +153,8 @@ describe('plugin imports match native Node', () => {
             const source = `
 async function read() {
   const [{ default: SmtpClient }, { default: XOAuth2 }] = await Promise.all([
-    import(${specifier('nodemailer/lib/smtp-connection/index.js')}),
-    import(${specifier('nodemailer/lib/xoauth2/index.js')}),
+    import(${specifier('nodemailer/lib/smtp-connection')}),
+    import(${specifier('nodemailer/lib/xoauth2')}),
   ]);
   const smtp = new SmtpClient({});
   const oauth = new XOAuth2({ user: 'sender@example.com', accessToken: 'fixture' });

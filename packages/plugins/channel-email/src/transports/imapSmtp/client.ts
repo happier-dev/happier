@@ -1,6 +1,6 @@
 import type { ConnectionOptions } from 'node:tls';
 import type { ImapFlow } from 'imapflow';
-import type SMTPConnection from 'nodemailer/lib/smtp-connection/index.js';
+import type SMTPConnection from 'nodemailer/lib/smtp-connection';
 import type { ConversationDeliveryResultV1 } from '@happier-dev/channels-protocol/v1';
 import type { EmailTransportListSinceResultV1 } from '@happier-dev/email-transports-protocol/v1';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
@@ -49,8 +49,8 @@ export function createImapSmtpTransport(account: ImapSmtpAccount, tls?: Connecti
   async function withSmtp<T>(work: (client: SMTPConnection) => Promise<T>, signal?: AbortSignal): Promise<T> {
     signal?.throwIfAborted();
     const [{ default: SmtpClient }, { default: XOAuth2 }] = await Promise.all([
-      import('nodemailer/lib/smtp-connection/index.js'),
-      import('nodemailer/lib/xoauth2/index.js'),
+      import('nodemailer/lib/smtp-connection'),
+      import('nodemailer/lib/xoauth2'),
     ]);
     signal?.throwIfAborted();
     const secure = account.smtpSecurity ? account.smtpSecurity === 'tls' : account.smtpPort === 465;
@@ -66,11 +66,9 @@ export function createImapSmtpTransport(account: ImapSmtpAccount, tls?: Connecti
       client.connect((error) => {
         if (error) { reject(error); return; }
         const auth = 'pass' in account.auth ? { ...account.auth } : {
-          // Nodemailer's public SMTP Connection API expects the XOAuth2 generator;
-          // its declaration incorrectly describes that property as generator options.
           oauth2: new XOAuth2({ user: account.auth.user, accessToken: account.auth.accessToken,
             provisionCallback(_user, _renew, done) { done(new Error('Reconnect to refresh the application token'), '', 0); } }),
-        } as unknown as SMTPConnection.AuthenticationOAuth2;
+        };
         client.login(auth, (loginError) => {
           if (loginError) reject(loginError);
           else if (signal?.aborted) reject(signal.reason);
