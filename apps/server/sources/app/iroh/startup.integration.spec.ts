@@ -1,12 +1,13 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import Fastify from 'fastify';
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
+import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { registerKeyChallengeAuthRoute } from '@/app/api/routes/auth/registerKeyChallengeAuthRoute';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { registerHomeReachabilityRoutes } from '@/app/api/routes/home/homeReachabilityRoutes';
@@ -101,10 +102,10 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
             const env = { ...process.env, HAPPIER_DB_PROVIDER: 'postgres', DATABASE_URL: 'postgresql://fixture.invalid/home' };
             const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
             if (!continuityStore) throw new Error('Expected shared descriptor continuity');
-            const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+            const rawApp = Fastify({ logger: false });
+            enableSchemaValidation(rawApp);
+            const app = rawApp.withTypeProvider<ZodTypeProvider>();
             const ingress = installHomeIrohIngress(app);
-            app.setValidatorCompiler(validatorCompiler);
-            app.setSerializerCompiler(serializerCompiler);
             enableAuthentication(app as AppFastify);
             featuresRoutes(app as AppFastify, { homeConnectionDescriptorContinuityStore: continuityStore });
             registerHomeReachabilityRoutes(app as AppFastify);
@@ -163,10 +164,10 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
         process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = 'optional';
         const env = { ...process.env };
         const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
-        const app = Fastify({ logger: false, trustProxy: true }).withTypeProvider<ZodTypeProvider>();
+        const rawApp = Fastify({ logger: false, trustProxy: true });
+        enableSchemaValidation(rawApp);
+        const app = rawApp.withTypeProvider<ZodTypeProvider>();
         const ingress = installHomeIrohIngress(app);
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app as AppFastify);
         registerMtlsAuthRoutes(app as AppFastify);
         const rateKey = createApiRateLimitKeyGenerator({}, { strategy: 'ip-only' });
@@ -228,10 +229,10 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
         const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
         if (!continuityStore) throw new Error('Expected durable Home continuity');
         const compose = prepareHomeIrohStartup(env);
-        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        const rawApp = Fastify({ logger: false });
+        enableSchemaValidation(rawApp);
+        const app = rawApp.withTypeProvider<ZodTypeProvider>();
         const ingress = installHomeIrohIngress(app);
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app as AppFastify);
         registerKeyChallengeAuthRoute(app as AppFastify);
         featuresRoutes(app as AppFastify, { homeConnectionDescriptorContinuityStore: continuityStore });
@@ -290,10 +291,10 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
         const env = { ...process.env, HAPPIER_DB_PROVIDER: 'sqlite' };
         const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
         if (!continuityStore) throw new Error('Expected durable Home continuity');
-        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        const rawApp = Fastify({ logger: false });
+        enableSchemaValidation(rawApp);
+        const app = rawApp.withTypeProvider<ZodTypeProvider>();
         const ingress = installHomeIrohIngress(app);
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app as AppFastify);
         featuresRoutes(app as AppFastify, { homeConnectionDescriptorContinuityStore: continuityStore });
 

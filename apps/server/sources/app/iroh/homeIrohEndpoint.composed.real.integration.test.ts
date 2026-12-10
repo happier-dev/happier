@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 
 import Fastify from "fastify";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { io as ioClient } from "socket.io-client";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -29,6 +29,7 @@ import { startSocket } from "@/app/api/socket";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { enableMonitoring } from "@/app/api/utils/enableMonitoring";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { resolveApiRateLimitPluginOptions } from "@/app/api/utils/apiRateLimitPolicy";
 import { auth } from "@/app/auth/auth";
 import { initializeServerIdentityCache } from "@/app/serverIdentity/serverIdentity";
@@ -107,6 +108,7 @@ type TestServerProfile = Readonly<{
 async function loadTestDaemonHomeTransportOwner(): Promise<(input: Readonly<{
     runtime: TestDaemonIrohRuntime;
     profile: TestServerProfile;
+    readProfile?: () => Promise<TestServerProfile>;
     token?: string;
     probe?: (input: Readonly<{
         serverUrl: string;
@@ -123,6 +125,7 @@ async function loadTestDaemonHomeTransportOwner(): Promise<(input: Readonly<{
         prepareDaemonHomeIrohTransport: (input: Readonly<{
             runtime: TestDaemonIrohRuntime;
             profile: TestServerProfile;
+            readProfile?: () => Promise<TestServerProfile>;
             token?: string;
             probe?: (input: Readonly<{
                 serverUrl: string;
@@ -225,14 +228,13 @@ function createProductionProtocolApp(options?: Readonly<{
 }>): AppFastify & { irohIngress: ReturnType<typeof installHomeIrohIngress> } {
     // `https` swaps the underlying Node server type; the composition below is
     // identical for both, so the ordinary instance type stays the local shape.
-    const typed = (options?.https
+    const raw = (options?.https
         ? Fastify({ logger: false, https: { key: options.https.key, cert: options.https.cert } })
-            .withTypeProvider<ZodTypeProvider>()
-        : Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>()) as unknown as AppFastify;
+        : Fastify({ logger: false })) as unknown as Parameters<typeof enableSchemaValidation>[0];
+    enableSchemaValidation(raw);
+    const typed = raw.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
     const irohIngress = installHomeIrohIngress(typed);
     typed.register(import("@fastify/rate-limit"), resolveApiRateLimitPluginOptions(process.env));
-    typed.setValidatorCompiler(validatorCompiler);
-    typed.setSerializerCompiler(serializerCompiler);
     enableMonitoring(typed);
     enableAuthentication(typed);
     startSocket(typed);
@@ -513,6 +515,9 @@ describe("composed Home Iroh application bytes", () => {
                 canonicalServerUrl: homeConnectionDescriptor.canonicalServerUrl,
                 revision: publishedDescriptor.revision,
                 endpoints: [{ kind: "iroh", ...homeState.snapshot.endpoint }],
+                ...(homeState.snapshot.endpoint.relayUrls?.length
+                    ? { machineRelayUrls: homeState.snapshot.endpoint.relayUrls }
+                    : {}),
             });
 
             const profileResponse = await fetch(`${runtimeOrigin}/v1/account/profile`, {
@@ -806,20 +811,22 @@ describe("composed Home Iroh application bytes", () => {
                 expect(authResponse.status).toBe(200);
                 return { status: "ready" as const };
             };
+            const standardProfile: TestServerProfile = {
+                id: "composed-standard-home",
+                name: "Composed Standard Home",
+                // The production caller is handed the exact URL the Home
+                // advertises, not a nearby plaintext loopback stand-in.
+                serverUrl: advertisedHttpsEndpoint.url,
+                webappUrl: CANONICAL_HOME_URL,
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
+                lastUsedAt: Date.now(),
+                homeConnectionDescriptor: authenticatedDescriptor,
+            };
             const transport = await prepareDaemonHomeIrohTransport({
                 runtime: { ...daemonIrohRuntime, ensureHomeTunnel: ensureHomeTunnelProbe },
-                profile: {
-                    id: "composed-standard-home",
-                    name: "Composed Standard Home",
-                    // The production caller is handed the exact URL the Home
-                    // advertises, not a nearby plaintext loopback stand-in.
-                    serverUrl: advertisedHttpsEndpoint.url,
-                    webappUrl: CANONICAL_HOME_URL,
-                    createdAt: Date.now(),
-                    updatedAt: Date.now(),
-                    lastUsedAt: Date.now(),
-                    homeConnectionDescriptor: authenticatedDescriptor,
-                },
+                profile: standardProfile,
+                readProfile: async () => standardProfile,
                 token,
                 probe: trustedTlsProbe,
             });
