@@ -50,10 +50,6 @@ const mockAgentCatalogProjection = vi.hoisted(
     } | null>(() => null),
 );
 const machineContributionRegistryProjectionDescribeMock = vi.hoisted(() => vi.fn());
-const machineProjectionRevisionState = vi.hoisted(() => ({
-    revision: 0,
-    listeners: new Set<() => void>(),
-}));
 const machinePluginSessionHooksRpcMock = vi.hoisted(() => vi.fn());
 const administrationMachines = [
     { machineId: 'm1', displayName: 'Machine One', homeDir: '/Users/m1', daemonStateVersion: 0, serverIdentityId: 'server1', serverId: 'server1' },
@@ -622,17 +618,9 @@ vi.mock('@/sync/domains/server/selection/serverSelectionResolution', () => ({
     getEffectiveServerSelectionFromRawSettings: () => ({ serverIds: ['server1'] }),
 }));
 
-vi.mock('@/sync/ops/machineContributionRegistryProjection', () => ({
+vi.mock('@/sync/ops/machineContributionRegistryProjection', async () => ({
+    ...await import('@/sync/ops/machineContributionRegistryProjectionRevision'),
     machineContributionRegistryProjectionDescribe: (...args: unknown[]) => machineContributionRegistryProjectionDescribeMock(...args),
-    getMachineContributionRegistryProjectionRevision: () => machineProjectionRevisionState.revision,
-    subscribeMachineContributionRegistryProjectionInvalidation: (_scope: unknown, listener: () => void) => {
-        machineProjectionRevisionState.listeners.add(listener);
-        return () => machineProjectionRevisionState.listeners.delete(listener);
-    },
-    publishMachineContributionRegistryProjectionInvalidation: () => {
-        machineProjectionRevisionState.revision += 1;
-        for (const listener of machineProjectionRevisionState.listeners) listener();
-    },
     // This screen does not exercise daemon-scoped plugin Settings I/O. Keep
     // the canonical Settings/secret/watch runtime boundary explicitly
     // unavailable instead of leaving a partial module mock with absent
@@ -1144,8 +1132,6 @@ describe('PluginAgentSettingsScreen', () => {
             };
         });
         machineContributionRegistryProjectionDescribeMock.mockReset();
-        machineProjectionRevisionState.revision = 0;
-        machineProjectionRevisionState.listeners.clear();
         machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
             supported: false,
             reason: 'not-supported',
@@ -1401,9 +1387,9 @@ describe('PluginAgentSettingsScreen', () => {
         expect(findAgentHeader(screen)?.props.title).toBe('Acme Review Provider');
 
         machineContributionRegistryProjectionDescribeMock.mockRejectedValueOnce(new Error('projection unavailable'));
-        machineProjectionRevisionState.revision += 1;
+        const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
         await act(async () => {
-            for (const listener of machineProjectionRevisionState.listeners) listener();
+            publishMachineContributionRegistryProjectionInvalidation({ machineId: 'm1', serverId: 'server1' }, 'refresh');
         });
         await flushHookEffects({ cycles: 3, turns: 2 });
 
