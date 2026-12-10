@@ -127,10 +127,12 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     // A refunded purchase was still a purchase: it reserves the number, shown again if paid later.
     const purchased = facts.earned || facts.revoked;
     if (!existing && !purchased) return { changed: false, revokedNow: false };
+    // Billing can withdraw its own purchase, but a verified sponsorship earned the Pack independently.
+    const independentlyEarned = existing?.kind === "github_sponsor" && existing.revokedAt === null;
     // An empty provider read cannot restore a refunded purchase. Keep its revocation until
     // there is positive purchase evidence again.
     let revokedAt = existing?.revokedAt ?? null;
-    if (facts.revoked) revokedAt ??= params.now;
+    if (facts.revoked && !independentlyEarned) revokedAt ??= params.now;
     else if (facts.earned) revokedAt = null;
     const grantedAt = facts.firstPurchaseAt ?? params.now;
     const recurringSince = facts.recurringActive ? facts.latestRecurringPurchaseAt ?? null : null;
@@ -160,7 +162,7 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
         revokedAt?: Date | null;
     } = {};
     if (purchased && existing.number === null) data.number = await allocateSupporterNumberInTx(tx);
-    if (purchased && existing.kind !== facts.kind) data.kind = facts.kind;
+    if (purchased && !independentlyEarned && existing.kind !== facts.kind) data.kind = facts.kind;
     if (purchased && existing.grantedAt === null) data.grantedAt = grantedAt;
     if (existing.recurringActive !== facts.recurringActive) {
         data.recurringActive = facts.recurringActive;

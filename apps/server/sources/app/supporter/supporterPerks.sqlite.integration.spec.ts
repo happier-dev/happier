@@ -5,7 +5,9 @@ import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerOAuthCallbackRoute } from "@/app/api/routes/connect/oauthExternal/registerOAuthCallbackRoute";
 import { auth } from "@/app/auth/auth";
 import { billingRoutes } from "@/app/billing/registerBillingRoutes";
+import { applySupporterPurchaseFactsInTx } from "@/app/billing/supporterRecords";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 const { githubHttp } = vi.hoisted(() => ({ githubHttp: vi.fn() }));
@@ -122,6 +124,19 @@ describe("Cloud supporter perks on SQLite", () => {
             expect(withdraw.statusCode).toBe(200);
             expect(new URL((await app.inject({ url: callbackUrl })).headers.location).searchParams.get("error")).toBe("invalid_state");
             expect((await readWall()).githubLabels).toEqual([]);
+
+            const purchaseAt = new Date();
+            const reconcilePurchase = (refunded: boolean) => inTx(tx => applySupporterPurchaseFactsInTx(tx, {
+                accountId: id, code: null, now: purchaseAt,
+                facts: { earned: !refunded, revoked: refunded, recurringActive: false,
+                    kind: "supporter_once", firstPurchaseAt: purchaseAt },
+            }));
+            await reconcilePurchase(false);
+            await reconcilePurchase(true);
+            expect(await db.supporterRecord.findUniqueOrThrow({ where: { accountId: id } })).toMatchObject({
+                kind: "github_sponsor", number: record.number, revokedAt: null,
+            });
+            expect((await readWall()).total).toBe(1);
 
             await db.supporterRecord.update({ where: { id: record.id }, data: { revokedAt: new Date() } });
             expect(await readWall()).toEqual({ total: 0, entries: [], githubLabels: [] });
