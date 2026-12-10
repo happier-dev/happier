@@ -348,7 +348,7 @@ it.each(['plain', 'e2ee'] as const)('saves and removes a literal candidate migra
     });
     await screen.pressByTestIdAsync(`${prefix}.save`);
     await vi.waitFor(() => expect(writes, `${screen.getTextContent()} ${JSON.stringify(screen.findAllByType(DeployOutcomeBanner).map(node => node.props.controller.outcome))}`).toEqual([{ migration: { service: 'app', argv: ['migrate', '--all'], pendingCheck: { argv: ['pending', '--check'] } },
-      backupBeforeMigration: true, migrationFailurePolicy: 'ask' }]));
+      backupBeforeMigration: true }]));
     detail = { ...detail, content: { ...detail.content, ownServer: { ...detail.content.ownServer!,
       migration: { service: 'app', argv: ['migrate', '--all'] } } } };
     await act(async () => screen.update(element()));

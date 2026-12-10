@@ -743,12 +743,12 @@ export type DeploymentEnvironmentUpdateApproval = Readonly<{
   bindings: EnvironmentUpdatePatch['bindings'];
   /** The previews switch or its settings; undefined when the update leaves previews alone. */
   previewTemplate: EnvironmentUpdatePatch['previewTemplate'];
+  migrationFailurePolicy?: NonNullable<EnvironmentUpdatePatch['ownServer']>['migrationFailurePolicy'];
 }>;
 
 /**
  * An Environment update approval reads as what it changes, from the request's own arguments (the exact effect it
- * runs with): no host review exists for it. A content change (its definition or its variables) or a previews change
- * reads this way; a preparation (`mode: 'preview'`) or a setting-only update keeps the generic reading.
+ * runs with): no host review exists for it. Changes to content, previews and migration recovery read this way.
  */
 export function readDeploymentEnvironmentUpdateApproval(
   request: Readonly<{ actionId?: string | null; actionArgs?: unknown }>,
@@ -757,9 +757,11 @@ export function readDeploymentEnvironmentUpdateApproval(
   const args = readRecord(request.actionArgs);
   if (args.mode !== undefined || typeof args.environmentId !== 'string') return null;
   const patch = DeploymentEnvironmentUpdatePatchV1Schema.safeParse(args.patch);
-  if (!patch.success || (!patch.data.definition && !patch.data.bindings && patch.data.previewTemplate === undefined)) return null;
+  if (!patch.success) return null;
+  const migrationFailurePolicy = patch.data.ownServer?.migrationFailurePolicy;
+  if (!patch.data.definition && !patch.data.bindings && patch.data.previewTemplate === undefined && migrationFailurePolicy === undefined) return null;
   return { environmentId: args.environmentId, definition: patch.data.definition, bindings: patch.data.bindings,
-    previewTemplate: patch.data.previewTemplate };
+    previewTemplate: patch.data.previewTemplate, migrationFailurePolicy };
 }
 
 /** A pull request's preview Create (the previews Workflow's `preview-create`): which Environment it copies, for which PR. */
@@ -976,10 +978,16 @@ export function describeDeploymentEnvironmentUpdateFields(
   const set = (approval.bindings?.set ?? []).flatMap(binding => binding.purpose === 'variable' ? [binding] : []);
   const removedVariables = (approval.bindings?.remove ?? []).flatMap(binding => binding.purpose === 'variable' ? [binding] : []);
   // A previews change says itself in one sentence that names the Environment, so it needs no Environment row.
-  if (previews && !approval.definition && !approval.bindings) return { rows: previews, unrepresentable: null };
+  const recovery = approval.migrationFailurePolicy;
+  if (previews && !approval.definition && !approval.bindings && recovery === undefined) return { rows: previews, unrepresentable: null };
   return { rows: [
     ...field('environmentUpdate.environment', t('projects.deployments.review.environment'), current.name),
     ...previews ?? [],
+    ...(recovery === undefined ? [] : field('environmentUpdate.migrationRecovery', t('projects.deployments.settingsSections.migrationRecovery'),
+      t(recovery === 'restoreBackupAndRollbackCode' ? 'projects.deployments.settingsSections.migrationRestore'
+        : recovery === 'rollbackCodeOnly' ? 'projects.deployments.settingsSections.migrationCode'
+          : 'projects.deployments.settingsSections.migrationAsk'),
+      { note: recovery === 'ask' ? undefined : t('projects.deployments.settingsSections.migrationWarning') })),
     ...field('environmentUpdate.removedServices', t('projects.deployments.review.updateRemovesServices'), removed.join(', '), {
       note: removed.length ? t('projects.deployments.review.updateRemovesServicesNote') : undefined }),
     ...field('environmentUpdate.addedServices', t('projects.deployments.review.updateAddsServices'), added.join(', ')),
@@ -1057,7 +1065,7 @@ export function describeDeploymentEnvironmentUpdateDecision(
 ): string | null {
   if (!approval || !subject) return null;
   const next = approval.previewTemplate;
-  if (next !== undefined && !approval.definition && !approval.bindings) {
+  if (next !== undefined && !approval.definition && !approval.bindings && approval.migrationFailurePolicy === undefined) {
     if (!next?.enabled) return t('projects.deployments.review.updatePreviewsOff', { environment: subject });
     return previewsOn === true ? t('projects.deployments.review.decisionUpdatePreviews', { environment: subject })
       : t('projects.deployments.review.updatePreviewsOn', { environment: subject });

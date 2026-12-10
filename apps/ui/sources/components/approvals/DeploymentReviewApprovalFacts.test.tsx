@@ -591,6 +591,17 @@ describe('an Environment update approval (a data Move cutover) reads as what it 
     expect(readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.deploy', actionArgs })).toBeNull();
   });
 
+  it('discloses migration recovery and its data loss warning before approving an Environment update', () => {
+    const approval = readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.environments.update',
+      actionArgs: { ...actionArgs, patch: { ownServer: { migrationFailurePolicy: 'restoreBackupAndRollbackCode' } } } });
+    expect(approval).not.toBeNull();
+    const { rows } = describeDeploymentEnvironmentUpdateFields(approval!, { name: 'Harbor QA', services: ['web'] }, {});
+    expect(rows).toContainEqual(expect.objectContaining({ kind: 'value',
+      value: 'projects.deployments.settingsSections.migrationRestore',
+      note: 'projects.deployments.settingsSections.migrationWarning',
+    }));
+  });
+
   // The previews switch's Save as the Settings page sends it (R20-D2): ids, a boolean and the forge's identity.
   const previewTemplate = { v: 1, enabled: true, forkPreviews: 'off',
     repository: { kind: 'github', deployment: 'https://github.com', repository: 'hapier-qa/field-guide-site' },

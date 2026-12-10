@@ -111,6 +111,21 @@ function expectOwnUiReview(
   expect(decision.uiConfirmationRequired === true, message).toBe(confirmationRequired);
 }
 
+it('asks before saving a deployment migration recovery policy and keeps a backup setting change direct', () => {
+  const actionId = 'deployments.environments.update';
+  const spec = getActionSpec(actionId);
+  const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const target = { serverId: 'home', environmentId: 'staging', expectedRevision: 7,
+    contentArtifactId: 'prepared-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
+  const update = { ...target, patch: { ownServer: { migrationFailurePolicy: 'rollbackCodeOnly' } } };
+  const backup = { ...target, patch: { ownServer: { backupBeforeMigration: true } } };
+  for (const input of [update, backup]) expect(spec.inputSchema.parse(input)).toBeDefined();
+  expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, input: update }), true);
+  expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, input: backup }), false);
+  expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec,
+    context: { ...context, presentUserConfirmation: { actionId } }, input: update }), false);
+});
+
 const RESET_CREDIT_ACTION_ID = 'session.usageLimit.consumeResetCredit';
 const resetCreditInput = { sessionId: 'reset-credit-session' };
 const ownUiResetCreditContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;

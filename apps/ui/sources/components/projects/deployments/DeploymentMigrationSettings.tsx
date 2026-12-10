@@ -43,7 +43,8 @@ export function DeploymentMigrationSettings(props: Readonly<{
   const save = () => {
     if (!editing || !candidate.success) return;
     void change.press(() => editing.actions.updateEnvironment(props.detail.environment, { ownServer: {
-      migration: candidate.data.migration, backupBeforeMigration: backup, migrationFailurePolicy: recovery,
+      migration: candidate.data.migration, backupBeforeMigration: backup,
+      ...(recovery !== (policy.migrationFailurePolicy ?? 'ask') ? { migrationFailurePolicy: recovery } : {}),
     } })).then(success => { if (success) setEditingCommand(false); });
   };
   return <><ItemGroup testID={id} title={t('projects.deployments.settingsSections.migrationTitle')}
