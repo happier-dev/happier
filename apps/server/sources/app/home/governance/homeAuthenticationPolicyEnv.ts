@@ -5,6 +5,8 @@ import { type ServerConfigValue } from '@happier-dev/protocol/serverConfig/serve
 
 import { composeHomeConfigEnv, readHomeConfigEnvOrigin } from "@/app/home/settings/homeConfigOverlay";
 import { readHomeDeploymentEnv } from "@/app/home/settings/startupHomeEnv";
+import { homeAuthenticationPolicyConfigValues } from "@/app/home/settings/startupHomeSettingsRead";
+export { homeAuthenticationPolicyConfigValues };
 import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
 
 /**
@@ -31,23 +33,6 @@ export const HOME_AUTH_METHOD_PREREQUISITE_KEYS: Readonly<Record<string, readonl
 });
 
 const hasOwn = (record: object, key: string): boolean => Object.prototype.hasOwnProperty.call(record, key);
-
-/** The env values a stored document stands for, keyed by registry name. */
-export function homeAuthenticationPolicyConfigValues(
-    read: HomeAuthenticationPolicyReadV1 | undefined,
-): Readonly<Record<string, ServerConfigValue>> {
-    if (read?.status !== "narrowed") return {};
-    const policy = read.policy;
-    const values: Record<string, ServerConfigValue> = {};
-    for (const methodId of policy.enabledMethodIds ?? []) {
-        if (hasOwn(HOME_AUTH_METHOD_ENABLE_KEYS, methodId)) values[HOME_AUTH_METHOD_ENABLE_KEYS[methodId]!] = true;
-    }
-    // Plain Accounts need keyless Accounts; permitting them is the owner's statement that they may exist.
-    if (policy.permittedAccountModes?.includes("plain")) values[HOME_KEYLESS_ACCOUNTS_KEY] = true;
-    if (policy.anonymousSignup !== undefined) values[HOME_ANONYMOUS_SIGNUP_KEY] = policy.anonymousSignup;
-    if (policy.storagePolicy !== undefined) values[HOME_STORAGE_POLICY_KEY] = policy.storagePolicy;
-    return values;
-}
 
 function sameValues(a: Readonly<Record<string, unknown>>, b: Readonly<Record<string, unknown>>): boolean {
     const keys = Object.keys(a);

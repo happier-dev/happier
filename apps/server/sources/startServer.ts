@@ -1,8 +1,6 @@
 import { startMetricsServer } from '@/app/monitoring/metrics';
 import { enableDatabaseRecordCountsOnScrape, setSocketAdapterModeInfo } from '@/app/monitoring/metrics/index';
-import { auth } from '@/app/auth/auth';
 import { activityCache } from '@/app/presence/sessionCache';
-import { preparePresenceTimeouts } from '@/app/presence/timeout';
 import { initEncrypt } from '@/modules/encrypt';
 import { readServerKeyrings } from '@/modules/serverKeyring';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
@@ -49,15 +47,13 @@ import { resolveDefaultDbProvider } from '@/config/databaseProvider';
 import { shouldConsumePresenceFromRedis } from '@/app/presence/presenceMode';
 import { initializeServerSentry } from '@/app/monitoring/sentry';
 import { isCloudPlansCatalog } from '@/app/plans/plansConfig';
-import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { expandHomeDirPath } from '@happier-dev/cli-common/path';
 import { readPresenceRedisWorkerConfigFromEnv } from '@/config/presence';
 import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
 import { stat } from 'node:fs/promises';
 import { resolveBoundServerListener, writeStartupReceiptFromEnvironment } from '@/app/runtime/startupReceipt';
 import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
-import { readHomeConfigEnv, readStoredHomeSettingsForStartup } from '@/app/home/settings/homeSettings';
-import { refreshAuthDiagnosticsLogsFlag } from '@/app/home/settings/authDiagnosticsFlag';
+import { readStoredHomeSettingsForStartup } from '@/app/home/settings/startupHomeSettingsRead';
 import { applyStartupHomeEnvToProcess, clearRuntimeHomeBaseEnv, freezeRuntimeHomeBaseEnv, loadStartupHomeEnv } from '@/app/home/settings/startupHomeEnv';
 
 
@@ -327,9 +323,14 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             });
         }
         if (cloudCatalog) {
-            const [{ readHostedVoiceProviderDollarCapSeconds }, { assertCloudBillingStartup }] = await Promise.all([
+            const [
+                { readHostedVoiceProviderDollarCapSeconds },
+                { assertCloudBillingStartup },
+                { isServerFeatureEnabledForRequest },
+            ] = await Promise.all([
                 import('@/app/voice/hostedVoiceQuota'),
                 import('@/app/plans/assertCloudBillingStartup'),
+                import('@/app/features/catalog/serverFeatureGate'),
             ]);
             if (isServerFeatureEnabledForRequest('voice.happierVoice', process.env)
                 && readHostedVoiceProviderDollarCapSeconds(process.env) === null) {
@@ -339,8 +340,6 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         }
         initializeServerLogging(process.env);
         initializeServerSentry(process.env);
-        // Authenticated requests read this flag in-process; the Home settings writer keeps it current.
-        await refreshAuthDiagnosticsLogsFlag();
 
         const filesBackend = getFilesBackendFromEnv(process.env, resolveDefaultFilesBackend(flavor));
         process.env.HAPPY_FILES_BACKEND = filesBackend;
@@ -400,8 +399,13 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         onShutdown('keepAlive:activity-cache', async () => {
             await activityCache.shutdown();
         });
-        const presenceTimeouts = preparePresenceTimeouts();
-        onShutdown('keepAlive:presence-timeouts', () => presenceTimeouts.stop());
+        const shouldRunPresenceTimeouts = role !== 'worker' || workerRoles.has('connection_worker');
+        let presenceTimeouts: ReturnType<(typeof import('@/app/presence/timeout'))['preparePresenceTimeouts']> | null = null;
+        if (shouldRunPresenceTimeouts) {
+            const { preparePresenceTimeouts } = await import('@/app/presence/timeout');
+            presenceTimeouts = preparePresenceTimeouts();
+            onShutdown('keepAlive:presence-timeouts', () => presenceTimeouts!.stop());
+        }
         const startPresenceConsumer = async (): Promise<void> => {
             if (!shouldConsumePresenceFromRedis(process.env)) return;
             const { startPresenceRedisWorker } = await import('@/app/presence/presenceRedisQueue');
@@ -429,9 +433,18 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             role,
         });
 
-        // Initialize auth module (the at-rest key was initialized before the Home settings overlay)
+        // Initialize auth module (the at-rest key was initialized before the Home settings overlay).
+        // Dedicated workers that never sign or verify auth tokens skip loading the auth/route graph.
         await loadFiles();
-        await auth.init();
+        if (
+            role !== 'worker'
+            || workerRoles.has('runtime_worker')
+            || workerRoles.has('connection_worker')
+            || workerRoles.has('monitor_worker')
+        ) {
+            const { auth } = await import('@/app/auth/auth');
+            await auth.init();
+        }
 
         //
         // Start
@@ -449,7 +462,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 { eventRouter },
             ] = await Promise.all([
                 import('@/app/events/createRedisStreamsRoomEmitter'),
-                import('@/app/session/humanPresence/sessionHumanPresenceService'),
+                import('@/app/session/humanPresence/sessionHumanPresenceAccessChanges'),
                 import('@/app/events/eventRouter'),
             ]);
             // Background workers should publish into rooms without joining the Socket.IO cluster as a fetchSockets peer.
@@ -468,10 +481,20 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         // Expose health + metrics in all roles (metrics server can be disabled via METRICS_ENABLED=false).
         const metricsServerStarted = await startMetricsServer();
 
-        const { prepareServerRoleWork } = await import('@/app/workers/serverRoleWork');
-        const roleWork = prepareServerRoleWork({ env: process.env, role, roles: workerRoles,
-            redisChannelPrefix: shouldEnableRedisAdapter ? socketAdapterConfig.redisStreamsOptions.channelPrefix : undefined });
-        if (roleWork.stopWakes) onShutdown('keepAlive:split-role-wakes', async () => roleWork.stopWakes?.());
+        const needsServerRoleWork = role !== 'worker'
+            || workerRoles.has('runtime_worker')
+            || workerRoles.has('connection_worker');
+        let roleWork: ReturnType<(typeof import('@/app/workers/serverRoleWork'))['prepareServerRoleWork']> | null = null;
+        if (needsServerRoleWork) {
+            const { prepareServerRoleWork } = await import('@/app/workers/serverRoleWork');
+            roleWork = prepareServerRoleWork({
+                env: process.env,
+                role,
+                roles: workerRoles,
+                redisChannelPrefix: shouldEnableRedisAdapter ? socketAdapterConfig.redisStreamsOptions.channelPrefix : undefined,
+            });
+            if (roleWork.stopWakes) onShutdown('keepAlive:split-role-wakes', async () => roleWork?.stopWakes?.());
+        }
         let apiListenerOwner: Awaited<ReturnType<typeof import('@/app/api/api').startApi>> | null = null;
         if (role === 'all' || role === 'api') {
             const [
@@ -479,12 +502,18 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 { resolveInferredPublicServerAccess },
                 { prepareHomeIrohStartup },
                 { createHomeConnectionDescriptorContinuityStoreForServer },
+                { readHomeConfigEnv },
+                { refreshAuthDiagnosticsLogsFlag },
             ] = await Promise.all([
                 import('@/app/api/api'),
                 import('@/app/integrations/publicUrl/publicServerUrlInference'),
                 import('@/app/iroh/startup'),
                 import('@/app/features/homeConnectionDescriptorContinuity'),
+                import('@/app/home/settings/homeSettings'),
+                import('@/app/home/settings/authDiagnosticsFlag'),
             ]);
+            // Authenticated HTTP and socket handlers read these diagnostic flags in-process.
+            await refreshAuthDiagnosticsLogsFlag();
             // Best-effort: warm the read-only public-address inference so the first requests' overlay
             // can publish an inferred address. Cached and single-flight; it never writes the env.
             void resolveInferredPublicServerAccess(process.env).catch(() => null);
@@ -492,7 +521,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             const homeConnectionDescriptorContinuityStore =
                 createHomeConnectionDescriptorContinuityStoreForServer(process.env);
             const api = await startApi({
-                ...roleWork.voiceMint,
+                ...(roleWork ? roleWork.voiceMint : {}),
                 homeConnectionDescriptorContinuityStore,
             });
             apiListenerOwner = api;
@@ -505,12 +534,14 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             });
         }
 
-        const stopRoleWork = await roleWork.start(apiListenerOwner ?? undefined);
-        onShutdown('keepAlive:server-role-work', stopRoleWork);
+        if (roleWork) {
+            const stopRoleWork = await roleWork.start(apiListenerOwner ?? undefined);
+            onShutdown('keepAlive:server-role-work', stopRoleWork);
+        }
 
         // Realtime delivery is ready. The presence owner drains bootstrap on shutdown
         // and recovers failed enrollment on its normal deadline wake.
-        if (role !== 'worker' || workerRoles.has('connection_worker')) void presenceTimeouts.start();
+        if (presenceTimeouts) void presenceTimeouts.start();
 
         if (workerRoles.has('connection_worker')) {
             const { startHomeDiscordGateway } = await import('@/app/plugins/webhooks/homeDiscordGateway');
@@ -543,6 +574,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 { startRetentionWorker },
                 { startSessionMessageContentByteUpgrade },
                 { startInstanceHeartbeat },
+                { readHomeConfigEnv },
             ] = await Promise.all([
                 import('@/app/billing/billingReconciliationWorker'),
                 import('@/app/workers/hostedPresetWorker'),
@@ -552,6 +584,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 import('@/app/retention/runtime/startRetentionWorker'),
                 import('@/app/session/messages/sessionMessageContentByteUpgrade'),
                 import('@/app/monitoring/instanceHeartbeat'),
+                import('@/app/home/settings/homeSettings'),
             ]);
             const billingReconciliationWorker = startBillingReconciliationWorker({ redisEnabled: shouldEnableRedisAdapter });
             onShutdown('billing-reconciliation-worker', billingReconciliationWorker.stop);

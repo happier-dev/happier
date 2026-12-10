@@ -1,6 +1,11 @@
-import { PlanSubscriberCapV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
+import {
+    AccountLimitsV1Schema,
+    PlanSubscriberCapV1Schema,
+    PlansConfigV1Schema,
+    type PlansConfigV1,
+    type SupporterOfferV1,
+} from "@happier-dev/protocol/plans/accountPlanV1";
 import { z } from "zod/mini";
-import { AccountLimitsV1Schema, PlansConfigV1Schema, type PlansConfigV1, type SupporterOfferV1 } from "@happier-dev/protocol";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";

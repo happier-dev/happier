@@ -1,24 +1,16 @@
 import { isAbsolute } from 'node:path';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
-import {
-    automationWorkerRuntimeFromApi,
-    connectAutomationWorkerRuntime,
-    createWorkerSocketClient,
-    startAutomationWorkerSocket,
-    startWorkerSocket,
-} from '@/app/api/socket/workerSocket';
-import { startVoiceBridgeInternalApi } from '@/app/api/voiceBridgeInternalApi';
-import { startAutomationReplyHandoffWorker } from '@/app/automations/automationReplyHandoffWorker';
-import { startAutomationScheduleWorker } from '@/app/automations/automationScheduleWorker';
+import type { Fastify } from '@/app/api/types';
+import type { startVoiceBridgeInternalApi } from '@/app/api/voiceBridgeInternalApi';
 import { emitHostedVoiceMintWake, startSplitRoleWakes } from '@/app/automations/automationScheduleWake';
-import { startHostedVoiceLeaseSweeper } from '@/app/voice/hostedVoiceLeaseSweeper';
+import type { startHostedVoiceLeaseSweeper } from '@/app/voice/hostedVoiceLeaseSweeper';
 import type { HostedWorkerRole, ServerRole } from '@/config/backends';
 import { log } from '@/utils/logging/log';
 import { shutdownSignal } from '@/utils/process/shutdown';
 
 type Stop = () => Promise<void>;
-type ApiRuntime = Parameters<typeof automationWorkerRuntimeFromApi>[0];
+type ApiRuntime = Pick<Fastify, 'machineDaemonPresence' | 'forwardRpcForUser' | 'forwardAutomationReplyHandoffToMachine'>;
 
 async function listenPrivately(start: () => Promise<Stop>, module: string): Promise<Stop | undefined> {
     try {
@@ -43,7 +35,7 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
     const automationPaths = readServerConfig(env, SERVER_CONFIG.HAPPIER_AUTOMATION_WORKER_API_SOCKETS) ?? [];
     const voicePath = readServerConfig(env, SERVER_CONFIG.HAPPIER_VOICE_WORKER_SOCKET);
     const validSocketPath = (path: string) => process.platform !== 'win32' && isAbsolute(path);
-    const voiceClient = createWorkerSocketClient(voicePath && validSocketPath(voicePath) ? [voicePath] : []);
+    const validVoicePath = voicePath && validSocketPath(voicePath) ? voicePath : null;
     let sweeper: ReturnType<typeof startHostedVoiceLeaseSweeper> | undefined;
     let callbacks: Awaited<ReturnType<typeof startVoiceBridgeInternalApi>> = null;
     const voiceReady = () => callbacks?.server.listening === true;
@@ -62,6 +54,9 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
         voiceMint: {
             voiceBridgeCallbacksReady: role === 'api'
                 ? async (signal: AbortSignal) => {
+                    if (!validVoicePath) return false;
+                    const { createWorkerSocketClient } = await import('@/app/api/socket/workerSocket');
+                    const voiceClient = createWorkerSocketClient([validVoicePath]);
                     const response = await voiceClient({ kind: 'voiceReady' }, AbortSignal.any([signal, shutdownSignal]));
                     return response.kind === 'reply' && response.value === true;
                 }
@@ -69,29 +64,42 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
             onHostedVoiceLeaseCommitted,
         },
         async start(api?: ApiRuntime): Promise<Stop> {
-            const localAutomation = api && automationWorkerRuntimeFromApi(api);
             const stops: Stop[] = [];
             // Once subscribed, the owners' startup passes cover all earlier commits.
             await wakes?.ready;
             if (shutdownSignal.aborted) return async () => {};
-            if (role === 'api' && localAutomation && automationPaths.length) {
+            let localAutomation: ReturnType<(typeof import('@/app/api/socket/workerSocket'))['automationWorkerRuntimeFromApi']> | undefined;
+            if (api && (
+                (role === 'api' && automationPaths.length === 1 && automationPaths[0] && validSocketPath(automationPaths[0]))
+                || (roles.has('connection_worker') && role !== 'worker')
+            )) {
+                const { automationWorkerRuntimeFromApi } = await import('@/app/api/socket/workerSocket');
+                localAutomation = automationWorkerRuntimeFromApi(api);
+            }
+            if (role === 'api' && api && automationPaths.length) {
                 const [path] = automationPaths;
-                if (automationPaths.length === 1 && path && validSocketPath(path)) {
-                    const stop = await listenPrivately(() => startAutomationWorkerSocket(path, localAutomation), 'automation-worker-socket');
+                if (automationPaths.length === 1 && path && validSocketPath(path) && localAutomation) {
+                    const { startAutomationWorkerSocket } = await import('@/app/api/socket/workerSocket');
+                    const stop = await listenPrivately(() => startAutomationWorkerSocket(path, localAutomation!), 'automation-worker-socket');
                     if (stop) stops.push(stop);
                 } else {
                     log({ module: 'automation-worker-socket', level: 'warn' }, 'The API requires one absolute Unix socket path');
                 }
             }
             if (roles.has('runtime_worker')) {
+                const { startHostedVoiceLeaseSweeper } = await import('@/app/voice/hostedVoiceLeaseSweeper');
                 const voice = startHostedVoiceLeaseSweeper();
                 sweeper = voice;
-                callbacks = await startVoiceBridgeInternalApi(env, voice.wake).catch(() => {
-                    log({ module: 'voice', level: 'warn' }, 'Voice bridge internal listener unavailable');
-                    return null;
-                });
-                if (role === 'worker' && voicePath && validSocketPath(voicePath)) {
-                    const stop = await listenPrivately(() => startWorkerSocket(voicePath, { voiceReady }), 'voice-worker-socket');
+                if (env.VOICE_BRIDGE_INTERNAL_PORT?.trim()) {
+                    const { startVoiceBridgeInternalApi } = await import('@/app/api/voiceBridgeInternalApi');
+                    callbacks = await startVoiceBridgeInternalApi(env, voice.wake).catch(() => {
+                        log({ module: 'voice', level: 'warn' }, 'Voice bridge internal listener unavailable');
+                        return null;
+                    });
+                }
+                if (role === 'worker' && validVoicePath) {
+                    const { startWorkerSocket } = await import('@/app/api/socket/workerSocket');
+                    const stop = await listenPrivately(() => startWorkerSocket(validVoicePath, { voiceReady }), 'voice-worker-socket');
                     if (stop) stops.push(stop);
                 }
                 stops.push(async () => {
@@ -104,9 +112,19 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
             }
             if (roles.has('connection_worker')) {
                 const automation = role === 'worker'
-                    ? connectAutomationWorkerRuntime(automationPaths.filter(validSocketPath), shutdownSignal)
+                    ? (await import('@/app/api/socket/workerSocket')).connectAutomationWorkerRuntime(
+                        automationPaths.filter(validSocketPath),
+                        shutdownSignal,
+                    )
                     : localAutomation;
                 if (automation) {
+                    const [
+                        { startAutomationScheduleWorker },
+                        { startAutomationReplyHandoffWorker },
+                    ] = await Promise.all([
+                        import('@/app/automations/automationScheduleWorker'),
+                        import('@/app/automations/automationReplyHandoffWorker'),
+                    ]);
                     const schedules = startAutomationScheduleWorker(automation);
                     const replies = startAutomationReplyHandoffWorker({ dispatch: automation.dispatchReplyHandoff });
                     stops.push(schedules.stop, replies.stop);
