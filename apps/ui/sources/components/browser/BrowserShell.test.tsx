@@ -50,6 +50,7 @@ import { createBrowserRuntimeActionExecutor } from '@/sync/domains/browser/actio
 import { browserControlActionId } from '@/sync/domains/browser/actions/controlActionId';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 vi.mock('socket.io-client', async importOriginal =>
   (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 import { storage } from '@/sync/domains/state/storageStore';
@@ -138,13 +139,7 @@ function stubCryptoRandomUuid(): void {
 
 function stubBrowserDiagnosticsWebEnvironment(): void {
   stubCryptoRandomUuid();
-  vi.stubGlobal('window', {
-    location: {
-      origin: 'https://app.happier.test',
-    },
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-  });
+  stubBrowserEventWindowForTests('https://app.happier.test');
 }
 
 function findBrowserIframe(

@@ -5,6 +5,7 @@ import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
 import type { BrowserControlState } from '@/sync/domains/browser/control';
 
@@ -243,7 +244,7 @@ describe('BrowserShell on a phone', () => {
         // Every width gives the idle bar's row back to the page (lab Q); Diagnostics is one ⋯ item.
         expect(screen.findByTestId('browser-shell-diagnostics-header')).toBeFalsy();
         // The ⋯ popover listens to the window's resize (platform boundary).
-        vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), location: { origin: 'https://app.happier.test' } });
+        stubBrowserEventWindowForTests('https://app.happier.test');
         await screen.pressByTestIdAsync('browser-shell-overflow');
         await screen.pressByTestIdAsync('browser-shell-overflow-item-open-diagnostics');
         expect(screen.findByTestId('browser-shell-diagnostics-body-clip')).toBeTruthy();

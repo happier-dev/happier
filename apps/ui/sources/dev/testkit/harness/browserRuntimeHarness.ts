@@ -1,4 +1,10 @@
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { vi } from 'vitest';
+
+/** URL and window events for renderer tests that do not mount a DOM. */
+export function stubBrowserEventWindowForTests(url: string): void {
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { location: new URL(url) }));
+}
 
 /** A real DOM/event/storage port for browser fixtures; no Home or UI decisions are substituted. */
 export async function installBrowserRuntimeForTests(options: Readonly<{ url: string; userAgent?: string; onNavigate?: (url: string) => void }>) {
