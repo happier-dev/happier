@@ -110,8 +110,10 @@ async function resolveManagedSshHostTrust(input: Readonly<{
     trustedHostKey?: string;
     signal?: AbortSignal;
 }>) {
-    const trust = await resolveManagedEnrollmentSshTrust(input);
-    const { resolveLiveRemoteHostTrust } = await import('@/capabilities/systemTasks/ssh/liveRemoteSshBootstrap');
+    const [trust, { resolveLiveRemoteHostTrust }] = await Promise.all([
+        resolveManagedEnrollmentSshTrust(input),
+        import('@/capabilities/systemTasks/ssh/liveRemoteSshBootstrap'),
+    ]);
     return resolveLiveRemoteHostTrust({ ssh: {
         target: `${input.carrier.user}@${input.carrier.address}`, auth: 'agent',
         ...(input.carrier.port === undefined ? {} : { port: input.carrier.port }),

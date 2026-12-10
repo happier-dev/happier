@@ -208,16 +208,20 @@ export async function captureManagedAcquireConfiguration(machine: ManagedMachine
     let check: ReturnType<typeof MachineProvisionerCheckResultV1Schema.parse> | undefined;
     let options: MachineProvisionerOptionsResultV1 | undefined;
     let optionProjection: Parameters<typeof buildManagedConfigurationFactsV1>[0]['optionProjection'];
-    try { check = MachineProvisionerCheckResultV1Schema.parse(await native.invoke('check', {})); }
-    catch { /* Optional metadata stays unavailable; never lose an issued native identity. */ }
-    if (!sourceReviewAdmitted && provisioner.actions.options && native.optionsInputSchema) {
+    const readCheck = async () => {
+        try { check = MachineProvisionerCheckResultV1Schema.parse(await native.invoke('check', {})); }
+        catch { /* Optional metadata stays unavailable; never lose an issued native identity. */ }
+    };
+    const readOptions = async () => {
+        if (sourceReviewAdmitted || !provisioner.actions.options || !native.optionsInputSchema) return;
         try {
             const selectors = createStoredReadSchema(createPluginJsonSchemaZodValueAdapter(native.optionsInputSchema)).parse(machine.launch.choices);
             options = MachineProvisionerOptionsResultV1Schema.parse(await native.invoke('options', selectors));
             optionProjection = projectMachineProvisionerSelectionV1({ options, launchSchema: provisioner.launchSchema,
                 selection: readMachineProvisionerSelectionForLaunchV1(options, machine.launch.choices) });
         } catch { /* The receipt retains exact choices and an explicit unavailable option status. */ }
-    }
+    };
+    await Promise.all([readCheck(), readOptions()]);
     const facts = buildManagedConfigurationFactsV1({ choicesSchema: createPluginJsonSchemaZodValueAdapter(provisioner.launchSchema),
         launch: machine.launch, controller: machine.controller, provisioner, optionProjection,
         optionStatus: optionProjection ? 'current' : 'unavailable', prerequisites: readMachineProvisionerPrerequisitesV1(check, options),

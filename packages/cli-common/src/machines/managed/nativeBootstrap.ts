@@ -79,11 +79,14 @@ export async function startManagedNativeGuestDaemon(input: Readonly<{
     throw new SystemTaskExecutionError(error ?? 'remote_command_failed', 'The native daemon startup was not confirmed.');
 }
 
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
 /** Adapt the provider's native byte/exec roles to the one shared enrollment recipe. */
 export function createManagedNativeBootstrapIO(correlation: Readonly<{ resource: Readonly<{ value: JsonValue }> }>, invoke: ManagedNativeInvocation,
     wrapCommand?: (command: string) => string): ManagedNativeBootstrapIO {
     const run = async (request: Parameters<ManagedNativeBootstrapIO['exec']>[0],
-        stdin: Uint8Array | undefined = request.input === undefined ? undefined : new TextEncoder().encode(request.input)) => {
+        stdin: Uint8Array | undefined = request.input === undefined ? undefined : utf8Encoder.encode(request.input)) => {
         const result = MachineProvisionerNativeExecResultV1Schema.parse(await invoke('exec', {
             resource: correlation.resource.value, argv: ['sh', '-c', wrapCommand?.(request.command) ?? request.command],
             ...(request.allowWake === false ? { allowWake: false } : {}),
@@ -110,8 +113,8 @@ export function createManagedNativeBootstrapIO(correlation: Readonly<{ resource:
             throw new SystemTaskExecutionError('provider_unavailable', `Native guest command failed (${facts.join('; ')}).`);
         }
         return { status: result.termination.observed.exitCode,
-            stdout: new TextDecoder('utf-8', { ignoreBOM: true }).decode(decodeBase64(result.stdoutBase64)),
-            stderr: new TextDecoder('utf-8', { ignoreBOM: true }).decode(decodeBase64(result.stderrBase64)) };
+            stdout: utf8Decoder.decode(decodeBase64(result.stdoutBase64)),
+            stderr: utf8Decoder.decode(decodeBase64(result.stderrBase64)) };
     };
     return {
         exec: request => run(request),
@@ -285,13 +288,25 @@ export async function ensureManagedGuestSessionHolder(input: Readonly<{
         return result.stdout;
     };
     const previous = input.previous;
+    let prefetchedArtifacts: Readonly<{
+        platform: ManagedGuestPlatform;
+        artifacts: Awaited<ReturnType<typeof input.resolveArtifacts>>;
+    }> | undefined;
     if (previous?.version === input.version) {
-        const stamp = readGuestHolderStamp(await run(guestHolderStampCommand(previous.placement)), previous.placement.platform.home);
+        const [stampResult, expectedResult] = await Promise.allSettled([
+            run(guestHolderStampCommand(previous.placement)),
+            input.resolveArtifacts(previous.placement.platform),
+        ]);
+        if (stampResult.status === 'rejected') throw stampResult.reason;
+        if (expectedResult.status === 'fulfilled') {
+            prefetchedArtifacts = { platform: previous.placement.platform, artifacts: expectedResult.value };
+        }
+        const stamp = readGuestHolderStamp(stampResult.value, previous.placement.platform.home);
         if (stamp?.identity === previous.stamp.identity
             && stamp.files.holder === previous.stamp.files.holder && stamp.files.helper === previous.stamp.files.helper) {
-            const expected = await input.resolveArtifacts(previous.placement.platform);
+            if (expectedResult.status === 'rejected') throw expectedResult.reason;
             input.signal?.throwIfAborted();
-            if (expected.holder.sha256 === previous.holderDigest && expected.helper.sha256 === previous.helperDigest) {
+            if (expectedResult.value.holder.sha256 === previous.holderDigest && expectedResult.value.helper.sha256 === previous.helperDigest) {
                 return previous.placement;
             }
         }
@@ -304,10 +319,16 @@ export async function ensureManagedGuestSessionHolder(input: Readonly<{
     const helperPath = `${directory}/${SESSION_HOLDER_FILES.helper}`;
     const placement = { holderPath, helperPath, socketDirectory, platform };
     const stampCommand = input.retainVerification && platform.os === 'linux' ? guestHolderStampCommand(placement) : undefined;
+    const artifactsPromise = prefetchedArtifacts
+        && prefetchedArtifacts.platform.os === platform.os
+        && prefetchedArtifacts.platform.arch === platform.arch
+        && prefetchedArtifacts.platform.home === platform.home
+        ? Promise.resolve(prefetchedArtifacts.artifacts)
+        : input.resolveArtifacts(platform);
     // Setup errors remain fatal. Digest inspection may return some rows and
     // fail for missing files, so only its exit status is ignored.
     const [artifactsResult, inspectionResult] = await Promise.allSettled([
-        input.resolveArtifacts(platform),
+        artifactsPromise,
         run(`umask 077; mkdir -p ${q(directory)} ${q(socketDirectory)} && chmod 700 ${q(socketDirectory)} && {
         ${stampCommand ? `${stampCommand};` : ''}
         (${REMOTE_SHA256_FILE_FUNCTION}; cd ${q(directory)} && sha256_files ${Object.values(SESSION_HOLDER_FILES).map(q).join(' ')} 2>/dev/null) || :;

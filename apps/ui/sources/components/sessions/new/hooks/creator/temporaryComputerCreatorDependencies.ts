@@ -247,20 +247,22 @@ export function createTemporaryComputerCreatorDependencies(facts: Readonly<{
                 return null;
             }
             const projected = facts.installedPluginPackagesById[agentTarget.identity.pluginId];
-            const inventory = await readInstalledPlugins({ machineId, scope: execution.scope, signal });
-            signal?.throwIfAborted();
-            const installed = inventory.find(item => item.pluginId === agentTarget.identity.pluginId);
-            const distribution = installed?.install.trust?.distribution;
-            if (!execution.isCurrent() || !projected?.immutableGenerationId || !installed?.enabled
-                || installed.version !== projected.version || installed.desiredGeneration !== projected.immutableGenerationId
-                || installed.appliedGeneration !== projected.immutableGenerationId
-                || distribution?.kind !== 'npm' || distribution.packageName !== projected.source.locator || !installed.admittedIntegrity) {
+            if (!projected?.immutableGenerationId) {
                 note('agent_plugin_distribution_unacquirable');
                 return null;
             }
-            const sourcesResult = await execution.execute('registries.sources.list', { kind: 'plugin' }, { signal });
+            const [inventory, sourcesResult] = await Promise.all([
+                readInstalledPlugins({ machineId, scope: execution.scope, signal }),
+                execution.execute('registries.sources.list', { kind: 'plugin' }, { signal }),
+            ]);
             signal?.throwIfAborted();
-            if (!sourcesResult.ok || !execution.isCurrent()) {
+            const installed = inventory.find(item => item.pluginId === agentTarget.identity.pluginId);
+            const distribution = installed?.install.trust?.distribution;
+            if (!execution.isCurrent() || !installed?.enabled
+                || installed.version !== projected.version || installed.desiredGeneration !== projected.immutableGenerationId
+                || installed.appliedGeneration !== projected.immutableGenerationId
+                || distribution?.kind !== 'npm' || distribution.packageName !== projected.source.locator || !installed.admittedIntegrity
+                || !sourcesResult.ok) {
                 note('agent_plugin_distribution_unacquirable');
                 return null;
             }

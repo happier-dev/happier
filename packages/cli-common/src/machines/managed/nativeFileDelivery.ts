@@ -12,6 +12,7 @@ export type ManagedNativeFileDeliveryIO = ManagedNativeBootstrapIO & Readonly<{
 }>;
 
 const NATIVE_FILE_DELIVERY_WAVE_CONCURRENCY = 6;
+const utf8Encoder = new TextEncoder();
 
 /** The existing native file transfer owns fragmentation for filesystem and HTTP
  * sources alike. A complete archive is published only after every fragment. */
@@ -23,7 +24,7 @@ export async function deliverManagedNativeArchive(input: Readonly<{
   const partial = `${input.guestPath}.partial`;
   const chunk = `${input.guestPath}.chunk`;
   // This is the incumbent Action body boundary, including actual JSON metadata and indexed wave suffix.
-  const metadataBytes = new TextEncoder().encode(JSON.stringify({ resource: input.resource, guestPath: `${chunk}.9`, bytesBase64: '' })).byteLength;
+  const metadataBytes = utf8Encoder.encode(JSON.stringify({ resource: input.resource, guestPath: `${chunk}.9`, bytesBase64: '' })).byteLength;
   const chunkBytes = Math.floor((MACHINE_PROVISIONER_PUT_FILE_BASE64_MAX_LENGTH_V1 - metadataBytes) / 4) * 3;
   if (chunkBytes < 1) throw new SystemTaskExecutionError('invalid_payload', 'Native file metadata exceeds the Action body budget.');
   const exec = async (command: string) => {
@@ -52,33 +53,29 @@ export async function deliverManagedNativeArchive(input: Readonly<{
     report();
 
     let partialInitialized = false;
-    const ensurePartialInitialized = async () => {
-      if (partialInitialized) return;
-      await exec(`umask 077; : > ${safeBashSingleQuote(partial)}`);
-      partialInitialized = true;
-    };
+    const quotedPartial = safeBashSingleQuote(partial);
+    const quotedGuestPath = safeBashSingleQuote(input.guestPath);
 
-    const flushWave = async (wave: readonly Uint8Array[], isFinalSingleChunk: boolean) => {
+    const flushWave = async (wave: readonly Uint8Array[], isFinalSingleChunk: boolean, finalize: boolean) => {
       if (wave.length === 0) return;
       if (isFinalSingleChunk && !partialInitialized && wave.length === 1) {
         const onlyChunk = wave[0]!;
         if (transferPath) {
           await native.putFile({ path: transferPath, bytes: onlyChunk, signal: input.signal });
           const installed = await native.bootstrapExec!({
-            command: buildBootstrapRootCommand(`install -o happier -g happier -m 0600 -- ${safeBashSingleQuote(transferPath)} ${safeBashSingleQuote(input.guestPath)}`),
+            command: buildBootstrapRootCommand(`install -o happier -g happier -m 0600 -- ${safeBashSingleQuote(transferPath)} ${quotedGuestPath}`),
             signal: input.signal,
           });
           if (installed.status !== 0) throw new SystemTaskExecutionError('remote_command_failed', 'Native payload transfer failed.');
         } else {
           await native.putFile({ path: partial, bytes: onlyChunk, signal: input.signal });
-          await exec(`chmod 600 -- ${safeBashSingleQuote(partial)} && mv -- ${safeBashSingleQuote(partial)} ${safeBashSingleQuote(input.guestPath)}`);
+          await exec(`chmod 600 -- ${quotedPartial} && mv -- ${quotedPartial} ${quotedGuestPath}`);
         }
         transferredBytes += onlyChunk.byteLength;
         report();
         return;
       }
 
-      await ensurePartialInitialized();
       const waveTargets = wave.map((bytes, index) => {
         const guestChunkPath = `${chunk}.${index}`;
         const uploadPath = transferPath ? `${transferPath}.${index}` : guestChunkPath;
@@ -106,7 +103,14 @@ export async function deliverManagedNativeArchive(input: Readonly<{
       }
 
       const quotedChunks = waveTargets.map(({ guestChunkPath }) => safeBashSingleQuote(guestChunkPath)).join(' ');
-      await exec(`cat -- ${quotedChunks} >> ${safeBashSingleQuote(partial)} && rm -f -- ${quotedChunks}`);
+      // Wave 1 creates/truncates the 0600 partial directly (no separate touch RTT),
+      // and the final wave fuses atomic promotion (mv) onto the same guest exec.
+      const writePartial = partialInitialized
+        ? `cat -- ${quotedChunks} >> ${quotedPartial}`
+        : `umask 077; cat -- ${quotedChunks} > ${quotedPartial}`;
+      const promoteSuffix = finalize ? ` && mv -- ${quotedPartial} ${quotedGuestPath}` : '';
+      await exec(`${writePartial} && rm -f -- ${quotedChunks}${promoteSuffix}`);
+      partialInitialized = true;
       for (const { guestChunkPath } of waveTargets) guestChunkCleanupPaths.delete(guestChunkPath);
       for (const { bytes } of waveTargets) transferredBytes += bytes.byteLength;
       report();
@@ -120,6 +124,12 @@ export async function deliverManagedNativeArchive(input: Readonly<{
     for await (const bytes of input.chunks) {
       input.signal?.throwIfAborted();
       for (let offset = 0; offset < bytes.byteLength;) {
+        // Flush a full wave only when additional bytes arrive, so an exact
+        // wave-boundary archive (e.g. 6 or 12 chunks) still fuses mv onto its last wave.
+        if (pendingWave.length === NATIVE_FILE_DELIVERY_WAVE_CONCURRENCY) {
+          const batch = pendingWave.splice(0, pendingWave.length);
+          await flushWave(batch, false, false);
+        }
         const take = Math.min(bytes.byteLength - offset, currentBuffer.byteLength - filled);
         currentBuffer.set(bytes.subarray(offset, offset + take), filled);
         filled += take;
@@ -127,10 +137,6 @@ export async function deliverManagedNativeArchive(input: Readonly<{
         if (filled === currentBuffer.byteLength) {
           pendingWave.push(currentBuffer);
           filled = 0;
-          if (pendingWave.length === NATIVE_FILE_DELIVERY_WAVE_CONCURRENCY) {
-            const batch = pendingWave.splice(0, pendingWave.length);
-            await flushWave(batch, false);
-          }
           currentBuffer = new Uint8Array(Math.max(1, chunkCapacity));
         }
       }
@@ -141,15 +147,18 @@ export async function deliverManagedNativeArchive(input: Readonly<{
     }
 
     if (pendingWave.length === 1 && !partialInitialized) {
-      await flushWave(pendingWave, true);
+      await flushWave(pendingWave, true, true);
       return;
     }
     if (pendingWave.length > 0) {
-      await flushWave(pendingWave, false);
-    } else if (!partialInitialized) {
-      await ensurePartialInitialized();
+      await flushWave(pendingWave, false, true);
+      return;
     }
-    await exec(`mv -- ${safeBashSingleQuote(partial)} ${safeBashSingleQuote(input.guestPath)}`);
+    if (!partialInitialized) {
+      await exec(`umask 077; : > ${quotedPartial} && mv -- ${quotedPartial} ${quotedGuestPath}`);
+      return;
+    }
+    await exec(`mv -- ${quotedPartial} ${quotedGuestPath}`);
   } finally {
     if (guestChunkCleanupPaths.size > 0 && !input.signal?.aborted) {
       const quoted = [...guestChunkCleanupPaths].map(safeBashSingleQuote).join(' ');

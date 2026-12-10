@@ -22,12 +22,21 @@ export async function executeCliManagedAccountResize(input: Omit<Parameters<type
         action: MANAGED_RESIZE_ACTION_ID_V1, input: input.body, requestId }), ManagedAdmissionOutputV1Schema), hydrator, input.signal);
     const machine = admitted.machine;
     if (machine.controller) throw new ManagedMachineControllerError('controller_unavailable');
-    const selected = await readCurrentAccountPluginExecutionSelection({ pluginId: machine.launch.provider.pluginId,
-        credentials: input.credentials, serverUrl: input.serverUrl, signal: input.signal });
+    const isOpaque = hydrator.isOpaque(machine);
+    const [selectedResult, opaqueSizeResult] = await Promise.allSettled([
+        readCurrentAccountPluginExecutionSelection({ pluginId: machine.launch.provider.pluginId,
+            credentials: input.credentials, serverUrl: input.serverUrl, signal: input.signal }),
+        isOpaque
+            ? hydrator.prepareResize(machine, 'presetContentOverride' in input.body ? input.body.presetContentOverride : undefined, input.signal)
+            : Promise.resolve(undefined),
+    ]);
+    if (selectedResult.status === 'rejected') throw selectedResult.reason;
+    const selected = selectedResult.value;
     if (selected.kind !== 'available') throw new ManagedMachineControllerError(selected.code);
     const provisioner = resolveCliManagedAccountProvisioner(machine, selected);
-    const size = hydrator.isOpaque(machine)
-        ? await hydrator.prepareResize(machine, 'presetContentOverride' in input.body ? input.body.presetContentOverride : undefined, input.signal)
+    if (opaqueSizeResult.status === 'rejected') throw opaqueSizeResult.reason;
+    const size = isOpaque
+        ? opaqueSizeResult.value!
         : 'size' in input.body ? input.body.size
             : (() => { throw new ManagedMachineControllerError('credential_unavailable'); })();
     let native: ManagedNativeInvocation | undefined;

@@ -96,9 +96,11 @@ export async function prepareSessionStackSkillMigration(metadata: unknown,
   const { withCliPromptLibraryArtifactReader } = await import('@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks');
   const classified = await withCliPromptLibraryArtifactReader(async reader => {
     // Required exclusions must not depend on unrelated positive Session attachments.
-    const exclusions = await readStackSkillIdsV1(inherited, { readArtifact: reader.readArtifact });
+    const [exclusions, own] = await Promise.all([
+      readStackSkillIdsV1(inherited, { readArtifact: reader.readArtifact }),
+      entries.success ? readStackSkillIdsV1(entries.data, { readArtifact: reader.readArtifact }) : Promise.resolve(null),
+    ]);
     if (exclusions.status !== 'ready') return { status: 'unavailable' } as const;
-    const own = entries.success ? await readStackSkillIdsV1(entries.data, { readArtifact: reader.readArtifact }) : null;
     const skillIds = new Set([...exclusions.skillIds, ...(own?.status === 'ready' ? own.skillIds : [])]);
     return { status: 'ready', skillIds } as const;
   }, options);

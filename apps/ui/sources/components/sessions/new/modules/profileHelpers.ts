@@ -136,9 +136,11 @@ export async function readCurrentLaunchProfileForReview(input: Readonly<{
     reviewedProfile: AIBackendProfile | null;
     signal?: AbortSignal;
 }>): Promise<Readonly<{ profile: AIBackendProfile; profiles: readonly AIBackendProfile[] }>> {
-    const projection = await readProfileCatalogProjectionInContext(input.context, input.signal);
     input.context.assertCurrent();
-    const rawSettings = await input.context.readRawSettings();
+    const [projection, rawSettings] = await Promise.all([
+        readProfileCatalogProjectionInContext(input.context, input.signal),
+        input.context.readRawSettings(),
+    ]);
     input.context.assertCurrent();
     const snapshot = readUiVisibleProfileCatalogSnapshot(projection, rawSettings, { lastUsedProfile: input.profileId });
     const selected = readUiSelectedProfileCatalogProfile(snapshot, rawSettings, input.profileId);

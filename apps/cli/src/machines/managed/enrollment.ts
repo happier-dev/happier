@@ -134,20 +134,28 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
     },
     approveLocalAuthRequest,
     ...(deps.materializeBootstrapCredential ? { runSshTask: async ({ configuration, reviewedChild, carrier, trustedHostKey, resumeMachineId, bootstrapRegistration, preparedCliPath, assertCurrent, prepareDedicatedBootstrap, deliverAuthApproval, onEnrollmentDeadline }: Parameters<NonNullable<PortableEnrollmentDependencies['runSshTask']>>[0]) => {
-      const credential = await deps.materializeBootstrapCredential!(carrier.credentialRef);
+      const [credentialResult, trustResult, bootstrapModuleResult] = await Promise.allSettled([
+        deps.materializeBootstrapCredential!(carrier.credentialRef),
+        resolveManagedEnrollmentSshTrust({ correlation, carrier, trustedHostKey }),
+        import('@/capabilities/systemTasks/ssh/liveRemoteSshBootstrap'),
+      ]);
+      const credential = credentialResult.status === 'fulfilled' ? credentialResult.value : undefined;
       try {
+        if (credentialResult.status === 'rejected') throw credentialResult.reason;
         input.signal?.throwIfAborted();
-        const trust = await resolveManagedEnrollmentSshTrust({ correlation, carrier, trustedHostKey });
-        const { createLiveRemoteSshBootstrapTaskKind } = await import('@/capabilities/systemTasks/ssh/liveRemoteSshBootstrap');
+        if (trustResult.status === 'rejected') throw trustResult.reason;
+        if (bootstrapModuleResult.status === 'rejected') throw bootstrapModuleResult.reason;
+        const trust = trustResult.value;
+        const { createLiveRemoteSshBootstrapTaskKind } = bootstrapModuleResult.value;
         const task = createLiveRemoteSshBootstrapTaskKind({ reviewedChild, prepareDedicatedBootstrap, resumeMachineId, bootstrapRegistration, preparedCliPath, onEnrollmentDeadline, deliverAuthApproval, approveLocalAuthRequest,
           assertManagedEnrollmentCurrent: assertCurrent });
         return await runPreparedTask({ run: async ctx => task.run({ ...ctx, params: { ...configuration, ssh: {
-          target: `${carrier.user}@${carrier.address}`, auth: 'keyfile', identityFile: credential.path,
+          target: `${carrier.user}@${carrier.address}`, auth: 'keyfile', identityFile: credential!.path,
           ...(carrier.port ? { port: carrier.port } : {}),
           ...(carrier.hostKeyEvidence ? { hostKeyEvidence: carrier.hostKeyEvidence } : {}),
           ...trust,
         } } }) });
-      } finally { await credential.dispose(); }
+      } finally { await credential?.dispose(); }
     } } : {}),
   });
 }

@@ -754,7 +754,14 @@ async function createSeededSpawnedSession(args: Readonly<{
       { tag },
     );
   }
-  const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness(params, undefined, { forWrite: true });
+  const [accountEncryptionCurrentness, accountSettings] = await Promise.all([
+    readKnownSessionAccountEncryptionCurrentness(params, undefined, { forWrite: true }),
+    params.accountSettings !== undefined
+      ? Promise.resolve(params.accountSettings)
+      : resolveAvailableAccountSettings({
+          credentials: params.credentials, publication: 'invocation', signal: params.signal,
+        }),
+  ]);
   let connectedServiceChildLaunch = params.connectedServiceChildLaunch
     ?? createConnectedServiceChildLaunchContext({
       spawn: args.spawnRequestInput,
@@ -763,9 +770,6 @@ async function createSeededSpawnedSession(args: Readonly<{
   // `legacyMetadataLabel` is the predecessor approval-artifact replay's private
   // label and writes the same `tag` metadata field this creation already owns.
   // The two never co-occur: that replay path carries no source recipe.
-  const accountSettings = params.accountSettings ?? await resolveAvailableAccountSettings({
-    credentials: params.credentials, publication: 'invocation', signal: params.signal,
-  });
   const isWorker = Boolean(params.initialSessionRolesV1 || params.manager);
   const replayMetadata = { ...seededCreation.metadata };
   // Workers use their own Profile, including an explicit or implicit no-Profile choice.
@@ -942,18 +946,20 @@ async function createSeededSpawnedSession(args: Readonly<{
     submitInitialInput: async ({ sessionId, value: { created } }) => {
       const correlation = { sessionId, operationId: params.launchOperationId };
       logRequesterSessionSettlement(correlation, 'seeded', created.created ? 'created' : 'rejoined');
-      try {
-        organizationPlacement = await measureSessionLaunchPhase('spawn_requester_organization_placement', correlation,
-          () => fetchSessionOrganizationPlacement({
-            token: params.credentials.token,
-            sessionId,
-            ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
-            ...(params.signal ? { signal: params.signal } : {}),
-          }));
-      } catch {
-        // The committed Session is already known; a mutable presentation read
-        // cannot undo that fact.
-      }
+      const readOrganizationPlacement = async () => {
+        try {
+          organizationPlacement = await measureSessionLaunchPhase('spawn_requester_organization_placement', correlation,
+            () => fetchSessionOrganizationPlacement({
+              token: params.credentials.token,
+              sessionId,
+              ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
+              ...(params.signal ? { signal: params.signal } : {}),
+            }));
+        } catch {
+          // The committed Session is already known; a mutable presentation read
+          // cannot undo that fact.
+        }
+      };
       // The committed Session is settled here; the initial input flows through
       // the one Message-owned admission owner so the disposition is the exact
       // admission outcome, never a fabricated acceptance.
@@ -972,14 +978,17 @@ async function createSeededSpawnedSession(args: Readonly<{
         ...(params.deferLaunch ? { resumeInactiveSession: false as const } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
       });
-      const initialInput = params.deferLaunch
-        ? await runWithScopedSessionTransportSeed({
-            sessionId,
-            token: params.credentials.token,
-            rawSession: created.session,
-            ...(accountEncryptionCurrentness ? { accountEncryptionCurrentness } : {}),
-          }, submitSeededInput)
-        : await submitSeededInput();
+      const [, initialInput] = await Promise.all([
+        readOrganizationPlacement(),
+        params.deferLaunch
+          ? runWithScopedSessionTransportSeed({
+              sessionId,
+              token: params.credentials.token,
+              rawSession: created.session,
+              ...(accountEncryptionCurrentness ? { accountEncryptionCurrentness } : {}),
+            }, submitSeededInput)
+          : submitSeededInput(),
+      ]);
       return initialInput;
     },
   });
@@ -1386,45 +1395,52 @@ async function createSpawnedSessionInTransportScope(
           { sessionId: existing.id, spawnNonce });
       }
       let organizationPlacement = params.sessionCreationCorrespondence.recipe.organization;
-      try {
-        organizationPlacement = await fetchSessionOrganizationPlacement({
-          token: params.credentials.token,
-          sessionId: existing.id,
-          ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
-          ...(params.signal ? { signal: params.signal } : {}),
-        });
-      } catch {
-        // The committed Session and its authenticated correspondence are
-        // already known. A mutable presentation read cannot undo that fact.
-      }
-      await writeLegacyMetadataLabelBestEffort({
-        token: params.credentials.token,
-        credentials: params.credentials,
-        accountEncryptionCurrentness,
-        sessionId: existing.id,
-        rawSession: existing,
-        legacyMetadataLabel: params.legacyMetadataLabel,
-      });
+      const readOrganizationPlacement = async () => {
+        try {
+          organizationPlacement = await fetchSessionOrganizationPlacement({
+            token: params.credentials.token,
+            sessionId: existing.id,
+            ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
+            ...(params.signal ? { signal: params.signal } : {}),
+          });
+        } catch {
+          // The committed Session and its authenticated correspondence are
+          // already known. A mutable presentation read cannot undo that fact.
+        }
+      };
       logRequesterSessionSettlement({ sessionId: existing.id, operationId: params.launchOperationId }, 'rejoined', 'rejoined');
-      const initialInput = await runWithScopedSessionTransportSeed({
-        sessionId: existing.id,
-        token: params.credentials.token,
-        rawSession: existing,
-        accountEncryptionCurrentness,
-      }, () => submitSpawnInitialInput({
-        credentials: params.credentials,
-        serverIdentityId: params.serverIdentityId,
-        ...(params.serverId ? { serverId: params.serverId } : {}),
-        sessionId: existing.id,
-        targetMachineId: params.machineId,
-        initialInput: params.initialInput,
-        localId: initialInputLocalId,
-        rejoinSession: existing,
-        initialInputHandoff,
-        machineAdmissionTransport: params.machineAdmissionTransport,
-        ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
-        ...(params.signal ? { signal: params.signal } : {}),
-      }));
+      const [, initialInput] = await Promise.all([
+        readOrganizationPlacement(),
+        (async () => {
+          await writeLegacyMetadataLabelBestEffort({
+            token: params.credentials.token,
+            credentials: params.credentials,
+            accountEncryptionCurrentness,
+            sessionId: existing.id,
+            rawSession: existing,
+            legacyMetadataLabel: params.legacyMetadataLabel,
+          });
+          return runWithScopedSessionTransportSeed({
+            sessionId: existing.id,
+            token: params.credentials.token,
+            rawSession: existing,
+            accountEncryptionCurrentness,
+          }, () => submitSpawnInitialInput({
+            credentials: params.credentials,
+            serverIdentityId: params.serverIdentityId,
+            ...(params.serverId ? { serverId: params.serverId } : {}),
+            sessionId: existing.id,
+            targetMachineId: params.machineId,
+            initialInput: params.initialInput,
+            localId: initialInputLocalId,
+            rejoinSession: existing,
+            initialInputHandoff,
+            machineAdmissionTransport: params.machineAdmissionTransport,
+            ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
+            ...(params.signal ? { signal: params.signal } : {}),
+          }));
+        })(),
+      ]);
       const filesNotCopied = readForkFilesNotCopied(ownerMetadata);
       if (params.replaySeededCreation?.sourceRecipe) await seedForkVisualsBestEffort({
         credentials: params.credentials, sourceSessionId: params.replaySeededCreation.sourceRecipe.sourceSessionId,
@@ -1492,22 +1508,41 @@ async function createSpawnedSessionInTransportScope(
         ...(params.promptStack ?? [])],
     } : {}),
   } : {};
+  const hasSessionToolPolicy = params.allowedTools !== undefined || params.unlistedTools !== undefined
+    || params.workspaceWrites !== undefined;
+  const prefetchedCapabilities = params.resumeOnly !== true
+    && !params.directTransport && !params.machineActionTransport
+    && Boolean(params.initialSessionRolesV1 || inheritedMemory || hasSessionToolPolicy
+      || params.approvalProfileId !== undefined || (params.initialTriggers?.length ?? 0) > 0)
+    ? readMachineOperationProtocolCapabilitiesV1({
+        credentials: params.credentials, machineId: exactMachineId,
+        ...(params.signal ? { signal: params.signal } : {}),
+      }).then(
+        value => ({ status: 'fulfilled' as const, value }),
+        reason => ({ status: 'rejected' as const, reason }),
+      )
+    : null;
   if (params.resumeOnly !== true) await params.preparePromptStack?.();
   const preparedFinalSessionId = params.preparedFinalSessionId ?? (params.resumeOnly !== true && params.prepareInitialTriggers ? randomUUID() : undefined);
   const preparedInitialTriggers = preparedFinalSessionId && params.prepareInitialTriggers
     ? await params.prepareInitialTriggers(preparedFinalSessionId)
     : params.initialTriggers;
   const hasInitialTriggers = (preparedInitialTriggers?.length ?? 0) > 0;
-  const hasSessionToolPolicy = params.allowedTools !== undefined || params.unlistedTools !== undefined
-    || params.workspaceWrites !== undefined;
   if (params.resumeOnly !== true && (params.initialSessionRolesV1 || hasInitialTriggers || inheritedMemory || hasSessionToolPolicy || params.approvalProfileId !== undefined)
     && !params.directTransport && !params.machineActionTransport) {
     // The moving 0.2 predecessor strips these unknown birth fields. The current
     // spawn protocol is required before dispatch or Replay persistence, but not rejoin.
-    const target = await readMachineOperationProtocolCapabilitiesV1({
-      credentials: params.credentials, machineId: exactMachineId,
-      ...(params.signal ? { signal: params.signal } : {}),
-    });
+    let target: Awaited<ReturnType<typeof readMachineOperationProtocolCapabilitiesV1>>;
+    if (prefetchedCapabilities) {
+      const settled = await prefetchedCapabilities;
+      if (settled.status === 'rejected') throw settled.reason;
+      target = settled.value;
+    } else {
+      target = await readMachineOperationProtocolCapabilitiesV1({
+        credentials: params.credentials, machineId: exactMachineId,
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+    }
     if (!supportsMachineSessionSpawnProtocolVersionV1(target?.capabilities, 2)) {
       if (hasSessionToolPolicy) throw createCodedError('The selected daemon requires an update to preserve Session tool policy',
         SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, {
@@ -1794,12 +1829,19 @@ async function createSpawnedSessionInTransportScope(
     ...(params.signal ? { signal: params.signal } : {}),
   });
   const fetchTimeoutMs = resolvePositiveIntFromEnv('HAPPIER_SESSION_SPAWN_FETCH_TIMEOUT_MS', DEFAULT_SPAWNED_SESSION_FETCH_TIMEOUT_MS);
-  const visibility = await waitForSpawnedSessionVisibility({
-    token: params.credentials.token,
-    sessionId,
-    timeoutMs: fetchTimeoutMs,
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
+  const [visibility, accountEncryptionCurrentness] = await Promise.all([
+    waitForSpawnedSessionVisibility({
+      token: params.credentials.token,
+      sessionId,
+      timeoutMs: fetchTimeoutMs,
+      ...(params.signal ? { signal: params.signal } : {}),
+    }),
+    readKnownSessionAccountEncryptionCurrentness(
+      params,
+      sessionId,
+      { forWrite: Boolean(params.legacyMetadataLabel) },
+    ),
+  ]);
   if (visibility.type === 'failed') {
     logger.warn(
       '[SESSION SPAWN] Settled Session visibility read failed',
@@ -1826,12 +1868,6 @@ async function createSpawnedSessionInTransportScope(
       initialInput,
     };
   }
-
-  const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness(
-    params,
-    sessionId,
-    { forWrite: Boolean(params.legacyMetadataLabel) },
-  );
   if (
     !accountEncryptionCurrentness
     && (

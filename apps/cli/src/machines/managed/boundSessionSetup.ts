@@ -53,16 +53,28 @@ export async function runBoundSessionSetup(input: Readonly<{
             throw new ManagedMachineControllerError('machine_setup_app_preparation_unavailable');
         }
         const needsInterpreter = selectMachineSetupRecipeItemsV1([input.setup], [], execution.sources).some(entry => entry.execute);
-        const binaryPath = needsInterpreter && input.ensureRecipeInterpreter ? await input.ensureRecipeInterpreter() : input.binaryPath;
+        const secretsSettled = (input.savedSecrets
+            ? prepareMachineSetupSecretEnvironment({ ...input.savedSecrets,
+                sources: execution.sources, signal, isCurrent: async () => !signal.aborted })
+            : Promise.resolve(undefined)).then(
+            value => ({ status: 'fulfilled' as const, value }),
+            reason => ({ status: 'rejected' as const, reason }),
+        );
+        let binaryPath: string;
+        try {
+            binaryPath = needsInterpreter && input.ensureRecipeInterpreter ? await input.ensureRecipeInterpreter() : input.binaryPath;
+        } catch (error) {
+            const settled = await secretsSettled;
+            if (settled.status === 'fulfilled') secrets = settled.value;
+            throw error;
+        }
         const target = createBoundMachineSetupTarget({ transport: input.transport, administrator: true,
             effectCli: { binaryPath, operationId } });
-        const [recipePlansResult, secretsResult] = await Promise.allSettled([
+        const [recipePlansResult, secretsResult] = await Promise.all([
             prepareBoundMachineSetupRecipePlans({ transport: input.transport, binaryPath,
-                basis, sources: [input.setup], executionSources: execution.sources, recipes: input.recipes, signal }),
-            input.savedSecrets
-                ? prepareMachineSetupSecretEnvironment({ ...input.savedSecrets,
-                    sources: execution.sources, signal, isCurrent: async () => !signal.aborted })
-                : Promise.resolve(undefined),
+                basis, sources: [input.setup], executionSources: execution.sources, recipes: input.recipes, signal })
+                .then(value => ({ status: 'fulfilled' as const, value }), reason => ({ status: 'rejected' as const, reason })),
+            secretsSettled,
         ]);
         if (secretsResult.status === 'fulfilled') secrets = secretsResult.value;
         if (recipePlansResult.status === 'rejected') throw recipePlansResult.reason;
