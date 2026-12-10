@@ -39,6 +39,7 @@ function compareBoundaryRows(left: { observedAt: Date; createdAt: Date; id: stri
 
 export function createUsageEventRetentionRule(): RetentionRule {
     let dryRunOffset = 0;
+    let projectionDryRunOffset = 0;
     const previewedSubjects = new Map<string, Set<string>>();
     return {
         id: 'usageEvents',
@@ -46,6 +47,7 @@ export function createUsageEventRetentionRule(): RetentionRule {
             const domain = resolveEffectiveRetentionDomains(policy).usageEvents;
             if (domain.mode === 'keep_forever') return { id: 'usageEvents', deleted: 0 };
             const cutoff = new Date(now.getTime() - domain.days * 24 * 60 * 60 * 1000);
+            const cutoffMs = BigInt(cutoff.getTime());
             const limit = Math.max(1, Math.min(batchSize, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun ?? batchSize));
             const candidates = await db.usageEvent.findMany({
                 where: { observedAt: { lt: cutoff }, scope: { not: usageRetentionBoundaryScope } },
@@ -55,8 +57,6 @@ export function createUsageEventRetentionRule(): RetentionRule {
                 select: { id: true, accountId: true },
             });
             if (dryRun) dryRunOffset += candidates.length;
-            if (candidates.length === 0) return { id: 'usageEvents', deleted: 0,
-                candidatesExamined: 0, hasMore: false };
 
             const byAccount = new Map<string, string[]>();
             for (const candidate of candidates) {
@@ -141,8 +141,46 @@ export function createUsageEventRetentionRule(): RetentionRule {
                 };
                 deleted += dryRun ? await inReadSnapshot(sweepAccount) : await inTx(sweepAccount, { transactionClass: 'usage-retention' });
             }
-            return { id: 'usageEvents', deleted, candidatesExamined: candidates.length,
-                hasMore: candidates.length === limit };
+            const remainingLimit = Math.max(0, limit - candidates.length);
+            const expiredProjectionWhere = {
+                OR: [
+                    { validUntilMs: { lte: cutoffMs } },
+                    { validUntilMs: null, observedAtMs: { lt: cutoffMs } },
+                ],
+            };
+            const projectionCandidates = remainingLimit > 0
+                ? await db.usageAccountingProjection.findMany({
+                    where: expiredProjectionWhere,
+                    orderBy: [{ observedAtMs: 'asc' }, { recordKey: 'asc' }],
+                    take: remainingLimit,
+                    ...(dryRun && projectionDryRunOffset > 0 ? { skip: projectionDryRunOffset } : null),
+                    select: { recordKey: true },
+                })
+                : [];
+            if (dryRun) projectionDryRunOffset += projectionCandidates.length;
+            let projectionsDeleted = 0;
+            if (projectionCandidates.length > 0) {
+                if (dryRun) {
+                    projectionsDeleted = projectionCandidates.length;
+                } else {
+                    const keys = projectionCandidates.map(row => row.recordKey);
+                    projectionsDeleted = await inTx(async tx => {
+                        let count = 0;
+                        for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1, fixedBindings: 3 })) {
+                            count += (await tx.usageAccountingProjection.deleteMany({
+                                where: { ...expiredProjectionWhere, recordKey: { in: [...chunk] } },
+                            })).count;
+                        }
+                        return count;
+                    }, { transactionClass: 'usage-retention' });
+                }
+            }
+            return {
+                id: 'usageEvents',
+                deleted: deleted + projectionsDeleted,
+                candidatesExamined: candidates.length + projectionCandidates.length,
+                hasMore: candidates.length === limit || (remainingLimit > 0 && projectionCandidates.length === remainingLimit),
+            };
         },
     };
 }

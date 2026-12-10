@@ -317,9 +317,9 @@ describe("W79 Server session create & cloud sandbox birth/reuse SQL cost contrac
         } finally {
             stop();
         }
-        // Initial findUnique = 1 (not 2 with redundant findUniqueOrThrow after updateMany); total ManagedMachine finds drops 8 -> 7.
+        // Initial findUnique = 1 (not 2 with redundant findUniqueOrThrow after updateMany); total ManagedMachine finds drops 8 -> 7 -> 2.
         expect(managedFinds.filter((a) => a === "findUnique" || a === "findUniqueOrThrow")).toHaveLength(1);
-        expect(managedFinds).toHaveLength(7);
+        expect(managedFinds).toHaveLength(2);
     });
 
     it("readLayout1SessionCreatePublicationAudienceInTx skips wake queries when initialTriggers is empty and returns exact audience", async () => {

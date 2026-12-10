@@ -842,14 +842,63 @@ export function invalidateManagedMachineInTx(tx: Tx, row: StoredManagedMachine):
     return invalidateManagedMachinesInTx(tx, [row]);
 }
 
+async function resolveDevcontainerChildrenForInvalidationInTx(
+    tx: Tx,
+    childMachineIds: readonly string[],
+    freshByEnrolledMachineId: ReadonlyMap<string, StoredManagedMachine>,
+): Promise<ReadonlyMap<string, DevcontainerChildProjectionV1 | null>> {
+    const result = new Map<string, DevcontainerChildProjectionV1 | null>();
+    if (childMachineIds.length === 0) return result;
+    const knownCandidates: Array<Readonly<{ machineId: string; row: StoredManagedMachine; projection: DevcontainerChildProjectionV1 }>> = [];
+    const unknownChildMachineIds: string[] = [];
+    for (const machineId of childMachineIds) {
+        const fresh = freshByEnrolledMachineId.get(machineId);
+        if (!fresh) {
+            unknownChildMachineIds.push(machineId);
+            continue;
+        }
+        // Hosted sandboxes (controllerMachineId === null) and non-devcontainer rows cannot project a devcontainer child.
+        const projection = readStoredManagedDevcontainerChild(fresh);
+        if (projection === null) {
+            result.set(machineId, null);
+            continue;
+        }
+        knownCandidates.push({ machineId, row: fresh, projection });
+    }
+    if (unknownChildMachineIds.length > 0) {
+        const fallback = await readMachineDevcontainerChildrenInTx(tx, unknownChildMachineIds);
+        for (const [machineId, projection] of fallback) result.set(machineId, projection);
+    }
+    if (knownCandidates.length > 0) {
+        const homeId = await readCurrentServerIdentityId(process.env, tx);
+        const byId = new Map<string, Pick<Prisma.MachineGetPayload<Record<string, never>>, 'id' | 'accountId' | 'revokedAt' | 'replacedByMachineId'>>();
+        for (const ids of portableQueryChunks({ values: knownCandidates.map(entry => entry.machineId), bindingsPerValue: 1, fixedBindings: 1 })) {
+            const machines = await tx.machine.findMany({ where: { id: { in: [...ids] } },
+                select: { id: true, accountId: true, revokedAt: true, replacedByMachineId: true } });
+            for (const machine of machines) byId.set(machine.id, machine);
+        }
+        for (const { machineId, row, projection } of knownCandidates) {
+            const machine = byId.get(machineId);
+            result.set(machineId, machine && isCurrentMachineManagedEnrollment(row, machine, homeId) ? projection : null);
+        }
+    }
+    return result;
+}
+
 export async function invalidateManagedMachinesInTx(tx: Tx, rows: readonly StoredManagedMachine[]): Promise<void> {
     if (rows.length === 0) return;
     const rowIds = rows.map(row => row.id);
+    // Read current ManagedMachine rows once and reuse across the publication fence passes
+    // (the caller row write already holds the row lock; audience/access facts are still re-read per fence pass).
+    const freshById = new Map<string, StoredManagedMachine>();
+    for (const ids of portableQueryChunks({ values: rowIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        for (const row of await tx.managedMachine.findMany({ where: { id: { in: [...ids] } } })) freshById.set(row.id, row);
+    }
+    const freshByEnrolledMachineId = new Map<string, StoredManagedMachine>();
+    for (const fresh of freshById.values()) {
+        if (fresh.enrolledMachineId) freshByEnrolledMachineId.set(fresh.enrolledMachineId, fresh);
+    }
     const { changes } = await fenceManagedMachinePublicationInTx(tx, async () => {
-        const freshById = new Map<string, StoredManagedMachine>();
-        for (const ids of portableQueryChunks({ values: rowIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-            for (const row of await tx.managedMachine.findMany({ where: { id: { in: [...ids] } } })) freshById.set(row.id, row);
-        }
         const pairs = rows.map(row => {
             const fresh = freshById.get(row.id) ?? null;
             const enrollmentChanged = row.enrolledMachineId !== (fresh?.enrolledMachineId ?? null);
@@ -866,7 +915,7 @@ export async function invalidateManagedMachinesInTx(tx: Tx, rows: readonly Store
             for (const machine of machines) references.set(machine.id, serializeManagedMachineRef(machine));
         }
         const { audiences, access } = await readManagedPolicyPublicationFactsInTx(tx, rows, childMachineIds);
-        const childrenByMachineId = await readMachineDevcontainerChildrenInTx(tx, childMachineIds);
+        const childrenByMachineId = await resolveDevcontainerChildrenForInvalidationInTx(tx, childMachineIds, freshByEnrolledMachineId);
         const wakeProjections = await withManagedWakeAvailabilityInTx(tx, pairs.flatMap(({ row, fresh }) =>
             [{ managedResource: row }, { managedResource: fresh }]));
         const changes = pairs.map(({ row, fresh, enrollmentChanged, childIds }, index) => {
