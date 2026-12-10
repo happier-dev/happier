@@ -107,4 +107,50 @@ describe('ApiSessionClient Pending custody before a claim', () => {
         expect(pendingListReads()).toBe(2);
         await client.close();
     });
+    it('does not re-read still-unsettled custody already observed at the live Pending version', async () => {
+        vi.resetModules();
+        sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+        userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+        const axios = (await import('axios')).default;
+        const pendingPath = '/v2/sessions/session-1/pending';
+        let homeVersion = 7;
+        const getSpy = vi.spyOn(axios, 'get').mockImplementation((async (url: string) => new URL(url).pathname === pendingPath
+            ? { data: { pending: [{ localId: 'held-local', status: 'queued', deliveryStatus: { status: 'queued' } }], pendingVersion: homeVersion } }
+            : { status: 404, data: {} }) as never);
+        const pendingListReads = () => getSpy.mock.calls.filter(([url]) => new URL(String(url)).pathname === pendingPath).length;
+        const { ApiSessionClient } = await import('./sessionClient');
+        const client = createTestApiSessionClient(ApiSessionClient, 'fake-token', createPlainSessionFixture({ id: 'session-1' }));
+        const fixture = client as unknown as {
+            materializationRuntime: {
+                applyPendingQueueState(state: { known: true; pendingCount: number; pendingBlockedCount: number; pendingVersion: number }): void;
+                markPendingQueueMaterializedLocalId(localId: string): void;
+            };
+            snapshotReadConnectionEpoch: number | null;
+            sessionConnectionEpoch: number;
+        };
+        const applyLivePendingVersion = (pendingVersion: number) => fixture.materializationRuntime.applyPendingQueueState({
+            known: true, pendingCount: 2, pendingBlockedCount: 0, pendingVersion,
+        });
+        try {
+            fixture.snapshotReadConnectionEpoch = fixture.sessionConnectionEpoch;
+            applyLivePendingVersion(7);
+            fixture.materializationRuntime.markPendingQueueMaterializedLocalId('held-local');
+            await client.reconcilePendingProviderInputCustodyBeforeMaterialization({ pushedPendingVersion: 7 });
+            expect(pendingListReads()).toBe(1);
+
+            await expect(client.reconcilePendingProviderInputCustodyBeforeMaterialization({ beforeClaim: true })).resolves.toBe(false);
+            expect(pendingListReads()).toBe(1);
+
+            homeVersion = 8;
+            applyLivePendingVersion(8);
+            await expect(client.reconcilePendingProviderInputCustodyBeforeMaterialization({ beforeClaim: true })).resolves.toBe(false);
+            expect(pendingListReads()).toBe(2);
+
+            fixture.sessionConnectionEpoch += 1;
+            await expect(client.reconcilePendingProviderInputCustodyBeforeMaterialization({ beforeClaim: true })).resolves.toBe(false);
+            expect(pendingListReads()).toBe(3);
+        } finally {
+            await client.close();
+        }
+    });
 });

@@ -5740,8 +5740,8 @@ export class ApiSessionClient extends EventEmitter {
     /**
      * Before a claim (`beforeClaim`), settled custody needs no separate list read: the claim
      * request carries these localIds and its reply returns their statuses
-     * (`applyPendingProviderInputCustodyStatuses`). Unsettled custody still reads the list,
-     * because only that read can release it for this claim.
+     * (`applyPendingProviderInputCustodyStatuses`). Unsettled custody needs a fresh list
+     * only when its statuses have yet to be reconciled at the observed Pending version.
      */
     async reconcilePendingProviderInputCustodyBeforeMaterialization(
         opts?: Readonly<{ beforeClaim?: boolean; pushedPendingVersion?: number; retainedFollowWakeLocalIds?: readonly string[] }>,
@@ -5755,10 +5755,16 @@ export class ApiSessionClient extends EventEmitter {
         const localIds = this.readPendingProviderInputCustodyLocalIds();
         if (localIds.length === 0) return true;
         if (opts?.beforeClaim === true && !this.hasUnsettledPendingProviderInputCustody(opts.retainedFollowWakeLocalIds)) return true;
-        // Every delivery-status writer bumps `pendingVersion` (P03 T5): a push at or below the version
-        // the held statuses are current at carries no status change. Any newer version reads.
+        // A live Session snapshot and its pushes witness the current Pending version.
+        let observedPendingVersion = opts?.pushedPendingVersion;
+        if (opts?.beforeClaim && !this.snapshotSyncInFlight && this.isSnapshotCurrentOnThisConnection()) {
+            const pending = this.getPendingQueueState();
+            if (pending.known) observedPendingVersion = pending.pendingVersion;
+        }
+        // Every delivery-status writer bumps `pendingVersion` (P03 T5). The held statuses
+        // already cover this observation if all current local IDs were reconciled.
         const currentAt = this.pendingCustodyStatusesCurrentAt;
-        if (opts?.pushedPendingVersion !== undefined && currentAt !== null && opts.pushedPendingVersion <= currentAt.pendingVersion
+        if (observedPendingVersion !== undefined && currentAt !== null && observedPendingVersion <= currentAt.pendingVersion
             && localIds.every(localId => currentAt.localIds.has(localId))) {
             return !this.hasUnsettledPendingProviderInputCustody();
         }
