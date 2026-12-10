@@ -17,6 +17,7 @@ import {
 } from './actionIds.js';
 import type { SignedRootActionId } from './actionSpecs.js';
 import { retainClientActionInput, withClientActionInput } from './clientActionInput.js';
+import { readDatabaseActionPermissionChangingV1 } from './databaseActionMetadata.js';
 import {
   TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS,
   canRequestPresentUserApprovalForActionInputV1,
@@ -180,10 +181,13 @@ function resolveActionExecutionPlacement(
 
 /** Disclosure from the admitted declaration/input; never execution or approval authority. */
 export function resolveActionPermissionChangingV1(
-  spec: Readonly<{ permissionChanging?: true; permissionChangingForInput?: (input: unknown) => boolean }>,
+  spec: Readonly<{ id?: string; permissionChanging?: true; permissionChangingForInput?: (input: unknown) => boolean }>,
   admittedInput?: unknown,
+  contributedActionId?: string,
 ): boolean {
-  return spec.permissionChanging === true || spec.permissionChangingForInput?.(admittedInput) === true;
+  const actionId = contributedActionId ?? spec.id;
+  return spec.permissionChanging === true || spec.permissionChangingForInput?.(admittedInput) === true
+    || (actionId !== undefined && readDatabaseActionPermissionChangingV1(actionId));
 }
 
 /** Invoke only with schema-admitted input; the spec remains the sole placement owner. */

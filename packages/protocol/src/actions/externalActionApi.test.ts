@@ -57,13 +57,13 @@ import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 const invocationGrant = ApiTokenGrantV1Schema.parse({ v: 1, actions: { families: [], ids: ['session.title.set'] },
   targets: { sessions: [], machines: ['machine-1'] }, approve: false, origins: [], models: null, permissionModes: null, create: null });
 
-it('admits Workflow preview creation, preparation, receipt and cleanup roots without admitting unrelated deployment roots', () => {
+it('admits Workflow preview and reviewed Move roots without admitting unrelated deployment roots', () => {
   for (const actionId of ['deployments.environments.create', 'deployments.prepare',
-    'deployments.deploy', 'deployments.rollback', 'deployments.promote', 'deployments.teardown']) {
+    'deployments.deploy', 'deployments.rollback', 'deployments.promote', 'deployments.teardown',
+    'deployments.environments.update', 'deployments.health.read', 'deployments.targets.link']) {
     expect(externalActionApi.isExternalActionWorkflowActionIdV1(actionId), actionId).toBe(true);
   }
-  for (const actionId of ['deployments.environments.update',
-    'deployments.health.read', 'deployments.cancel', 'deployments.targets.unlink', 'deployments.environments.delete']) {
+  for (const actionId of ['deployments.cancel', 'deployments.targets.unlink', 'deployments.environments.delete']) {
     expect(externalActionApi.isExternalActionWorkflowActionIdV1(actionId), actionId).toBe(false);
   }
 });
@@ -193,6 +193,19 @@ it('binds a semantic managed database operation to its generic Action target', (
   expect(readExternalActionBindingAuthority({ ...signedPerson, sessionActionSource: {} })).toBe('account_automation');
   expect(isApprovalDecisionReviewerBindingV1(signedPerson)).toBe(false);
   expect(schema.safeParse({ ...signedPerson, deploymentReadAdmission: undefined }).success).toBe(false);
+});
+
+it('preserves typed automation notices through the closed public success envelope', () => {
+  const execution = { ok: true as const, result: { saved: true }, automationNotices: [
+    { code: 'action_automation_skipped' as const, reason: 'machine_required', automationId: 'automation', triggerId: 'after', workflowId: 'workflow' },
+  ] };
+  const envelope = { v: 1, actionId: 'action.invoke', requestId: 'effect', execution };
+  expect(externalActionApi.projectExternalActionExecutionResultV1({ ...execution, bridgePrivate: true })).toEqual(execution);
+  const prepared = externalActionApi.prepareExternalActionResponseEnvelopeV1(envelope);
+  expect(JSON.parse(prepared.body)).toEqual(envelope);
+  expect(externalActionApi.parseExternalActionResponseEnvelopeV1(JSON.parse(prepared.body))).toEqual(envelope);
+  expect(externalActionApi.ExternalActionExecutionResultV1Schema.safeParse({ ...execution,
+    automationNotices: [{ code: 'action_automation_skipped', privateInput: 'secret' }] }).success).toBe(false);
 });
 
 it('preserves producer effect evidence through the closed public refusal envelope', () => {

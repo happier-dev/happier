@@ -34,6 +34,7 @@ type Metadata = Pick<PluginActionContributionV2,
         databaseAccess?: 'read';
         /** Explicit Use admission for a signed invocation of this target Action. */
         machineAdmission?: 'use';
+        permissionChanging?: true;
     }>;
 
 const read = { dangerLevel: 'safe', readOnly: true, placementBindings: [] } satisfies Omit<Metadata, 'title'>;
@@ -118,6 +119,7 @@ const databaseActionDeclarations = {
     [database.DATABASE_ACCESS_READ_ACTION_ID_V1]: { ...read, title: 'Read database access' },
     [database.DATABASE_ACCESS_SET_ACTION_ID_V1]: {
         ...targetWrite, dangerLevel: 'writesLocal', title: 'Set database access', placementBindings: ['secondary'],
+        permissionChanging: true,
         confirmation: { title: 'Change access to this database?', mountedReview: 'exact_input' },
     },
     [database.DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1]: {
@@ -248,13 +250,19 @@ const databaseActionDeclarations = {
 function projectPluginMetadata<T extends Record<string, Metadata>>(declarations: T) {
     return Object.fromEntries(Object.entries(declarations).map(([id, declaration]) => {
         const { automationSubject: _automationSubject, databaseAccess: _databaseAccess,
-            machineAdmission: _machineAdmission, ...metadata } = declaration;
+            machineAdmission: _machineAdmission, permissionChanging: _permissionChanging, ...metadata } = declaration;
         return [id, metadata];
-    })) as { [K in keyof T]: Omit<T[K], 'automationSubject' | 'databaseAccess' | 'machineAdmission'> };
+    })) as { [K in keyof T]: Omit<T[K], 'automationSubject' | 'databaseAccess' | 'machineAdmission' | 'permissionChanging'> };
 }
 
 /** The strict plugin declaration contains only its public authoring fields. */
 export const databaseActionMetadata = projectPluginMetadata(databaseActionDeclarations);
+
+export function readDatabaseActionPermissionChangingV1(actionId: string): boolean {
+    if (!database.isDatabaseActionIdV1(actionId)) return false;
+    const declaration: Metadata = databaseActionDeclarations[actionId];
+    return declaration.permissionChanging === true;
+}
 
 export function readDatabaseActionMachineAdmissionV1(actionId: string): 'use' | undefined {
     if (!database.isDatabaseActionIdV1(actionId)) return undefined;

@@ -46,14 +46,23 @@ describe('declaration-owned permission-changing disclosure', () => {
       .toMatchObject({ required: true, deciderRequirement: 'person' });
   });
 
+  it('discloses the permission-changing policy of the contributed access editor', () => {
+    const carrier = actionSpecToActionDefinitionV1(specs.getActionSpec('action.invoke'));
+    const write = projectActionDefinitionForExternalDiscovery({ ...carrier, id: DATABASE_ACCESS_SET_ACTION_ID_V1 });
+    const read = projectActionDefinitionForExternalDiscovery({ ...carrier, id: DATABASE_ACCESS_READ_ACTION_ID_V1 });
+    expect(write.permissionChanging).toBe(true);
+    expect(read.permissionChanging).toBeUndefined();
+  });
+
   it('asks a person for external MCP permission changes until the person waives MCP for that Action', () => {
     // Owner 2026-12-04: MCP shares the Agent default; the Account's MCP row on the Action can waive it.
     for (const [actionId, input] of [
-      ['settings.set', { anchor: 'actions.createSession.machineReach', value: 'all' }],
+      ['settings.set', { anchor: 'actions.createSession.allowPermissionModeOverride', value: true }],
       ['actions.policy.set', { actionId: 'session.spawn_new', audience: 'agent', mode: 'allowed' }],
     ] as const) {
       const spec = specs.getActionSpec(actionId);
       const context = { surface: 'mcp', authority: 'account_automation' } as const;
+      expect(spec.inputSchema.safeParse(input).success, actionId).toBe(true);
       expect(specs.resolveActionPermissionChangingV1(spec, input), actionId).toBe(true);
       expect(resolveActionApprovalRouting({ actionId, spec, input, context }), actionId)
         .toMatchObject({ required: true, deciderRequirement: 'person' });

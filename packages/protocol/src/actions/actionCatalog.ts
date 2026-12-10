@@ -424,7 +424,7 @@ function projectActionDefinitionSummaryMetadata(definition: ActionDefinitionSumm
     title: definition.title,
     ...(definition.confirmVerb === undefined ? {} : { confirmVerb: definition.confirmVerb }),
     ...(definition.irreversible === undefined ? {} : { irreversible: definition.irreversible }),
-    ...(definition.permissionChanging === undefined ? {} : { permissionChanging: definition.permissionChanging }),
+    ...(resolveActionPermissionChangingV1(definition) ? { permissionChanging: true as const } : {}),
     description: definition.description,
     safety: definition.safety,
     ...(definition.approval === undefined ? {} : { approval: definition.approval }),

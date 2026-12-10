@@ -1,5 +1,4 @@
-import { ACTION_IDS, ACTION_INVOKE_ACTION_ID_V1 } from './actionIds.js';
-import { DATABASE_ACCESS_SET_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
+import { ACTION_IDS } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { evaluateApprovalProfileSessionAttentionAutoDecisionV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
@@ -456,10 +455,7 @@ function matchesSessionAttentionTriggerTarget(
  * 2026-12-04). Other recognized surfaces keep their ordinary approval policy.
  */
 function requiresPermissionChangePersonDecision(args: ResolveActionApprovalRoutingArgs): boolean {
-  // Contributed Actions route through the carrier spec with their resolved Action identity.
-  const isDatabaseAccessChange = args.actionId === ACTION_INVOKE_ACTION_ID_V1
-    && args.profileActionId === DATABASE_ACCESS_SET_ACTION_ID_V1;
-  if (!isDatabaseAccessChange && !resolveActionPermissionChangingV1(args.spec, args.input)) return false;
+  if (!resolveActionPermissionChangingV1(args.spec, args.input, args.profileActionId)) return false;
   const surface = resolveApprovalSurface(args.context);
   if (!sharesAgentApprovalDefault(surface)) return false;
   return surface.kind !== 'non_agent' || !args.settings || readExplicitActionApprovalPreferenceV1(
