@@ -1633,7 +1633,7 @@ type NativeAgentSessionDirectFacets = Readonly<{
 }>;
 
 type NativeAgentSessionCancellation =
-    | Readonly<{ declared: false }>
+    | Readonly<{ declared: false; explicitCancellationUnsupported?: true }>
     | Readonly<{
         declared: true;
         cancel: NonNullable<AgentSessionRuntime['cancel']>;
@@ -1644,6 +1644,7 @@ function resolveNativeAgentSessionCancellation(
     capabilities: AgentSessionCapabilities,
     session: AgentSessionRuntime,
 ): NativeAgentSessionCancellation {
+    if (session.explicitTurnCancellationSupported === false) return { declared: false, explicitCancellationUnsupported: true };
     if (capabilities.cancel !== true) return { declared: false };
     const cancel = session.cancel;
     if (typeof cancel !== 'function') {
@@ -4369,6 +4370,8 @@ export function createNativeAgentSessionOperations(
             }
             return reportOutcome(toHostConfigurationOutcome(result), 'diagnostic' in result ? result.diagnostic.code : undefined, result.status);
         },
+        ...(directFacets.cancellation.declared === false && directFacets.cancellation.explicitCancellationUnsupported
+            ? { explicitTurnCancellationSupported: false } : {}),
         async cancelTurn() {
             if (disposeStarted || invariant.read().runtimeEnded) return;
             ensureSubscription();

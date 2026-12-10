@@ -1,4 +1,3 @@
-import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -1396,7 +1395,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   };
 
   params.session.rpcHandlerManager.registerHandler('abort', async () => {
-    if (sessionUsesCloudRuntime(params.runtimeMetadata)) {
+    if (runtimeForPromptLoop.explicitTurnCancellationSupported === false) {
       return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.turn.cancel' };
     }
     await handleAbort();

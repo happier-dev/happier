@@ -57,6 +57,7 @@ export function createCloudTurnRuntime(
   const runtime = {
     nativeGoalControlsSupported: false,
     inFlightSteerSupported: false,
+    explicitTurnCancellationSupported: false,
     skillsDelivered: false,
     functionToolsDelivered: false,
     runtimeCapabilities: {
@@ -83,7 +84,7 @@ export function createCloudTurnRuntime(
       listeners.clear();
     },
   } satisfies Pick<AgentSessionRuntime, 'nativeGoalControlsSupported' | 'inFlightSteerSupported' | 'skillsDelivered'
-    | 'functionToolsDelivered' | 'runtimeCapabilities' | 'watch' | 'dispose'>;
+    | 'functionToolsDelivered' | 'explicitTurnCancellationSupported' | 'runtimeCapabilities' | 'watch' | 'dispose'>;
 
   return { runtime, stamp, emit, signalFor, reject, readTurnRefusal };
 }

@@ -899,6 +899,8 @@ export interface AgentSessionRuntime extends Disposable {
   readonly runtimeCapabilities?: AgentSessionRuntimeCapabilities;
   /** This opened runtime delivers steer through send(). When present, the host owns availability from turn events. */
   readonly inFlightSteerSupported?: boolean;
+  /** False withdraws manifest-declared explicit turn cancellation for this opened runtime. */
+  readonly explicitTurnCancellationSupported?: false;
   /** Per-open active goal support; false suppresses manifest-declared live goal controls. */
   readonly nativeGoalControlsSupported?: boolean;
   /** Declared live Goals use this opened runtime's native connection before factory controls. */

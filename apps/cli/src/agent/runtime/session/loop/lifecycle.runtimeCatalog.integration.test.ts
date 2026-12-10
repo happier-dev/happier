@@ -146,6 +146,30 @@ function loggerReceivedIdentity(value: unknown): boolean {
 }
 
 describe('runSessionLoopLifecycle presence renewal', () => {
+  it.each([false, true])('uses the opened runtime cancel capability (%s) for the abort RPC', async (supported) => {
+    let releasePromptLoop!: () => void;
+    const promptLoopReleased = new Promise<void>(resolve => { releasePromptLoop = resolve; });
+    const base = createLifecycleParams({ runPermissionModePromptLoopFn: async () => { await promptLoopReleased; } });
+    const rpc = new RpcHandlerManager({ scopePrefix: base.session.sessionId, encryptionMode: 'plain' });
+    Object.assign(base.session, { rpcHandlerManager: rpc });
+    const runtime = { ...base.runtime, explicitTurnCancellationSupported: supported };
+    const running = runSessionLoopLifecycle({ ...base, runtime, hookRuntime: runtime });
+    try {
+      await vi.waitFor(() => expect(rpc.hasHandler('abort')).toBe(true));
+      const acknowledgement = await rpc.invokeLocal('abort', {});
+      if (supported) {
+        expect(runtime.cancelTurn).toHaveBeenCalledOnce();
+      } else {
+        expect(acknowledgement).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+        expect(runtime.cancelTurn).not.toHaveBeenCalled();
+        expect(base.permissionHandler.reset).not.toHaveBeenCalled();
+      }
+    } finally {
+      releasePromptLoop();
+      await running;
+    }
+  });
+
   it('publishes exact-turn retries through shared metadata and clears them on foreground progress, completion and Stop', async () => {
     const registry = await pluginReloadController.acquireRuntimeRegistry({
       resolveRuntimeRegistry: async () => resolveExecutablePluginRuntimeRegistry({

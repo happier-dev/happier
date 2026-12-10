@@ -64,19 +64,26 @@ export function readRuntimeDescriptorV1FromMetadata(metadata: unknown): RuntimeD
     ?? readLegacyAgentRuntimeDescriptorV1(metadataRecord.agentRuntimeDescriptorV1);
 }
 
+/** Shared ingress for deployed Codex App Server handle payloads. */
+export function readLegacyCodexRuntimeHandle(value: unknown): Record<string, unknown> | null {
+  const extra = asRecord(value);
+  if (extra?.owner !== 'codex' || extra.schemaId !== 'codex.agentRuntimeDescriptorExtra' || extra.v !== 1) return null;
+  return asRecord(extra.runtimeHandle) ?? asRecord(extra.runtimeAffinity);
+}
+
+export function readCodexAppServerTransport(value: unknown): 'daemonProxy' | 'cloud' | null {
+  return value === 'daemonProxy' || value === 'cloud' ? value : null;
+}
+
 export function isCloudRuntimeDescriptor(descriptor: RuntimeDescriptorV1 | null | undefined): boolean {
   if (!descriptor) return false;
   const { agent, agentId } = descriptor;
   if (agent.source !== undefined) return agent.source === 'cloud';
   // Codex descriptors written before the shared placement marker recorded only this transport.
   if (agentId !== 'codex') return false;
-  const extra = asRecord(agent.agentExtra ?? agent.providerExtra);
-  const handle = extra?.owner === 'codex' && extra.schemaId === 'codex.agentRuntimeDescriptorExtra' && extra.v === 1
-    ? asRecord(extra.runtimeHandle) ?? asRecord(extra.runtimeAffinity)
-    : null;
-  const transport = handle?.appServerTransport;
-  if (transport === 'daemonProxy' || transport === 'cloud') return transport === 'cloud';
-  return agent.appServerTransport === 'cloud';
+  const handle = readLegacyCodexRuntimeHandle(agent.agentExtra ?? agent.providerExtra);
+  const transport = readCodexAppServerTransport(handle?.appServerTransport) ?? readCodexAppServerTransport(agent.appServerTransport);
+  return transport === 'cloud';
 }
 
 export function sessionUsesCloudRuntime(metadata: unknown): boolean {

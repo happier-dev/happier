@@ -203,6 +203,8 @@ export type RuntimeTurnOperations = Readonly<{
     handler: (publication: NormalizedRuntimeIdentityPublicationV1) => void,
   ) => () => void;
   respondToPermission?: (requestId: string, approved: boolean) => Promise<RuntimePermissionResponseOutcome>;
+  /** The opened runtime can withdraw explicit cancellation while still supporting local disposal. */
+  explicitTurnCancellationSupported?: boolean;
   cancelTurn: () => Promise<void>;
   /**
    * Read-only projection of the canonical active-turn admission witness for

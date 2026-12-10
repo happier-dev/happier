@@ -1,3 +1,5 @@
+import { readCodexAppServerTransport, readLegacyCodexRuntimeHandle } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+
 export const CODEX_BACKEND_MODES = ['acp', 'appServer'] as const;
 
 export type CodexBackendMode = (typeof CODEX_BACKEND_MODES)[number];
@@ -162,10 +164,6 @@ function normalizeCodexHome(value: unknown): CanonicalCodexAgentRuntimeDescripto
   return value === 'user' || value === 'connectedService' ? value : null;
 }
 
-function normalizeCodexAppServerTransport(value: unknown): CodexAppServerTransport | null {
-  return value === 'daemonProxy' || value === 'cloud' ? value : null;
-}
-
 function normalizeCodexConnectedServiceFields(params: Readonly<{
   home: 'user' | 'connectedService' | null;
   connectedServiceId: string | null;
@@ -199,7 +197,7 @@ function buildCodexRuntimeHandleAgentExtra(
 ): CodexRuntimeDescriptorAgentExtra {
   const providerSessionId = readExactCodexProviderSessionId(params.providerSessionId);
   const appServerEndpoint = normalizeTrimmedString(params.appServerEndpoint);
-  const appServerTransport = normalizeCodexAppServerTransport(params.appServerTransport);
+  const appServerTransport = readCodexAppServerTransport(params.appServerTransport);
   const home = normalizeCodexHome(params.home);
   const connectedServiceFields = normalizeCodexConnectedServiceFields({
     home,
@@ -230,16 +228,8 @@ function buildCodexRuntimeHandleAgentExtra(
   };
 }
 
-function readCodexRuntimeHandleCompatCarrier(value: unknown): Record<string, unknown> | null {
-  const extra = asRecord(value);
-  if (!extra || extra.owner !== 'codex' || extra.schemaId !== 'codex.agentRuntimeDescriptorExtra' || extra.v !== 1) {
-    return null;
-  }
-  return asRecord(extra.runtimeHandle) ?? asRecord(extra.runtimeAffinity);
-}
-
 function readCanonicalCodexAgentExtra(value: unknown) {
-  const runtimeHandle = readCodexRuntimeHandleCompatCarrier(value);
+  const runtimeHandle = readLegacyCodexRuntimeHandle(value);
   if (!runtimeHandle) return null;
 
   const home = normalizeCodexHome(runtimeHandle.home);
@@ -254,7 +244,7 @@ function readCanonicalCodexAgentExtra(value: unknown) {
     backendMode: normalizeCodexBackendMode(runtimeHandle.backendMode),
     providerSessionId: readProviderSessionIdCompat(runtimeHandle),
     appServerEndpoint: normalizeTrimmedString(runtimeHandle.appServerEndpoint),
-    appServerTransport: normalizeCodexAppServerTransport(runtimeHandle.appServerTransport),
+    appServerTransport: readCodexAppServerTransport(runtimeHandle.appServerTransport),
     home,
     ...connectedServiceFields,
   };
@@ -294,7 +284,7 @@ export function buildCodexAgentRuntimeDescriptorV1(
 ): CodexAgentRuntimeDescriptorV1 {
   const providerSessionId = readExactCodexProviderSessionId(params.providerSessionId);
   const appServerEndpoint = normalizeTrimmedString(params.appServerEndpoint);
-  const appServerTransport = normalizeCodexAppServerTransport(params.appServerTransport);
+  const appServerTransport = readCodexAppServerTransport(params.appServerTransport);
   const savedEnvironmentId = readSavedEnvironmentId(appServerTransport, params.savedEnvironmentId);
   const home = normalizeCodexHome(params.home);
   const connectedServiceFields = normalizeCodexConnectedServiceFields({
@@ -344,7 +334,7 @@ export function readCanonicalCodexAgentRuntimeDescriptorV1(
   if (!descriptor) return null;
   const agentExtra = readCanonicalCodexAgentExtra(descriptor.agent.agentExtra);
   const home = agentExtra?.home ?? normalizeCodexHome(descriptor.agent.home);
-  const appServerTransport = agentExtra?.appServerTransport ?? normalizeCodexAppServerTransport(descriptor.agent.appServerTransport);
+  const appServerTransport = agentExtra?.appServerTransport ?? readCodexAppServerTransport(descriptor.agent.appServerTransport);
   const savedEnvironmentId = readSavedEnvironmentId(appServerTransport, descriptor.agent.savedEnvironmentId);
   const connectedServiceFields = normalizeCodexConnectedServiceFields({
     home,

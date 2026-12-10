@@ -183,13 +183,6 @@ export function createCliControlActionDeps(
           return { ok: false, errorCode: transport.code, error: transport.code,
             ...(transport.candidates ? { candidates: transport.candidates } : {}) };
         }
-        const { tryDecryptSessionOwnerMetadataView } = await import("@/session/transport/encryption/sessionEncryptionContext");
-        const { sessionUsesCloudRuntime } = await import("@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat");
-        const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession: transport.rawSession,
-          accountEncryptionMode: transport.accountEncryptionCurrentness.mode });
-        if (sessionUsesCloudRuntime(metadata)) {
-          return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.turn.cancel' };
-        }
         try {
           const { callSessionRpc } = await import("@/session/transport/rpc/sessionRpc");
           return await callSessionRpc({

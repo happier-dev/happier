@@ -933,9 +933,6 @@ export async function sessionAbort(sessionId: string, options?: Readonly<{ serve
     const recoveryScope = getActiveServerAccountScope();
     const preferredServerId = options?.serverId ?? resolvePreferredServerIdForSessionId(sessionId);
     const serverId = preferredServerId ?? getActiveServerSnapshot().serverId;
-    if (readCloudSessionForControl(sessionId, preferredServerId)) {
-        return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.turn.cancel' };
-    }
     let acknowledgement: unknown;
     try {
         acknowledgement = await sessionRpcWithPreferredSessionScope<unknown, { reason: string }>({
