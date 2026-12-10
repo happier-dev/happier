@@ -13,7 +13,6 @@ import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serve
 import { getStorage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createDefaultActionExecutor } from './defaultActionExecutor';
-
 installApprovalCommonModuleMocks();
 const initialState = getStorage().getState();
 afterEach(() => {
@@ -96,9 +95,8 @@ describe('preset Actions through the captured Home', () => {
         const token = createAccountTokenForTests('preset-owner');
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
         const requests: Array<{ path: string; body: unknown }> = [];
-        // The Home stores the preset's name and launch in its strict content carrier, beside the controls it can read.
-        const content = { v: 1, name: 'Guest',
-            launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'guest', choices: { cores: 2 } } };
+        // The Home stores the preset's name and setup in its strict content carrier, beside the controls it can read.
+        const content = { v: 1, name: 'Guest', setup: { scripts: [{ body: 'echo ready', affects: 'none' }] } };
         const preset = {
             id: 'preset-a', homeId: 'srv_preset', revision: 1,
             owner: { kind: 'account', accountId: 'preset-owner' },
@@ -144,7 +142,8 @@ describe('preset Actions through the captured Home', () => {
         expect(await executor.execute('machines.presets.list', { homeId: target.id }, context))
             .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
         expect(requests.filter(({ path }) => path.startsWith('/v1/machines/presets/')).map(({ path }) => path))
-            .toEqual(['list', 'get', 'recipient-census', 'create', 'update', 'archive', 'restore'].map(verb => `/v1/machines/presets/${verb}`));
+            // Create and Update seal against the Home's audience; Update and Archive first read the incumbent preset.
+            .toEqual(['list', 'get', 'recipient-census', 'create', 'get', 'recipient-census', 'update', 'get', 'get', 'get', 'archive', 'restore'].map(verb => `/v1/machines/presets/${verb}`));
         expect(requests.some(({ path }) => path.includes('/acquire'))).toBe(false);
     });
 });
