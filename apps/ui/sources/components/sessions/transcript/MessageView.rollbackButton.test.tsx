@@ -2,7 +2,7 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { standardCleanup } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createStorageStoreMock } from '@/dev/testkit/mocks/storage';
 import { installMessageViewCommonModuleMocks } from './messageViewTestHelpers';
@@ -53,6 +53,7 @@ installMessageViewCommonModuleMocks({
     },
     storage: async (importOriginal) => {
         const { createStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
         return createStorageModuleMock({
             importOriginal,
             overrides: {
@@ -61,7 +62,8 @@ installMessageViewCommonModuleMocks({
                     if (key === 'sessionThinkingInlinePresentation') return 'summary';
                     if (key === 'sessionThinkingInlineChrome') return 'plain';
                     if (key === 'sessionReplayEnabled') return false;
-                    return null;
+                    // Every other setting reads its real default, as useSetting does (Read Aloud reads 'voice').
+                    return settingsDefaults[key];
                 } }),
                 useSession: () => createSessionFixture({ id: 's1', active: true, metadata: { machineId: 'm1' } as any }),
                 useSessionMessagesById: () => ({}),
@@ -196,6 +198,11 @@ vi.mock('@/sync/ops/actions/defaultActionExecutor', () => ({
     }),
 }));
 
+// Load the consumer once at collection, after the boundary mocks, so a cold transform never runs inside a test's timeout.
+const { MessageView } = await import('./MessageView');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { renderWithSessionTranscriptSource: renderTranscript, createTestSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
+
 describe('MessageView (rollback button)', () => {
     afterEach(() => {
         messageViewRollbackTestState.platformOS = 'web';
@@ -206,18 +213,15 @@ describe('MessageView (rollback button)', () => {
     });
 
     it('renders rollback action for agent messages when rollbackAction is provided', async () => {
-        const { MessageView } = await import('./MessageView');
-        const { renderWithSessionTranscriptSource: renderScreen } = await import('@/dev/testkit/sessionTranscriptSource');
-
         const message: any = { kind: 'agent-text', id: 'a1', createdAt: 1, text: 'hello', isThinking: false, seq: 2 };
 
-        const screen = await renderScreen(
-            <MessageView
+        const screen = await renderTranscript(
+            <InjectedAuthProvider credentials={null}><MessageView
                 message={message}
                 metadata={null}
                 sessionId="s1"
                 rollbackAction={{ target: { type: 'latest_turn' }, restoredDraftText: null }}
-            />,
+            /></InjectedAuthProvider>,
         );
 
         const rollbackButtons = screen.findAll(
@@ -227,13 +231,10 @@ describe('MessageView (rollback button)', () => {
     });
 
     it('opens the rewind sheet with the checkpoint scopes when the rollback row action has checkpoint evidence', async () => {
-        const { MessageView } = await import('./MessageView');
-        const { renderWithSessionTranscriptSource: renderScreen } = await import('@/dev/testkit/sessionTranscriptSource');
-
         const message: any = { kind: 'agent-text', id: 'a1', createdAt: 1, text: 'hello', isThinking: false, seq: 2 };
 
-        const screen = await renderScreen(
-            <MessageView
+        const screen = await renderTranscript(
+            <InjectedAuthProvider credentials={null}><MessageView
                 message={message}
                 metadata={null}
                 sessionId="s1"
@@ -248,7 +249,7 @@ describe('MessageView (rollback button)', () => {
                         expectedFinalRef: 'refs/happier/checkpoints/czE/turn-final/turn-1',
                     },
                 } as any}
-            />,
+            /></InjectedAuthProvider>,
         );
 
         let offered: string[] = [];
@@ -273,13 +274,11 @@ describe('MessageView (rollback button)', () => {
             return 'modal-1';
         });
 
-        const { MessageView } = await import('./MessageView');
-        const { renderWithSessionTranscriptSource: renderScreen, createTestSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
 
         const message: any = { kind: 'agent-text', id: 'a1', createdAt: 1, text: 'hello', isThinking: false, seq: 2 };
 
-        const screen = await renderScreen(
-            <MessageView
+        const screen = await renderTranscript(
+            <InjectedAuthProvider credentials={null}><MessageView
                 message={message}
                 metadata={null}
                 sessionId="session-1"
@@ -294,7 +293,7 @@ describe('MessageView (rollback button)', () => {
                         expectedFinalRef: 'refs/happier/checkpoints/c2Vzc2lvbi0x/turn-final/turn-1',
                     },
                 }}
-            />, createTestSessionTranscriptSource({ sessionId: 'session-1' }),
+            /></InjectedAuthProvider>, createTestSessionTranscriptSource({ sessionId: 'session-1' }),
         );
 
         const holds = screen.findAllByType('GestureDetector').map((node) =>
