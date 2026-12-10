@@ -31,7 +31,7 @@ function installed(sourceClass = 'bundledFirstParty', version = manifest.version
 describe('bundled native Saved Secret source availability', () => {
     it('retains value-free source discovery in the bundled first-paint declaration', () => {
         expect(firstPaint.presentationManifest.contributes.secretSources).toEqual([
-            { id: 'onepassword', title: '1Password', capabilities: { list: true, store: true } },
+            { id: 'onepassword', title: '1Password', capabilities: { list: true, store: true, verify: true } },
         ]);
     });
 
