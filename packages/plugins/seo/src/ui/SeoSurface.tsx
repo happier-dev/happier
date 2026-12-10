@@ -621,7 +621,6 @@ export function SeoSiteSurface(
         </Stack>
       }
       growth={
-        report ? (
           <SeoGrowthTab
             tab={growthTab}
             onTabChange={setGrowthTab}
@@ -629,15 +628,18 @@ export function SeoSiteSurface(
             onSearchChange={setGrowthSearch}
             filters={filters}
             onFiltersChange={setFilters}
-            view={growthView(report, { filters, baseUrl: site.baseUrl, keywordMetrics })}
+            view={report ? growthView(report, { filters, baseUrl: site.baseUrl, keywordMetrics }) : null}
+            reportFeedback={reportRead.kind === 'failed' ? <ErrorState title="Search history could not be read"
+              details={reportRead.code} onRetry={retryReport} /> : report ? null
+              : <LoadingState title="Reading Search Console" rows={6} />}
             keywordSource={keywordMetrics ? 'DataForSEO (US, English)' : null}
             onReadKeyword={readKeyword}
             keywordBusy={keyword.execution.status === 'pending'}
             keywordFeedback={keyword.execution.status === 'error' || keyword.execution.status === 'outcomeUnknown'
               ? <ErrorState title={keyword.execution.message} details={keyword.execution.code} />
               : keywordMissing ? <ErrorState title="No keyword metrics returned" description="Check the DataForSEO account binding or try another query." /> : null}
-            queries={growthTab === 'queries' ? report.queries.map(row => queryRow(row, keywordMetrics?.[row.key])) : []}
-            searchPages={growthTab === 'pages' ? report.pages.map(row => searchPageRow(row, site.baseUrl)) : []}
+            queries={report && growthTab === 'queries' ? report.queries.map(row => queryRow(row, keywordMetrics?.[row.key])) : []}
+            searchPages={report && growthTab === 'pages' ? report.pages.map(row => searchPageRow(row, site.baseUrl)) : []}
             crawledPages={growthTab === 'crawled' && crawlPagesRead.kind === 'ready'
               ? crawlPagesRead.value.map(page => crawledPageRow(page, site.baseUrl)) : []}
             crawlPagesFeedback={latestCrawlId && growthTab === 'crawled' && crawlPagesRead.kind === 'loading'
@@ -673,9 +675,6 @@ export function SeoSiteSurface(
                 }),
             }}
           />
-        ) : (
-          <LoadingState title="Reading Search Console" rows={6} />
-        )
       }
     />
     {inspection}

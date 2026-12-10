@@ -546,6 +546,26 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(mounted.byTestId('seo-referrals-organic')?.textContent).toContain('Google—Bing—');
   });
 
+  it('shows measured referrals when Search Console cannot be read', async () => {
+    const boundary = handlers(false, []);
+    const executeAction = async (call: { action: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitesList)
+        return json({ items: [{ ...SITES[0], environmentId: 'referral-environment' }] });
+      if (localId === SEO_ACTION_IDS.gscReport)
+        throw new PluginError({ code: 'seo_history_machine_unavailable' });
+      if (localId === 'events/referral-channels')
+        return json({ rows: [{ channel: 'ai_referrals', entries: 17 }] });
+      return boundary.executeAction(call);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    await settle(mounted, '17');
+    expect(mounted.byTestId('seo-referrals-ai')?.textContent).toContain('17');
+    expect(mounted.byTestId('seo-referrals-organic')?.textContent).toContain('Google—');
+  });
+
   it.each([false, true])('discovers DataForSEO without paying for a request (available %s)', async (available) => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {

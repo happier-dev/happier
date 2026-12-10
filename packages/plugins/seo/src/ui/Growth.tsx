@@ -69,7 +69,8 @@ export type SeoGrowthProps = Readonly<{
   onSearchChange: (value: string) => void;
   filters: SeoGrowthFilters;
   onFiltersChange: (filters: SeoGrowthFilters) => void;
-  view: SeoGrowth;
+  view: SeoGrowth | null;
+  reportFeedback?: React.ReactNode;
   /** The plugin that supplies search volume and difficulty, when one is enabled ("DataForSEO"). */
   keywordSource: string | null;
   onReadKeyword?: (query: string) => void;
@@ -180,7 +181,9 @@ function DifficultyChips(props: Readonly<{ row: SeoQueryRow }>) {
   );
 }
 
-function CloseToPageOne(props: SeoGrowthProps) {
+type GrowthWithReport = SeoGrowthProps & { view: SeoGrowth };
+
+function CloseToPageOne(props: GrowthWithReport) {
   const filter = useQueryFilter(
     props.filters,
     props.view.keywordMetrics,
@@ -329,7 +332,7 @@ function PageList(
   );
 }
 
-function Opportunities(props: SeoGrowthProps) {
+function Opportunities(props: GrowthWithReport) {
   const { view } = props;
   return (
     <Stack gap="large">
@@ -601,10 +604,10 @@ export function SeoGrowthTab(props: SeoGrowthProps) {
       layout="content"
     >
       <Tabs.Item value="opportunities" title="Opportunities">
-        <Opportunities {...props} />
+        {props.view ? <Opportunities {...props} view={props.view} /> : props.reportFeedback}
       </Tabs.Item>
       <Tabs.Item value="queries" title="Queries">
-        <DataTable
+        {props.reportFeedback ?? <DataTable
           label="Queries"
           columns={[
             { label: 'Query' },
@@ -620,17 +623,17 @@ export function SeoGrowthTab(props: SeoGrowthProps) {
             row.clicks,
             ...(props.keywordSource ? [row.volume ?? '—', row.difficulty ?? '—'] : []),
           ])}
-        />
+        />}
       </Tabs.Item>
       <Tabs.Item value="pages" title="Search pages">
-        <PagesTable
+        {props.reportFeedback ?? <PagesTable
           label="Search pages"
           rows={props.searchPages}
           columns={['Impressions', 'CTR']}
-        />
+        />}
       </Tabs.Item>
       <Tabs.Item value="crawled" title="Crawled pages">
-        {props.crawlPagesFeedback ?? <PagesTable
+        {props.reportFeedback ?? props.crawlPagesFeedback ?? <PagesTable
           label="Crawled pages"
           rows={props.crawledPages}
           columns={['Status', 'Title']}
