@@ -48,6 +48,7 @@ function createMemoryStorage(): PersistenceStorage {
 function measureNativeStorage(storage: MMKV): PersistenceStorage {
     return {
         set(key, value) {
+            if (typeof value === 'string' && storage.getString(key) === value) return;
             if (!syncPerformanceTelemetry.isEnabled()) return storage.set(key, value);
             const startedAt = performance.now();
             storage.set(key, value);
@@ -64,7 +65,10 @@ function measureNativeStorage(storage: MMKV): PersistenceStorage {
             });
             return value;
         },
-        delete: (key) => storage.delete(key),
+        delete: (key) => {
+            if (typeof storage.contains === 'function' && !storage.contains(key)) return;
+            storage.delete(key);
+        },
         getAllKeys: () => storage.getAllKeys(),
         clearAll: () => storage.clearAll(),
     };

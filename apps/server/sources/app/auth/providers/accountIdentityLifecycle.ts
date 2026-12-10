@@ -198,7 +198,7 @@ export async function linkIdentityInTx(tx: Tx, intent: IdentityLinkIntent): Prom
         await tx.account.update({ where: { id: intent.accountId }, data: {
             ...(!account.name?.trim() && proposal.name?.trim() ? { name: proposal.name.trim() } : {}),
             ...(!account.avatar && proposal.avatar ? { avatar: proposal.avatar } : {}),
-        } });
+        }, select: { id: true } });
     }
     await publishIdentityChange(tx, intent.accountId);
 }

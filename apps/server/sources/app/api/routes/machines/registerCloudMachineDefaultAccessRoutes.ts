@@ -35,7 +35,7 @@ export function registerCloudMachineDefaultAccessRoutes(app: Fastify): void {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, 'exclusive');
             const credential = await auth.isSignedCredentialCurrent(tx, { accountId, signInId, tokenEpoch });
             if (credential?.signIn?.machineId !== null) return false;
-            await tx.account.update({ where: { id: accountId }, data: { cloudMachineDefaultAccess } });
+            await tx.account.update({ where: { id: accountId }, data: { cloudMachineDefaultAccess }, select: { id: true } });
             return true;
         });
         if (!updated) return reply.code(403).send({ error: 'present_user_required' });

@@ -7,7 +7,9 @@ import {
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
+import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
 /**
  * The selected machine's portable identity is checked by the daemon, while
@@ -66,6 +68,16 @@ export async function readPluginInvocationLogsOnMachine(params: Readonly<{
             serverId: params.target.serverId,
             method: RPC_METHODS.DAEMON_PLUGIN_INVOCATION_LOGS_READ,
             payload,
+            ...(params.waitForChanges
+                ? {}
+                : {
+                    readAdmission: createMachineRpcReadAdmission([
+                        RPC_METHODS.DAEMON_PLUGIN_INVOCATION_LOGS_READ,
+                        params.target.machineId,
+                        params.target.serverId,
+                        stableJsonStringify(payload),
+                    ]),
+                }),
             ...(params.signal ? { signal: params.signal } : {}),
         });
     } catch (error) {

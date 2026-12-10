@@ -4,7 +4,7 @@
  * Used for replacing durable files so consumers never read partially-written content.
  */
 
-import { mkdir, rename, unlink, writeFile, chmod, open, stat } from 'node:fs/promises';
+import { mkdir, rename, unlink, writeFile, chmod, open, stat, lstat, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -85,7 +85,25 @@ export async function writeFileAtomically(input: Readonly<{
   }
 }
 
+async function isUnchangedPrivateRegularFile(path: string, expected: string | Uint8Array): Promise<boolean> {
+  try {
+    const info = await lstat(path);
+    if (!info.isFile()) return false;
+    if (process.platform !== 'win32' && (info.mode & 0o077) !== 0) return false;
+    if (typeof expected === 'string') {
+      if (info.size !== Buffer.byteLength(expected, 'utf8')) return false;
+      return (await readFile(path, 'utf8')) === expected;
+    }
+    if (info.size !== expected.byteLength) return false;
+    const existing = await readFile(path);
+    return existing.byteLength === expected.byteLength && Buffer.compare(existing, expected) === 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function writeBytesAtomic(path: string, value: Uint8Array): Promise<void> {
+  if (await isUnchangedPrivateRegularFile(path, value)) return;
   await writeFileAtomically({
     path,
     writeTemporaryFile: async (temporaryPath) => {
@@ -95,10 +113,12 @@ export async function writeBytesAtomic(path: string, value: Uint8Array): Promise
 }
 
 export async function writeJsonAtomic(path: string, value: unknown): Promise<void> {
+  const serialized = JSON.stringify(value, null, 2);
+  if (await isUnchangedPrivateRegularFile(path, serialized)) return;
   await writeFileAtomically({
     path,
     writeTemporaryFile: async (temporaryPath) => {
-      await writeFile(temporaryPath, JSON.stringify(value, null, 2), { mode: 0o600 });
+      await writeFile(temporaryPath, serialized, { mode: 0o600 });
     },
   });
 }

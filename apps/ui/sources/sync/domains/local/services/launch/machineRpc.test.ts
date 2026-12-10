@@ -247,6 +247,7 @@ describe('local service launcher machine RPC client', () => {
             serverId: 'server_1',
             method: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT,
             payload: { machineId: 'machine_1', sessionId: 'session_1' },
+            readAdmission: expect.any(Object),
         });
     });
 

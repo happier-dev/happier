@@ -27,7 +27,10 @@ export function readSideChatDeviceState(scope: ServerAccountScope): SideChatDevi
 
 export function saveSideChatDeviceState(scope: ServerAccountScope, state: SideChatDeviceState): void {
     try {
-        getPersistenceStorage().set(localKey(scope), JSON.stringify(state));
+        const storage = getPersistenceStorage();
+        const key = localKey(scope);
+        const serialized = JSON.stringify(state);
+        if (storage.getString(key) !== serialized) storage.set(key, serialized);
     } catch {
         // The current overlay retains its position and recents for the lifetime of the shell.
     }

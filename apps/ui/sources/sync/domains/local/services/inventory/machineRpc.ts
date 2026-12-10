@@ -11,6 +11,7 @@ import {
 import { isRpcMethodNotFoundResult, RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
+import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { readLocalServiceRpcFailure } from '../rpcFailure';
 
@@ -33,7 +34,14 @@ export async function fetchLocalServiceInventorySummaryViaMachineRpc(
         const payload = DaemonLocalServiceInventorySnapshotRequestV1Schema.parse({ machineId: input.machineId, projection: 'count' });
         const raw = await machineRpcWithServerScope<unknown, typeof payload>({ machineId: input.machineId,
             serverId: input.serverId, accountId: input.accountId, method: RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT,
-            payload, signal: input.signal });
+            payload, signal: input.signal,
+            readAdmission: createMachineRpcReadAdmission([
+                RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT,
+                'count',
+                input.machineId,
+                input.serverId ?? null,
+                input.accountId ?? null,
+            ]) });
         if (input.signal?.aborted) return { ok: false, reason: 'request_failed' };
         const failure = readLocalServiceRpcFailure(raw);
         if (isRpcMethodNotFoundResult(raw)) return { ok: false, reason: 'unavailable', ...failure };
@@ -63,6 +71,16 @@ export async function fetchLocalServiceInventorySnapshotViaMachineRpc(
                 : RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT,
             payload,
             signal: input.signal,
+            ...(input.refresh
+                ? {}
+                : {
+                    readAdmission: createMachineRpcReadAdmission([
+                        RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT,
+                        input.machineId,
+                        input.serverId ?? null,
+                        input.accountId ?? null,
+                    ]),
+                }),
         });
         if (isRpcMethodNotFoundResult(raw)) {
             return { ok: false, reason: 'unavailable', reasonCode: RPC_ERROR_CODES.METHOD_NOT_FOUND,

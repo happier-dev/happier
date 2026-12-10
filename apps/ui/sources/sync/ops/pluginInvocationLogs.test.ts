@@ -67,6 +67,7 @@ describe('plugin invocation log machine read', () => {
             serverId: 'server-profile-a',
             method: RPC_METHODS.DAEMON_PLUGIN_INVOCATION_LOGS_READ,
             signal: controller.signal,
+            ...(waitForChanges ? {} : { readAdmission: expect.any(Object) }),
             payload: {
                 version: 1,
                 target: {

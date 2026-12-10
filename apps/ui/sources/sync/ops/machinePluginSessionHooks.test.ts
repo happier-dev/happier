@@ -81,6 +81,7 @@ describe('machinePluginSessionHooks', () => {
                 },
                 limit: 50,
             },
+            readAdmission: expect.any(Object),
         });
     });
 

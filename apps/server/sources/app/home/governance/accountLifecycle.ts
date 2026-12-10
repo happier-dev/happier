@@ -112,7 +112,7 @@ export async function setAccountStatusInTx(tx: Tx, input: AccountLifecycleInput)
     const sessionAccessImpact = await captureSessionAccessAccountStatusImpactInTx(tx, {
         accountId: target.accountId,
     });
-    await tx.account.update({ where: { id: target.accountId }, data: { status: input.status } });
+    await tx.account.update({ where: { id: target.accountId }, data: { status: input.status }, select: { id: true } });
     await applySessionAccessAccountStatusImpactInTx(tx, { impact: sessionAccessImpact });
     if (input.authority === "home_administration") {
         await recordHomeAdministrationEventInTx(tx, {

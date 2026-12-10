@@ -32,6 +32,7 @@ export async function recordTermsAcceptanceInTx(tx: Tx, input: Readonly<{
     await tx.account.update({
         where: { id: input.accountId },
         data: { acceptedTermsVersion: input.version, acceptedTermsAt: input.acceptedAt },
+        select: { id: true },
     });
 }
 

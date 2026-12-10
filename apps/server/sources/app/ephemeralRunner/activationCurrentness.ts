@@ -29,8 +29,13 @@ export function isRunnerActivationRecipientCurrent(
     return pluginJsonValuesEqual(classical, previous.data);
 }
 
+type RunnerActivationCurrentnessRow = Pick<
+    ActivationRow,
+    'id' | 'creatorAccountId' | 'state' | 'creatorTokenEpoch' | 'endpointFactsRecipient' | 'activationExpiresAt' | 'closeReason'
+>;
+
 export function readRunnerActivationInvalidationReason(
-    row: ActivationRow,
+    row: RunnerActivationCurrentnessRow,
     current: RunnerCreatorCurrentness,
 ): 'revoked' | 'expired' | null {
     if (!PREMATERIALIZED_RUNNER_ACTIVATION_STATES.includes(row.state)) return null;
@@ -41,7 +46,7 @@ export function readRunnerActivationInvalidationReason(
 }
 
 /** Observing a locked waiting attempt acknowledges revocation/expiry under Account admission. */
-export async function reconcileRunnerActivationCurrentnessInTx(tx: Tx, row: ActivationRow, current: RunnerCreatorCurrentness): Promise<ActivationRow> {
+export async function reconcileRunnerActivationCurrentnessInTx<T extends RunnerActivationCurrentnessRow>(tx: Tx, row: T, current: RunnerCreatorCurrentness): Promise<T> {
     const reason = readRunnerActivationInvalidationReason(row, current);
     if (reason === null) return row;
     await closeEphemeralRunnerActivationInTx(tx, { activationId: row.id, creatorAccountId: row.creatorAccountId, reason });

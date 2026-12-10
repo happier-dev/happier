@@ -59,7 +59,16 @@ export async function transitionMachineContentKeyInTx(params: Readonly<{
     const { tx, accountId } = params;
     const input = MachineContentKeyTransitionInputV1Schema.parse(params.input);
     await acquireMachineAccessPublicationLocksInTx(tx, input.machineId);
-    const machine = await tx.machine.findUnique({ where: { id: input.machineId } }).then(decodeMachineStoredContent);
+    const machine = await tx.machine.findUnique({
+        where: { id: input.machineId },
+        select: {
+            id: true, accountId: true, kind: true, installationId: true,
+            revokedAt: true, replacedByMachineId: true,
+            metadata: true, metadataBytes: true, metadataVersion: true,
+            daemonState: true, daemonStateBytes: true, daemonStateVersion: true,
+            dataEncryptionKey: true,
+        },
+    }).then(decodeMachineStoredContent);
     if (!machine || machine.accountId !== accountId) return { kind: "refused", code: "forbidden" };
     if (machine.kind !== "persistent" || classifyMachineAvailabilityState(machine) !== 'available') {
         return { kind: "refused", code: "machine_unavailable" };
@@ -122,7 +131,13 @@ export async function transitionMachineContentKeyInTx(params: Readonly<{
         currentness: { installationId: machine.installationId, revokedAt: null, replacedByMachineId: null },
     });
     if (!applied) {
-        const fresh = await tx.machine.findUnique({ where: { id: machine.id } }).then(decodeMachineStoredContent);
+        const fresh = await tx.machine.findUnique({
+            where: { id: machine.id },
+            select: {
+                accountId: true, revokedAt: true, replacedByMachineId: true,
+                dataEncryptionKey: true, metadataVersion: true, daemonStateVersion: true,
+            },
+        });
         if (!fresh || fresh.accountId !== accountId || classifyMachineAvailabilityState(fresh) !== 'available') {
             return { kind: "refused", code: "machine_unavailable" };
         }

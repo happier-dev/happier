@@ -51,7 +51,7 @@ async function createLinkDiscussionInTx(tx: Tx, input: Readonly<{
     await initializeDiscussionReadBaselinesInTx(tx, { discussionId: discussion.id, accountIds: [input.ownerAccountId], lastReadSeq: 0 });
     await tx.publicSessionShare.update({ where: { id: input.shareId }, data: {
         reviewDiscussionId: discussion.id, sealedDiscussionKey: input.sealedDiscussionKey,
-    } });
+    }, select: { id: true } });
     return discussion.id;
 }
 

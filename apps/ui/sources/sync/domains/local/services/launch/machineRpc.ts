@@ -21,7 +21,9 @@ import { DaemonLocalServiceInventoryWatchRequestV1Schema, DaemonLocalServiceInve
 
 import { readLocalServiceRpcFailure } from '../rpcFailure';
 
+import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
 import {
     type LocalServiceLauncherSnapshotClientInput,
@@ -98,6 +100,13 @@ export async function fetchLocalServiceLauncherSnapshotViaMachineRpc(
             ...(input.signal ? { signal: input.signal } : {}),
             method: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT,
             payload,
+            readAdmission: createMachineRpcReadAdmission([
+                RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT,
+                input.machineId,
+                input.serverId ?? null,
+                input.accountId ?? null,
+                stableJsonStringify(payload),
+            ]),
         });
         const failure = readRpcFailure(raw);
         if (failure) return failure;

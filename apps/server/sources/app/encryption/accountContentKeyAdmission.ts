@@ -431,7 +431,7 @@ export async function admitAccountPqEnrollmentInTx(
         pqEnrollmentIncumbentSignature: copyBytes(decodeBase64(incumbentSignature, 'base64url')),
         pqEnrollmentPossessionSignature: copyBytes(decodeBase64(possessionSignature, 'base64url')),
         pqEnrollmentPredecessorInstallations: predecessorInstallations,
-    } });
+    }, select: { id: true } });
     await markAccountChanged(tx, { accountId, kind: "account", entityId: "self", hint: { pqEnrollmentAvailable: true } });
     const completed = await completeAccountContentRootUpgradeInTx(tx, accountId, enrollment);
     if (!completed) await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);

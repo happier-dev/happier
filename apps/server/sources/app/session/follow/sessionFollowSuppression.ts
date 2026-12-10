@@ -60,7 +60,7 @@ export async function retainSuppressedFollowInputInTx(tx: Tx, input: Readonly<{
         sessionId: input.destinationSessionId, localId: input.localId, messageRole: 'user',
         content: input.content, requestedAction: input.requestedAction, inputAdmissionReceipt: input.receipt,
         position: input.position, status: 'discarded', discardedAt: new Date(), discardedReason: 'session_input_muted',
-    } });
+    }, select: { id: true } });
 }
 
 /** Session originals also settle their existing relation/rule reasons atomically. */

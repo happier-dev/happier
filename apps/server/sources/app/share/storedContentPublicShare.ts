@@ -391,7 +391,7 @@ export async function writeArtifactPublicShare(input: Omit<SessionPublicShareWri
                 // A fresh bearer never inherits a key wrapped to the old fragment.
                 await tx.publicSessionShare.update({ where: { id: result.publicShare.id }, data: {
                     reviewDiscussionId: null, sealedDiscussionKey: null,
-                } });
+                }, select: { id: true } });
             }
             await markAccountChanged(tx, { accountId: input.userId, kind: "artifact", entityId: artifact.id });
         }

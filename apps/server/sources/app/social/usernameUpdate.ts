@@ -108,7 +108,7 @@ export async function changeUsernameInTx(
         // Review names the exact stored handle, including grandfathered spelling.
         if (account.username !== change.username) throw new UsernameChangedError();
         await withdrawPublicProfileInTx(tx, accountId);
-        await tx.account.update({ where: { id: accountId }, data: { username: null, usernameAutoFillEnabled: false } });
+        await tx.account.update({ where: { id: accountId }, data: { username: null, usernameAutoFillEnabled: false }, select: { id: true } });
         await publishUsernameChangeInTx(tx, accountId, null);
         return { username: null, reclaimed: true };
     }
@@ -122,8 +122,8 @@ export async function changeUsernameInTx(
             username = admission.username;
         }
         await replacePublicProfileForProviderResetInTx(tx, change.oldAccountId, accountId);
-        await tx.account.update({ where: { id: change.oldAccountId }, data: { username: null, usernameAutoFillEnabled: false } });
-        await tx.account.update({ where: { id: accountId }, data: { username, usernameAutoFillEnabled: old.usernameAutoFillEnabled } });
+        await tx.account.update({ where: { id: change.oldAccountId }, data: { username: null, usernameAutoFillEnabled: false }, select: { id: true } });
+        await tx.account.update({ where: { id: accountId }, data: { username, usernameAutoFillEnabled: old.usernameAutoFillEnabled }, select: { id: true } });
         if (old.username !== null) await publishUsernameChangeInTx(tx, change.oldAccountId, null);
         if (username !== account.username) await publishUsernameChangeInTx(tx, accountId, username);
         return { username };
@@ -131,11 +131,11 @@ export async function changeUsernameInTx(
 
     if (change.kind === "release") {
         if (account.username === null) {
-            if (account.usernameAutoFillEnabled) await tx.account.update({ where: { id: accountId }, data: { usernameAutoFillEnabled: false } });
+            if (account.usernameAutoFillEnabled) await tx.account.update({ where: { id: accountId }, data: { usernameAutoFillEnabled: false }, select: { id: true } });
             return { username: null, released: false, reservedUntilMs: null };
         }
         await withdrawPublicProfileInTx(tx, accountId);
-        await tx.account.update({ where: { id: accountId }, data: { username: null, usernameAutoFillEnabled: false } });
+        await tx.account.update({ where: { id: accountId }, data: { username: null, usernameAutoFillEnabled: false }, select: { id: true } });
         await publishUsernameChangeInTx(tx, accountId, null);
         return { username: null, released: true, reservedUntilMs: null };
     }
@@ -143,7 +143,7 @@ export async function changeUsernameInTx(
     if (change.kind === "identity_unlink") {
         if (!account.usernameAutoFillEnabled || account.username !== normalizeUsername(change.matchingUsername)) return { username: account.username };
         await withdrawPublicProfileInTx(tx, accountId);
-        await tx.account.update({ where: { id: accountId }, data: { username: null } });
+        await tx.account.update({ where: { id: accountId }, data: { username: null }, select: { id: true } });
         await publishUsernameChangeInTx(tx, accountId, null);
         return { username: null };
     }
@@ -160,7 +160,7 @@ export async function changeUsernameInTx(
         await tx.account.update({ where: { id: accountId }, data: {
             username: admission.username,
             ...(change.kind === "manual_set" ? { usernameAutoFillEnabled: false } : {}),
-        } });
+        }, select: { id: true } });
     } catch (error) {
         if (!isPrismaErrorCode(error, "P2002")) throw error;
         // Throw out of this aborted transaction; provisioning retries the whole

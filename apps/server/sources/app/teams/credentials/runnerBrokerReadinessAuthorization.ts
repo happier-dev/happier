@@ -32,7 +32,7 @@ export async function readRunnerBrokerReadinessProjectionInTx(
     tx: Tx,
     input: Readonly<{ activationId: string; selection: RunnerCredentialSelectionBindingV1; env?: NodeJS.ProcessEnv }>,
 ): Promise<RunnerBrokerReadinessProjectionV1 | null> {
-    const activation = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId } });
+    const activation = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId }, select: { state: true, creatorAccountId: true, creatorTokenEpoch: true, authenticationEvidence: true } });
     if (!activation || activation.state === "closed") return null;
     const creatorCurrentness = await readRunnerCreatorCurrentnessInTx(tx, activation.creatorAccountId);
     if (creatorCurrentness.status !== "ready" || creatorCurrentness.creatorTokenEpoch !== activation.creatorTokenEpoch) {

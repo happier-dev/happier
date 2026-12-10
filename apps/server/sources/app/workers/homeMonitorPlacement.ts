@@ -168,7 +168,7 @@ export async function setHomeMonitor(params: Readonly<{
                 await tx.automationTrigger.create({ data: {
                     ...value, id: input.triggerId, automationId: owner.id, kind: 'pluginEvent',
                     sourceSelectorId: randomUUID(),
-                } });
+                }, select: { id: true } });
             }
         }
         await publishHomeMonitorTriggerMutationInTx(tx, owner, input.triggerId, now);

@@ -87,8 +87,13 @@ function write(
   pins: readonly WorkflowPinnedOutput[],
 ): void {
   const key = storageKey(scope, workflowId);
-  if (pins.length === 0) getStorage().delete(key);
-  else getStorage().set(key, JSON.stringify(pins));
+  const storage = getStorage();
+  if (pins.length === 0) {
+    if (storage.getString(key) !== undefined) storage.delete(key);
+  } else {
+    const serialized = JSON.stringify(pins);
+    if (storage.getString(key) !== serialized) storage.set(key, serialized);
+  }
   snapshots.set(key, pins.length === 0 ? EMPTY_PINS : pins);
   for (const listener of listeners) listener();
 }

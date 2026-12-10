@@ -10,6 +10,7 @@ import {
     type DaemonNpmRegistryProfilesGetResponseV1,
 } from '@happier-dev/protocol/rpc';
 
+import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 
 type RpcOptions = Readonly<{
@@ -39,6 +40,12 @@ export async function machineNpmRegistryProfilesGet(
         timeoutMs: options.timeoutMs,
         method: RPC_METHODS.DAEMON_NPM_REGISTRY_PROFILES_GET,
         payload,
+        readAdmission: createMachineRpcReadAdmission([
+            RPC_METHODS.DAEMON_NPM_REGISTRY_PROFILES_GET,
+            machineId,
+            options.serverId ?? null,
+            options.accountId ?? null,
+        ]),
     });
     if (isRpcMethodNotFoundResult(response)) return { status: 'error', code: 'unavailable', retryable: false };
     return DaemonNpmRegistryProfilesGetResponseV1Schema.parse(response);

@@ -88,7 +88,7 @@ export async function attachDiscussionFollowSourceInTx(tx: Tx, input: Readonly<{
         destinationSessionId: input.destinationSessionId, sourceDiscussionId: input.discussionId, relation: 'follower' } },
         create: { sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'discussion', discussionId: input.discussionId }),
             sourceDiscussionId: input.discussionId, destinationSessionId: input.destinationSessionId,
-            relation: 'follower', policyJson: serializeFollowPolicyV1(defaults.discussionReceivePolicy), deliveredTranscriptSeq: discussion.messageSeq }, update: {} });
+            relation: 'follower', policyJson: serializeFollowPolicyV1(defaults.discussionReceivePolicy), deliveredTranscriptSeq: discussion.messageSeq }, update: {}, select: { sourceKey: true } });
     await invalidateSessionRelationProjectionsInTx(tx, [input.destinationSessionId]);
 }
 

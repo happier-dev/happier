@@ -803,7 +803,7 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
             telemetryPublicationAccountIds ? new Map([[deliveredTelemetry.machineId, telemetryPublicationAccountIds]]) : undefined);
     }
     if (input.expectedTargetLinkRevision !== undefined) {
-        await tx.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: input.servingDeploymentId ?? row.id, state: 'deployed', revision: { increment: 1 } } });
+        await tx.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: input.servingDeploymentId ?? row.id, state: 'deployed', revision: { increment: 1 } }, select: { id: true } });
         // The signed uniform receipt and Domain owner jointly prove joining readiness.
         if (activatesJoining) {
             await tx.deploymentTargetLinkMachine.updateMany({ where: { targetLinkId: link.id, state: 'joining' }, data: { state: 'active' } });
@@ -816,7 +816,7 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     }
     if (input.teardownProof && completeTeardown) {
         await tx.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: null,
-            state: input.teardownProof.retainedProviderResource ? 'provisioned' : 'configured', revision: { increment: 1 } } });
+            state: input.teardownProof.retainedProviderResource ? 'provisioned' : 'configured', revision: { increment: 1 } }, select: { id: true } });
         if (removeEnvironment) {
             const removed = await removeAdmittedDeploymentEnvironmentInTx(tx, { environment: loaded.row,
                 source: loaded.source, now, knownAccountIds: accountIds, revokeAppMachines, forwardManagedWebhook });

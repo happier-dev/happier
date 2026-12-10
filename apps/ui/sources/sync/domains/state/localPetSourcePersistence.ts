@@ -67,10 +67,12 @@ export function loadLocalPetSourcesBySourceKey(): Record<string, LocalPetSourceM
 export function saveLocalPetSourcesBySourceKey(sources: Record<string, LocalPetSourceMetadata>): void {
     const mmkv = getPersistenceStorage();
     const parsed = parseLocalPetSourcesBySourceKey(sources);
+    const key = localPetSourcesBySourceKeyKey();
     if (Object.keys(parsed).length === 0) {
-        mmkv.delete(localPetSourcesBySourceKeyKey());
+        if (mmkv.getString(key) !== undefined) mmkv.delete(key);
         return;
     }
 
-    mmkv.set(localPetSourcesBySourceKeyKey(), JSON.stringify(parsed));
+    const serialized = JSON.stringify(parsed);
+    if (mmkv.getString(key) !== serialized) mmkv.set(key, serialized);
 }

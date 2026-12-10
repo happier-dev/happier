@@ -40,7 +40,7 @@ export async function completeAccountScopedResealInTx(
     );
     if (!await verifySelectedCredentialResealRevisionsInTx(tx, accountId, fence, request.credentials)) return false;
 
-    await tx.account.update({ where: { id: accountId }, data: { accountScopedResealComplete: true } });
+    await tx.account.update({ where: { id: accountId }, data: { accountScopedResealComplete: true }, select: { id: true } });
     await markAccountChanged(tx, { accountId, kind: 'account', entityId: 'self' });
     await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);
     return true;

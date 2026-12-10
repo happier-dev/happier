@@ -44,7 +44,7 @@ export async function writeTeamPlanStateInTx(
     const changedEntitlement = next.paidSeats !== current.paidSeats || !sameDate(next.planEndsAt, current.planEndsAt);
     const changedBillingBlocked = next.planVoiceBillingBlocked !== current.planVoiceBillingBlocked;
     if (changedEntitlement) await lockAlwaysOnCapacityInTx(tx, accountIds);
-    await tx.team.update({ where: { id: teamId }, data: next });
+    await tx.team.update({ where: { id: teamId }, data: next, select: { id: true } });
     if (changedEntitlement) await resumeParkedHomeMonitorsInTx(tx, accountIds);
     if (changedEntitlement || changedBillingBlocked) afterTx(tx, () => { emitHostedPresetWake({ kind: 'lifecycle' }); });
     await publishTeamChangedInTx(tx, { teamId });
@@ -89,7 +89,7 @@ export async function writeAccountPlanStateInTx(
     const changedEntitlement = data.plan !== undefined || data.planSource !== undefined || data.planEndsAt !== undefined;
     const changedBillingBlocked = data.planVoiceBillingBlocked !== undefined;
     if (changedEntitlement) await lockAlwaysOnCapacityInTx(tx, [accountId]);
-    await tx.account.update({ where: { id: accountId }, data });
+    await tx.account.update({ where: { id: accountId }, data, select: { id: true } });
     if (changedEntitlement) await resumeParkedHomeMonitorsInTx(tx, [accountId]);
     if (changedEntitlement || changedBillingBlocked) afterTx(tx, () => { emitHostedPresetWake({ kind: 'lifecycle' }); });
     await markAccountChangedForPlanInTx(tx, accountId);

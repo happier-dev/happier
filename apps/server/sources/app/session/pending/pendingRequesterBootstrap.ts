@@ -63,7 +63,7 @@ export async function accessPendingRequesterBootstrap(input: Readonly<{
                     || !ownSelfSessions.has(target.sessionId))) continue;
             if (input.request.operation === 'consume') {
                 await tx.sessionPendingMessage.update({ where: { id: row.id },
-                    data: { requesterBootstrap: getActivePrismaRuntime().DbNull } });
+                    data: { requesterBootstrap: getActivePrismaRuntime().DbNull }, select: { id: true } });
                 return { v: 1, ok: true };
             }
             if (bootstrap.success && bootstrap.data.installationId === target.installationId) {

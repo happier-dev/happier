@@ -108,7 +108,7 @@ export function registerMachineDriveReachRoutes(app: Fastify): void {
                 });
                 if (account.machineDriveReach != null) return resolveStoredMachineDriveReach(account.machineDriveReach, null);
             }
-            await tx.account.update({ where: { id: accountId }, data: { machineDriveReach: rule } });
+            await tx.account.update({ where: { id: accountId }, data: { machineDriveReach: rule }, select: { id: true } });
             return rule;
         });
         if (!result) return reply.code(403).send({ error: 'present_user_required' });

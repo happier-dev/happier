@@ -40,7 +40,7 @@ export async function deleteTaskDiscussionInTx(tx: Tx, input: Readonly<{
     await withdrawDiscussionInputRepliesInTx(tx, { discussionId: discussion.id });
     await detachDiscussionFollowSourceInTx(tx, { discussionId: discussion.id });
     await deleteDiscussionMessageReactionsInTx(tx, { discussionId: discussion.id });
-    await tx.discussion.delete({ where: { id: discussion.id } });
+    await tx.discussion.delete({ where: { id: discussion.id }, select: { id: true } });
 
     const audience = [...new Set([input.ownerAccountId, ...input.audienceAccountIds])];
     const cursors = await markDiscussionAudiencesChangedInTx(tx, new Map([[discussion.id, audience]]), true);

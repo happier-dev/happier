@@ -168,7 +168,7 @@ async function applyAccountRecoveryRotationInTx(
         accountScopedResealComplete: false,
         pqRecoveryRotationProofV1: { binding: facts, possessionSignature },
         pqRecoveryHistoryCapsule: incomingHistoryBytes,
-    } });
+    }, select: { id: true } });
     // Pairing approvers re-check their signed credential under this same fence.
     await tx.authPairingSession.deleteMany({ where: { accountId, flow: 'direct_qr' } });
     await tx.accountAuthRequest.deleteMany({ where: { responseAccountId: accountId } });

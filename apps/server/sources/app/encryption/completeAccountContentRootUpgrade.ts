@@ -65,7 +65,7 @@ export async function completeAccountContentRootUpgradeInTx(
 
     for await (const _ of findBlockingMachineReadersInTx(tx, accountId, account.legacySignInsRevoked, proof)) return false;
 
-    await tx.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: account.accountScopedWriteV2At ?? new Date() } });
+    await tx.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: account.accountScopedWriteV2At ?? new Date() }, select: { id: true } });
     await markAccountChanged(tx, { accountId, kind: "account", entityId: "self" });
     await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);
     return true;

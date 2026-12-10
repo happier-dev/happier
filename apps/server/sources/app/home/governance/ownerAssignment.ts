@@ -54,6 +54,7 @@ export async function claimHomeOwnerInTx(
     await tx.account.update({
         where: { id: target.accountId },
         data: { homeRole: "owner" },
+        select: { id: true },
     });
     await recordHomeAdministrationEventInTx(tx, {
         actor: input.via === "claim_code" ? { kind: "account", accountId: target.accountId } : { kind: input.via },

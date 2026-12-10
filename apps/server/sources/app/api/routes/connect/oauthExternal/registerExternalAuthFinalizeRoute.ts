@@ -865,7 +865,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                         usernameProvidedRaw
                             ? { kind: 'manual_set', username: desiredUsername }
                             : { kind: 'identity_fill', suggestion: desiredUsername }, requestHomeEnv);
-                    await tx.account.update({ where: { id: existingAccount.id }, data: { updatedAt: new Date() } });
+                    await tx.account.update({ where: { id: existingAccount.id }, data: { updatedAt: new Date() }, select: { id: true } });
                     await preparedIdentityConnection.connectInTx(tx);
                     if (isTeamAdmission && preparedIdentityConnection.verifiedMailbox) {
                         await upsertVerifiedMailboxEvidenceInTx(tx, {

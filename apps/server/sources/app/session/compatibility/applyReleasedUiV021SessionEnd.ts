@@ -133,6 +133,7 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
                     thinking: false,
                     thinkingAt: new Date(params.observedAt),
                 },
+                select: { id: true },
             });
             await publishSessionProviderBrokerConsumersChangedInTx(tx, params.sessionId);
         }

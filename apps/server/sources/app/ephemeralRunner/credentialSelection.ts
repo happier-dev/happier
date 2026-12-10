@@ -55,6 +55,34 @@ type SelectionPhase =
     | Readonly<{ ok: true; value: CurrentSelection }>
     | Readonly<{ ok: false; reason: Extract<RunnerCredentialSelectionResolutionResponseV1, { status: "unavailable" }>['reason'] }>;
 
+const CREDENTIAL_SELECTION_ACTIVATION_SELECT = {
+    id: true,
+    creatorAccountId: true,
+    state: true,
+    creatorTokenEpoch: true,
+    endpointFactsRecipient: true,
+    activationExpiresAt: true,
+    closeReason: true,
+    endpointFacts: true,
+    review: true,
+    credentialSelection: true,
+    homeServerIdentityId: true,
+    authenticationEvidence: true,
+} as const;
+
+const PLANNED_SELECTION_ACTIVATION_SELECT = {
+    id: true,
+    creatorAccountId: true,
+    state: true,
+    creatorTokenEpoch: true,
+    endpointFactsRecipient: true,
+    activationExpiresAt: true,
+    closeReason: true,
+    endpointFacts: true,
+    review: true,
+    authenticationEvidence: true,
+} as const;
+
 type FrozenSelectionRead =
     | Readonly<{ status: "absent" }>
     | Readonly<{
@@ -72,13 +100,13 @@ async function readFrozenSelection(input: Readonly<{
 }>): Promise<FrozenSelectionRead> {
     try {
         return await inTx(async (tx) => {
-            const initial = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId } });
+            const initial = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId }, select: { creatorAccountId: true } });
             if (!initial || initial.creatorAccountId !== input.creatorAccountId) {
                 return { status: "unavailable", reason: "activation_unavailable" } as const;
             }
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, initial.creatorAccountId, "content");
             await acquireRunnerActivationLockInTx(tx, input.activationId);
-            const fenced = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId } });
+            const fenced = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId }, select: CREDENTIAL_SELECTION_ACTIVATION_SELECT });
             if (!fenced || fenced.creatorAccountId !== input.creatorAccountId) {
                 return { status: "unavailable", reason: "activation_unavailable" } as const;
             }
@@ -173,13 +201,13 @@ async function freezeSelection(input: Readonly<{
 }>): Promise<RunnerCredentialSelectionResolutionResponseV1> {
     try {
         return await inTx(async (tx) => {
-            const initial = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId } });
+            const initial = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId }, select: { creatorAccountId: true } });
             if (!initial || initial.creatorAccountId !== input.creatorAccountId) {
                 return { v: 1, status: "unavailable", reason: "activation_unavailable" } as const;
             }
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, initial.creatorAccountId, "content");
             await acquireRunnerActivationLockInTx(tx, input.activationId);
-            const fenced = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId } });
+            const fenced = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId }, select: CREDENTIAL_SELECTION_ACTIVATION_SELECT });
             if (!fenced || fenced.creatorAccountId !== input.creatorAccountId) {
                 return { v: 1, status: "unavailable", reason: "activation_unavailable" } as const;
             }
@@ -248,6 +276,7 @@ async function freezeSelection(input: Readonly<{
             await tx.ephemeralRunnerActivation.update({
                 where: { id: row.id },
                 data: { credentialSelection: stored },
+                select: { id: true },
             });
             const displayFacts = await readRunnerConsentDisplayFactsInTx({
                 tx,
@@ -380,13 +409,13 @@ async function readCurrentSelection(input: Readonly<{
 }>): Promise<SelectionPhase> {
     try {
         return await inTx(async (tx) => {
-            const initial = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId } });
+            const initial = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId }, select: { creatorAccountId: true } });
             if (!initial || initial.creatorAccountId !== input.creatorAccountId) {
                 return { ok: false, reason: "activation_unavailable" } as const;
             }
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, initial.creatorAccountId, "content");
             await acquireRunnerActivationLockInTx(tx, input.activationId);
-            const fenced = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId } });
+            const fenced = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId }, select: PLANNED_SELECTION_ACTIVATION_SELECT });
             if (!fenced || fenced.creatorAccountId !== input.creatorAccountId) {
                 return { ok: false, reason: "activation_unavailable" } as const;
             }

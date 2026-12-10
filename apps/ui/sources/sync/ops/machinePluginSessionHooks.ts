@@ -9,7 +9,9 @@ import type {
     PluginSessionHookUninstallResponseV1,
 } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 
+import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
 type PluginSessionHookActionId =
     | 'plugins.sessionHooks.status.get'
@@ -64,6 +66,17 @@ async function executeMachinePluginSessionHookAction<
         ...(accountId ? { accountId } : {}),
         method,
         payload,
+        ...(actionId === 'plugins.sessionHooks.status.get'
+            ? {
+                readAdmission: createMachineRpcReadAdmission([
+                    method,
+                    payload.machineId,
+                    serverId ?? null,
+                    accountId ?? null,
+                    stableJsonStringify(payload),
+                ]),
+            }
+            : {}),
         ...(signal ? { signal } : {}),
     });
     return spec.outputSchema.parse(response) as TOutput;

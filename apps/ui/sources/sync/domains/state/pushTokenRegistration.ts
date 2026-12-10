@@ -52,6 +52,7 @@ function safeLocalStorageGetString(key: string): string | null {
 function safeLocalStorageSetString(key: string, value: string): void {
     try {
         if (typeof window?.localStorage?.setItem === 'function') {
+            if (safeLocalStorageGetString(key) === value) return;
             window.localStorage.setItem(key, value);
         }
     } catch {
@@ -62,6 +63,7 @@ function safeLocalStorageSetString(key: string, value: string): void {
 function safeLocalStorageDelete(key: string): void {
     try {
         if (typeof window?.localStorage?.removeItem === 'function') {
+            if (safeLocalStorageGetString(key) === null) return;
             window.localStorage.removeItem(key);
         }
     } catch {
@@ -88,7 +90,10 @@ function setGenerationRawValue(value: string): void {
         safeLocalStorageSetString(LOCAL_STORAGE_KEY_EXPO_PUSH_TOKEN_GENERATION, value);
         return;
     }
-    getStorage().set(KEY_EXPO_PUSH_TOKEN_GENERATION, value);
+    const storage = getStorage();
+    if (storage.getString(KEY_EXPO_PUSH_TOKEN_GENERATION) !== value) {
+        storage.set(KEY_EXPO_PUSH_TOKEN_GENERATION, value);
+    }
 }
 
 function deleteLegacyRawValue(): void {
@@ -96,7 +101,10 @@ function deleteLegacyRawValue(): void {
         safeLocalStorageDelete(LOCAL_STORAGE_KEY_LAST_EXPO_PUSH_TOKEN);
         return;
     }
-    getStorage().delete(KEY_LAST_EXPO_PUSH_TOKEN);
+    const storage = getStorage();
+    if (storage.getString(KEY_LAST_EXPO_PUSH_TOKEN) !== undefined) {
+        storage.delete(KEY_LAST_EXPO_PUSH_TOKEN);
+    }
 }
 
 function normalizeToken(value: unknown): string | null {
@@ -172,6 +180,7 @@ export function clearLastRegisteredExpoPushToken(): void {
         safeLocalStorageDelete(LOCAL_STORAGE_KEY_EXPO_PUSH_TOKEN_GENERATION);
         return;
     }
-    getStorage().delete(KEY_LAST_EXPO_PUSH_TOKEN);
-    getStorage().delete(KEY_EXPO_PUSH_TOKEN_GENERATION);
+    const storage = getStorage();
+    if (storage.getString(KEY_LAST_EXPO_PUSH_TOKEN) !== undefined) storage.delete(KEY_LAST_EXPO_PUSH_TOKEN);
+    if (storage.getString(KEY_EXPO_PUSH_TOKEN_GENERATION) !== undefined) storage.delete(KEY_EXPO_PUSH_TOKEN_GENERATION);
 }

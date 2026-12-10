@@ -103,12 +103,14 @@ export function writeCachedMachineDoctorSnapshot(input: Readonly<{ serverId: str
         cachedAt: input.cachedAt,
         snapshot,
     });
-    getStorage().set(key, raw);
+    const storage = getStorage();
+    if (storage.getString(key) !== raw) storage.set(key, raw);
     decodedCache.set(key, { raw, value: { cachedAt: input.cachedAt, snapshot } });
 }
 
 export function clearCachedMachineDoctorSnapshot(input: Readonly<{ serverId: string; machineId: string; accountId?: string | null }>): void {
     const key = buildMachineDoctorSnapshotCacheKey(input);
     decodedCache.delete(key);
-    getStorage().delete(key);
+    const storage = getStorage();
+    if (storage.getString(key) !== undefined) storage.delete(key);
 }

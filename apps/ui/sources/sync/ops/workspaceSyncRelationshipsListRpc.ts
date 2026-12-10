@@ -4,7 +4,9 @@ import { resolveWorkspaceSyncReadControllerV1 } from '@happier-dev/protocol/work
 
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
+import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 /** Read placement comes from the captured Account's rows, never the focused Home's cache. */
@@ -25,11 +27,19 @@ export async function listWorkspaceSyncRelationshipsOnController(request: Readon
         workspaceRefs: rows?.workspaceRefs ?? [], relationships: rows?.relationships ?? [],
     });
     account.assertCurrent();
+    const payload = { ...(input.workspaceRefId ? { workspaceRefId: input.workspaceRefId } : {}),
+        ...(input.relationshipIds === undefined ? {} : { relationshipIds: input.relationshipIds }) };
     const result = await machineRpcWithServerScope<WorkspaceSyncRelationshipsListActionOutputV1, unknown>({
         serverId: account.serverId, accountId: account.accountId, machineId: controllerMachineId,
         method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST,
-        payload: { ...(input.workspaceRefId ? { workspaceRefId: input.workspaceRefId } : {}),
-            ...(input.relationshipIds === undefined ? {} : { relationshipIds: input.relationshipIds }) },
+        payload,
+        readAdmission: createMachineRpcReadAdmission([
+            RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST,
+            account.serverId,
+            account.accountId,
+            controllerMachineId,
+            stableJsonStringify(payload),
+        ]),
         ...(signal ? { signal } : {}),
     });
     account.assertCurrent();
