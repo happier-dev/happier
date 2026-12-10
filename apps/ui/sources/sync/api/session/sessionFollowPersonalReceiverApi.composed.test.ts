@@ -6,10 +6,13 @@ import { SessionFollowObserveAccountSourceRoutesRequestV1Schema, SessionFollowOb
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { createPlainSessionByIdResponseFixture, createLockedEncryptedSessionByIdResponseFixture,
     createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { standardCleanup } from '@/dev/testkit';
+
+vi.mock('socket.io-client', async importOriginal =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 const homes = createHomeGovernanceHarness();
 const sessionBatchBoundary = createSessionReadBatchFetchBoundary(homes.request);
@@ -25,6 +28,7 @@ installDisconnectedServerSocketBoundary();
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { apiSocket } = await import('@/sync/api/session/apiSocket');
 const { readSessionFollowRuleInputs } = await import('./sessionFollowRulesApi');
 const { visitSessionFollowPersonalReceiverOriginals } = await import('./sessionFollowPersonalReceiverApi');
 const initial = getStorage().getState();
@@ -72,10 +76,14 @@ async function prepare({ locked = false, followOnlyLastMessage = false, failNext
             })),
             receiverEvaluation: { ownerAccountId: 'bob', production: 'source' } } };
     } });
+    const credentials = { token: createAccountTokenForTests('alice', { currentAccount: true }) };
     restored = await restoreServerAccountForTest({ serverUrl, accountId: 'alice',
-        credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) }, request: boundary.request,
+        credentials, request: boundary.request,
         ...(connected ? { configureSocket: configureConnectedServerSocketBoundary } : {}) });
     await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
+    if (connected) {
+        await waitForHomeGovernance(() => expect(apiSocket.getAccountEncryptionObservationBinding(credentials)?.peek()).toBeTruthy());
+    }
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Missing fixture Account lifetime');
     const snapshot = await readSessionFollowRuleInputs(serverId);
