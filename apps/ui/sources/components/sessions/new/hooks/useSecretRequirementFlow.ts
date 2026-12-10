@@ -202,7 +202,9 @@ export function useSecretRequirementFlow(params: Readonly<{
                 allowSessionOnly: true,
                 onResolve: handleResolve,
             },
-            onRequestClose: () => handleResolve({ action: 'cancel' }),
+            onDismissRequest: (reason) => {
+                if (reason === 'shared') void handleResolve({ action: 'cancel' });
+            },
             closeOnBackdrop: true,
         });
     }, [
