@@ -30,9 +30,50 @@ const poolListenersByStyle: Record<PierreDiffPresentationStyle, Set<() => void>>
     split: new Set(),
 };
 
+const activeConsumersByStyle: Record<PierreDiffPresentationStyle, number> = {
+    unified: 0,
+    split: 0,
+};
+
+const teardownScheduledByStyle: Record<PierreDiffPresentationStyle, boolean> = {
+    unified: false,
+    split: false,
+};
+
+function scheduleIdleWorkerPoolTeardown(style: PierreDiffPresentationStyle): void {
+    if (teardownScheduledByStyle[style]) return;
+    teardownScheduledByStyle[style] = true;
+    queueMicrotask(() => {
+        teardownScheduledByStyle[style] = false;
+        if (activeConsumersByStyle[style] > 0) return;
+        const idlePool = poolByStyle[style];
+        if (!idlePool) return;
+        poolByStyle[style] = undefined;
+        poolThemeKeyByStyle[style] = undefined;
+        idlePool.terminate();
+    });
+}
+
+export function retainPierreDiffWorkerPool(style: PierreDiffPresentationStyle): () => void {
+    activeConsumersByStyle[style] += 1;
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        activeConsumersByStyle[style] = Math.max(0, activeConsumersByStyle[style] - 1);
+        if (activeConsumersByStyle[style] === 0) {
+            scheduleIdleWorkerPoolTeardown(style);
+        }
+    };
+}
+
 export function subscribePierreDiffWorkerPool(style: PierreDiffPresentationStyle, listener: () => void): () => void {
     poolListenersByStyle[style].add(listener);
-    return () => { poolListenersByStyle[style].delete(listener); };
+    const release = retainPierreDiffWorkerPool(style);
+    return () => {
+        poolListenersByStyle[style].delete(listener);
+        release();
+    };
 }
 
 export function getPierreDiffWorkerPoolFailed(style: PierreDiffPresentationStyle): boolean {
@@ -107,6 +148,7 @@ export function getPierreDiffWorkerPool(params?: Readonly<{ style?: PierreDiffPr
                 totalASTLRUCacheSize: config.totalASTLRUCacheSize,
                 onWorkerError: (event) => {
                     event.preventDefault();
+                    if (poolByStyle[style] !== created) return;
                     failWorkerPool(style, event);
                 },
             },
@@ -124,8 +166,12 @@ export function getPierreDiffWorkerPool(params?: Readonly<{ style?: PierreDiffPr
         poolByStyle[style] = created;
         poolThemeKeyByStyle[style] = themeKey;
         void created.initialize().then(() => {
+            if (poolByStyle[style] !== created) return;
             for (const listener of poolListenersByStyle[style]) listener();
-        }).catch((error: unknown) => failWorkerPool(style, error));
+        }).catch((error: unknown) => {
+            if (poolByStyle[style] !== created) return;
+            failWorkerPool(style, error);
+        });
         return created;
     } catch (error) {
         failWorkerPool(style, error);

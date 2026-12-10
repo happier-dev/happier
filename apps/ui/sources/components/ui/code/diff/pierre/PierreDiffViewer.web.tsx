@@ -25,7 +25,7 @@ import { extractUnifiedDiffForSingleFile } from '@/scm/diff/extractUnifiedDiffFo
 
 import type { DiffViewerProps } from '../diffViewerTypes';
 import { ensureHappierPierreThemeRegistered, resolveHappierPierreThemeIds } from './pierreThemeRegistry.web';
-import { getPierreDiffWorkerPool, getPierreDiffWorkerPoolFailed, subscribePierreDiffWorkerPool } from './pierreWorkerPool.web';
+import { getPierreDiffWorkerPool, getPierreDiffWorkerPoolFailed, retainPierreDiffWorkerPool, subscribePierreDiffWorkerPool } from './pierreWorkerPool.web';
 import { buildPierreDiffOptionsBase } from './buildPierreDiffOptionsBase.web';
 import { pierreTextDiffContents } from './pierreTextDiffContents';
 import { resolvePierreLanguageOverride } from './resolvePierreLanguageOverride.web';
@@ -604,9 +604,11 @@ function completePatchFromBase(parsed: FileDiffMetadata, patch: string, baseText
  */
 export function preparePierreDiffRenderer(params: Readonly<{
     style: 'unified' | 'split'; isDark: boolean; colors?: Record<string, unknown> | null;
-}>): void {
+}>): () => void {
+    const release = retainPierreDiffWorkerPool(params.style);
     ensureHappierPierreThemeRegistered({ isDark: params.isDark, colors: params.colors });
     getPierreDiffWorkerPool({ style: params.style, themeIds: resolveHappierPierreThemeIds({ isDark: params.isDark, colors: params.colors }) });
+    return release;
 }
 
 export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {

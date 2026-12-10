@@ -34,10 +34,20 @@ export function usePierreDiffRendererPreload(enabled: boolean): void {
     React.useEffect(() => {
         if (!active) return;
         let current = true;
-        // A failed load is the body's to report: RetryableLazy surfaces it where a body loads the renderer.
-        loadPierreRenderer().then((renderer) => {
-            if (current) renderer.preparePierreDiffRenderer({ style, isDark: theme.dark === true, colors: theme.colors });
-        }, () => {});
-        return () => { current = false; };
+        let release: (() => void) | null = null;
+        const loaded = getLoadedPierreRenderer();
+        if (loaded) {
+            release = loaded.preparePierreDiffRenderer({ style, isDark: theme.dark === true, colors: theme.colors });
+        } else {
+            // A failed load is the body's to report: RetryableLazy surfaces it where a body loads the renderer.
+            loadPierreRenderer().then((renderer) => {
+                if (current) release = renderer.preparePierreDiffRenderer({ style, isDark: theme.dark === true, colors: theme.colors });
+            }, () => {});
+        }
+        return () => {
+            current = false;
+            release?.();
+            release = null;
+        };
     }, [active, style, theme]);
 }
