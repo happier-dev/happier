@@ -19,22 +19,65 @@ import { createAuthoringMemorySync } from '@/sync/engine/authoringMemory/authori
 export function createApiAuthoringMemoryTransport(options: Readonly<{
     request(path: string, init?: RequestInit): Promise<Response>;
 }>): AuthoringMemoryTransport {
-    async function request(path: string, init?: RequestInit): Promise<unknown> {
-        const response = await options.request(path, init);
-        // CAS conflicts are typed successful domain outcomes, not transport retries.
-        if (!response.ok && response.status !== 409) {
-            const message = `Authoring memory request failed (${response.status})`;
-            // List, read and mutate share the protocol's storage-unavailable response.
-            if (response.status === 503) throw new RetryableServerResponseError(response.status, message);
-            throw new Error(message);
+    const inFlightReads = new Map<string, Promise<unknown>>();
+    const conditionalCache = new Map<string, Readonly<{ etag: string; value: unknown }>>();
+
+    async function readConditional<T>(targetPath: string, parse: (value: unknown) => T): Promise<T> {
+        const existing = inFlightReads.get(targetPath);
+        if (existing) return await (existing as Promise<T>);
+        const task = (async () => {
+            const cached = conditionalCache.get(targetPath);
+            const response = await options.request(
+                targetPath,
+                cached ? { headers: { 'If-None-Match': cached.etag } } : undefined,
+            );
+            if (response.status === 304 && cached) {
+                return cached.value as T;
+            }
+            if (!response.ok && response.status !== 409) {
+                if (response.status === 401 || response.status === 403 || response.status === 404) {
+                    conditionalCache.delete(targetPath);
+                }
+                const message = `Authoring memory request failed (${response.status})`;
+                if (response.status === 503) throw new RetryableServerResponseError(response.status, message);
+                throw new Error(message);
+            }
+            const parsed = parse(await response.json());
+            const responseEtag = response.headers.get('etag');
+            if (response.ok && responseEtag) {
+                conditionalCache.set(targetPath, { etag: responseEtag, value: parsed });
+            } else {
+                conditionalCache.delete(targetPath);
+            }
+            return parsed;
+        })();
+        inFlightReads.set(targetPath, task);
+        try { return await task; }
+        finally { if (inFlightReads.get(targetPath) === task) inFlightReads.delete(targetPath); }
+    }
+
+    async function requestMutation(targetPath: string, init: RequestInit): Promise<unknown> {
+        conditionalCache.clear();
+        inFlightReads.clear();
+        try {
+            const response = await options.request(targetPath, init);
+            // CAS conflicts are typed successful domain outcomes, not transport retries.
+            if (!response.ok && response.status !== 409) {
+                const message = `Authoring memory request failed (${response.status})`;
+                // List, read and mutate share the protocol's storage-unavailable response.
+                if (response.status === 503) throw new RetryableServerResponseError(response.status, message);
+                throw new Error(message);
+            }
+            return await response.json();
+        } finally {
+            conditionalCache.clear();
         }
-        return await response.json();
     }
     const path = (key: string) => `${AUTHORING_MEMORY_ROUTE_V1}/${encodeURIComponent(key)}`;
     return {
-        list: async () => AuthoringMemoryListResponseV1Schema.parse(await request(AUTHORING_MEMORY_ROUTE_V1)),
-        read: async (key) => AuthoringMemoryReadResponseV1Schema.parse(await request(path(key))),
-        mutate: async (key, expectedRevision, content) => AuthoringMemoryMutationResponseV1Schema.parse(await request(path(key), {
+        list: async () => await readConditional(AUTHORING_MEMORY_ROUTE_V1, value => AuthoringMemoryListResponseV1Schema.parse(value)),
+        read: async (key) => await readConditional(path(key), value => AuthoringMemoryReadResponseV1Schema.parse(value)),
+        mutate: async (key, expectedRevision, content) => AuthoringMemoryMutationResponseV1Schema.parse(await requestMutation(path(key), {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(AuthoringMemoryMutationRequestV1Schema.parse({ expectedRevision, content })),
         })),

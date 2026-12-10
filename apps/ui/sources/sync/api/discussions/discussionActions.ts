@@ -97,6 +97,7 @@ type AdapterOptions = Readonly<{
     attachmentSources?: readonly PreparedAttachmentSource[];
     mutationKeyContext?: DiscussionMutationKeyContext;
     assertCurrent?: () => void;
+    conditionalCacheOwner?: object;
 }>;
 function failure(errorCode: string) { return { ok: false as const, errorCode, error: errorCode }; }
 function refusal(code: string): Error & { code: string } { return Object.assign(new Error(code), { code }); }
@@ -107,26 +108,58 @@ async function readJson(options: AdapterOptions, actionId: DiscussionActionIdV1,
     const body = bodyOverride ?? bound.body;
     return readTransportJson(options, bound.path, bound.method, body, signal, false, accept);
 }
+const discussionGetEtagCache = new WeakMap<object, Map<string, Readonly<{ etag: string; payload: unknown }>>>();
+
 async function readTransportJson(options: AdapterOptions, path: string, method: string, body: unknown, signal?: AbortSignal,
     recipientKeyPublication = false, accept?: string, errorSchema: Pick<typeof DiscussionReactionErrorResponseV1Schema, 'safeParse'> = DiscussionErrorResponseV1Schema): Promise<unknown> {
     signal?.throwIfAborted();
+    const isConditionalGet = method === 'GET' && body === undefined && !recipientKeyPublication;
+    const cacheOwner = options.conditionalCacheOwner ?? options.request;
+    if (!isConditionalGet) {
+        discussionGetEtagCache.delete(cacheOwner);
+    }
+    let cacheMap = isConditionalGet ? discussionGetEtagCache.get(cacheOwner) : undefined;
+    const cacheKey = isConditionalGet ? JSON.stringify([options.scope.serverId, options.scope.accountId, path, accept ?? '']) : '';
+    const cached = isConditionalGet ? cacheMap?.get(cacheKey) : undefined;
+    const headers: Record<string, string> = {
+        ...(accept ? { Accept: accept } : {}),
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(cached ? { 'If-None-Match': cached.etag } : {}),
+    };
     const init = { method,
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        ...(accept || body !== undefined ? { headers: {
-            ...(accept ? { Accept: accept } : {}),
-            ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-        } } : {}), signal };
+        ...(Object.keys(headers).length > 0 ? { headers } : {}), signal };
     const response = recipientKeyPublication
         ? await publishRecipientKeyEnvelopes(() => requestDiscussionHttp(options, path, init), signal)
         : await requestDiscussionHttp(options, path, init);
+    if (isConditionalGet && response.status === 304 && cached) {
+        return cached.payload;
+    }
     const payload: unknown = await response.json().catch(() => null);
     if (!response.ok) {
+        if (isConditionalGet && (response.status === 401 || response.status === 403 || response.status === 404)) {
+            cacheMap?.delete(cacheKey);
+        }
         const cause = payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined;
         if (isDemoUnavailable(payload) || isDemoUnavailable(cause)) throw refusal(DEMO_UNAVAILABLE);
         const parsed = errorSchema.safeParse(payload);
         const transient = readTransientAvailabilityFailure(cause);
         throw Object.assign(refusal(transient?.code ?? (parsed.success ? parsed.data.error : response.status === 404 ? 'unsupported_action' : 'outcome_unknown')),
             { status: response.status });
+    }
+    if (isConditionalGet) {
+        const responseEtag = response.headers.get('etag');
+        if (responseEtag) {
+            if (!cacheMap) {
+                cacheMap = new Map();
+                discussionGetEtagCache.set(cacheOwner, cacheMap);
+            }
+            cacheMap.set(cacheKey, { etag: responseEtag, payload });
+        } else {
+            cacheMap?.delete(cacheKey);
+        }
+    } else {
+        discussionGetEtagCache.delete(cacheOwner);
     }
     return payload;
 }
@@ -285,6 +318,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 }
             }
             if (actionId === DISCUSSION_REACTION_MUTATE_ACTION_ID_V1) {
+                discussionGetEtagCache.delete(options.conditionalCacheOwner ?? options.request);
                 const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
                 const result = await mutateDiscussionMessageReaction(options, args.discussionId, args.messageId, args.change, signal);
                 if (result.kind === 'succeeded') return { ok: true, reactions: result.value };
@@ -452,10 +486,12 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 if (sealed.status !== 'ready') return failure('discussion_encryption_mode_mismatch');
                 body = buildDiscussionMutationRequestBodyV1({ kind: 'rename', titleContent: sealed.content });
             }
-            const dispatchOptions: AdapterOptions = { ...options, request: (path, init) => {
+            const cacheOwner = options.conditionalCacheOwner ?? options.request;
+            const dispatchOptions: AdapterOptions = { ...options, conditionalCacheOwner: cacheOwner, request: (path, init) => {
                 dispatched = true;
                 return options.request(path, init);
             } };
+            if (byteUpload) discussionGetEtagCache.delete(cacheOwner);
             const messageRead = actionId === 'discussion.read' ? DiscussionReadInputV1Schema.parse(input) : undefined;
             const listRead = actionId === 'discussion.list' ? DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.list'].parse(input) : undefined;
             const archiveDemand = listRead?.state === 'active' && listRead.cursor === undefined

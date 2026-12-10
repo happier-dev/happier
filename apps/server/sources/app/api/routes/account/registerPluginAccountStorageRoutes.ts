@@ -8,6 +8,7 @@ import {
 } from "@/app/kv/pluginAccountStorage";
 import { readAccountStoredContentCompatibilityForHttpRequest } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { asServerProtocolZod } from "@/app/api/utils/protocolComposableZodAdapter";
 import { isTransactionStorageError } from '@/storage/transactionErrors';
 
@@ -74,6 +75,7 @@ export function registerPluginAccountStorageRoutes(app: Fastify): void {
             params: PluginAccountStorageRouteParamsSchema,
             response: {
                 200: PluginAccountStorageReadResponseV1Schema,
+                304: z.undefined(),
                 400: InvalidParamsSchema,
                 503: PluginAccountStorageUnavailableV1Schema,
                 500: InternalErrorSchema,
@@ -90,7 +92,7 @@ export function registerPluginAccountStorageRoutes(app: Fastify): void {
             });
             const response = readResponseForStorageResult(result);
             if (response === null) return reply.code(503).send(unavailable());
-            return reply.send(response);
+            return sendJsonWithHttpEntityTag(request, reply, response);
         } catch (error) {
             if (isTransactionStorageError(error)) return reply.code(503).send(unavailable());
             return reply.code(500).send({ error: "internal" });

@@ -7,6 +7,7 @@ import {
     readPluginDeclarativeSettings,
 } from "@/app/kv/pluginDeclarativeSettingsStorage";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { asServerProtocolZod } from "@/app/api/utils/protocolComposableZodAdapter";
 import { isTransactionStorageError } from '@/storage/transactionErrors';
 
@@ -53,6 +54,7 @@ export function registerPluginAccountSettingsRoutes(app: Fastify): void {
             params: PluginAccountSettingsRouteParamsSchema,
             response: {
                 200: PluginAccountSettingsReadResponseV1Schema,
+                304: z.undefined(),
                 400: InvalidParamsSchema,
                 503: PluginAccountSettingsStorageUnavailableV1Schema,
                 500: InternalErrorSchema,
@@ -68,7 +70,7 @@ export function registerPluginAccountSettingsRoutes(app: Fastify): void {
             if (response === null) {
                 return reply.code(503).send(unavailable());
             }
-            return reply.send(response);
+            return sendJsonWithHttpEntityTag(request, reply, response);
         } catch (error) {
             if (isTransactionStorageError(error)) return reply.code(503).send(unavailable());
             return reply.code(500).send({ error: "internal" });

@@ -191,8 +191,64 @@ const artifactDetailReads = createScopedBatchResolutionSingleFlight<ArtifactRead
 const artifactOpaqueReads = createScopedResolutionSingleFlight<Artifact>();
 const artifactInventoryReads = createScopedResolutionSingleFlight<ArtifactListPage<ArtifactListItem>>();
 
+
+type ConditionalCacheEntry<T> = Readonly<{ etag: string; value: T }>;
+const objectScopedArtifactListEtags = new WeakMap<object, Map<string, ConditionalCacheEntry<ArtifactListPage<ArtifactListItem>>>>();
+const objectScopedArtifactDetailEtags = new WeakMap<object, Map<string, ConditionalCacheEntry<Artifact>>>();
+let activeArtifactListEtags: { scopeKey: string; entries: Map<string, ConditionalCacheEntry<ArtifactListPage<ArtifactListItem>>> } | null = null;
+let activeArtifactDetailEtags: { scopeKey: string; entries: Map<string, ConditionalCacheEntry<Artifact>> } | null = null;
+
+function resolveArtifactConditionalStore<T>(
+    objectStore: WeakMap<object, Map<string, ConditionalCacheEntry<T>>>,
+    kind: 'list' | 'detail',
+    opts: Pick<ArtifactApiOptions, 'request' | 'readTransport'>,
+): Map<string, ConditionalCacheEntry<T>> | null {
+    const objectKey: object | undefined = (opts.readTransport?.scope && typeof opts.readTransport.scope === 'object')
+        ? opts.readTransport.scope
+        : opts.readTransport ?? opts.request;
+    if (objectKey) {
+        let map = objectStore.get(objectKey);
+        if (!map) {
+            map = new Map();
+            objectStore.set(objectKey, map);
+        }
+        return map;
+    }
+    const active = getActiveServerSnapshot();
+    const scopeKey = JSON.stringify([active.serverId, active.serverUrl, active.generation]);
+    if (kind === 'list') {
+        if (!activeArtifactListEtags || activeArtifactListEtags.scopeKey !== scopeKey) {
+            activeArtifactListEtags = { scopeKey, entries: new Map() };
+        }
+        return activeArtifactListEtags.entries as Map<string, ConditionalCacheEntry<T>>;
+    }
+    if (!activeArtifactDetailEtags || activeArtifactDetailEtags.scopeKey !== scopeKey) {
+        activeArtifactDetailEtags = { scopeKey, entries: new Map() };
+    }
+    return activeArtifactDetailEtags.entries as Map<string, ConditionalCacheEntry<T>>;
+}
+
+function invalidateArtifactConditionalStores(opts: Pick<ArtifactApiOptions, 'serverId' | 'request' | 'readTransport'>) {
+    if (opts.readTransport) {
+        objectScopedArtifactListEtags.delete(opts.readTransport);
+        objectScopedArtifactDetailEtags.delete(opts.readTransport);
+        if (opts.readTransport.scope && typeof opts.readTransport.scope === 'object') {
+            objectScopedArtifactListEtags.delete(opts.readTransport.scope);
+            objectScopedArtifactDetailEtags.delete(opts.readTransport.scope);
+        }
+    }
+    if (opts.request) {
+        objectScopedArtifactListEtags.delete(opts.request);
+        objectScopedArtifactDetailEtags.delete(opts.request);
+    }
+    if (opts.serverId || (!opts.request && !opts.readTransport)) {
+        activeArtifactListEtags = null;
+        activeArtifactDetailEtags = null;
+    }
+}
+
 /** A write may commit even when its acknowledgement is refused or lost. */
-function artifactMutationAttempt<T>(opts: Pick<ArtifactApiOptions, 'serverId' | 'readTransport'>,
+function artifactMutationAttempt<T>(opts: Pick<ArtifactApiOptions, 'serverId' | 'request' | 'readTransport'>,
     operation: () => Promise<T>): Promise<T> {
     const forget = () => {
         if (opts.serverId) invalidateHomeAccountReadJoins(opts.serverId);
@@ -202,6 +258,7 @@ function artifactMutationAttempt<T>(opts: Pick<ArtifactApiOptions, 'serverId' | 
             artifactOpaqueReads.invalidate(scope);
             artifactInventoryReads.invalidate(scope);
         }
+        invalidateArtifactConditionalStores(opts);
     };
     forget();
     return operation().finally(forget);
@@ -602,15 +659,27 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
     if (opts.ownerAccountId !== undefined) query.set('ownerAccountId', opts.ownerAccountId);
     const search = query.toString();
     const key = JSON.stringify(['artifact-inventory', binding.key, resolveAuthCredentialsScopeKey(credentials), search, opts.ownerAccountId, opts.retry ?? 'default']);
+    const conditionalStore = opts.fresh ? null : resolveArtifactConditionalStore(objectScopedArtifactListEtags, 'list', opts);
     const result = await artifactInventoryReads.run(key, async sharedSignal => {
         const run = () => {
             throwIfAborted(sharedSignal);
+            const cached = conditionalStore?.get(key);
             return binding.read(`/v1/artifacts${search ? `?${search}` : ''}`, {
                 signal: sharedSignal,
-                headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
+                headers: {
+                    Authorization: `Bearer ${credentials.token}`,
+                    'Content-Type': 'application/json',
+                    ...(cached ? { 'If-None-Match': cached.etag } : {}),
+                },
             }, async response => {
                 throwIfAborted(sharedSignal);
+                if (response.status === 304 && cached) {
+                    return cached.value;
+                }
                 if (!response.ok) {
+                    if (response.status === 401 || response.status === 403 || response.status === 404) {
+                        conditionalStore?.delete(key);
+                    }
                     if (response.status === 503) {
                         const payload: unknown = await response.clone().json().catch(() => null);
                         if (payload && typeof payload === 'object' && Reflect.get(payload, 'error') === 'artifact_content_unavailable') {
@@ -636,8 +705,17 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
                     throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
                 }
                 const data = items.map(opts.sharedWithTeamId === undefined ? readArtifactResponse : readArtifactListItem);
-                return { items: opts.ownerAccountId === undefined ? data : data.filter(artifact => artifact.ownerAccountId === opts.ownerAccountId),
-                    ...(filtered ? { hasUnclassified: hasUnclassified as boolean } : {}), ...(kindCoverage ? { kindCoverage } : {}) };
+                const page: ArtifactListPage<ArtifactListItem> = {
+                    items: opts.ownerAccountId === undefined ? data : data.filter(artifact => artifact.ownerAccountId === opts.ownerAccountId),
+                    ...(filtered ? { hasUnclassified: hasUnclassified as boolean } : {}),
+                    ...(kindCoverage ? { kindCoverage } : {}),
+                };
+                const responseEtag = response.headers.get('etag');
+                if (conditionalStore) {
+                    if (responseEtag) conditionalStore.set(key, { etag: responseEtag, value: page });
+                    else conditionalStore.delete(key);
+                }
+                return page;
             });
         };
         return opts.retry === 'none' ? run() : backoff(run, { signal: sharedSignal });
@@ -658,18 +736,38 @@ export async function fetchArtifact(
     const binding = captureArtifactReadBinding(opts);
     const key = JSON.stringify(['artifact-opaque-detail', binding.key,
         resolveAuthCredentialsScopeKey(credentials), artifactId, opts.projectSourceId ?? null, opts.retry ?? 'default']);
+    const conditionalStore = opts.fresh ? null : resolveArtifactConditionalStore(objectScopedArtifactDetailEtags, 'detail', opts);
     const result = await artifactOpaqueReads.run(key, async sharedSignal => {
         const run = () => {
             throwIfAborted(sharedSignal);
+            const cached = conditionalStore?.get(key);
             return binding.read(`/v1/artifacts/${artifactId}${opts.projectSourceId ? `?projectSourceId=${encodeURIComponent(opts.projectSourceId)}` : ''}`, {
                 signal: sharedSignal,
-                headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
+                headers: {
+                    Authorization: `Bearer ${credentials.token}`,
+                    'Content-Type': 'application/json',
+                    ...(cached ? { 'If-None-Match': cached.etag } : {}),
+                },
             }, async response => {
                 throwIfAborted(sharedSignal);
-                if (!response.ok) throw await artifactHttpReadError(response, 'Failed to fetch artifact');
+                if (response.status === 304 && cached) {
+                    return cached.value;
+                }
+                if (!response.ok) {
+                    if (response.status === 401 || response.status === 403 || response.status === 404) {
+                        conditionalStore?.delete(key);
+                    }
+                    throw await artifactHttpReadError(response, 'Failed to fetch artifact');
+                }
                 const value: unknown = await response.json();
                 throwIfAborted(sharedSignal);
-                return readArtifactResponse(value);
+                const parsed = readArtifactResponse(value);
+                const responseEtag = response.headers.get('etag');
+                if (conditionalStore) {
+                    if (responseEtag) conditionalStore.set(key, { etag: responseEtag, value: parsed });
+                    else conditionalStore.delete(key);
+                }
+                return parsed;
             });
         };
         return opts.retry === 'none' ? run() : backoff(run, { signal: sharedSignal });

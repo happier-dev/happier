@@ -1,6 +1,8 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
-import { projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
+import { projectSessionTurnWaitingCompatibility, projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
+import { readAccountStoredContentCompatibilityForHttpRequest } from '@/app/clientCompatibility/accountStoredContentCompatibility';
+import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpEntityTag';
 import { z } from "zod/mini";
 import { SESSION_MESSAGE_REACTIONS_PATH, MessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
 import { SESSION_HISTORICAL_TRANSCRIPT_IMPORT_MAX_ITEMS, SessionHistoricalTranscriptImportV3Schema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
@@ -502,6 +504,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
             }))),
             response: {
                 200: SessionTranscriptMessagePageResponseSchema,
+                304: z.undefined(),
                 400: z.looseObject({
                     error: z.string(),
                     code: z.string(),
@@ -526,6 +529,17 @@ export function registerSessionMessageRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         const result = await readSessionMessagePage({ userId: request.userId, sessionId: request.params.sessionId, authentication: readSessionAccessAuthenticationFromRequest(request), query: request.query, previewRequest: request });
+        if (result.status === 200) {
+            const projectedForValidator = projectSessionTurnWaitingCompatibility(
+                result.body,
+                readAccountStoredContentCompatibilityForHttpRequest(request),
+            );
+            const etag = makeHttpEntityTag(JSON.stringify(projectedForValidator));
+            reply.header('etag', etag);
+            if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
+                return reply.code(304).send(undefined);
+            }
+        }
         return reply.code(result.status).send(result.body);
     });
 

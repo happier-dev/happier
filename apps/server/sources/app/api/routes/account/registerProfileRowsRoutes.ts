@@ -10,6 +10,7 @@ import {
 import type { Fastify } from '@/app/api/types';
 import { asServerProtocolZod } from '@/app/api/utils/protocolComposableZodAdapter';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
+import { sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { inReadSnapshot } from '@/storage/inTx';
 import { listProfileRowsInTx, readProfileReferenceGuardInTx, readProfileRowInTx, mutateProfileRows, convertProfileProviders } from '@/app/account/profiles/profileRows';
@@ -27,13 +28,13 @@ export function registerProfileRowsRoutes(app: Fastify): void {
         authentication: readTeamOperationAuthenticationFromRequest(request) })));
     app.get(PROFILE_REFERENCE_GUARD_ROUTE_V1, {
         preHandler: app.authenticate, config,
-        schema: { response: { 200: asServerProtocolZod(ProfileReferenceGuardReadResponseV1Schema) } },
-    }, async (request, reply) => reply.send(await inReadSnapshot(tx => readProfileReferenceGuardInTx(tx, { accountId: request.userId }), { singleStatementRead: true })));
+        schema: { response: { 200: asServerProtocolZod(ProfileReferenceGuardReadResponseV1Schema), 304: z.undefined() } },
+    }, async (request, reply) => sendJsonWithHttpEntityTag(request, reply, await inReadSnapshot(tx => readProfileReferenceGuardInTx(tx, { accountId: request.userId }), { singleStatementRead: true })));
     app.get(PROFILE_ROWS_ROUTE_V1, {
         preHandler: app.authenticate, config,
         schema: { querystring: z.strictObject({ cursor: z.optional(z.string().check(z.refine(value => parseProfilePhysicalKey(value) !== null, 'Invalid Profile cursor'))), limit: z.optional(z.coerce.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER))) }),
-            response: { 200: asServerProtocolZod(ProfileRowsListResponseV1Schema), 400: invalidParams } },
-    }, async (request, reply) => reply.send(await inReadSnapshot(tx => listProfileRowsInTx(tx, { accountId: request.userId,
+            response: { 200: asServerProtocolZod(ProfileRowsListResponseV1Schema), 304: z.undefined(), 400: invalidParams } },
+    }, async (request, reply) => sendJsonWithHttpEntityTag(request, reply, await inReadSnapshot(tx => listProfileRowsInTx(tx, { accountId: request.userId,
         ...(request.query.cursor === undefined ? {} : { cursor: request.query.cursor }),
         ...(request.query.limit === undefined ? {} : { limit: request.query.limit }),
     }))));

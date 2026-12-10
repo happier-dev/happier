@@ -3,6 +3,7 @@ import { z } from "zod/mini";
 
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { asServerProtocolZod } from "@/app/api/utils/protocolComposableZodAdapter";
 import { listAuthoringMemoryInTx, mutateAuthoringMemory, readAuthoringMemoryInTx } from "@/app/kv/authoringMemoryStorage";
 import { inReadSnapshot } from "@/storage/inTx";
@@ -31,6 +32,7 @@ export function registerAuthoringMemoryRoutes(app: Fastify): void {
             params: AuthoringMemoryRouteParamsSchema,
             response: {
                 200: asServerProtocolZod(AuthoringMemoryReadResponseV1Schema),
+                304: z.undefined(),
                 400: InvalidParamsSchema,
                 503: asServerProtocolZod(AuthoringMemoryStorageUnavailableV1Schema),
                 500: InternalErrorSchema,
@@ -41,7 +43,7 @@ export function registerAuthoringMemoryRoutes(app: Fastify): void {
             const result = await inReadSnapshot(tx => readAuthoringMemoryInTx(tx, { accountId: request.userId, key: request.params.key }), { singleStatementRead: true });
             const response = readResponse(result);
             if (response === null) return reply.code(503).send(unavailable());
-            return reply.send(response);
+            return sendJsonWithHttpEntityTag(request, reply, response);
         } catch (error) {
             if (isTransactionStorageError(error)) return reply.code(503).send(unavailable());
             return reply.code(500).send({ error: "internal" });
@@ -78,6 +80,7 @@ export function registerAuthoringMemoryRoutes(app: Fastify): void {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.settings") },
         schema: { response: {
             200: asServerProtocolZod(AuthoringMemoryListResponseV1Schema),
+            304: z.undefined(),
             503: asServerProtocolZod(AuthoringMemoryStorageUnavailableV1Schema),
             500: z.strictObject({ error: z.literal("internal") }),
         } },
@@ -85,7 +88,7 @@ export function registerAuthoringMemoryRoutes(app: Fastify): void {
         try {
             const result = await inReadSnapshot(tx => listAuthoringMemoryInTx(tx, { accountId: request.userId }));
             if (result.status !== "listed") return reply.code(503).send({ error: "authoring_memory_storage_unavailable" });
-            return reply.send({ rows: [...result.rows] });
+            return sendJsonWithHttpEntityTag(request, reply, { rows: [...result.rows] });
         } catch (error) {
             if (isTransactionStorageError(error)) return reply.code(503).send(unavailable());
             return reply.code(500).send({ error: "internal" });

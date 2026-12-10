@@ -61,6 +61,7 @@ import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSch
 import { PendingActivationFailureRequestV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { PendingActivationFailureQueryV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { PENDING_RESET_START_RECEIVERS_PATH_V1, PendingResetStartReceiversV1Schema, PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -623,7 +624,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             if (request.params.runId && !targetPendingState) {
                 return reply.code(500).send({ error: "internal" });
             }
-            return reply.send({ pending: res.pending.map(toPendingJson),
+            return sendJsonWithHttpEntityTag(request, reply, { pending: res.pending.map(toPendingJson),
                 ...(!request.params.runId && typeof res.pendingVersion === "number" ? { pendingVersion: res.pendingVersion } : {}),
                 ...(request.params.runId ? {
                 recipient: { kind: "execution_run", runId: request.params.runId },

@@ -6,6 +6,7 @@ import { createServerFeatureGatedRouteApp, createServerFeatureGatePreHandler } f
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { admitImmutableResponse } from '@/app/api/utils/enableSchemaValidation';
+import { makeHttpEntityTag, sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import {
     PresentUserRequiredResponseSchema,
     requirePresentUser,
@@ -139,12 +140,12 @@ export function registerDiscussionRoutes(app: Fastify) {
     discussionsApp.get(DISCUSSION_HTTP_PATHS_V1.settings, {
         preHandler: app.authenticate, config: { allowApiToken: true, rateLimit }, errorHandler: discussionRouteErrorHandler,
         schema: { params: DiscussionRouteDiscussionParamsV1Schema,
-            response: { 200: DiscussionSettingsResponseV1Schema, ...DiscussionErrorResponses } },
+            response: { 200: DiscussionSettingsResponseV1Schema, 304: z.undefined(), ...DiscussionErrorResponses } },
     }, async (request, reply) => {
         const result = await getDiscussionSettings({ actorAccountId: request.userId, discussionId: request.params.discussionId,
             authentication: readSessionAccessAuthenticationFromRequest(request) });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
-        return reply.send(result.value);
+        return sendJsonWithHttpEntityTag(request, reply, result.value);
     });
     discussionsApp.put(DISCUSSION_HTTP_PATHS_V1.settings, {
         preHandler: [app.authenticate, requireRouteActionAuthority('discussion.settings.set')], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
@@ -159,10 +160,12 @@ export function registerDiscussionRoutes(app: Fastify) {
 
     let emptyAttentionComplete: z.infer<typeof DiscussionAttentionResponseV1Schema> | undefined;
     let emptyAttentionIncomplete: z.infer<typeof DiscussionAttentionResponseV1Schema> | undefined;
+    const emptyAttentionCompleteEtag = makeHttpEntityTag(JSON.stringify({ discussions: [], nextCursor: null, incomplete: false }));
+    const emptyAttentionIncompleteEtag = makeHttpEntityTag(JSON.stringify({ discussions: [], nextCursor: null, incomplete: true }));
     discussionsApp.get(DISCUSSION_HTTP_PATHS_V1.attention, {
         preHandler: app.authenticate, config: { allowApiToken: true, rateLimit }, errorHandler: discussionRouteErrorHandler,
         schema: { querystring: DiscussionAttentionQueryV1Schema,
-            response: { 200: DiscussionAttentionResponseV1Schema, ...DiscussionErrorResponses } },
+            response: { 200: DiscussionAttentionResponseV1Schema, 304: z.undefined(), ...DiscussionErrorResponses } },
     }, async (request, reply) => {
         const result = await readDiscussionAttention({ actorAccountId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request), ...request.query });
@@ -175,9 +178,9 @@ export function registerDiscussionRoutes(app: Fastify) {
                 : (emptyAttentionComplete ??= admitImmutableResponse(DiscussionAttentionResponseV1Schema, {
                     discussions: [], nextCursor: null, incomplete: false,
                 }));
-            return reply.send(preSerialized);
+            return sendJsonWithHttpEntityTag(request, reply, preSerialized, result.value.incomplete ? emptyAttentionIncompleteEtag : emptyAttentionCompleteEtag);
         }
-        return reply.send(result.value);
+        return sendJsonWithHttpEntityTag(request, reply, result.value);
     });
 
     discussionsApp.post(DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, {
@@ -200,7 +203,7 @@ export function registerDiscussionRoutes(app: Fastify) {
         errorHandler: discussionRouteErrorHandler,
         schema: {
             querystring: DiscussionListQueryV1Schema,
-            response: { 200: DiscussionListResponseV1Schema, ...DiscussionErrorResponses },
+            response: { 200: DiscussionListResponseV1Schema, 304: z.undefined(), ...DiscussionErrorResponses },
         },
     }, async (request, reply) => {
         const result = await listDiscussions({
@@ -220,7 +223,7 @@ export function registerDiscussionRoutes(app: Fastify) {
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
-        return reply.send(result.value);
+        return sendJsonWithHttpEntityTag(request, reply, result.value);
     });
 
     discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.readBatch, {
@@ -269,7 +272,7 @@ export function registerDiscussionRoutes(app: Fastify) {
         errorHandler: discussionRouteErrorHandler,
         schema: {
             params: DiscussionRouteDiscussionParamsV1Schema,
-            response: { 200: DiscussionDetailsResponseV1Schema, ...PresentUserDiscussionErrorResponses },
+            response: { 200: DiscussionDetailsResponseV1Schema, 304: z.undefined(), ...PresentUserDiscussionErrorResponses },
         },
     }, async (request, reply) => {
         const result = await getDiscussion({
@@ -278,7 +281,7 @@ export function registerDiscussionRoutes(app: Fastify) {
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
-        return reply.send(result.value);
+        return sendJsonWithHttpEntityTag(request, reply, result.value);
     });
 
     discussionsApp.patch(DISCUSSION_HTTP_PATHS_V1.discussion, {
@@ -350,7 +353,7 @@ export function registerDiscussionRoutes(app: Fastify) {
         schema: {
             params: DiscussionRouteDiscussionParamsV1Schema,
             querystring: DiscussionMessagesQueryV1Schema,
-            response: { 200: DiscussionMessagesResponseV1Schema, ...DiscussionErrorResponses },
+            response: { 200: DiscussionMessagesResponseV1Schema, 304: z.undefined(), ...DiscussionErrorResponses },
         },
     }, async (request, reply) => {
         const includeReactions = request.headers.accept === DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1;
@@ -369,7 +372,7 @@ export function registerDiscussionRoutes(app: Fastify) {
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
-        return reply.send(result.value);
+        return sendJsonWithHttpEntityTag(request, reply, result.value);
     });
 
     discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.exactMessages, {
@@ -462,11 +465,11 @@ export function registerDiscussionRoutes(app: Fastify) {
 
     discussionsApp.get(DISCUSSION_HTTP_PATHS_V1.participants, {
         preHandler: app.authenticate, config: { allowApiToken: true, rateLimit }, errorHandler: discussionRouteErrorHandler,
-        schema: { params: DiscussionRouteDiscussionParamsV1Schema, response: { 200: DiscussionParticipantsListResponseV1Schema, ...DiscussionErrorResponses } },
+        schema: { params: DiscussionRouteDiscussionParamsV1Schema, response: { 200: DiscussionParticipantsListResponseV1Schema, 304: z.undefined(), ...DiscussionErrorResponses } },
     }, async (request, reply) => {
         const result = await listDiscussionParticipants({ actorAccountId: request.userId, discussionId: request.params.discussionId, authentication: readSessionAccessAuthenticationFromRequest(request) });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
-        return reply.send(result.value);
+        return sendJsonWithHttpEntityTag(request, reply, result.value);
     });
 
     discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.invite, {
@@ -520,11 +523,11 @@ export function registerDiscussionRoutes(app: Fastify) {
 
     discussionsApp.get(DISCUSSION_HTTP_PATHS_V1.grants, {
         preHandler: app.authenticate, config: { allowApiToken: true, rateLimit }, errorHandler: discussionRouteErrorHandler,
-        schema: { params: DiscussionRouteDiscussionParamsV1Schema, response: { 200: DiscussionAccessGrantsListResponseV1Schema, ...DiscussionErrorResponses } },
+        schema: { params: DiscussionRouteDiscussionParamsV1Schema, response: { 200: DiscussionAccessGrantsListResponseV1Schema, 304: z.undefined(), ...DiscussionErrorResponses } },
     }, async (request, reply) => {
         const result = await listDiscussionGrants({ actorAccountId: request.userId, discussionId: request.params.discussionId, authentication: readSessionAccessAuthenticationFromRequest(request) });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
-        return reply.send(result.value);
+        return sendJsonWithHttpEntityTag(request, reply, result.value);
     });
 
     discussionsApp.put(DISCUSSION_HTTP_PATHS_V1.grants, {
