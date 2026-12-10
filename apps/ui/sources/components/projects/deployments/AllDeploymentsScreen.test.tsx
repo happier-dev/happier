@@ -17,6 +17,7 @@ import {
   standardCleanup,
   waitForTestEvent,
 } from '@/dev/testkit';
+import { t } from '@/text';
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
@@ -754,6 +755,21 @@ describe('Projects → All deployments', () => {
     expect(flatStyle.flexShrink).toBe(0);
     controller.retire();
   });
+
+  it('keeps Columns available when the Apps list folds inside a narrow desktop pane', async () => {
+    const { controller } = controllerFor(() => page([
+      environment('env-shop-production', 'source-shop', 'Production', { projectSourceName: 'storefront' }),
+    ]));
+    const screen = await render(controller, 'all-deployments.row.env-shop-production');
+    try {
+      const layout = { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 640 } } };
+      await act(async () => { screen.findHostByTestId('all-deployments.table')!.props.onLayout(layout); });
+      expect(screen.findByTestId('all-deployments.row.env-shop-production:column:lastDeploy')).toBeNull();
+      await screen.pressByTestIdAsync('all-deployments.columns');
+      expect(screen.getTextContent()).toContain(t('collectionColumns.tooNarrow'));
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
 });
 
 describe('Services (pfc-redesign svcApps · svcDb)', () => {

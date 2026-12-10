@@ -45,6 +45,7 @@ import { useServicesListView, useServicesSpaceHeader, type ServicesListViewContr
 
 type EnvironmentItem = DeploymentEnvironmentCollectionV1['items'][number];
 const NO_ITEMS: readonly EnvironmentItem[] = Object.freeze([]);
+const NO_FITTED_COLUMNS: readonly string[] = Object.freeze([]);
 /** One demanded page of the Account-wide Environment list, as `useServicesDeploymentInventory` returns it. */
 export type AllDeploymentsRead = Pick<
   ReturnType<typeof useServicesDeploymentInventory>,
@@ -232,8 +233,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
     ? describeAppsCount(shownItems, pagedRead, showsAccountCount ? total : undefined) : null,
   [shownItems, showsAccountCount, pagedRead, total, view]);
   const count = view === 'apps' ? appsCount : viewCount?.view === view ? viewCount.parts : null;
-  // Apps' one Columns menu (D35): the page head's ⋯ on a wide page; a phone draws no columns and has no menu.
-  // Unmeasured: the device decides; then the rows' own column decision (`null`: no columns drawn) does.
+  // Keep the desktop menu when the rows fold so it can explain which shown columns lack room.
   const [fittedColumnIds, setFittedColumnIds] = React.useState<readonly string[] | null | undefined>(undefined);
   const appsColumns = React.useMemo<DeploymentEnvironmentColumnsBinding>(() => ({ collectionId: SERVICES_APPS_COLLECTION_ID,
     onColumnsFit: setFittedColumnIds }), []);
@@ -241,10 +241,10 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   const localizeColumn = useProjectedPluginLocalizedTextResolver();
   const appsMenuColumns = React.useMemo(() => collectionColumnsMenuColumns(
     { id: 'title', title: t('projects.deployments.services.columnEnvironment') }, deploymentEnvironmentColumns(false, columnProjection, localizeColumn)), [columnProjection, localizeColumn]);
-  const columnsMenu = view === 'apps' && !phone && fittedColumnIds !== null ? <>
+  const columnsMenu = view === 'apps' && !phone ? <>
     {props.lifetime && props.presented !== false ? <PluginSurfaceProjectionDemand accountScope={props.lifetime.scope} /> : null}
     <CollectionColumnsMenuButton collectionId={SERVICES_APPS_COLLECTION_ID} columns={appsMenuColumns}
-      fittedIds={fittedColumnIds ?? null} testID="all-deployments.columns" />
+      fittedIds={fittedColumnIds === null ? NO_FITTED_COLUMNS : fittedColumnIds ?? null} testID="all-deployments.columns" />
   </> : null;
   const header = (create: boolean) => {
     const headerProps: React.ComponentProps<typeof MainScreenHeader> = {
