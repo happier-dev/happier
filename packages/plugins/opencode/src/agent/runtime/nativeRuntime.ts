@@ -104,16 +104,24 @@ function withOpenCodeConfigLaunchEnvironment<
     throw new PluginError({ code: 'role_policy_unenforceable',
       message: 'OpenCode workspace-write denial requires the server runtime.' });
   }
-  readOpenCodeProviderConfigPart(request.providerBinding, request.launchEnvironment?.values);
+  const providerConfig = readOpenCodeProviderConfigPart(request.providerBinding, request.launchEnvironment?.values);
+  const configuration = request.configuration;
+  // The admitted Provider binding installs its native model under a generated provider ID.
+  // Pass that ID to ACP so catalog admission can compare it with the native session's model.
+  const nativeModelId = providerConfig?.model;
+  const launchRequest = configuration && configuration.model.value === request.providerBinding?.model.id
+    && typeof nativeModelId === 'string'
+    ? { ...request, configuration: { ...configuration, model: { ...configuration.model, value: nativeModelId } } }
+    : request;
   const mcpRules = buildOpenCodeMcpPermissionRules(request.mcpToolPolicy,
     Object.keys(request.mcpServers ?? {}).map((key) => ({ originalName: key, projectedName: key })));
-  if (mcpRules.length === 0) return request;
+  if (mcpRules.length === 0) return launchRequest;
   const values = buildOpenCodeConfigLaunchEnvironment(
     request.launchEnvironment?.values,
     [{ permission: Object.fromEntries(mcpRules.map(({ permission, action }) => [permission, action])) }],
   );
   return {
-    ...request,
+    ...launchRequest,
     launchEnvironment: {
       values,
       unset: (request.launchEnvironment?.unset ?? []).filter((key) => !(key in values)),

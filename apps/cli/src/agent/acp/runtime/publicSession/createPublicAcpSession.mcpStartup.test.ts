@@ -195,6 +195,23 @@ describe('public ACP startup recovery', () => {
     });
   });
 
+  it('refuses an unavailable explicit startup model before publishing an opened session', async () => {
+    await withTempDir('happier-acp-explicit-model-', async dir => {
+      const f = fixture(dir, 'models');
+      try {
+        const failure: unknown = await createPublicAcpSession({ kind: 'create', sessionId: 'host-session', cwd: dir,
+          configuration: { mode: { value: null, updatedAtMs: 0 },
+            model: { value: 'foreign-model', updatedAtMs: 1, selectionSource: 'explicit' },
+            permissionIntent: { value: null, updatedAtMs: 0 }, options: {} } }, options, f.dependencies)
+          .then(async session => { await session.dispose(); return null; }, error => error);
+        expect(failure).toMatchObject({ code: 'agent_startup_model_reconciliation_failed',
+          diagnostic: { code: 'acp_model_not_available' } });
+        expect(f.requests().filter(request => request.method.startsWith('session/')).map(request => request.method))
+          .toEqual(['session/new']);
+      } finally { f.publications.dispose(); }
+    });
+  });
+
   it('validates the initial model against the catalog after provider configuration applies', async () => {
     await withTempDir('happier-acp-model-scope-', async dir => {
       const f = fixture(dir, 'models');

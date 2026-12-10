@@ -2493,9 +2493,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           }
           changed.push('model');
         } catch (error) {
-          if (!applyOptions?.initial || !isPluginError(error) || error.code !== 'acp_model_not_available') throw error;
-          // Scope is now settled by the standalone controls above. Retain the
-          // Agent's own default rather than sending a stale foreign selection.
+          if (!applyOptions?.initial || update.model.selectionSource === 'explicit'
+            || !isPluginError(error) || error.code !== 'acp_model_not_available') throw error;
+          // Standalone controls have scoped the catalog. Inherited selections
+          // can fall back to the Agent's default when the model is unavailable.
           initialConfiguration = { ...update, model: { ...update.model, value: null } };
         }
       }
@@ -3340,7 +3341,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         const failure = 'diagnostic' in result
           ? result.diagnostic
           : diagnostic('acp_initial_configuration_not_applied');
-        throw Object.assign(new Error(failure.message ?? failure.code), { code: failure.code, diagnostic: failure });
+        const code = failure.code === 'acp_model_not_available'
+          ? 'agent_startup_model_reconciliation_failed' : failure.code;
+        throw Object.assign(new Error(failure.message ?? failure.code), { code, diagnostic: failure });
       }
       currentConfiguration = mergeConfigurationSnapshot(null, initialConfiguration);
     }
