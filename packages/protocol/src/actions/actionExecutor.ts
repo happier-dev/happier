@@ -152,6 +152,7 @@ import { LocalServiceStartApprovalReviewV1Schema } from '../local/services/launc
 import { actionInputIssueFailure, actionInputValidationFailure } from './executor/actionInputValidation.js';
 import { bindCallerInput, callerInputSchema } from './executor/callerInput.js';
 export { bindCallerInput } from './executor/callerInput.js';
+export { readRestrictedSpawnBeforeActionSelectionV1 } from './executor/actionAutomationAdmission.js';
 import { CODE_INTELLIGENCE_QUERY_KIND_BY_ACTION_ID, CodeIntelligenceActionInputSchema, CodeIntelligenceFileActionInputSchema, CodeIntelligenceRestartActionInputSchema, CodeIntelligenceRenamePreviewInputSchema, CodeIntelligenceFileRenamePreviewInputSchema, CodeIntelligenceEditApplyInputSchema, CodeIntelligenceCodeActionApplyInputSchema, CodeIntelligenceDiagnosticsInputSchema, CodeIntelligenceWorkspaceSymbolsInputSchema, CodeIntelligenceCallHierarchyInputSchema, CodeIntelligenceFormatInputSchema, CodeIntelligenceOrganizeImportsInputSchema } from './codeIntelligenceActionFamily.js';
 import { DaemonLspQueryResponseSchema, DaemonLspRestartResponseSchema, DaemonLspApplyResponseSchema, type DaemonLspApplyRequest, type DaemonLspQueryRequest } from '../machines/languageIntelligence.js';
 import { queryCodeIntelligenceFallback } from '../machines/codeIntelligenceFallback.js';

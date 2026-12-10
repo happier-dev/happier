@@ -75,7 +75,8 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   /** The installed spawn binds birth to the same Action identity Home uses for its first reads. */
   restrictedSpawn?: Parameters<typeof deriveRestrictedSpawnSessionCreationTagV1>[0];
   /** Host-only signer for the exact birth request under the admitted Action. */
-  authorizeRequest?: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>>;
+  authorizeRequest?: (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
+    Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   signal?: AbortSignal;
   validateStatus?: (status: number) => boolean;
 }>): Promise<AxiosResponse<T>> {
@@ -111,6 +112,11 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
     const rollback = readHomeDomainConfirmedRollbackV1(status, data);
     if (rollback) throw createHttpStatusError(status, 'Session creation transaction rolled back', rollback.code);
   };
+  const authorizationHeaders = params.authorizeRequest
+    ? await params.authorizeRequest({ method: 'POST', path: '/v1/sessions', body })
+    : { Authorization: `Bearer ${params.token}` };
+  params.signal?.throwIfAborted();
+  if (!authorizationHeaders) throw createHttpStatusError(403, 'Session creation authorization unavailable');
   const response = await axios.post<T>(`${params.serverUrl}/v1/sessions`, body, {
     headers: {
       ...requestOriginHeaders(REQUEST_ORIGIN),
@@ -121,8 +127,7 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
       ...(managedBirthHeader ? { [MANAGED_SESSION_BIRTH_HEADER_V1]: managedBirthHeader } : {}),
       ...(launch.machineId || launch.profileDigest ? { [SESSION_LAUNCH_HEADER_V1]: JSON.stringify(launch) } : {}),
       ...(params.creationAuthorizationToken ? { [SESSION_CREATION_AUTHORIZATION_HEADER_V1]: params.creationAuthorizationToken } : {}),
-      ...(params.authorizeRequest ? params.authorizeRequest({ method: 'POST', path: '/v1/sessions', body })
-        : { Authorization: `Bearer ${params.token}` }),
+      ...authorizationHeaders,
       'Content-Type': 'application/json',
     },
     // An admitted creation operation owns its lifetime through native open.

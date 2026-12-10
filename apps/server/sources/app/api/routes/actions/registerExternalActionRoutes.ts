@@ -1127,7 +1127,11 @@ export function registerExternalActionRoutes(
                     ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
                     ...(terminalDatabasePerson ? { terminalDatabasePerson: true as const } : {}),
                     ...(telemetryCollectorCodec ? { telemetryCollectorCodec } : {}),
-                    ...(restrictedSessionSpawnCodec ? { restrictedSessionSpawnCodec: true as const } : {}),
+                    ...(restrictedSessionSpawnCodec ? {
+                        restrictedSessionSpawnCodec: true as const,
+                        ...(body.data.restrictedSpawnBeforeActionSelection === undefined ? {}
+                            : { restrictedSpawnBeforeActionSelection: body.data.restrictedSpawnBeforeActionSelection }),
+                    } : {}),
                     ...(usageCollectorParent ? { usageCollectorParent: {
                         requestId: usageCollectorParent.requestId, requestEnvelopeDigest: usageCollectorParent.requestEnvelopeDigest,
                     } } : {}),

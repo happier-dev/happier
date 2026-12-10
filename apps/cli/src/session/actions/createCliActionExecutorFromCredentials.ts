@@ -1,4 +1,5 @@
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isMachineManagedInstallationActionIdV1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import type { CliReceivingMachineSetupPlan } from './cliActionDeps/types';
 import { BotTemplateInstantiateInputV1Schema, projectBotTemplateInstantiationRequesterInputV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
@@ -2685,6 +2686,15 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   requestId, target: requesterTarget, credentials,
                   serverHttpBaseUrl: resolveActionServerApiUrl(), serverIdentityId: context.serverIdentityId,
                   invocation,
+                  ...(parsedActionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 ? {
+                    runRestrictedSpawnWithBeforeActions: async () => {
+                      const executor = await resolveExecutor(credentials, undefined, context);
+                      return await executor.execute(SESSION_SPAWN_NEW_ACTION_ID_V1, admittedInput, {
+                        ...context, actionRequestId: requestId, externalActionTarget: requesterTarget,
+                        ...(requestSignal ? { signal: requestSignal } : {}),
+                      });
+                    },
+                  } : {}),
                   ...(parsedActionId.data === SESSION_MESSAGE_SEND_ACTION_ID_V1 && accountId && requesterPresenter?.presentPendingChild ? {
                     observeManagedWake: (managedWake, deliver) => executeOriginalAccountCliApprovalRequest({
                       actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId, target: requesterTarget,

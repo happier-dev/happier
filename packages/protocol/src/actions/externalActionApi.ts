@@ -36,6 +36,7 @@ export { WorkspaceSyncAdmissionV1Schema, projectWorkspaceSyncAdmissionInputV1, d
   readWorkspaceSyncSourceAdmissionV1,
   type WorkspaceSyncAdmissionV1, type WorkspaceSyncAdmissionInputV1 } from '../workspaces/workspaceSyncAdmissionV1.js';
 import { z } from '../zodRuntimePolicy.js';
+import { RestrictedSpawnBeforeActionSelectionV1Schema } from '../automations/automationActionOccurrenceV1.js';
 import { RegistryAppUpdateAdmissionV1Schema, projectRegistryAppUpdateAdmissionV1,
   type RegistryAppUpdateAdmissionV1 } from '../registries/registryAppUpdateAdmissionV1.js';
 export { RegistryAppUpdateAdmissionV1Schema, projectRegistryAppUpdateAdmissionV1,
@@ -1790,6 +1791,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     restrictedTarget: z.optional(z.literal(true)),
     /** Home admitted a foreign E2EE birth on this exact Restricted installation. */
     restrictedSessionSpawnCodec: z.optional(z.literal(true)),
+    restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
     /** Home-issued lineage for the exact collector read of an admitted scoped Usage root. */
     usageCollectorParent: z.optional(z.strictObject({
       requestId: ExternalActionRequestIdV1Schema,
@@ -1837,6 +1839,9 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionAccountServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionTerminalServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
 ]).check(z.superRefine((value, context) => {
+  if (value.restrictedSpawnBeforeActionSelection !== undefined && !value.restrictedSessionSpawnCodec) {
+    context.addIssue({ code: 'custom', path: ['restrictedSpawnBeforeActionSelection'], message: 'Before-Action selection requires a Restricted E2EE spawn' });
+  }
   if (value.restrictedSessionSpawnCodec && (!('authentication' in value) || value.authentication.kind !== 'account'
     || value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || value.accountEncryptionMode !== 'e2ee'
     || value.accountId === value.custodianAccountId || value.target.kind !== 'machine'
@@ -2330,6 +2335,7 @@ type ExternalActionExecutionAuthorizationRequestShapeV1 = {
   machineId: typeof ExternalActionTargetIdV1Schema;
   envelope: typeof ExternalActionRequestEnvelopeSchema;
   executionAuthorization: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationV1Schema>;
+  restrictedSpawnBeforeActionSelection: z.ZodMiniOptional<typeof RestrictedSpawnBeforeActionSelectionV1Schema>;
   deploymentReview: z.ZodMiniOptional<typeof DeploymentReviewReentryV1Schema>;
   nativeCredentialSpawnChild: z.ZodMiniOptional<typeof ExternalActionNativeCredentialSpawnChildV1Schema>;
   sessionActionOrigin: z.ZodMiniOptional<typeof SessionActionRpcOriginV1Schema>;
@@ -2358,6 +2364,7 @@ function externalActionExecutionAuthorizationRequestSchemaV1(actionId?: 'session
   return z.strictObject({
   v: z.literal(1), machineId: ExternalActionTargetIdV1Schema, envelope: ExternalActionRequestEnvelopeSchema,
   executionAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
+  restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
   deploymentReview: z.optional(DeploymentReviewReentryV1Schema),
   nativeCredentialSpawnChild: z.optional(ExternalActionNativeCredentialSpawnChildV1Schema),
   sessionActionOrigin: z.optional(SessionActionRpcOriginV1Schema),
@@ -2378,7 +2385,8 @@ function externalActionExecutionAuthorizationRequestSchemaV1(actionId?: 'session
   if (value.executionAuthorization && (value.sessionActionOrigin || value.sessionActionSource
     || value.workflowActionOrigin && !value.installationProof || value.installationProof && !value.workflowActionOrigin
     || value.managedContinuation || value.handoffContinuation || value.handoffPreflight
-    || value.nativeCredentialSpawnChild || value.deploymentReview || value.workflowRequesterConfirmation)) {
+    || value.nativeCredentialSpawnChild || value.deploymentReview || value.workflowRequesterConfirmation
+    || value.restrictedSpawnBeforeActionSelection !== undefined)) {
     context.addIssue({ code: 'custom', path: ['executionAuthorization'], message: 'An admitted relay cannot author fresh origin or continuation claims' });
   }
   if (value.nativeCredentialSpawnChild && (value.sessionActionOrigin || value.sessionActionSource || value.workflowActionOrigin

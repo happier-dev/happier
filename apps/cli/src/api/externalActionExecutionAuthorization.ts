@@ -885,6 +885,9 @@ type OriginalAccountActionInput = Readonly<{
   serverIdentityId?: string;
   authority?: ActionExecutorContext['authority'];
   managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
+  restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
+  /** Re-enter the Account executor before mint when original CLI ingress owns the invocation. */
+  runRestrictedSpawnWithBeforeActions?: () => Promise<ActionExecuteResult>;
   /** Host provenance retained inside the existing installation-bound private box. */
   invocation?: ExternalActionRequesterInvocationV1;
   /** The requesting CLI owns any Ask after Home admits this exact guest command. */
@@ -1594,6 +1597,11 @@ async function prepareOriginalAccountAction(
   if (foreignDirectSpawn && !spawnInstallation?.accessClass) return fail('requester_account_material_unavailable');
   const restrictedSpawn = spawnInstallation?.accessClass === 'restricted';
   const encryptedRestrictedSpawn = restrictedSpawn && mode.mode === 'e2ee';
+  const restrictedSpawnBeforeActionSelection = encryptedRestrictedSpawn ? input.restrictedSpawnBeforeActionSelection : undefined;
+  if (encryptedRestrictedSpawn && restrictedSpawnBeforeActionSelection === undefined) {
+    if (input.runRestrictedSpawnWithBeforeActions) return { deliver: input.runRestrictedSpawnWithBeforeActions };
+    return fail('credential_scope_denied', 'dispatch.restricted_spawn_before_selection');
+  }
   const stepReplay = workflow?.context.approvedActionReplay;
   const workflowActionOrigin = workflow && workflowCaller?.kind === 'workflowRun'
     ? { runId: workflowCaller.runId, requestId: input.requestId,
@@ -1785,6 +1793,7 @@ async function prepareOriginalAccountAction(
     const minted = await phase('mint_authorization', () => mintExternalActionExecutionAuthorization({ actionId, envelope, machineId: destinationId,
       ...(signUsageRequest ? { signRequest: signUsageRequest } : { pat: input.credentials.token }), serverHttpBaseUrl: homeUrl,
       ...(nativeCredentialSpawnChild ? { nativeCredentialSpawnChild } : {}),
+      ...(restrictedSpawnBeforeActionSelection !== undefined ? { restrictedSpawnBeforeActionSelection } : {}),
       ...(input.managedContinuation ? { managedContinuation: input.managedContinuation } : {}),
       ...(input.authority === 'account_automation' || input.invocation?.authority === 'account_automation'
         ? { authorityCeiling: 'account_automation' as const } : {}),
@@ -1830,6 +1839,7 @@ async function prepareOriginalAccountAction(
       || !await isCurrent()) return fail('admission_unavailable', 'dispatch.machine_authorization');
     const { telemetryReadInstallationPublicKey, deploymentReadCarrierInstallationPublicKey, sessionSpawnInstallation, ...signedAuthorization } = minted.authorization;
     if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
+      || !sameStrictJsonValue(root.restrictedSpawnBeforeActionSelection, restrictedSpawnBeforeActionSelection)
       || restrictedSpawn && (!sessionSpawnInstallation || sessionSpawnInstallation.installationId !== root.installationId
         || signedAuthorization.managedFiniteWake)) return fail('admission_unavailable', 'dispatch.restricted_spawn_installation');
     let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;

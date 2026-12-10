@@ -3392,9 +3392,11 @@ describe("external Action execution authorization", () => {
                 input: { directory: { kind: 'path', path: '/workspace' },
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
             });
-            const mint = () => app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
-                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope } });
-            const unbound = await mint();
+            const mint = (selection?: readonly { automationId: string; triggerId: string; triggerRevision: number }[]) =>
+                app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope,
+                        ...(selection === undefined ? {} : { restrictedSpawnBeforeActionSelection: selection }) } });
+            const unbound = await mint([]);
             expect(unbound.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
 
             const recoverySecret = new Uint8Array(32).fill(custodianSeed + 12);
@@ -3407,9 +3409,25 @@ describe("external Action execution authorization", () => {
             });
             if (!installationBinding) throw new Error('Expected the direct Account-signed installation');
             await db.machine.update({ where: { id: machineId }, data: { installationBinding } });
-            const response = await mint();
+            const missingSelection = await mint();
+            expect(missingSelection.statusCode).toBe(403);
+            expect(missingSelection.json()).toMatchObject({ error: 'credential_scope_denied' });
+            const empty = await mint([]);
+            expect(empty.statusCode, empty.body).toBe(200);
+            expect(empty.json()).toMatchObject({ binding: { restrictedSpawnBeforeActionSelection: [] } });
+            const before = await db.automationTrigger.create({
+                data: {
+                    automation: { create: { accountId: requester.id, name: 'Before spawn', templateCiphertext: '{}' } },
+                    kind: 'action', phase: 'before', mode: 'wait', onFailure: 'refuse',
+                    actionId, actionIdsJson: JSON.stringify([actionId]), definitionEnvelope: 'private-trigger-definition',
+                },
+                select: { id: true, automationId: true, revision: true },
+            });
+            const selection = [{ automationId: before.automationId, triggerId: before.id, triggerRevision: before.revision }];
+            const response = await mint(selection);
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toMatchObject({ binding: { restrictedSessionSpawnCodec: true },
+            expect(response.json()).toMatchObject({ binding: { restrictedSessionSpawnCodec: true,
+                restrictedSpawnBeforeActionSelection: selection },
                 sessionSpawnInstallation: { installationId, installationBinding, custodianRecipient: {
                 signedXWingRecipient: { binding: { v: 2, homeId, accountId: custodian.accountId,
                     xWingDraft11Pk: Buffer.from(custodian.currentRecipient.publicKey).toString('base64url') } },
@@ -3426,6 +3444,10 @@ describe("external Action execution authorization", () => {
             } : undefined, { kind: physicallyRestricted ? 'restricted_machine' : 'terminal',
                 authority: 'account_automation', signIn: { existing: signIn.id } });
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+            await expect(auth.verifyExternalActionExecutionAuthorization(authorization.token))
+                .resolves.toMatchObject({ restrictedSpawnBeforeActionSelection: selection });
+            await db.automationTrigger.update({ where: { id: before.id }, data: { revision: { increment: 1 } } });
+            expect((await mint(selection)).json()).toMatchObject({ code: 'source_changed' });
             authorizationRequests.set(authorization.token, { target: authorization.binding.target,
                 installationId: installationId!, requestId: authorization.binding.requestId });
             const dataKey = randomBytes(32);

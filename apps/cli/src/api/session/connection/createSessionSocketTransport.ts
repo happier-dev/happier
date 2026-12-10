@@ -1,4 +1,5 @@
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import type { RestrictedSessionSocketProof } from '@/agent/runtime/sessionAttachPayload';
 import type { Socket } from 'socket.io-client';
 import { createHappierSocket } from '@happier-dev/sync-client';
 
@@ -24,6 +25,7 @@ export function createSessionSocketTransport(params: Readonly<{
     env?: NodeJS.ProcessEnv;
     /** The atomic materializer already created this exact Machine/Session AccessKey. */
     accessKeyBinding?: 'ensure' | 'preestablished';
+    restrictedSessionExecution?: RestrictedSessionSocketProof;
 }>): Readonly<{
     socket: Socket<ServerToClientEvents, ClientToServerEvents>;
     transport: ManagedConnectionTransport;
@@ -44,6 +46,7 @@ export function createSessionSocketTransport(params: Readonly<{
         ...(params.machineId ? { machineId: params.machineId } : {}),
         authExtras: {
             ...buildCurrentSessionRunnerCompatibilitySocketAuth(),
+            ...(params.restrictedSessionExecution ? { restrictedSessionExecution: params.restrictedSessionExecution } : {}),
         },
         connectTimeoutMs: resolveSessionControlSocketConnectTimeoutMs(),
         ...(transports ? { transports } : null),
@@ -57,7 +60,7 @@ export function createSessionSocketTransport(params: Readonly<{
     const transport: ManagedConnectionTransport = {
         ...socketTransport,
         async connect(): Promise<void> {
-            if (params.accessKeyBinding !== 'preestablished') {
+            if (params.accessKeyBinding !== 'preestablished' && !params.restrictedSessionExecution) {
                 await ensureSessionMachineAccessKeyBinding({
                     serverUrl,
                     token: params.resolveToken ? await params.resolveToken() : params.token,

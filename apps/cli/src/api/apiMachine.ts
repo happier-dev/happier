@@ -2925,6 +2925,7 @@ export class ApiMachineClient {
                             get currentServerHttpBaseUrl() { return deps?.externalActionIngressOwner?.currentServerHttpBaseUrl; },
                             resolveEncryption: (signal, authorization) => this.resolveExternalActionEncryption(signal, authorization),
                             machineId: this.machine.id,
+                            resolveRestrictedMachineScope: () => readRestrictedMachineCredentialScope(this.token),
                             resolveAccountId: async (signal) => await this.getAccountId(signal),
                             resolveInstallationId: () => readInstallationIdentityIfExistsSync()?.installationId ?? null,
                             verifyExecutionAuthorization: async (input) => {

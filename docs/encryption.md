@@ -4676,6 +4676,12 @@ body under the installation key. The Home checks current placement for both
 reads. The installed transport exposes neither the Account's AccessKey data
 nor grant writes. The daemon must present both authorities for all three calls.
 
+Before an E2EE foreign Restricted spawn, the requester’s Account executor
+evaluates its Before-Action rules and sends the selected Automation, trigger
+and trigger revision to Home. An empty list records an evaluated selection.
+Home verifies the selected references and signs them with the exact spawn
+authorization. The requester’s Account executor still settles its Before runs.
+
 For first attach, the installed daemon signs `GET /v2/sessions/:sessionId`
 with the same spawn authorization and its installed bearer. Home binds the
 Session's creation tag, requester Account and current committed placement to

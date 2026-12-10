@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { TransportDisconnectEvent } from '@happier-dev/connection-supervisor';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
+import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import axios from 'axios';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
@@ -160,6 +162,32 @@ describe('createSessionSocketTransport', () => {
         expect(axios.get).not.toHaveBeenCalled();
         expect(axios.post).not.toHaveBeenCalled();
         expect(socket.connect).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends the installed proof on the exact Session socket without bootstrapping an Account AccessKey', async () => {
+        const socket = createApiSessionSocketStub();
+        bindApiSessionSocketMock(mockIo, socket);
+        vi.mocked(axios.get).mockReset();
+        vi.mocked(axios.post).mockReset();
+        const proof = {
+            [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'signed-root',
+            [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'session-path-signature',
+            [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
+            [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'encoded-machine',
+        } as const;
+        const { createSessionSocketTransport } = await import('./createSessionSocketTransport');
+        const { transport } = createSessionSocketTransport({ token: 'installed-bearer', sessionId: 'placed',
+            machineId: 'machine', serverUrl: 'http://127.0.0.1:4321', restrictedSessionExecution: proof,
+        });
+
+        await transport.connect();
+
+        const options = mockIo.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+        expect(options.auth).toMatchObject({ token: 'installed-bearer',
+            clientType: 'session-scoped', sessionId: 'placed', machineId: 'machine', restrictedSessionExecution: proof,
+        });
+        expect(axios.get).not.toHaveBeenCalled();
+        expect(axios.post).not.toHaveBeenCalled();
     });
 
     it('does not resolve connect until the session-scoped socket has actually connected', async () => {

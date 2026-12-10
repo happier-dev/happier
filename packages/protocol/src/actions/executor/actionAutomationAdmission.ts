@@ -6,7 +6,7 @@ import type { ActionExecuteFailure, ActionExecutorContext } from './types.js';
 import type { ActionSettlementV1 } from './actionSettlement.js';
 import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, AutomationActionAdmitRequestV1Schema,
   AutomationActionAdmitResultV1Schema, type AutomationActionAdmitResultV1,
-  type AutomationActionAdmitRequestV1 } from '../../automations/automationActionOccurrenceV1.js';
+  type AutomationActionAdmitRequestV1, type RestrictedSpawnBeforeActionSelectionV1 } from '../../automations/automationActionOccurrenceV1.js';
 import type { AutomationActionOccurrenceEvidenceV1 } from '../../automations/automationActionOccurrenceV1.js';
 import { ActionAutomationTriggerReferenceV1Schema, ActionAutomationConsentReferenceV1Schema,
   ActionAutomationIndexV1Schema, ActionAutomationIndexChangeV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1,
@@ -86,6 +86,31 @@ export function unavailableActionAutomationMatchingV1(reason: string): ActionAut
 export async function matchActionAutomationTriggersV1(selection: ActionAutomationSelectionV1,
   evidence: AutomationActionOccurrenceEvidenceV1, selected: readonly ActionAutomationSelectedTriggerV1[]) {
   return (selection.privateMatching ?? unavailableActionAutomationMatchingV1('content_unavailable'))(evidence, selected);
+}
+function projectBeforeActionEvidenceV1(
+  actionId: string, requestId: string, context: ActionExecutorContext, selection: ActionAutomationSelectionV1,
+): AutomationActionOccurrenceEvidenceV1 {
+  const machineId = readActionAutomationExecutionMachineV1(context);
+  const originRunId = readActionWorkflowOriginRunIdV1(context);
+  return { v: 1, kind: 'action', actionId, requestId, phase: 'before', occurredAt: Date.now(),
+    ...(machineId ? { machineId } : {}), ...(originRunId ? { originRunId } : {}),
+    subjects: selection.subjects.map(({ role, subject }) => ({ role, kind: subject.kind, key: automationSubjectKeyV1(subject) })),
+  };
+}
+
+/** Project an Account-custodied invocation for the Restricted E2EE mint. The executor owns settlement. */
+export async function readRestrictedSpawnBeforeActionSelectionV1(
+  context: ActionExecutorContext | undefined,
+): Promise<RestrictedSpawnBeforeActionSelectionV1 | undefined> {
+  const invocation = context?.actionAutomationAdmission;
+  if (!context || invocation?.actionId !== 'session.spawn_new' || invocation.selection.status !== 'ready') return undefined;
+  const { selection } = invocation;
+  if (selection.before.length === 0) return [];
+  if (!context.actionRequestId) return undefined;
+  const evidence = projectBeforeActionEvidenceV1(invocation.actionId, context.actionRequestId, context, selection);
+  const result = await matchActionAutomationTriggersV1(selection, evidence, selection.before);
+  if (result.notices.some(notice => notice.code !== 'action_automation_skipped' || notice.reason !== 'conditionNotMatched')) return undefined;
+  return result.matched.map(({ automationId, triggerId, triggerRevision }) => ({ automationId, triggerId, triggerRevision }));
 }
 export type ActionAutomationSelectArgsV1 = Readonly<{
   actionId: string;
@@ -752,15 +777,10 @@ export function createActionAutomationHttpPortV1(options: Readonly<{
         return trigger ? [{ row, trigger }] : [];
       });
       if (admitted.length === 0) return { runs: [], notices: [] };
-      const machineId = readActionAutomationExecutionMachineV1(context);
-      const originRunId = readActionWorkflowOriginRunIdV1(context);
       const body = AutomationActionAdmitRequestV1Schema.parse({
         triggers: admitted.map(({ trigger }) => ({ automationId: trigger.automationId,
           triggerId: trigger.triggerId, triggerRevision: trigger.triggerRevision })),
-        evidence: { v: 1, kind: 'action', actionId, requestId, phase: 'before', occurredAt: Date.now(),
-          ...(machineId ? { machineId } : {}), ...(originRunId ? { originRunId } : {}),
-          subjects: selection.subjects.map(({ role, subject }) => ({ role, kind: subject.kind, key: automationSubjectKeyV1(subject) })),
-        },
+        evidence: projectBeforeActionEvidenceV1(actionId, requestId, context, selection),
       });
       const matching = await matchActionAutomationTriggersV1(selection, body.evidence, admitted.map(item => item.row));
       const matched = admitted.filter(item => matching.matched.includes(item.row));

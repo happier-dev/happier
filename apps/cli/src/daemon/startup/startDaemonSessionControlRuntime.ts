@@ -4646,6 +4646,8 @@ export async function startDaemonSessionControlRuntime(
               await (await import('./executeSpawnSessionRequest')).executeSpawnSessionRequest({
                 sessionHost: sessionHostPlacement.place(),
                 readAccountChangesCheckpoint: () => spawnParams.getApiMachineForSessions()?.readAccountChangesCheckpoint(),
+                onRestrictedBirthReadiness: (sessionId, listener) =>
+                  spawnParams.getApiMachineForSessions()?.onRestrictedSessionBirthReadiness(sessionId, listener) ?? (() => {}),
                 machineId: spawnParams.machineId,
                 freshCallerDemand,
                 ...(behavior.preparedProviderRestart ? { preparedProviderRestart: behavior.preparedProviderRestart } : {}),

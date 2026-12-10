@@ -1,4 +1,6 @@
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import type { RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readDaemonHostResourceActionFailure } from '@/rpc/handlers/daemonHostResourceRead';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -429,6 +431,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     && isManagedControllerCodecRootV1(executionAuthorization.data.binding);
   let envelopeCodecMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | null = null;
   let controllerInvocation: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').ExternalActionRequesterInvocationV1 | undefined;
+  let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
   let machineSetupAppBlockIds: ActionExecutorContext['machineSetupAppBlockIds'];
   let telemetryEnvironmentContentKey: Uint8Array | undefined;
   let managedReviewedParent: HostReviewedParentV1 | undefined;
@@ -453,6 +456,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }) : null;
     envelopeCodecMaterial = opened?.material ?? null;
     controllerInvocation = opened?.invocation;
+    restrictedSessionBirth = opened?.restrictedSessionBirth;
     machineSetupAppBlockIds = opened?.machineSetupAppBlockIds;
     telemetryEnvironmentContentKey = opened?.telemetryEnvironmentContentKey;
     if (!envelopeCodecMaterial) return { kind: 'invalid_request',
@@ -982,6 +986,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     admittedAuthorization = managedControllerCodec ? projectRequesterTelemetryArtifact(projection.value, telemetryEnvironmentContentKey)
       : projection.value;
   }
+  if (admittedAuthorization && restrictedSessionBirth) {
+    retainRestrictedSessionBirthCarrier(admittedAuthorization, restrictedSessionBirth);
+  }
+
   let mountedCaller: Awaited<ReturnType<typeof deriveMountedPluginInvocationCaller>> = { status: 'absent' };
   if (envelope.data.pluginInvocation) {
     const invocation = envelope.data.pluginInvocation;

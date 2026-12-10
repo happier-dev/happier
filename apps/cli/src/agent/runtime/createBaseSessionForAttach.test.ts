@@ -7,6 +7,8 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import type { Metadata } from '@/api/types';
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
+import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import {
   createPlainSessionOwnerMetadataEnvelopeV1,
   type SessionOwnerMetadataV1,
@@ -18,6 +20,39 @@ const envScope = createEnvKeyScope([
 ]);
 
 describe('createBaseSessionForAttach', () => {
+  it('uses the exact restricted attachment as a shared metadata writer and rejects a different Session', async () => {
+    const dir = await createTempDir('happy-placed-attach-');
+    envScope.patch({ HAPPIER_HOME_DIR: dir, HAPPIER_SESSION_ATTACH_FILE: undefined });
+    const metadata = createTestMetadata();
+    try {
+      vi.resetModules();
+      const { createBaseSessionForAttach } = await import('./createBaseSessionForAttach');
+      const { readRestrictedSessionRuntime } = await import('./sessionAttachPayload');
+      const { createSessionAttachFile } = await import('@/daemon/sessionAttachFile');
+      const restrictedSessionRuntime = {
+        accountId: 'requester', serverId: 'home', serverUrl: 'http://home.test', sessionId: 'placed', machineId: 'machine',
+        proof: { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'root', [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
+          [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'proof', [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'target' },
+      } as const;
+      const attach = async (existingSessionId: string) => {
+        const { filePath } = await createSessionAttachFile({ happySessionId: 'placed', payload: {
+          v: 2, encryptionMode: 'plain', restrictedSessionRuntime,
+          snapshot: { metadataLayoutVersion: 1, metadata: { v: 1 }, metadataVersion: 1, agentState: null, agentStateVersion: 1 },
+        } });
+        return createBaseSessionForAttach({ existingSessionId, metadata,
+          sessionAttachFilePath: filePath, state: { controlledByUser: false } });
+      };
+      const session = await attach('placed');
+      expect(session).toMatchObject({ metadataLayoutVersion: 1, metadataVersion: 1, metadata: { v: 1 } });
+      expect(session.ownerMetadata).toBeUndefined();
+      expect(readRestrictedSessionRuntime(session)).toEqual(restrictedSessionRuntime);
+      await expect(attach('sibling')).rejects.toThrow('restricted_session_attach_scope_mismatch');
+    } finally {
+      envScope.restore();
+      await removeTempDir(dir);
+    }
+  });
+
   it('attaches concurrent hosted Sessions from their own launch handoffs', async () => {
     const dir = await createTempDir('happy-hosted-attach-');
     envScope.patch({ HAPPIER_HOME_DIR: dir, HAPPIER_SESSION_ATTACH_FILE: undefined });

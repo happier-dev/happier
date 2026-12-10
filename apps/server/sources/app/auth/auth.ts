@@ -1352,6 +1352,14 @@ class AuthModule {
                     authenticationEvidence: supplied.authentication.evidence, tokenEpoch: supplied.authentication.tokenEpoch } })) {
                 throw refuse('browser_session', 'target_unavailable');
             }
+            if (supplied.restrictedSessionSpawnCodec) {
+                const selection = supplied.restrictedSpawnBeforeActionSelection;
+                if (selection === undefined) throw refuse('restricted_before_action_selection', 'credential_scope_denied');
+                const { isCurrentRestrictedSpawnBeforeActionSelectionInTx } = await import('../automations/automationActionAdmissionService');
+                if (!await inReadSnapshot(tx => isCurrentRestrictedSpawnBeforeActionSelectionInTx(tx, {
+                    accountId: supplied.accountId, actionId: supplied.actionId, selection,
+                }))) throw refuse('restricted_before_action_currentness', 'source_changed');
+            }
             return this.issueExternalActionExecutionAuthorization(supplied);
         }
         // A verified assigned Run spends its signed admission; revocation is

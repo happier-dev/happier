@@ -6,15 +6,15 @@ import type {
   SessionOwnerMetadataV1,
 } from '@happier-dev/protocol';
 import { assertSessionAttachFilePathWithinBaseDir, resolveSessionAttachBaseDir } from '@/agent/runtime/sessionAttachPaths';
-import { SessionAttachPayloadSchema, type CommittedLaunchTuple } from '@/agent/runtime/sessionAttachPayload';
+import { SessionAttachPayloadSchema, type CommittedLaunchTuple, type RestrictedSessionRuntime } from '@/agent/runtime/sessionAttachPayload';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { lstat, readFile, unlink } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
-export type SessionAttachSecret =
+export type SessionAttachSecret = Readonly<{ restrictedSessionRuntime?: RestrictedSessionRuntime }> & (
   | Readonly<{ encryptionMode: 'plain'; lastObservedMessageSeq?: number; initialTranscriptAfterSeq?: number; snapshot?: SessionAttachSnapshot }>
-  | Readonly<{ encryptionMode: 'e2ee'; encryptionKey: Uint8Array; encryptionVariant: 'legacy' | 'dataKey'; lastObservedMessageSeq?: number; initialTranscriptAfterSeq?: number; snapshot?: SessionAttachSnapshot }>;
+  | Readonly<{ encryptionMode: 'e2ee'; encryptionKey: Uint8Array; encryptionVariant: 'legacy' | 'dataKey'; lastObservedMessageSeq?: number; initialTranscriptAfterSeq?: number; snapshot?: SessionAttachSnapshot }>);
 
 export type SessionAttachSnapshot = Readonly<{
   sessionCreationOutcome?: import('@/api/types').SessionCreationOutcome;
@@ -83,9 +83,11 @@ export async function readSessionAttachFromFile(rawPath: string): Promise<Sessio
     const lastObservedMessageSeq = readNonNegativeIntegerProperty(payload, 'lastObservedMessageSeq');
     const initialTranscriptAfterSeq = readNonNegativeIntegerProperty(payload, 'initialTranscriptAfterSeq');
     const snapshot = 'snapshot' in payload ? payload.snapshot : undefined;
+    const runtime = 'restrictedSessionRuntime' in payload ? payload.restrictedSessionRuntime : undefined;
     if ('encryptionMode' in payload && payload.encryptionMode === 'plain') {
       return {
         encryptionMode: 'plain',
+        ...(runtime ? { restrictedSessionRuntime: runtime } : {}),
         ...(lastObservedMessageSeq !== undefined ? { lastObservedMessageSeq } : {}),
         ...(initialTranscriptAfterSeq !== undefined ? { initialTranscriptAfterSeq } : {}),
         ...(snapshot ? { snapshot: snapshot as SessionAttachSnapshot } : {}),
@@ -100,6 +102,7 @@ export async function readSessionAttachFromFile(rawPath: string): Promise<Sessio
 
     return {
       encryptionMode: 'e2ee',
+      ...(runtime ? { restrictedSessionRuntime: runtime } : {}),
       encryptionKey: key,
       encryptionVariant: payload.encryptionVariant,
       ...(lastObservedMessageSeq !== undefined ? { lastObservedMessageSeq } : {}),

@@ -720,6 +720,69 @@ describe('registerExternalActionRpcHandler', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it.each(['Restricted bearer', 'Full Team installation'] as const)(
+    'admits the signed foreign Plain birth only on the exact %s', async receivingInstallation => {
+    const { handlers, registrar } = registerHandlerForTest();
+    const sessionSpawnNew = vi.fn(async () => SESSION_SPAWN_PENDING_RESULT);
+    let automationIndexAvailable = false;
+    const automationPort = createEmptyActionAutomationPort('bob');
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      get actionAutomations() { return automationIndexAvailable ? automationPort : undefined; },
+      sessionSpawnNew,
+    });
+    const target = { kind: 'machine', machineId: 'machine-1' } as const;
+    const scope = { v: 1, homeId: 'server-reserved-rpc', machineId: target.machineId, installationId: 'alice-installation' } as const;
+    const fullTeamInstallation = receivingInstallation === 'Full Team installation';
+    let currentScope: (Omit<typeof scope, 'installationId'> & { installationId: string }) | undefined =
+      fullTeamInstallation ? undefined : scope;
+    let currentInstallation: string = scope.installationId;
+    let currentHomeAuthorization = true;
+    registerExternalActionRpcHandler(registrar, {
+      machineId: target.machineId, currentServerId: scope.homeId,
+      resolveAccountId: async () => 'alice', resolveInstallationId: () => currentInstallation,
+      resolveRestrictedMachineScope: () => currentScope,
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'alice-daemon-token', encryption: null } }),
+      executor, externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
+      verifyExecutionAuthorization: async () => currentHomeAuthorization,
+    });
+    const spawn = projectSessionSpawnNewApiRequest({ creationKey: 'foreign-birth',
+      executionTarget: { serverId: scope.homeId, machineId: scope.machineId }, directory: { kind: 'path', path: '/workspace' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+    const request = authorizedDispatch({ actionId: 'session.spawn_new', envelope: { v: 1, requestId: 'foreign-birth',
+      target, input: projectNativeJsonValueForTransport(spawn.input) },
+      principal: { accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 }, authority: 'present_user' },
+      placement: { machineId: scope.machineId, target } });
+    const dispatch = { ...request, executionAuthorization: { ...request.executionAuthorization, binding: {
+      ...request.executionAuthorization.binding, custodianAccountId: 'alice', installationId: scope.installationId,
+      accountEncryptionMode: 'plain',
+      ...(fullTeamInstallation ? { restrictedTarget: true as const } : {}),
+    } } };
+    const send = () => handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!(dispatch, {
+      authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal,
+    });
+    const refusedWithoutAdmission = parseExternalActionDaemonDispatchResultV1(await send());
+    expect(refusedWithoutAdmission).toMatchObject({ kind: 'response', prepared: { response: { execution: {
+      ok: false, errorCode: 'target_unavailable',
+      failureCause: { phase: 'action.automations.admission', nativeErrorReason: 'action_automation_owner_unavailable' },
+    } } } });
+    expect(sessionSpawnNew).not.toHaveBeenCalled();
+    automationIndexAvailable = true;
+    expectPreparedRelayResponse(await send(), { v: 1, actionId: 'session.spawn_new', requestId: 'foreign-birth',
+      execution: { ok: true, result: SESSION_SPAWN_PENDING_RESULT } });
+    currentHomeAuthorization = false;
+    expect(parseExternalActionDaemonDispatchResultV1(await send())).toMatchObject({
+      kind: 'response', prepared: { response: { execution: { ok: false, errorCode: 'not_authenticated' } } },
+    });
+    currentHomeAuthorization = true;
+    if (fullTeamInstallation) currentInstallation = 'replacement-installation';
+    else currentScope = { ...scope, installationId: 'retired-installation' };
+    expectPreparedRelayResponse(await send(), { v: 1, actionId: 'session.spawn_new', requestId: 'foreign-birth',
+      execution: { ok: false, errorCode: 'target_not_local', error: 'target_not_local',
+        details: { phase: fullTeamInstallation ? 'target_installation' : 'target_requester_context' } } });
+    expect(sessionSpawnNew).toHaveBeenCalledTimes(1);
+  });
+
   it('admits only the server-stamped exact-machine dispatch into the canonical ingress', async () => {
     const { handlers, registrar } = registerHandlerForTest();
     // Session creation is the process boundary. Target selection, public input

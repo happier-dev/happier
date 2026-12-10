@@ -2,16 +2,48 @@ import {
     AutomationActionAdmitRequestV1Schema,
     type AutomationActionAdmitRequestV1,
     type AutomationActionAdmitResultV1,
+    type RestrictedSpawnBeforeActionSelectionV1,
 } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { automationSubjectKeyMatchesV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
-import { inTx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { admitAutomationRunsTx, type AutomationRunAdmissionRequest, type AutomationRunAdmissionIneligibleReason } from './automationRunAdmissionService';
-import { decodeAutomationActionTriggerConfiguration } from './automationActionTriggerConfiguration';
+import { automationActionTriggerConfigurationSelect, decodeAutomationActionTriggerConfiguration } from './automationActionTriggerConfiguration';
 import { readAutomationRunCauseChainTx } from './automationTriggerCauseChain';
 import { rejoinAutomationOccurrenceInsertRace } from './automationOccurrencePersistence';
 import { resolveAutomationPresetPoolSelections } from './automationPresetPoolSelection';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+
+/** Home can verify the requester’s selected references without opening definitions or admitting Runs. */
+export async function isCurrentRestrictedSpawnBeforeActionSelectionInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    actionId: string;
+    selection: RestrictedSpawnBeforeActionSelectionV1;
+}>): Promise<boolean> {
+    const byId = new Map(input.selection.map(ref => [ref.triggerId, ref]));
+    if (byId.size !== input.selection.length) return false;
+    for (const ids of portableQueryChunks({ values: [...byId.keys()], bindingsPerValue: 1, fixedBindings: 6 })) {
+        const triggers = await tx.automationTrigger.findMany({
+            where: { id: { in: [...ids] }, kind: 'action', enabled: true, deletedAt: null,
+                automation: { accountId: input.accountId, enabled: true, deletedAt: null } },
+            select: { id: true, automationId: true, revision: true, ...automationActionTriggerConfigurationSelect },
+        });
+        if (triggers.length !== ids.length) return false;
+        for (const trigger of triggers) {
+            const ref = byId.get(trigger.id);
+            if (!ref || trigger.automationId !== ref.automationId || trigger.revision !== ref.triggerRevision) return false;
+            try {
+                const definition = decodeAutomationActionTriggerConfiguration(trigger);
+                if ('consentFor' in definition || definition.phase !== 'before'
+                    || !definition.actionIds.includes(input.actionId)) return false;
+            } catch {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 /** Selected occurrences enter ordinary actor-owned Run admission in one batch. */
 export async function admitAutomationActionOccurrencesV1(params: Readonly<{

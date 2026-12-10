@@ -18,6 +18,9 @@ import { traceExternalActionStage } from '@/daemon/externalActions/externalActio
 import type { ExternalActionTargetRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { isOriginalSessionInputAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
+import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
 
 /** Receiving custody is host-private and never replaces the approved origin. */
 export type ExternalActionApprovalReplay = ReturnType<typeof createActionExecutor>['replayApprovedApprovalRequest'];
@@ -30,6 +33,7 @@ export type ExternalActionRpcRegistrationOptions = Readonly<{
   currentServerHttpBaseUrl?: string;
   resolveAccountId: (signal?: AbortSignal) => Promise<string | null>;
   resolveInstallationId: () => string | null;
+  resolveRestrictedMachineScope?: () => RestrictedMachineCredentialScopeV1 | null | undefined;
   verifyExecutionAuthorization: VerifyExternalActionExecutionAuthorization;
   resolveTarget: ResolveExternalActionTarget;
   executor: ExternalActionExecutor & Partial<Pick<ReturnType<typeof createActionExecutor>,
@@ -150,13 +154,22 @@ export function registerExternalActionRpcHandler(
     }
     trace('rpc.account_resolution.end');
     const installationId = options.resolveInstallationId();
+    const binding = request.executionAuthorization.binding;
+    const installedRestrictedSpawn = options.sessionId === undefined && matchesInstalledRestrictedSpawnScope(
+      options.resolveRestrictedMachineScope?.(), request.executionAuthorization,
+    );
+    const requiresInstalledSpawn = binding.restrictedSessionSpawnCodec === true
+      || (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.restrictedTarget === true
+        && binding.accountId !== binding.custodianAccountId);
     const refusedTargetPhase = signal?.aborted ? 'target_cancelled'
-      : accountId !== request.executionAuthorization.binding.custodianAccountId ? 'target_custodian'
-      : installationId !== request.executionAuthorization.binding.installationId ? 'target_installation'
+      : accountId !== binding.custodianAccountId ? 'target_custodian'
+      : installationId !== binding.installationId ? 'target_installation'
+      : requiresInstalledSpawn && !installedRestrictedSpawn ? 'target_requester_context'
       // Shared Account effects need requester-owned dependency ports. Managed
       // effects instead open their exact invocation-only controller codec in
       // the execution owner below; they must not require requester Account keys.
       : (accountId !== request.principal.accountId
+        && !installedRestrictedSpawn
         && !isManagedControllerCodecActionV1(request.executionAuthorization.binding)
         && (!options.prepareRequesterAccountContext || !request.executionAuthorization.requesterAccountContext
           && !isOriginalSessionInputAccountActionCustody(request.executionAuthorization.binding))) ? 'target_requester_context' : null;

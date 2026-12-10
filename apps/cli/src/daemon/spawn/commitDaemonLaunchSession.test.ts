@@ -1,4 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { randomBytes } from 'node:crypto';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { sealMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { configuration } from '@/configuration';
+import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+
 import axios from 'axios';
 
 import { SessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
@@ -8,6 +23,9 @@ import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/accoun
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 
 // The Session row and Account currentness/settings reads are HTTP boundaries.
 // Settings bootstrap and attach-context building stay real.
@@ -70,7 +88,8 @@ function plainSessionRow(id: string, metadata: Record<string, unknown>) {
 }
 
 describe('commitDaemonLaunchSession', () => {
-  it('offers the durable foreign Restricted birth before the installation has any grant to read', async () => {
+  it.each(['Restricted bearer', 'Full Team installation'] as const)(
+    'offers the durable foreign Restricted birth before grant publication on the %s', async receivingInstallation => {
     const homeId = 'srv_cliFixture';
     const machineId = 'installed-machine';
     const installationId = 'installed-instance';
@@ -79,7 +98,9 @@ describe('commitDaemonLaunchSession', () => {
     const scope = { v: 1, homeId, machineId, installationId } as const;
     const tokenClaims = { sub: custodianAccountId, sid: 'installation-sign-in', restrictedMachine: scope,
       provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } };
-    const installed = { token: `header.${Buffer.from(JSON.stringify(tokenClaims)).toString('base64url')}.signature`, encryption: null };
+    const fullTeamInstallation = receivingInstallation === 'Full Team installation';
+    const installed = { token: `header.${Buffer.from(JSON.stringify(fullTeamInstallation
+      ? { sub: custodianAccountId, sid: 'installation-sign-in' } : tokenClaims)).toString('base64url')}.signature`, encryption: null };
     const operations = createHostActionOperationRuntime({ serverId: homeId, machineId,
       resolveAccountId: async () => accountId, generateOperationId: () => 'restricted-birth-operation' });
     const input = { creationKey: 'foreign-creation', observeSessionCommit: true, executionTarget: { serverId: homeId, machineId },
@@ -89,17 +110,22 @@ describe('commitDaemonLaunchSession', () => {
       actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
       accountId, custodianAccountId, serverIdentityId: homeId, machineId, installationId, requestId: 'foreign-spawn',
       requestEnvelopeDigest: 'a'.repeat(64), target: { kind: 'machine', machineId },
+      ...(fullTeamInstallation ? { restrictedTarget: true } : {}),
     } } as const;
     const created = new Array<string>();
-    const getOrCreateSession = vi.fn(async () => ({ id: 'foreign-session', encryptionMode: 'plain' as const,
-      metadata: { path: '/repo', host: machineId }, seq: 0, metadataVersion: 1, agentState: null, agentStateVersion: 0,
-      sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
-    }));
+    const getOrCreateSession = vi.fn(async () => { throw new Error('An installed birth must use the exact signed POST'); });
+    const createRequestHeaders = vi.fn(async () => ({ 'x-test-action-proof': 'installed' }));
+    const requesterHttpProjection = { accountId, serverId: homeId, serverIdentityId: homeId,
+      serverHttpBaseUrl: 'http://home.test', accountEncryptionMode: 'plain' as const,
+      isCurrent: async () => true, createRequestHeaders };
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      if (new URL(String(url)).pathname !== '/v1/sessions') throw new Error('Unexpected Restricted launch POST');
+      return { status: 200, data: { created: true, organizationPlacement: { folderId: null, tagIds: [] },
+        session: { ...plainSessionRow('foreign-session', {}), metadataLayoutVersion: 1,
+          ownerMetadata: body.ownerMetadata, metadata: body.sharedMetadata.ciphertext } } };
+    });
     const readHome = vi.mocked(axios.get).mockClear().mockImplementation(async url => {
-      const path = new URL(String(url)).pathname;
-      if (path === '/v1/account/encryption/currentness') return { status: 403, data: { error: 'present_user_required' } };
-      if (path === '/v2/sessions/foreign-session') return { status: 403, data: { error: 'credential_scope_denied' } };
-      throw new Error(`Unexpected Restricted launch Home read: ${path}`);
+      throw new Error(`Unexpected Restricted launch Home read: ${new URL(String(url)).pathname}`);
     });
     let releaseDirectoryBinding!: () => void;
     const directoryBinding = new Promise<void>(resolve => { releaseDirectoryBinding = resolve; });
@@ -112,7 +138,7 @@ describe('commitDaemonLaunchSession', () => {
           return directoryBinding;
         },
         options: { directory: '/repo', projectSetupOperation: operation,
-          spawnActionContext: { externalActionExecutionAuthorization: authorization } } });
+          spawnActionContext: { externalActionExecutionAuthorization: { ...authorization, requesterHttpProjection } } } });
       if (!result.ok) {
         const { errorCode, errorDetail } = result.result;
         return { ok: false, errorCode, error: errorDetail?.kind === 'launch_error' ? errorDetail.code : errorCode };
@@ -125,14 +151,168 @@ describe('commitDaemonLaunchSession', () => {
         type: 'pending', outcome: 'accepted', sessionId: 'foreign-session',
       } }));
       expect(created).toEqual(['foreign-session']);
+      expect(getOrCreateSession).not.toHaveBeenCalled();
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(createRequestHeaders).toHaveBeenCalledWith(expect.objectContaining({
+        effectActionId: 'session.spawn_new', method: 'POST', path: '/v1/sessions',
+        body: expect.objectContaining({ tag: deriveRestrictedSpawnSessionCreationTagV1(authorization.binding),
+          metadataLayoutVersion: 1, encryptionMode: 'plain', dataEncryptionKey: null }),
+      }));
       expect(readHome).not.toHaveBeenCalled();
       const { observeSessionCommit: _observer, ...terminalInput } = input;
       const terminal = operations.observeExecution({ actionId: 'session.spawn_new', input: terminalInput,
         execute: async () => { throw new Error('The committed launch must not execute twice'); } });
       releaseDirectoryBinding();
-      await expect(terminal).resolves.toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-        error: 'credential_scope_denied' });
+      await expect(terminal).resolves.toMatchObject({
+        ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, error: 'credential_scope_denied',
+      });
     } finally { releaseDirectoryBinding(); await observed; }
+  });
+
+  it.each([
+    { mode: 'plain', fixture: 'exact grant' },
+    { mode: 'plain', fixture: 'withdrawn selection' },
+    { mode: 'e2ee', fixture: 'exact grant' },
+    { mode: 'e2ee', fixture: 'unsigned Before selection' },
+  ] as const)('reads $fixture after the $mode birth receipt', async ({ fixture, mode }) => {
+      await withRestrictedMachineStartupClient(async installed => {
+        const sessionId = 'installed-session';
+        const machineId = 'installed-machine';
+        const homeId = 'srv_cliFixture';
+        const accountId = 'requester';
+        const custodianAccountId = 'installed-account';
+        const installationId = installed.installationId;
+        const scope = { v: 1, homeId, machineId, installationId } as const;
+        const bearerClaims = { sub: custodianAccountId, sid: 'installed-sign-in', restrictedMachine: scope,
+          provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } };
+        const token = `header.${Buffer.from(JSON.stringify(bearerClaims)).toString('base64url')}.signature`;
+        const recoverySecret = randomBytes(32);
+        const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
+        const accountMlDsa65Pk = Buffer.from(accountMlDsa65PublicKey).toString('base64url');
+        const pairedRecipient = { ...scope, accountId: custodianAccountId,
+          installationEd25519Pk: installed.installationEd25519Pk, installationXWingPk: installed.installationXWingPk };
+        const paired = await signMachineInstallationBindingV1({ payload: pairedRecipient,
+          recoverySecret, accountMlDsa65Pk, randomBytes });
+        if (!paired) throw new Error('Expected the installation pairing');
+        await installed.install({ binding: paired, token, accountMlDsa65PublicKey });
+        const resourceId = 'selected-secret';
+        const grant = await sealMachineSessionSecretGrantV1({
+          issuer: { homeId, accountId },
+          subject: { v: 1, kind: 'session', sessionId, machineId, installationId,
+            credential: { kind: 'savedSecret', resourceId, resourceRevision: 7 } },
+          installationXWingPublicKey: decodeBase64(installed.installationXWingPk, 'base64url'),
+          content: { kind: 'savedSecret', value: 'selected-launch-value' }, randomBytes,
+        });
+        expect(grant).not.toBeNull();
+        const order: string[] = [];
+        let notify: ((source: 'publication') => void) | undefined;
+        const unsubscribe = vi.fn();
+        const socketProof = {
+          [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'home-signed-spawn',
+          [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
+          [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'installed-session-signature',
+          [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'encoded-machine',
+        };
+        const authorization = { v: 1, token: 'home-signed-spawn', binding: {
+          actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: mode,
+          accountId, custodianAccountId, serverIdentityId: homeId, machineId, installationId, requestId: 'foreign-spawn',
+          requestEnvelopeDigest: 'a'.repeat(64), target: { kind: 'machine', machineId },
+          ...(mode === 'e2ee' ? { restrictedSessionSpawnCodec: true,
+            ...(fixture === 'unsigned Before selection' ? {} : { restrictedSpawnBeforeActionSelection: [] }) } : {}),
+        }, requesterHttpProjection: { accountId, serverId: configuration.activeServerId, serverIdentityId: homeId,
+          serverHttpBaseUrl: 'http://home.test', accountEncryptionMode: mode,
+          isCurrent: async () => true, createRequestHeaders: async ({ path }: { path: string }): Promise<Readonly<Record<string, string>>> => {
+            if (path === bindRestrictedSessionSocketSigningPathV1(sessionId)) {
+              order.push('socket proof');
+              return socketProof;
+            }
+            return { 'x-test-action-proof': 'installed' };
+          },
+        } } as const;
+        let encryptedBirth: { ownerMetadata: ReturnType<typeof sealSessionOwnerMetadataEnvelopeV1>; dataEncryptionKey: string } | undefined;
+        let machineEnvelope: string | null = null;
+        if (mode === 'e2ee') {
+          const dataKey = new Uint8Array(randomBytes(32));
+          encryptedBirth = {
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+              material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, accountScopedWriteV2At: null,
+              ownerMetadata: { v: 1, workspace: { path: '/requester-only', host: 'requester' } }, randomBytes,
+            }),
+            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', contentRoot: randomBytes(32),
+              purpose: 'session', dataKey, randomBytes })),
+          };
+          retainRestrictedSessionBirthCarrier(authorization, { ...encryptedBirth, sessionDataKey: encodeBase64(dataKey) });
+          const sealed = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey, binding: paired,
+            expected: pairedRecipient, accountMlDsa65Pk, scope: { purpose: 'session', sessionId }, randomBytes });
+          if (!sealed) throw new Error('Expected the exact Session key envelope');
+          machineEnvelope = encodeBase64(sealed);
+        }
+        let bornSession: ReturnType<typeof createSessionRecordFixture> | undefined;
+        let published = false;
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+          const path = new URL(String(url)).pathname;
+          if (path === '/v1/sessions') {
+            order.push('birth');
+            expect(body).toMatchObject({ encryptionMode: mode, metadataLayoutVersion: 1, ...(encryptedBirth ?? {}) });
+            bornSession = createSessionRecordFixture({ id: sessionId, encryptionMode: mode, metadataLayoutVersion: 1,
+              metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata, agentState: body.agentState, share: null });
+            return { status: 200, data: { created: true, session: { id: sessionId, encryptionMode: mode } } };
+          }
+          if (path !== `/v1/sessions/${sessionId}/machine-secret-grants`) throw new Error(`Unexpected POST ${path}`);
+          expect(body).toMatchObject({ operation: 'read', sessionId, machineId, installationId });
+          order.push('grant read');
+          return { status: 200, data: { ok: true, grants: published && fixture === 'exact grant' ? [grant] : [] } };
+        });
+        const detail = vi.spyOn(axios, 'get').mockImplementation(async url => {
+          expect(new URL(String(url)).pathname).toBe(`/v2/sessions/${sessionId}`);
+          order.push('placed attach');
+          return { status: 200, data: { session: bornSession, accessKey: { machineEnvelope }, restrictedRuntimeAdmission: { v: 1 } } };
+        });
+        try {
+          const launch = commitDaemonLaunchSession({
+            api: { getOrCreateSession: async () => { throw new Error('Unexpected Account creator'); } },
+            credentials: { token, encryption: null }, directory: '/repo',
+            onCommitted: () => { order.push('receipt'); },
+            onRestrictedBirthReadiness: (id, listener) => {
+              expect(id).toBe(sessionId);
+              notify = listener;
+              return unsubscribe;
+            },
+            options: { directory: '/repo',
+              projectSetupOperation: {
+                remainingStartupMs: () => fixture === 'unsigned Before selection' ? 0 : 10_000,
+              } as NonNullable<SpawnSessionOptions['projectSetupOperation']>,
+              spawnActionContext: { externalActionExecutionAuthorization: authorization },
+              secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } },
+            },
+          });
+          if (fixture === 'unsigned Before selection') {
+            expect(await launch).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
+            expect(order).toEqual([]);
+            return;
+          }
+          await vi.waitFor(() => expect(order).toEqual(['birth', 'receipt', 'grant read']));
+          published = true;
+          notify?.('publication');
+          const result = await launch;
+          expect(unsubscribe).toHaveBeenCalledOnce();
+          if (fixture === 'exact grant') {
+            expect(order).toEqual(['birth', 'receipt', 'grant read', 'grant read', 'placed attach', 'socket proof']);
+            expect(result).toMatchObject({ ok: true, session: { sessionId,
+              restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value' },
+              attachPayload: { encryptionMode: mode, restrictedSessionRuntime: { sessionId, machineId, proof: socketProof },
+                snapshot: { metadataLayoutVersion: 1, agentState: { controlledByUser: false } } },
+            } });
+            if (result.ok) expect(result.session.options.secretReferenceOverlay).toBeUndefined();
+          } else {
+            expect(detail).not.toHaveBeenCalled();
+            expect(result).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
+          }
+        } finally {
+          post.mockRestore();
+          detail.mockRestore();
+        }
+      });
   });
 
   it('offers committed progress after authenticated attach and before physical launch completion', async () => {

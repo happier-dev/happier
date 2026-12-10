@@ -191,6 +191,7 @@ import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/
 import { reportTemplateAcceptedVersionAfterLaunch } from '../sessions/reportTemplateAcceptedVersionAfterLaunch';
 import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { admitOrganizationPolicyLaunch } from '../spawn/admitOrganizationPolicyLaunch';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 
 /** `SpawnSessionOptions.connectedServices` is wire-typed; read its team-resource selection through the canonical schema. */
 function hasTeamResourceConnectedServiceBinding(connectedServices: unknown): boolean {
@@ -208,6 +209,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     organizationPolicy?: import('@happier-dev/protocol/organizationPolicy/organizationPolicyV1').OrganizationPolicyLoadResult;
     prepareAgentIsolationMember?: import('../spawn/prepareDaemonConnectedServices').PrepareAgentIsolationMember;
     prepareNativeFilesystemEffect?: import('@/api/apiMachine').ApiMachineClient['prepareNativeSessionFilesystemEffect'];
+    onRestrictedBirthReadiness?: import('@/api/apiMachine').ApiMachineClient['onRestrictedSessionBirthReadiness'];
     prepareNativeTeamCredentialBinding?: (input: Readonly<{
         sessionId: string;
         created: boolean;
@@ -324,6 +326,8 @@ export async function executeSpawnSessionRequest(
     let options = params.options;
     const preparationSignal = options.projectSetupOperation?.signal;
     const requesterRuntime = options.requesterSessionBootstrap ? params.requesterSessionRuntimeContext : undefined;
+    const restrictedBirth = !options.existingSessionId && (readRestrictedMachineCredentialScope(params.credentials.token) !== undefined
+        || options.spawnActionContext?.externalActionExecutionAuthorization?.binding.restrictedTarget === true);
     if (options.requesterSessionBootstrap) {
         if (!requesterRuntime || requesterRuntime.bootstrap !== options.requesterSessionBootstrap
             || !await readRequesterHomeWithinActionLifetime(() => requesterRuntime.isCurrent(preparationSignal), preparationSignal)) {
@@ -745,7 +749,7 @@ export async function executeSpawnSessionRequest(
             const appliedPluginRuntimeLease = await pluginRuntimeLease.acquire();
             recordPreparationPhase('plugin_runtime');
             let profileLaunchEnvironment = environmentVariablesValidation.env;
-            if (options.profileId) {
+            if (!restrictedBirth && options.profileId) {
                 if (!profilesSnapshot) throw new ProfileCatalogUnavailableError('unavailable');
                 const matchingProfiles = profilesSnapshot.visibleProfiles.filter((profile) => profile.id === options.profileId);
                 if (matchingProfiles.length === 1 && activeAccountSettingsSnapshot) {
@@ -796,7 +800,7 @@ export async function executeSpawnSessionRequest(
                         { sourceProfileId: options.profileId },
                     )));
                 }
-            } else if (options.secretReferenceOverlay) {
+            } else if (!restrictedBirth && options.secretReferenceOverlay) {
                 return await refuseSpawn(buildProviderSpawnErrorResult(createProviderErrorV1('provider_settings_invalid')));
             }
             let teamModelRow: NormalizedSessionTeamCredentialLaunch['teamModelRow'] = null;
@@ -1241,6 +1245,7 @@ export async function executeSpawnSessionRequest(
                     } : {}),
                     api: params.api,
                     credentials: params.credentials,
+                    onRestrictedBirthReadiness: params.onRestrictedBirthReadiness,
                     options: optionsWithProviderIsolation,
                     directory,
                     signal: optionsWithProviderIsolation.projectSetupOperation?.signal ?? params.signal,
@@ -1264,6 +1269,11 @@ export async function executeSpawnSessionRequest(
                 diagnosticSessionId = committed.session.sessionId;
                 launchSessionAttachPayload = committed.session.attachPayload;
                 launchOptions = committed.session.options;
+                if (committed.session.restrictedEnvironment) {
+                    const values = committed.session.restrictedEnvironment;
+                    profileLaunchEnvironment = Object.freeze({ ...profileLaunchEnvironment, ...values });
+                    providerDiagnosticRedactionLease.add(Object.values(values));
+                }
                 if (committed.session.created) {
                     launchResourceScope.register({
                         // Release binding custody on refusal; the result owner
@@ -1962,7 +1972,7 @@ export async function executeSpawnSessionRequest(
                     ? Object.freeze({
                         cwd: directory,
                         ...(options.profileId ? { profileId: options.profileId } : {}),
-                        ...(options.secretReferenceOverlay ? { secretReferenceOverlay: options.secretReferenceOverlay } : {}),
+                        ...(launchOptions.secretReferenceOverlay ? { secretReferenceOverlay: launchOptions.secretReferenceOverlay } : {}),
                         environment: Object.freeze({}),
                         ...(spawnEnvironment.agentCliLaunchSpec
                             ? {

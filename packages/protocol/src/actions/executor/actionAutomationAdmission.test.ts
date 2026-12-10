@@ -2,7 +2,7 @@ import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it, vi } from 'vitest';
 import * as canonicalDigest from '../../crypto/canonicalDigest.js';
 import '../actionSpecs.js';
-import { createActionAutomationHttpPortV1, createActionAutomationPortV1 } from './actionAutomationAdmission.js';
+import { createActionAutomationHttpPortV1, createActionAutomationPortV1, readRestrictedSpawnBeforeActionSelectionV1 } from './actionAutomationAdmission.js';
 import { createWorkflowActorConsentPortV1 } from './workflowTriggerActions.js';
 import { createActionAutomationInvocationV1 } from './actionSettlement.js';
 import { createAccountWorkflowTriggerActions } from './workflowTriggerAccountHost.js';
@@ -374,10 +374,11 @@ describe('Approval profile subject admission', () => {
 
 it.each(['plain', 'e2ee'] as const)('opens selected private definitions in their Action phase (%s)', async mode => {
   const actionId = 'notifications.notify_me';
+  const restrictedSpawnActionId = 'session.spawn_new';
   const workflowId = '11111111-1111-4111-8111-111111111111';
   const rows = ['before', 'after'].map(phase => ({ automationId: 'own', triggerId: phase,
     triggerRevision: 1, workflowId, workflowRevision: 1, ownerAccountId: 'actor',
-    actionIds: [actionId], phase, ...(phase === 'before' ? { mode: 'wait', onFailure: 'refuse' } : {}) }));
+    actionIds: [actionId, restrictedSpawnActionId], phase, ...(phase === 'before' ? { mode: 'wait', onFailure: 'refuse' } : {}) }));
   let definitionReads = 0;
   let workflowReads = 0;
   const sent: unknown[] = [];
@@ -396,14 +397,14 @@ it.each(['plain', 'e2ee'] as const)('opens selected private definitions in their
         : { t: 'plain', v: workflowContext }, triggerEvidence: null, visibleTeamId: null, managedTarget: null }),
     scopeSessionId: null, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
     triggers: rows.map(row => ({ id: row.triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
-      kind: 'action' as const, phase: row.phase as 'before' | 'after', actionIds: [actionId],
+      kind: 'action' as const, phase: row.phase as 'before' | 'after', actionIds: row.actionIds,
       ...(row.phase === 'before' ? { mode: 'wait' as const, onFailure: 'refuse' as const } : {}),
       triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
         ...(current.witness.mode === 'e2ee' && 'material' in current
           ? { mode: 'e2ee' as const, writeRule: 'predecessor' as const, material: current.material.material, randomBytes: length => new Uint8Array(length).fill(2) }
           : { mode: 'plain' as const }),
         binding: { v: 1, automationId: 'own', triggerId: row.triggerId, triggerRevision: 1, triggerKind: 'action' },
-        definition: { kind: 'action', phase: row.phase, actionIds: [actionId],
+        definition: { kind: 'action', phase: row.phase, actionIds: row.actionIds,
           ...(row.phase === 'before' ? { mode: 'wait', onFailure: 'refuse' } : {}),
           filter: { v: 1, all: [{ op: 'eq', field: row.phase === 'before' ? '/phase' : '/outcome',
             value: row.phase === 'before' ? 'after' : 'failed' }] } },
@@ -455,6 +456,17 @@ it.each(['plain', 'e2ee'] as const)('opens selected private definitions in their
   if (!('v' in admitted)) throw new Error('Expected the nonmatching wait check to settle without a Run');
   expect(await continuation.resume('approval', admitted, continuationContext)).toMatchObject({ kind: 'approved',
     request: { status: 'approved', automaticChecks: { phase: 'passed', runs: [], notices } } });
+  expect(sent).toEqual([]);
+  const restrictedInvocation = createActionAutomationInvocationV1({
+    actionId: restrictedSpawnActionId, context, selection, port: http,
+  });
+  expect(await readRestrictedSpawnBeforeActionSelectionV1({ ...context, actionAutomationAdmission: restrictedInvocation }))
+    .toEqual([]);
+  const unavailable = createActionAutomationInvocationV1({
+    actionId: restrictedSpawnActionId, context, selection: { ...selection, privateMatching: undefined }, port: http,
+  });
+  expect(await readRestrictedSpawnBeforeActionSelectionV1({ ...context, actionAutomationAdmission: unavailable }))
+    .toBeUndefined();
   expect(sent).toEqual([]);
   const restored = restoreApprovalAutomaticContextV1({ automaticChecks: createApprovalAutomaticChecksV1(selection, false) },
     actionId, { ...context, actionAutomationAdmission: invocation }, { ...http, prepareMatching: checks.prepareMatching });
@@ -514,7 +526,9 @@ it.each(['plain', 'e2ee'] as const)('opens selected private definitions in their
   if (current.witness.mode === 'e2ee' && 'material' in current) {
     const rotatedContext = { ...indexedContext, actionRequestId: 'rotated-after-key' };
     const selection = await http.select({ actionId, input: {}, context: rotatedContext, prepareMatching: checks.prepareMatching });
-    disclosureEncryption = { ...current, witness: { ...current.witness, contentKeyFingerprint: 'rotated' } };
+    disclosureEncryption = { ...current, witness: { ...current.witness, contentKeyFingerprint: 'rotated' },
+      material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'legacy', secret: new Uint8Array(32).fill(8) } }) };
     const invocation = createActionAutomationInvocationV1({ actionId, context: rotatedContext, selection, port: http });
     expect(await invocation.settle({ ok: true })).toMatchObject({
       ok: true, automationNotices: [expect.objectContaining({ reason: 'content_unavailable', triggerId: 'after' })],

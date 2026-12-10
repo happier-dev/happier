@@ -1,5 +1,6 @@
 import type { AgentState, Metadata, Session as ApiSession } from '@/api/types';
 import { readSessionAttachFromEnv, readSessionAttachFromFile, type SessionAttachSecret } from '@/agent/runtime/sessionAttach';
+import { bindRestrictedSessionRuntime } from '@/agent/runtime/sessionAttachPayload';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionSharedMetadataV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectCurrentAgentSessionView } from '@happier-dev/agents/session/state/metadataWriters';
 import { resolveAgentIdFromSessionMetadata, resolveSessionMetadataAgentIdentity } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
@@ -27,6 +28,11 @@ export async function createBaseSessionForAttach(opts: Readonly<{
   if (!attach) {
     throw new Error(`Cannot resume session ${existingSessionId}: missing session attach secret`);
   }
+  const restrictedRuntime = attach.restrictedSessionRuntime;
+  if (restrictedRuntime && (restrictedRuntime.sessionId !== existingSessionId
+    || attach.snapshot?.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1)) {
+    throw new Error('restricted_session_attach_scope_mismatch');
+  }
   const lastObservedMessageSeq =
     typeof attach.lastObservedMessageSeq === 'number' && Number.isFinite(attach.lastObservedMessageSeq) && attach.lastObservedMessageSeq >= 0
       ? Math.trunc(attach.lastObservedMessageSeq)
@@ -43,15 +49,16 @@ export async function createBaseSessionForAttach(opts: Readonly<{
     if (snapshot?.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1) {
       return snapshot?.metadata ?? opts.metadata;
     }
-    if (!snapshot.ownerMetadata || !snapshot.ownerMetadataEnvelope) {
-      throw new Error(
-        `Cannot resume session ${existingSessionId}: missing owner metadata envelope`,
-      );
-    }
     const sharedMetadata = SessionSharedMetadataV1Schema.safeParse(snapshot.metadata);
     if (!sharedMetadata.success) {
       throw new Error(
         `Cannot resume session ${existingSessionId}: invalid shared metadata envelope`,
+      );
+    }
+    if (restrictedRuntime) return snapshot.metadata;
+    if (!snapshot.ownerMetadata || !snapshot.ownerMetadataEnvelope) {
+      throw new Error(
+        `Cannot resume session ${existingSessionId}: missing owner metadata envelope`,
       );
     }
     return projectSessionOwnerCompatibilityViewV1({
@@ -96,7 +103,7 @@ export async function createBaseSessionForAttach(opts: Readonly<{
   };
 
   if (attach.encryptionMode === 'plain') {
-    return {
+    return bindRestrictedSessionRuntime<ApiSession>({
       id: existingSessionId,
       ...organization,
       seq,
@@ -116,10 +123,10 @@ export async function createBaseSessionForAttach(opts: Readonly<{
       ...(attach.snapshot?.pendingExecutionRunIds
         ? { pendingExecutionRunIds: attach.snapshot.pendingExecutionRunIds }
         : {}),
-    };
+    }, restrictedRuntime);
   }
 
-  return {
+  return bindRestrictedSessionRuntime<ApiSession>({
     id: existingSessionId,
     ...organization,
     seq,
@@ -141,5 +148,5 @@ export async function createBaseSessionForAttach(opts: Readonly<{
     ...(attach.snapshot?.pendingExecutionRunIds
       ? { pendingExecutionRunIds: attach.snapshot.pendingExecutionRunIds }
       : {}),
-  };
+  }, restrictedRuntime);
 }

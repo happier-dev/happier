@@ -59,6 +59,9 @@ import type {
 import { MachineRegistrationIdentitySchema } from '@/api/types'
 import type { ApiSessionClient, ApiSessionClientOptions } from './session/sessionClient';
 import { createAccountSessionClientTransport } from './client/createAccountSessionClientTransport';
+import { createSessionSocketTransport } from './session/connection/createSessionSocketTransport';
+import type { SessionClientTransport } from './session/client/transport/sessionClientTransport';
+import { readRestrictedSessionRuntime } from '@/agent/runtime/sessionAttachPayload';
 import { ensureSessionMachineAccessKeyBinding } from './session/ensureSessionMachineAccessKeyBinding';
 import { openTeamCredentialProviderBroker } from './client/providerBrokerApi';
 import {
@@ -119,7 +122,7 @@ import {
 import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog';
 import { logServerEndpointFailure } from './client/serverEndpointFailureLog';
 import { classifyServerEndpointError } from './client/classifyServerEndpointError';
-import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import { hashCommittedLaunchBearer } from '@/agent/runtime/sessionAttachPayload';
 import { createDiscussionAutonomousCheckInReader } from '@/discussions/discussionActionDeps';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
@@ -1868,7 +1871,25 @@ export class ApiClient {
     const serverId = configuration.activeServerId;
     const serverHttpBaseUrl = resolveServerHttpBaseUrl();
     const capturedHomeIdentity = resolveServerProfileHomeIdentityId(serverId);
-    const transport = createAccountSessionClientTransport(this.credential.token);
+    const restrictedRuntime = readRestrictedSessionRuntime(session);
+    const token = this.credential.token;
+    if (restrictedRuntime && (restrictedRuntime.serverId !== serverId
+      || normalizeServerHttpBaseUrl(restrictedRuntime.serverUrl) !== serverHttpBaseUrl
+      || restrictedRuntime.machineId !== this.localMachineId || restrictedRuntime.sessionId !== session.id)) {
+      throw new Error('restricted_session_transport_scope_mismatch');
+    }
+    const transport: SessionClientTransport = restrictedRuntime ? {
+      serverId,
+      serverUrl: serverHttpBaseUrl,
+      createSessionSocketTransport: ({ sessionId, machineId }) => {
+        if (sessionId !== restrictedRuntime.sessionId || machineId !== restrictedRuntime.machineId) {
+          throw new Error('restricted_session_transport_scope_mismatch');
+        }
+        return createSessionSocketTransport({ token, serverUrl: serverHttpBaseUrl, sessionId, machineId,
+          restrictedSessionExecution: restrictedRuntime.proof });
+      },
+      resolveToken: async () => token,
+    } : createAccountSessionClientTransport(token);
     const requesterScope = this.credential.requesterSessionCredentialScope;
     const requester = requesterScope?.requesterSession;
     const authenticatedAccountId = requester?.sessionId === session.id && requesterScope?.serverId === serverId
@@ -1889,9 +1910,10 @@ export class ApiClient {
       transport,
       authenticatedAccountId,
       workingDirectory: sessionOptions.workingDirectory,
-      metadataAuthority: sessionOptions.metadataAuthority
+      metadataAuthority: restrictedRuntime ? { kind: 'shared_editor' } : sessionOptions.metadataAuthority
         ?? { kind: 'owner', credentials: this.credential, readCurrentCredentials: readStoredCredentials },
       ...(sessionOptions.actionsSettingsProvider ? { actionsSettingsProvider: sessionOptions.actionsSettingsProvider } : {}),
+      ...(restrictedRuntime ? { runtimePrincipalAccountId: restrictedRuntime.accountId } : {}),
       getAccountEncryptionMode: async () => await this.getAccountEncryptionMode({ usage: 'identity', throwOnTransportError: true }),
       getBrowserDaemonControlRoutes: this.getBrowserDaemonControlRoutes,
       getBrowserDaemonContextRoutes: this.getBrowserDaemonContextRoutes,

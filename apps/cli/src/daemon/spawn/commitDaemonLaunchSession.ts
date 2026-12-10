@@ -7,10 +7,10 @@ import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creat
 import type { ApiClient } from '@/api/api';
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import type { SessionCreationOutcome } from '@/api/types';
-import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { SessionBirthProjectPlacement } from '@/workspaces/resolveSessionProjectKey';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
-import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
+import { RestrictedSessionSocketProofSchema, type SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { StoredCredentials } from '@/persistence';
 import { findAssignedProviderModelCredentialBinding, type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
@@ -31,6 +31,12 @@ import { buildExistingSessionAttachContext, resolveExistingSessionAttachContext 
 import type { OpenedBirthOwnerMetadata } from '../sessionEncryption/requesterSessionCredentials';
 import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHappySessionWebhook';
 import { mapExistingSessionAttachFailureToSpawnError } from './resolveSpawnBackendIdentity';
+import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
+import { readRestrictedDaemonSessionEnvironment } from './readRestrictedDaemonSessionEnvironment';
+import { resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
+import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnSavedSecretSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { readHttpStatus } from '@/api/client/httpStatusError';
+
 
 type SpawnError = Extract<SpawnSessionResult, { type: 'error' }>;
 
@@ -45,6 +51,7 @@ export type CommittedDaemonLaunchSession = Readonly<{
   /** The launch continues as an attach to this Session with these options. */
   options: SpawnSessionOptions;
   releaseNativeBindingOnLaunchFailure?: () => Promise<void>;
+  restrictedEnvironment?: Readonly<Record<string, string>>;
 }>;
 
 /**
@@ -67,6 +74,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   accountSettings?: Readonly<Record<string, unknown>>;
   localBirthMachineId?: string;
   readProjectPlacement?: () => Promise<SessionBirthProjectPlacement | undefined>;
+  onRestrictedBirthReadiness?: Parameters<typeof readRestrictedDaemonSessionEnvironment>[0]['onReadiness'];
   prepareNativeTeamCredentialBinding?: (input: Readonly<{
     sessionId: string;
     created: boolean;
@@ -79,10 +87,64 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   const { options } = input;
   const signal = input.signal ?? options.projectSetupOperation?.signal;
   signal?.throwIfAborted();
-  // Select the reply contract for the installed bearer. Home authenticates the
-  // signed Action and its exact installation before committing a Restricted birth.
-  const restrictedBirth = options.spawnActionContext?.externalActionExecutionAuthorization?.binding.actionId === 'session.spawn_new'
-    && Boolean(readRestrictedMachineCredentialScope(input.credentials.token));
+  const authorization = options.spawnActionContext?.externalActionExecutionAuthorization;
+  const installedScope = readRestrictedMachineCredentialScope(input.credentials.token);
+  const offerBirthReceipt = (sessionId: string) => {
+    const acceptance = options.projectSetupOperation?.operationAcceptance;
+    if (acceptance?.actionId === 'session.spawn_new') {
+      acceptance.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId });
+    }
+  };
+  if (installedScope !== undefined || authorization?.binding.restrictedTarget === true) {
+    const refuse = () => ({ ok: false as const, result: projectSpawnValidationFailure('credential_scope_denied') });
+    if (!authorization || !matchesInstalledRestrictedSpawnScope(installedScope, authorization)) return refuse();
+    const { token } = input.credentials;
+    const authority = readRestrictedSessionHttpAuthority(authorization, token);
+    const selection = options.secretReferenceOverlay
+      ? readRestrictedSpawnSavedSecretSelectionV1(options.secretReferenceOverlay) : [];
+    if (!authority || !selection) return refuse();
+    const birth = await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
+      metadata: buildCommittedLaunchMetadata({ options, directory: input.directory,
+        agentModeId: input.agentModeId, agentModeUpdatedAt: input.agentModeUpdatedAt }),
+    }).catch(error => {
+      const status = readHttpStatus(error);
+      if (status === 401 || status === 403 || status === 404 || status === 409) return null;
+      throw error;
+    });
+    if (!birth) return refuse();
+    const bindingWork = input.onCommitted?.({ sessionId: birth.sessionId, created: birth.created });
+    offerBirthReceipt(birth.sessionId);
+    await bindingWork;
+    const environment = await readRestrictedDaemonSessionEnvironment({
+      sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, signal,
+      onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
+    });
+    if (environment === null) return refuse();
+    const attach = await resolveRestrictedDaemonSessionAttach({
+      sessionId: birth.sessionId, binding: authorization.binding, authority, token, signal,
+    });
+    if (!attach?.ok || !attach.attachPayload.snapshot) return refuse();
+    const signedSocketRequest = await authority.authorizeRequest({
+      method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(birth.sessionId),
+    }, signal);
+    const proof = RestrictedSessionSocketProofSchema.safeParse(signedSocketRequest);
+    if (!proof.success) return refuse();
+    const creationOutcome = { disposition: birth.created ? 'created' as const : 'rejoined' as const,
+      organizationPlacement: birth.organizationPlacement };
+    const { secretReferenceOverlay: _selectedGrants, ...launchOptions } = options;
+    return { ok: true, session: {
+      sessionId: birth.sessionId, created: birth.created, sessionCreationOutcome: creationOutcome,
+      restrictedEnvironment: environment,
+      attachPayload: { ...attach.attachPayload,
+        restrictedSessionRuntime: { sessionId: birth.sessionId, machineId: authorization.binding.machineId,
+          accountId: authorization.binding.accountId, serverId: authority.projection.serverId,
+          serverUrl: authority.projection.serverHttpBaseUrl, proof: proof.data },
+        snapshot: { ...attach.attachPayload.snapshot, sessionCreationOutcome: creationOutcome },
+      },
+      options: { ...launchOptions, existingSessionId: birth.sessionId,
+        attachMetadataIdentityPolicy: launchOptions.attachMetadataIdentityPolicy ?? 'replace_with_runtime_identity' },
+    } };
+  }
   if (options.discussionParticipant !== undefined
     || options.sessionCreationCorrespondence?.recipe.discussionParticipant !== undefined) {
     SpawnDaemonSessionRequestSchema.parse(pickDefinedSpawnSessionOptions(options));
@@ -109,7 +171,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...pickSessionCreateOriginFields(options),
       ...(signal ? { signal } : {}),
       tag,
-      requestLaunchWitness: !restrictedBirth,
+      requestLaunchWitness: true,
       ...(input.localBirthMachineId ? { localBirthMachineId: input.localBirthMachineId } : {}),
       ...(options.creationAuthorization ? { creationAuthorization: options.creationAuthorization } : {}),
       ...(project ? { initialProjectKey: project.projectKey } : {}),
@@ -159,24 +221,15 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   const sessionId = created.id;
   const creationOutcome = created.sessionCreationOutcome;
   const createdHere = creationOutcome?.disposition === 'created';
-  const postCommitPreparation = input.onCommitted?.({ sessionId, created: createdHere });
-  const offerBirthReceipt = () => {
-    const acceptance = options.projectSetupOperation?.operationAcceptance;
-    if (acceptance?.actionId === 'session.spawn_new') {
-      acceptance.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId });
-    }
-  };
-  // The requester needs the durable ID to publish the installation's exact grants.
-  if (restrictedBirth && creationOutcome) offerBirthReceipt();
-  await postCommitPreparation;
+  await input.onCommitted?.({ sessionId, created: createdHere });
 
-  const witness = createdHere && !restrictedBirth ? created.launchWitness : undefined;
+  const witness = createdHere ? created.launchWitness : undefined;
   const selectedTeamModel = options.modelSelection?.v === 2 && options.modelSelection.ref.source === 'team_resource'
     ? options.modelSelection.ref
     : undefined;
   const requestedTeamResourceId = selectedTeamModel?.resourceId
     ?? findAssignedProviderModelCredentialBinding(options.teamCredentialBindings)?.resourceId;
-  if (!creationOutcome || (createdHere && !restrictedBirth && !witness)) {
+  if (!creationOutcome || (createdHere && !witness)) {
     return { ok: false, result: requestedTeamResourceId
       ? projectSpawnValidationFailure('team_credential_provider_binding_unavailable')
       : projectDaemonSpawnUnavailable('daemon_invalid_response', 'The Home did not return the committed Session launch witness.') };
@@ -206,7 +259,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
 
   // The same operation continues launch, native open and original-input admission.
   // Only its individually opted-in observers can receive this committed proof.
-  if (!restrictedBirth) offerBirthReceipt();
+  offerBirthReceipt(sessionId);
 
   const rejoined = !createdHere;
   const attached = attach.attachPayload.snapshot;

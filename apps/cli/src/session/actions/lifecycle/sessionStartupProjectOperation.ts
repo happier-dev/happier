@@ -47,7 +47,11 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
         // budget; it is not evidence that native startup failed.
         let reviewElapsedMs = 0;
         let pendingReview: Promise<void> | undefined;
-        const startupOperation: ProjectSetupOperationContext | undefined = operation ? { ...operation, operationReview: {
+        // Resume likewise requires native startup observation.
+        const observeNativeOpen = Boolean(operation || (options.existingSessionId && !options.freshSessionCreation));
+        const startupDeadline = observeNativeOpen ? Date.now() + resolveSessionStartupTimeoutMs() : null;
+        const remainingStartupMs = () => Math.max(0, startupDeadline! + reviewElapsedMs - Date.now());
+        const startupOperation: ProjectSetupOperationContext | undefined = operation ? { ...operation, remainingStartupMs, operationReview: {
             waitForResume: (details, producer) => {
                 const startedAtMs = Date.now();
                 const waiting = operation.operationReview!.waitForResume(details, producer).finally(() => {
@@ -58,10 +62,6 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
                 return waiting;
             },
         } } : undefined;
-        // Resume has no fresh-creation operation, but a webhook still does not
-        // prove that native authentication and Session construction succeeded.
-        const observeNativeOpen = Boolean(operation || (options.existingSessionId && !options.freshSessionCreation));
-        const startupDeadline = observeNativeOpen ? Date.now() + resolveSessionStartupTimeoutMs() : null;
         if (observeNativeOpen && (!input.awaitAgentSessionOpen || !input.stopSession)) {
             return projectDaemonSpawnUnavailable('session_startup_observation_unavailable', 'Session native startup observation or retirement unavailable');
         }
@@ -80,7 +80,7 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
             operation.operationAcceptance.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId: result.sessionId });
         }
         const observe = () => input.awaitAgentSessionOpen!({ sessionId: result.sessionId!,
-            timeoutMs: Math.max(0, startupDeadline! + reviewElapsedMs - Date.now()), signal: context?.signal });
+            timeoutMs: remainingStartupMs(), signal: context?.signal });
         let accountedReviewMs = reviewElapsedMs;
         let opened = await observe();
         while (opened.status === 'timeout' && (pendingReview || reviewElapsedMs > accountedReviewMs)) {

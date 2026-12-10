@@ -90,6 +90,8 @@ export async function admitRestrictedMachineActionRoute(
             || scope.machineId !== machineId || scope.installationId !== installationId) return false;
     } else if (installation && (installation.kind !== "terminal" || installation.signIn?.machineId !== machineId
         || installation.accountId !== binding.custodianAccountId)) return false;
+    if (binding.accountEncryptionMode === "e2ee"
+        && (binding.restrictedSessionSpawnCodec !== true || binding.restrictedSpawnBeforeActionSelection === undefined)) return false;
     if (action.admittedRootRelay === true) return true;
     if (!sessionRoute || !exactMachineEffect || binding.target.kind !== "machine" || binding.target.machineId !== machineId
         || binding.sessionActionOrigin || binding.workflowActionOrigin || binding.handoffContinuation || binding.managedContinuation) return false;

@@ -75,6 +75,12 @@ export const AutomationActionAdmitTriggerV1Schema = lazyZodSchema(() => z.strict
     // A terminal receipt can complete more than one Action. Other evidence is common to the batch.
     actionId: z.optional(AutomationTriggerActionIdV1Schema),
 }));
+/** The requester forwards only its evaluated Before-Action references to the spawn mint. */
+export const RestrictedSpawnBeforeActionSelectionV1Schema = lazyZodSchema(
+    () => z.array(z.omit(AutomationActionAdmitTriggerV1Schema, { actionId: true })),
+);
+export type RestrictedSpawnBeforeActionSelectionV1 = z.infer<typeof RestrictedSpawnBeforeActionSelectionV1Schema>;
+
 export const AutomationActionAdmitRequestV1Schema = lazyZodSchema(() => z.strictObject({
     evidence: AutomationActionOccurrenceEvidenceV1Schema,
     triggers: z.array(AutomationActionAdmitTriggerV1Schema),

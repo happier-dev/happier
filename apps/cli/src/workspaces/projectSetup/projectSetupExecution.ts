@@ -37,7 +37,10 @@ import { createProjectDotenvPreparation } from './projectDotenv';
 
 export type ProjectSetupOperationContext = Parameters<Parameters<HostActionOperationRuntime['observeExecution']>[0]['execute']>[0]
     & Pick<ActionExecutorContext, 'externalActionExecutionAuthorization' | 'externalActionTarget'>
-    & Readonly<{ setupAutostart?: import('./projectSetupAutostart').ProjectSetupAutostartContext }>;
+    & Readonly<{
+        setupAutostart?: import('./projectSetupAutostart').ProjectSetupAutostartContext;
+        remainingStartupMs?: () => number;
+    }>;
 export type ProjectSetupExecutionInput = Readonly<{
     preparation: Parameters<typeof prepareProjectSetup>[0];
     requesterAccountId: string;

@@ -7,6 +7,7 @@ import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugi
 import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { createPlatformFailureEnrollmentForHost } from '@/deployments/platformFailureEnrollment';
+import { AccountSelfProfileV1Schema } from '@happier-dev/protocol/account/profile';
 import { AccountProfileSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListResponseSchema, AutomationDefinitionReconcileRequestSchema,
   FeaturesResponseSchema, openAutomationTriggerDefinitionStoredEnvelopeV1, sealAutomationTriggerDefinitionStoredEnvelopeV1,
   type AutomationDefinitionDetail, type ActionExecutorContext } from '@happier-dev/protocol';
@@ -776,6 +777,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   mutateRoot?: boolean; custodianAccountId?: string; authenticationKind?: 'account' | 'terminal';
   restrictedSessionBirth?: boolean;
   encryptedBirth?: Readonly<{
+    beforeActionSelection?: readonly { automationId: string; triggerId: string; triggerRevision: number }[];
     installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
     requesterFingerprint: string;
     observeBirth: (birth: RestrictedSessionBirthV1) => void;
@@ -889,6 +891,9 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     }
     if (request.url === '/v2/account/settings') return respond({ content: null, version: 0 });
     if (request.url === '/v2/account/settings/history') return respond(AccountSettingsV2HistoryListResponseSchema.parse({ snapshots: [] }));
+    if (request.url === '/v1/account/profile?projection=self') {
+      return respond(AccountSelfProfileV1Schema.parse({ id: 'bob' }));
+    }
     if (request.url === '/v1/account/profile') {
       const profile = options.launchProfile;
       profile?.onRead(request.headers.authorization);
@@ -1033,6 +1038,9 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
           phase: 'execution_authorization', errorClass: 'Error', errorCode: 'machine_manage_required', httpStatus: null } });
       }
       const prepared = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      if (options.encryptedBirth?.beforeActionSelection) {
+        expect(body).toMatchObject({ restrictedSpawnBeforeActionSelection: options.encryptedBirth.beforeActionSelection });
+      }
       const contributed = projectExternalActionContributedActionEnvelopeV1({ actionId, envelope: prepared.envelope });
       const teamCredentialResourceId = projectExternalActionTeamQuotaEnvelopeResourceIdV1({ actionId, envelope: prepared.envelope });
       const deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope: prepared.envelope });
@@ -1066,7 +1074,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         } } : {}),
         ...(deploymentPreparationAdmission ? { deploymentPreparationAdmission } : {}),
         ...(managedAdmission ? { managedAdmission } : {}),
-        ...(options.encryptedBirth ? { restrictedSessionSpawnCodec: true as const } : {}),
+        ...(options.encryptedBirth ? { restrictedSessionSpawnCodec: true as const,
+          restrictedSpawnBeforeActionSelection: prepared.restrictedSpawnBeforeActionSelection } : {}),
       } };
       if (options.finiteWake) authorization.managedFiniteWake = {
         target: ManagedWakeTargetV1Schema.parse({ homeId: homeIdentityId, managedId: 'managed-guest',
@@ -1834,7 +1843,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(delivered.executionAuthorization?.sessionSpawnInstallation).toBeUndefined();
   });
 
-  it('publishes the accepted Restricted E2EE Session with an installation-only envelope', async () => {
+  it.each([
+    { selection: 'exact', triggerSelection: [{ automationId: 'automation', triggerId: 'before', triggerRevision: 7 }] },
+    { selection: 'empty', triggerSelection: [] },
+  ])('publishes the accepted Restricted E2EE Session with an evaluated $selection Before-Action selection', async ({ triggerSelection }) => {
     const { randomBytes } = await import('node:crypto');
     const { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
     const { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
@@ -1870,8 +1882,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     let dataKey: Uint8Array | undefined;
     const events: string[] = [];
     const actionId = 'session.spawn_new' as const;
+    const requestPaths: string[] = [];
     const target = await home('e2ee', events, { originalOwnAction: actionId, restrictedSessionBirth: true,
-      encryptedBirth: { requesterFingerprint, installation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding,
+      onRequestPath: path => { if (path) requestPaths.push(path); },
+      encryptedBirth: { beforeActionSelection: triggerSelection, requesterFingerprint, installation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding,
         custodianRecipient: { recipientEd25519Pk: accountBinding.ed25519Pk, signedXWingRecipient: { binding: accountBinding,
           incumbentSignature: encodeBase64(nacl.sign.detached(createAccountPqEnrollmentSigningInput(accountBinding), custodianKey.secretKey), 'base64url'),
           possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(accountBinding), signingSeed, randomBytes), 'base64url') } } },
@@ -1885,14 +1899,21 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         } },
     });
     const placement = { serverId: homeIdentityId, machineId };
-    const result = await dispatchOriginalAccountAction({ actionId, requestId: 'request-1',
-      input: { creationKey: 'foreign-placed-session', executionTarget: placement, sessionPlacement: { kind: 'machine', target: placement },
-        directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
-        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
-      target: { kind: 'machine', machineId }, credentials: { token: token(),
-        encryption: { type: 'legacy', secret: requesterSecret }, credentialProvenance: 'stored_session' },
-      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user' });
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { outcome: 'accepted', sessionId: 'created-session' } });
+    const input = { creationKey: 'foreign-placed-session', executionTarget: placement,
+      sessionPlacement: { kind: 'machine', target: placement }, directory: triggerSelection.length === 0
+        ? { kind: 'managed' } : { kind: 'path', path: '/tmp' },
+      permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+    const credentials: StoredCredentials = { token: token(),
+      encryption: { type: 'legacy', secret: requesterSecret }, credentialProvenance: 'stored_session' };
+    const result = triggerSelection.length === 0
+      ? await createCliActionExecutorFromCredentials({ credentials, externalActionClient: true, machineId,
+        serverId: homeIdentityId, serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+        actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
+      }).execute(actionId, input, { surface: 'cli', authority: 'present_user', actionRequestId: 'request-1' })
+      : await dispatchOriginalAccountAction({ actionId, requestId: 'request-1', input, target: { kind: 'machine', machineId },
+        credentials, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
+        restrictedSpawnBeforeActionSelection: triggerSelection });
+    expect(result, JSON.stringify({ result, requestPaths })).toMatchObject({ ok: true, result: { outcome: 'accepted', sessionId: 'created-session' } });
     expect(events).toEqual(['home-authorized', 'dispatch', 'requester-access-key', 'requester-selected-grants']);
   });
 

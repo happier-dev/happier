@@ -473,8 +473,16 @@ export async function fetchSessionById(params: SessionByIdRequest): Promise<RawS
 }
 
 /** Read the exact Session and installation envelope under the installed Restricted bearer. */
-export async function fetchRestrictedSessionAttachDetail(params: Pick<SessionByIdRequest, 'token' | 'sessionId' | 'reason'>) {
-  const result = await readSessionByIdPayload(params);
+export async function fetchRestrictedSessionAttachDetail(params: Pick<SessionByIdRequest,
+  'token' | 'sessionId' | 'reason' | 'resolveAuthorizationHeaders' | 'signal'>) {
+  const { resolveAuthorizationHeaders, ...request } = params;
+  const result = await readSessionByIdPayload({
+    ...request,
+    ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: (target) => {
+      const proof = resolveAuthorizationHeaders(target);
+      return proof ? { ...proof, Authorization: `Bearer ${params.token}` } : null;
+    } } : {}),
+  });
   if (!result) return null;
   if (!result.accessKey || result.session.dataEncryptionKey !== null) {
     throw new SessionDetailInvalidResponseError('v2_session_detail', [{
@@ -483,7 +491,10 @@ export async function fetchRestrictedSessionAttachDetail(params: Pick<SessionByI
       message: 'Restricted Session detail must carry only the installation envelope',
     }]);
   }
-  return { session: result.session, machineEnvelope: result.accessKey.machineEnvelope };
+  const admission = result.restrictedRuntimeAdmission;
+  const runtimeAdmitted = Boolean(resolveAuthorizationHeaders && admission && typeof admission === 'object'
+    && 'v' in admission && admission.v === 1);
+  return { session: result.session, machineEnvelope: result.accessKey.machineEnvelope, runtimeAdmitted };
 }
 
 export async function lookupSessionsByTags(params: Readonly<{

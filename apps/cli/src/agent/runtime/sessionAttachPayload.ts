@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { SessionOrganizationPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -37,6 +39,34 @@ const CommittedLaunchTupleSchema = lazyZodSchema(() => z.strictObject({
 }));
 
 export type CommittedLaunchTuple = z.infer<typeof CommittedLaunchTupleSchema>;
+
+export const RestrictedSessionSocketProofSchema = lazyZodSchema(() => z.object({
+  [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: z.string().check(z.minLength(1)),
+  [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: z.string().check(z.minLength(1)),
+  [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: z.literal('session.spawn_new'),
+  [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: z.string().check(z.minLength(1)),
+}));
+export type RestrictedSessionSocketProof = z.infer<typeof RestrictedSessionSocketProofSchema>;
+
+const RestrictedSessionRuntimeSchema = lazyZodSchema(() => z.strictObject({
+  sessionId: z.string().check(z.minLength(1)),
+  machineId: z.string().check(z.minLength(1)),
+  accountId: z.string().check(z.minLength(1)),
+  serverId: z.string().check(z.minLength(1)),
+  serverUrl: z.string().check(z.minLength(1)),
+  proof: RestrictedSessionSocketProofSchema,
+}));
+export type RestrictedSessionRuntime = z.infer<typeof RestrictedSessionRuntimeSchema>;
+
+/** Hold the launch proof outside the Session record consumed by runtime features. */
+const restrictedSessionRuntimes = new WeakMap<object, RestrictedSessionRuntime>();
+export function bindRestrictedSessionRuntime<T extends object>(session: T, runtime: RestrictedSessionRuntime | undefined): T {
+  if (runtime) restrictedSessionRuntimes.set(session, runtime);
+  return session;
+}
+export function readRestrictedSessionRuntime(session: object): RestrictedSessionRuntime | undefined {
+  return restrictedSessionRuntimes.get(session);
+}
 
 /** Match the create request's exact bearer without putting it in the attach file. */
 export function hashCommittedLaunchBearer(token: string): string {
@@ -79,6 +109,7 @@ type AttachSnapshotPayload = Readonly<{
 type AttachPayloadV2Plain = Readonly<{
   v: 2;
   encryptionMode: 'plain';
+  restrictedSessionRuntime?: RestrictedSessionRuntime;
   lastObservedMessageSeq?: number;
   initialTranscriptAfterSeq?: number;
   snapshot?: AttachSnapshotPayload;
@@ -87,6 +118,7 @@ type AttachPayloadV2Plain = Readonly<{
 type AttachPayloadV2E2ee = Readonly<{
   v: 2;
   encryptionMode: 'e2ee';
+  restrictedSessionRuntime?: RestrictedSessionRuntime;
   encryptionKeyBase64: string;
   encryptionVariant: 'legacy' | 'dataKey';
   lastObservedMessageSeq?: number;
@@ -133,11 +165,13 @@ const LegacyAttachPayloadSchema = lazyZodSchema(() => z.object({
   encryptionVariant: z.union([z.literal('legacy'), z.literal('dataKey')]),
   v: z.optional(z.undefined()),
   encryptionMode: z.optional(z.undefined()),
+  restrictedSessionRuntime: z.optional(z.undefined()),
 }));
 
 const AttachPayloadV2PlainSchema = lazyZodSchema(() => z.object({
   v: z.literal(2),
   encryptionMode: z.literal('plain'),
+  restrictedSessionRuntime: z.optional(RestrictedSessionRuntimeSchema),
   lastObservedMessageSeq: z.optional(z.number().check(z.int(), z.nonnegative())),
   initialTranscriptAfterSeq: z.optional(z.number().check(z.int(), z.nonnegative())),
   snapshot: z.optional(AttachSnapshotSchema),
@@ -146,6 +180,7 @@ const AttachPayloadV2PlainSchema = lazyZodSchema(() => z.object({
 const AttachPayloadV2E2eeSchema = lazyZodSchema(() => z.object({
   v: z.literal(2),
   encryptionMode: z.literal('e2ee'),
+  restrictedSessionRuntime: z.optional(RestrictedSessionRuntimeSchema),
   encryptionKeyBase64: z.string().check(z.minLength(1)),
   encryptionVariant: z.union([z.literal('legacy'), z.literal('dataKey')]),
   lastObservedMessageSeq: z.optional(z.number().check(z.int(), z.nonnegative())),

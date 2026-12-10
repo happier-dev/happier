@@ -200,6 +200,7 @@ function buildAttachSnapshot(params: Readonly<{
   openedBirth?: OpenedSessionBirth;
   ownerMetadata?: SessionOwnerMetadataV1;
   ownerMetadataEnvelope?: SessionOwnerMetadataEnvelopeV1;
+  restrictedRuntimeAdmission?: boolean;
 }>): SessionAttachFilePayload['snapshot'] | undefined {
   const metadataVersion = readNonNegativeInteger(params.rawSession.metadataVersion);
   const agentStateVersion = readNonNegativeInteger(params.rawSession.agentStateVersion);
@@ -235,7 +236,8 @@ function buildAttachSnapshot(params: Readonly<{
         ownerMetadata: params.ownerMetadata,
         ownerMetadataEnvelope: params.ownerMetadataEnvelope,
       }
-      : {}),
+      : params.restrictedRuntimeAdmission && params.rawSession.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
+        ? { metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1 } : {}),
   };
 }
 
@@ -279,6 +281,8 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
   }>;
   credentials: StoredCredentials | null;
   openedBirth?: OpenedSessionBirth;
+  /** Home has admitted this exact installed runtime to the shared Session tuple. */
+  restrictedRuntimeAdmission?: true;
 }> & (
   | Readonly<{ accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode']; sessionCrypto?: never }>
   | Readonly<{ sessionCrypto: SessionEncryptionContext; accountEncryptionMode?: never }>
@@ -317,7 +321,7 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
     : null;
   if (
     metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
-    && (!ownerMetadataEnvelope || !ownerMetadata || !metadataRecord)
+    && (!ownerMetadataEnvelope || (!ownerMetadata && !params.restrictedRuntimeAdmission) || !metadataRecord)
   ) {
     return { ok: false, reason: 'invalidOwnerMetadata' };
   }
@@ -369,6 +373,7 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
     credentials: params.credentials,
     metadataRecord,
     sessionCrypto: params.sessionCrypto,
+    restrictedRuntimeAdmission: params.restrictedRuntimeAdmission,
     ...(params.openedBirth ? { openedBirth: params.openedBirth } : {}),
     ...(ownerMetadata && ownerMetadataEnvelope
       ? { ownerMetadata, ownerMetadataEnvelope }

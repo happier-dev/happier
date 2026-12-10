@@ -38,6 +38,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
   installationProof?: ExternalActionExecutionAuthorizationRequestV1['installationProof'];
   managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
   nativeCredentialSpawnChild?: ExternalActionExecutionAuthorizationRequestV1['nativeCredentialSpawnChild'];
+  restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
   signal?: AbortSignal;
 }> & (
   | Readonly<{ pat: string; signRequest?: never }>
@@ -53,6 +54,8 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
         ...(input.sessionActionSource ? { sessionActionSource: input.sessionActionSource } : {}),
         ...(input.managedContinuation ? { managedContinuation: input.managedContinuation } : {}),
         ...(input.nativeCredentialSpawnChild ? { nativeCredentialSpawnChild: input.nativeCredentialSpawnChild } : {}),
+        ...(input.restrictedSpawnBeforeActionSelection !== undefined
+          ? { restrictedSpawnBeforeActionSelection: input.restrictedSpawnBeforeActionSelection } : {}),
         ...(input.installationProof ? { installationProof: input.installationProof } : {}) };
     const headers = input.signRequest ? await input.signRequest(path, body)
       : { Authorization: `Bearer ${input.pat}`, 'Content-Type': 'application/json',
