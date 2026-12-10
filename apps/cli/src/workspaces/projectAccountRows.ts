@@ -37,9 +37,6 @@ import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/p
 import { isPromptStackSystemAppendPlacementV1 } from '@happier-dev/protocol/prompts/library/promptPlacementV1';
 import { migrateStackSkillRulesV1, readStackSkillIdsV1, unconsumedStackSkillEntriesV1 } from '@happier-dev/protocol/prompts/library/skills/convertStackSkillEntriesV1';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
-import { withCliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
-import { createCliPromptLibraryStore } from '@/settings/prompts/promptLibraryStore';
-import { refreshActivePromptLibraryCatalogAfterChange } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
@@ -671,6 +668,15 @@ export async function migrateProjectPromptStackSkillRules(input: Readonly<{
   if (!input.entries.some(entry => entry.ref.kind === 'bundle' && isPromptStackSystemAppendPlacementV1(entry.placement))) return { status: 'ready' };
   return await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async (): Promise<ProjectStackSkillMigrationResult> => {
     try {
+      const [
+        { createCliPromptLibraryStore },
+        { withCliPromptLibraryArtifactReader },
+        { refreshActivePromptLibraryCatalogAfterChange },
+      ] = await Promise.all([
+        import('@/settings/prompts/promptLibraryStore'),
+        import('@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks'),
+        import('@/settings/prompts/hydratePromptLibraryCatalog'),
+      ]);
       const store = createCliPromptLibraryStore(input);
       const scopeKey = resolveAccountSettingsScopeKey(input.credentials);
       const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();

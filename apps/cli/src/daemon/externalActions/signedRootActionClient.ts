@@ -15,9 +15,10 @@ export async function requestDaemonSignedRootActionExecution(
     onApprovalRequested?: (approval: ActionApprovalRequestCreatedResult) => void }> = {},
 ): Promise<ActionExecuteResult> {
   if (options.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-  const { SIGNED_ROOT_ACTION_EXECUTE_PATH } = await import('./signedRootActionControl');
-  const { getActionSpec, resolveActionExecutionPlacementForInput } = await import('@happier-dev/protocol/actions/actionSpecs');
-  const spec = getActionSpec(request.actionId);
+  const { SIGNED_ROOT_ACTION_EXECUTE_PATH } = await import('./signedRootActionPaths');
+  const { loadActionSpecAsync, resolveActionExecutionPlacementForInput } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
+  const spec = await loadActionSpecAsync(request.actionId)
+    ?? (await import('@happier-dev/protocol/actions/actionSpecs')).getActionSpec(request.actionId);
   const { sideEffectClass } = spec;
   const executionPlacement = resolveActionExecutionPlacementForInput(spec, request.input, undefined, request.surface ?? 'cli');
   // These roots compose the same daemon-owned change and development controls.

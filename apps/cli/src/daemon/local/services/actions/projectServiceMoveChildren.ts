@@ -4,8 +4,10 @@ import { createProjectServiceDeclarationTargetIdV1, isLocalServiceActionConfirma
 import { ProjectServiceRelocateInputV1Schema, type ProjectServiceRelocateInputV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
+import { ProjectDefinitionInspectInputSchema, ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
+import { LOCAL_SERVICES_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/localServices';
+import { ProjectServicePlacementActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectServicePlacement';
+import { ProjectWorkerStatusInputV1Schema } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import type { ActionExecutorContext, HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -48,8 +50,35 @@ export function projectServiceMoveStartInput(request: ProjectServiceRelocateInpu
 
 type ProjectServiceMoveChild = HostReviewedChildrenPlanV1['children'][number];
 
-function projectServiceMoveChild(action: ActionId, value: unknown): ProjectServiceMoveChild {
-    const normalized = projectNativeJsonValueForTransport(getActionSpec(action).inputSchema.parse(value));
+export type ProjectServiceMoveChildActionId =
+    | 'localServices.launcher.snapshot'
+    | 'localServices.launcher.start'
+    | 'localServices.actions.stopManaged'
+    | 'projects.service.placement.set'
+    | 'projects.worker.status'
+    | 'projects.inspect';
+
+function projectServiceMoveChildInputSchema(action: ProjectServiceMoveChildActionId) {
+    switch (action) {
+        case 'localServices.launcher.snapshot':
+        case 'localServices.launcher.start':
+        case 'localServices.actions.stopManaged':
+            return LOCAL_SERVICES_RUNTIME_ACTION_INPUT_SCHEMAS[action];
+        case 'projects.service.placement.set':
+            return ProjectServicePlacementActionInputSchemasV1[action];
+        case 'projects.worker.status':
+            return ProjectWorkerStatusInputV1Schema;
+        case 'projects.inspect':
+            return ProjectDefinitionInspectInputSchema;
+    }
+}
+
+export function normalizeProjectServiceMoveChildInput(action: ProjectServiceMoveChildActionId, value: unknown) {
+    return projectNativeJsonValueForTransport(projectServiceMoveChildInputSchema(action).parse(value));
+}
+
+function projectServiceMoveChild(action: ProjectServiceMoveChildActionId, value: unknown): ProjectServiceMoveChild {
+    const normalized = normalizeProjectServiceMoveChildInput(action, value);
     return { action, role: projectServiceMoveChildRole(action, normalized), input: normalized };
 }
 
@@ -125,7 +154,7 @@ export async function prepareProjectServiceMoveChildren(input: Readonly<{
     }
     const preparedInput = setup?.setupReview ? { ...request, setupReview: setup.setupReview } : request;
     const children: ProjectServiceMoveChild[] = [];
-    const add = (action: ActionId, value: unknown) => { children.push(projectServiceMoveChild(action, value)); };
+    const add = (action: ProjectServiceMoveChildActionId, value: unknown) => { children.push(projectServiceMoveChild(action, value)); };
     add('localServices.launcher.snapshot', projectServiceMoveSnapshotInput(request, incumbent));
     add('projects.service.placement.set', request.desiredPlacement);
     if (relocates) {

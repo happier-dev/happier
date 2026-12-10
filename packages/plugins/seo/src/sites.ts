@@ -184,11 +184,13 @@ async function removeSiteWithHistory(row: Awaited<ReturnType<typeof readSite>>, 
     const store = siteCollection(context);
     const refs = { ...value.workflowTriggers };
     try {
-        for (const kind of triggerKinds) {
-            const ref = refs[kind];
-            if (!ref) continue;
-            await removeTrigger(ref, context);
+        const removals = triggerKinds.filter((kind) => Boolean(refs[kind]));
+        const settledRemovals = await Promise.allSettled(removals.map(async (kind) => {
+            await removeTrigger(refs[kind]!, context);
             delete refs[kind];
+        }));
+        for (const outcome of settledRemovals) {
+            if (outcome.status === 'rejected') throw outcome.reason;
         }
         await eraseHistory();
         await store.delete(value.id, { expectedRevision: revision, signal: context.signal });

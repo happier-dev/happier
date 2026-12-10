@@ -12,7 +12,10 @@ import type { ManagedServiceProcessStopResult } from '@/plugins/runtime/invocati
 import type { ActionOperationProgressUpdate, ActionOperationOwnerUpdate } from '@/daemon/actionOperations/actionOperationTypes';
 import type { WorkspaceProjectManagedServiceWitness } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { isWorkspacePathWithin } from '@/daemon/local/services/inventory/provenance';
-import { projectActionOperationFailure } from '@/daemon/actionOperations/actionOperationFailure';
+async function projectFailure(error: unknown, fallback: string, phase?: string) {
+  const { projectActionOperationFailure } = await import('@/daemon/actionOperations/actionOperationFailure');
+  return projectFailure(error, fallback, phase);
+}
 
 type ManagedTarget = Extract<LocalServiceActionTargetV1, { kind: 'managed_service' }>;
 type Refusal = Readonly<{ status: 'refused'; reasonCode: string; error?: string; failureCause?: ActionFailureCauseV1 }>;
@@ -42,7 +45,7 @@ export interface ProjectServiceRelocationPorts {
 
 async function failure(errorCode: string, error?: string, failureCause?: ActionFailureCauseV1): Promise<ActionExecuteResult> {
   if (failureCause) return { ok: false, errorCode, error: error ?? errorCode, failureCause };
-  if (error) return projectActionOperationFailure(Object.assign(new Error(error), { code: errorCode }), errorCode);
+  if (error) return projectFailure(Object.assign(new Error(error), { code: errorCode }), errorCode);
   return { ok: false, errorCode, error: errorCode };
 }
 
@@ -137,7 +140,7 @@ export function createProjectServiceRelocation(ports: ProjectServiceRelocationPo
       try {
         stopped = await ports.stopService(input.currentTarget, signal);
       } catch (error) {
-        return projectActionOperationFailure(error, 'stop_unconfirmed', 'local_service.move.stop');
+        return projectFailure(error, 'stop_unconfirmed', 'local_service.move.stop');
       }
       if ('ok' in stopped) return stopped;
       if (stopped.status !== 'stopped') {
@@ -152,7 +155,7 @@ export function createProjectServiceRelocation(ports: ProjectServiceRelocationPo
           targetWorkspaceRefId: selected.id }, signal);
         if (!prepared.ok) return failure(prepared.errorCode);
       } catch (error) {
-        return signal?.aborted ? failure('cancelled') : await projectActionOperationFailure(error, 'service_preparation_failed');
+        return signal?.aborted ? failure('cancelled') : await projectFailure(error, 'service_preparation_failed');
       }
       if (signal?.aborted) return failure('cancelled');
       const selectedDeclaration = { workspaceRefId: selected.id, selection: current.currentTarget.declaration.selection };
@@ -187,7 +190,7 @@ export function createProjectServiceRelocation(ports: ProjectServiceRelocationPo
         return uncertainStart(error);
       }
     } catch (error) {
-      return signal?.aborted ? failure('cancelled') : await projectActionOperationFailure(error, 'service_relocation_failed');
+      return signal?.aborted ? failure('cancelled') : await projectFailure(error, 'service_relocation_failed');
     }
   };
 }

@@ -51,12 +51,22 @@ export function prepareOwnedCloudflareIngress(input: Readonly<{
   const owned = new Map(input.owned.map(route => [routeKey(route), route]));
   const desired = new Map(input.desired.map(route => [routeKey(route), route]));
   if (owned.size !== input.owned.length || desired.size !== input.desired.length) return conflict;
-  const seen = new Set<string>();
+  const routeKeys = routes.map(routeKey);
+  const routeIndexByKey = new Map<string, number>();
+  for (let i = 0; i < routeKeys.length; i += 1) {
+    const k = routeKeys[i]!;
+    if (routeIndexByKey.has(k)) return conflict;
+    routeIndexByKey.set(k, i);
+  }
+  const desiredChecks = input.desired.map(route => ({
+    hostname: route.hostname,
+    hostnameLower: route.hostname.toLowerCase(),
+    targetIndex: routeIndexByKey.get(routeKey(route)) ?? -1,
+  }));
   const next: NativeRule[] = [];
-  for (const rule of routes) {
-    const key = routeKey(rule);
-    if (seen.has(key)) return conflict;
-    seen.add(key);
+  for (let ruleIndex = 0; ruleIndex < routes.length; ruleIndex += 1) {
+    const rule = routes[ruleIndex]!;
+    const key = routeKeys[ruleIndex]!;
     const previous = owned.get(key);
     const replacement = desired.get(key);
     if (previous) {
@@ -69,11 +79,12 @@ export function prepareOwnedCloudflareIngress(input: Readonly<{
       if (replacement) return conflict;
       // An earlier wildcard can shadow an exact requested hostname. Preserve
       // that foreign rule; refuse rather than report a route we did not gain.
-      if (input.desired.some(route => {
-        const targetIndex = routes.findIndex(candidate => routeKey(candidate) === routeKey(route));
-        const comesFirst = targetIndex < 0 || routes.indexOf(rule) < targetIndex;
-        return comesFirst && (rule.hostname === undefined || wildcardMatches(rule.hostname, route.hostname)
-          || rule.hostname.toLowerCase() === route.hostname.toLowerCase() && rule.path === undefined);
+      const ruleHostname = rule.hostname;
+      const ruleHostnameLower = ruleHostname?.toLowerCase();
+      if (desiredChecks.some(route => {
+        const comesFirst = route.targetIndex < 0 || ruleIndex < route.targetIndex;
+        return comesFirst && (ruleHostname === undefined || wildcardMatches(ruleHostname, route.hostname)
+          || ruleHostnameLower === route.hostnameLower && rule.path === undefined);
       })) return conflict;
       next.push(rule);
     }

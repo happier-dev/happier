@@ -21,17 +21,28 @@ function compareSearch(rows: readonly SearchRow[], deployDay: string, startDay: 
         .sort((a, b) => b.windowEnd!.localeCompare(a.windowEnd!));
     const after = eligible.filter(row => row.windowStart! > deployDay && row.windowEnd! <= endDay)
         .sort((a, b) => b.windowEnd!.localeCompare(a.windowEnd!));
+    const beforeByLength = new Map<number, SearchRow>();
+    for (const row of before) {
+        const duration = length(row);
+        if (!beforeByLength.has(duration)) beforeByLength.set(duration, row);
+    }
     for (const post of after) {
-        const pre = before.find(row => length(row) === length(post));
+        const pre = beforeByLength.get(length(post));
         if (pre) return { pre, post };
     }
     return null;
 }
 
 function compareLab(runs: readonly Lab[], beforeId: string, afterId: string) {
+    const beforeByKey = new Map<string, Lab>();
+    for (const row of runs) {
+        if (row.deployId !== beforeId) continue;
+        const key = `${row.source}\0${row.strategy}`;
+        if (!beforeByKey.has(key)) beforeByKey.set(key, row);
+    }
     for (const after of runs) {
         if (after.deployId !== afterId) continue;
-        const before = runs.find(row => row.deployId === beforeId && row.source === after.source && row.strategy === after.strategy);
+        const before = beforeByKey.get(`${after.source}\0${after.strategy}`);
         if (!before) continue;
         const differences = (['lcp', 'tbt', 'cls'] as const).flatMap(metric => {
             const pre = before.metrics[metric], post = after.metrics[metric];
@@ -85,11 +96,14 @@ export async function learnDeployImpact({ siteId }: { siteId: string }, context:
     let changedPages = 0;
     let searchComparisons = 0;
     let labComparisons = 0;
-    for (const deploy of deploys) {
+    const deployEvidence = await Promise.all(deploys.map(async (deploy) => {
         const changed = await readDeployChanges(siteId, deploy.id, db, signal);
         const [previous] = changed.previousId ? await db.query<{ deployment_id: string | null }>(
             'SELECT deployment_id FROM crawls WHERE id=?', [changed.previousId], { signal },
         ) : [];
+        return { deploy, changed, previous };
+    }));
+    for (const { deploy, changed, previous } of deployEvidence) {
         const deployDay = date(deploy.observedAt);
         const startDay = date(deploy.observedAt - 28 * day);
         const endDay = date(Math.min(deploy.observedAt + 28 * day, now));

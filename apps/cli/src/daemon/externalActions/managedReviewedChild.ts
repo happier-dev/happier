@@ -101,8 +101,10 @@ export async function invokeAdmittedReviewedChild(input: Readonly<{
   // Home admitted this creation's exact controller and guest; the opened codec
   // binds their signed continuation and original requester. Controller custody
   // may belong to a Team while the enrolled guest belongs to that requester.
-  const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
-  const declaration = getActionSpec('machines.managed.acquire').hostReviewedChildren;
+  const { loadActionSpecAsync } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
+  const acquireSpec = await loadActionSpecAsync('machines.managed.acquire')
+    ?? (await import('@happier-dev/protocol/actions/actionSpecs')).getActionSpec('machines.managed.acquire');
+  const declaration = acquireSpec.hostReviewedChildren;
   const declared = typeof declaration === 'function' ? declaration(acquired.data) : declaration ?? [];
   // A preset's enrollment policy is private: only its keyholder controller opens
   // it, so the public declaration omits those children. Home admits the

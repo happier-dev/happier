@@ -106,8 +106,9 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(params: Re
       material: projectExternalActionAccountMaterialV2(encryption.material),
       writePolicy: admitAccountWritePolicy({ mode: encryption.mode, ...encryption.writePolicy }),
     } : undefined;
-    const { getActionSpec, resolveActionExecutionPlacementForInput } = await import('@happier-dev/protocol/actions/actionSpecs');
-    const actionSpec = getActionSpec(operation.actionId);
+    const { loadActionSpecAsync, resolveActionExecutionPlacementForInput } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
+    const actionSpec = await loadActionSpecAsync(operation.actionId)
+      ?? (await import('@happier-dev/protocol/actions/actionSpecs')).getActionSpec(operation.actionId);
     const executionPlacement = resolveActionExecutionPlacementForInput(actionSpec, operation.input, sessionActionOrigin.caller, operation.surface ?? 'agent');
     let deploymentMachineId: string | undefined;
     if (!targetMachineId && isDeploymentEnvironmentPlacementActionV1(operation.actionId, operation.input, executionPlacement)) {
@@ -126,7 +127,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(params: Re
     if (executionPlacement === 'machine') {
       let ownerMachineId: string | undefined;
       if ((MANAGED_MACHINE_ACTION_IDS_V1 as readonly string[]).includes(operation.actionId)) {
-        const parsed = getActionSpec(operation.actionId).inputSchema.safeParse(operation.input);
+        const parsed = actionSpec.inputSchema.safeParse(operation.input);
         if (!parsed.success) return refused('preparation', 'managed_action_input');
         const managedInput: unknown = parsed.data;
         if (managedInput && typeof managedInput === 'object' && 'homeId' in managedInput && managedInput.homeId !== origin.serverIdentityId) return refused('preparation', 'managed_home_identity');

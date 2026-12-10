@@ -153,15 +153,22 @@ export function createDesignExpressionHost(input: Readonly<{
                         { signal },
                     );
                     if (signal.aborted || !isRecord(listed) || !Array.isArray(listed.items)) break;
+                    const artifactIds: string[] = [];
                     for (const entry of listed.items) {
-                        if (signal.aborted) break;
                         const artifactId = isRecord(entry) && typeof entry.artifactId === 'string'
                             ? entry.artifactId
                             : isRecord(entry) && typeof entry.id === 'string'
                                 ? entry.id
                                 : null;
-                        if (!artifactId) continue;
-                        const pack = await readAssetPack(artifactId).catch(() => null);
+                        if (artifactId) artifactIds.push(artifactId);
+                    }
+                    const packs = await Promise.all(
+                        artifactIds.map((artifactId) => readAssetPack(artifactId).catch(() => null)),
+                    );
+                    if (signal.aborted) break;
+                    for (let index = 0; index < artifactIds.length; index += 1) {
+                        const artifactId = artifactIds[index]!;
+                        const pack = packs[index];
                         if (!pack || !PICKER_ITEM_TYPES.has(pack.itemType)) continue;
                         for (const member of pack.items) {
                             options.push({

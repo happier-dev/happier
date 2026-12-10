@@ -194,10 +194,19 @@ export const museConnectedAccountRuntime: ConnectedAccountRuntime = {
     if (!await readMuseUsableCredentials(context.credentials, options)) {
       return { status: 'reconnectRequired', diagnostic: diagnostic('connected_account_refresh_unsupported', 'explicit_reconnect_required') };
     }
-    for (const key of Object.keys(MUSE_REWRITTEN_KEYS) as (keyof typeof MUSE_REWRITTEN_KEYS)[]) {
-      const moved = await context.credentials.get(MUSE_REWRITTEN_KEYS[key], options);
-      if (moved !== null && await context.credentials.get(key, options) === null) await writeMuseSecret(context.stagedCredentials, key, moved, options);
-    }
+    const keys = Object.keys(MUSE_REWRITTEN_KEYS) as (keyof typeof MUSE_REWRITTEN_KEYS)[];
+    const readPairs = await Promise.all(keys.map(async (key) => {
+      const [moved, existing] = await Promise.all([
+        context.credentials.get(MUSE_REWRITTEN_KEYS[key], options),
+        context.credentials.get(key, options),
+      ]);
+      return { key, moved, existing };
+    }));
+    await Promise.all(
+      readPairs
+        .filter((pair): pair is { key: keyof typeof MUSE_REWRITTEN_KEYS; moved: string; existing: null } => pair.moved !== null && pair.existing === null)
+        .map(({ key, moved }) => writeMuseSecret(context.stagedCredentials, key, moved, options)),
+    );
     return museAccountConnectedResult(context.credentials, options);
   },
   async revoke() { return { status: 'remoteUnsupported' }; },

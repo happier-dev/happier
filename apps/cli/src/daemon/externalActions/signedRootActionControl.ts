@@ -2,8 +2,10 @@ import { ExternalActionRequestIdV1Schema, ExternalActionTargetV1Schema } from '@
 import { SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { z } from 'zod/mini';
 
-export const SIGNED_ROOT_ACTION_EXECUTE_PATH = '/actions/root/execute';
-export const PRIVATE_ACTION_INPUT_CONTINUE_PATH = '/actions/root/continue-private-input';
+export {
+  PRIVATE_ACTION_INPUT_CONTINUE_PATH,
+  SIGNED_ROOT_ACTION_EXECUTE_PATH,
+} from './signedRootActionPaths';
 export const SignedRootActionExecuteRequestSchema = z.strictObject({
   actionId: SignedRootActionIdSchema,
   input: z.unknown(),

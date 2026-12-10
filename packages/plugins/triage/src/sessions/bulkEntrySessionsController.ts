@@ -1205,20 +1205,29 @@ export function createTriageBulkEntrySessionsController(
         getRecovery: (): TriageBulkStartRecoveryV1 | null => {
             const context = retryContext.current;
             if (phase.kind !== 'settled' || !readRetryable() || context === null) return null;
+            const inputByCreationKey = new Map<string, TriageBulkStartRecoveryV1['units'][number]['input']>();
+            for (const candidate of context.inputs) {
+                if (!inputByCreationKey.has(candidate.creationKey)) inputByCreationKey.set(candidate.creationKey, candidate.input);
+            }
             return { kind: 'bulk', action: context.action, destination: context.destination, promptText: context.promptText,
                 units: phase.results.map((result) => ({ result: projectTriageConfiguredBulkResultV1(result),
-                    input: context.inputs.find((candidate) => candidate.creationKey === result.unit.creationKey)!.input })),
+                    input: inputByCreationKey.get(result.unit.creationKey)! })),
                 refusals: phase.refusals.map((refusal) => ({ entryRef: refusal.entry.entryRef, reason: refusal.reason })),
                 unavailableKeys: [...phase.unavailableKeys],
             };
         },
         restore: (recovery, entries) => {
             if (inFlight.current) return false;
+            const entriesByKey = new Map<string, TriageBulkSessionsRequestV1['entries'][number]>();
+            for (const entry of entries) {
+                const key = triageEntryRowKey(entry.entryRef);
+                if (!entriesByKey.has(key)) entriesByKey.set(key, entry);
+            }
             const results: TriageBulkSessionOutcomeV1[] = [];
             for (const retained of recovery.units) {
                 if (retained.input.destination.kind !== 'new' || retained.input.destination.creationKey !== retained.result.creationKey
                     || triageEntryRowKey(retained.input.entryRef) !== triageEntryRowKey(retained.result.entryRefs[0]!)) return false;
-                const selected = retained.result.entryRefs.map((ref) => entries.find((entry) => triageEntryRowKey(entry.entryRef) === triageEntryRowKey(ref)));
+                const selected = retained.result.entryRefs.map((ref) => entriesByKey.get(triageEntryRowKey(ref)));
                 if (selected.some((entry) => entry === undefined)) return false;
                 const unit = { creationKey: retained.result.creationKey,
                     entries: selected.filter((entry): entry is TriageBulkSessionsRequestV1['entries'][number] => entry !== undefined) };

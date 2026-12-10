@@ -1,5 +1,4 @@
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
-import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { z } from 'zod/v4';
 import type { DesignWorkV1 } from './designWorkV1.js';
@@ -67,6 +66,10 @@ export function createDesignPackageAssetV1(mime: string, bytes: Uint8Array): Des
     return { assetId, mime, bytes };
 }
 
+function fontFaceIdentityKey(face: DesignPackageFontFaceV1): string {
+    return JSON.stringify([face.assetId, face.family, face.style ?? null, face.weight ?? null, face.unicodeRange ?? null]);
+}
+
 export function includeDesignWorkAssetIds(work: DesignWorkV1, assetIds: Iterable<string>): DesignWorkV1 {
     return { ...work, assets: [...new Set([...work.assets, ...assetIds])] };
 }
@@ -83,8 +86,13 @@ export function prepareDesignWorkMedia(
         throw new PluginError({ code: 'design_invalid_snapshot', message: 'Import the missing Design assets before saving the package.' });
     }
     const fontFaces = [...(existing?.fontFaces ?? [])];
+    const seenFontFaces = new Set(fontFaces.map(fontFaceIdentityKey));
     for (const face of added.faces) {
-        if (!fontFaces.some(existing => pluginJsonValuesEqual(existing, face))) fontFaces.push(face);
+        const key = fontFaceIdentityKey(face);
+        if (!seenFontFaces.has(key)) {
+            seenFontFaces.add(key);
+            fontFaces.push(face);
+        }
     }
     const assetIds = [...new Set(added.assets.map(asset => asset.assetId))];
     const snapshot = includeDesignWorkAssetIds(work, assetIds);

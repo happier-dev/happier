@@ -128,19 +128,27 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
         { expectedRevision: previous?.revision ?? 'absent', signal: context.signal });
     let pending = old;
     try {
-        for (const kind of triggerKinds) {
+        const removals = triggerKinds.filter((kind) => {
             const ref = refs[kind];
-            if (ref && (!wantsTrigger(site, kind) || !isDeepStrictEqual(old?.workspaceTarget, project)
+            return Boolean(ref && (!wantsTrigger(site, kind) || !isDeepStrictEqual(old?.workspaceTarget, project)
                 || !isDeepStrictEqual(old && triggerScope(old, kind), triggerScope(site, kind))
-                || (kind === 'daily' && (ref.placementKind ?? 'machine') !== (dailyCloud ? 'cloud' : 'machine')))) {
-                await removeTrigger(ref, context);
-                delete refs[kind];
-            }
+                || (kind === 'daily' && (ref.placementKind ?? 'machine') !== (dailyCloud ? 'cloud' : 'machine'))));
+        });
+        const settledRemovals = await Promise.allSettled(removals.map(async (kind) => {
+            await removeTrigger(refs[kind]!, context);
+            delete refs[kind];
+        }));
+        for (const outcome of settledRemovals) {
+            if (outcome.status === 'rejected') throw outcome.reason;
         }
         pending = site;
         if (project) {
-            for (const kind of triggerKinds) {
-                if (wantsTrigger(site, kind) && !refs[kind]) refs[kind] = await addTrigger(kind, site, project, context, dailyCloud);
+            const additions = triggerKinds.filter((kind) => wantsTrigger(site, kind) && !refs[kind]);
+            const settledAdditions = await Promise.allSettled(additions.map(async (kind) => {
+                refs[kind] = await addTrigger(kind, site, project, context, dailyCloud);
+            }));
+            for (const outcome of settledAdditions) {
+                if (outcome.status === 'rejected') throw outcome.reason;
             }
         }
     } catch (error) {

@@ -16,12 +16,10 @@ import {
     resolveWorkspaceSyncWorkerTarget,
 } from '@/workspaces/sync/workspaceSyncPreparation';
 import { createProjectServiceRelocation } from '@/workspaces/execution/projectServiceRelocation';
-import { projectActionOperationFailure } from '@/daemon/actionOperations/actionOperationFailure';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { projectServiceMoveStatusInput, projectServiceMoveSnapshotInput, projectServiceMoveStopInput,
-    projectServiceMoveInspectionInput, projectServiceMoveStartInput, projectServiceMoveChildRole } from './projectServiceMoveChildren';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+    projectServiceMoveInspectionInput, projectServiceMoveStartInput, projectServiceMoveChildRole,
+    normalizeProjectServiceMoveChildInput, type ProjectServiceMoveChildActionId } from './projectServiceMoveChildren';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 
@@ -54,7 +52,7 @@ export function createProjectServiceRelocationRoute(input: Readonly<{
         await input.projectManagedServices.restoreProjectServices?.();
         const execute: CanonicalChildAction | undefined = context.hostReviewedChild
             ? (action, childInput) => {
-                const normalized = projectNativeJsonValueForTransport(getActionSpec(action).inputSchema.parse(childInput));
+                const normalized = normalizeProjectServiceMoveChildInput(action as ProjectServiceMoveChildActionId, childInput);
                 return context.hostReviewedChild!.invoke({ action, role: projectServiceMoveChildRole(action, normalized), input: normalized });
             } : context.externalActionExecutionAuthorization ? undefined : executeCanonicalAction;
         const resolveDestination = async (signal?: AbortSignal) => {
@@ -88,7 +86,8 @@ export function createProjectServiceRelocationRoute(input: Readonly<{
                     : refusal(basis.errorCode);
             } catch (error) {
                 signal?.throwIfAborted();
-                const failure = await projectActionOperationFailure(error, 'workspace_sync_source_unavailable');
+                const { projectActionOperationFailure } = await import('@/daemon/actionOperations/actionOperationFailure');
+                const failure = projectActionOperationFailure(error, 'workspace_sync_source_unavailable');
                 return refusal(failure.errorCode, failure.error, failure.failureCause);
             }
         };

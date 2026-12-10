@@ -1463,8 +1463,10 @@ export function createDaemonControlApp({
           return settle(result);
         });
       } catch (error) {
-        const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
-        const { sideEffectClass } = getActionSpec(parsed.data.actionId);
+        const { loadActionSpecAsync } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
+        const actionSpec = await loadActionSpecAsync(parsed.data.actionId)
+          ?? (await import('@happier-dev/protocol/actions/actionSpecs')).getActionSpec(parsed.data.actionId);
+        const { sideEffectClass } = actionSpec;
         const errorCode = classifyActionTransportFailure(error, {
           mutation: sideEffectClass !== 'none' && sideEffectClass !== 'read',
           requestIssued: true, cancelled: lifetime.signal.aborted,

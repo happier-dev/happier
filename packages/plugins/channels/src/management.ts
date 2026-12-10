@@ -818,24 +818,33 @@ async function resolveBindingAudienceSelection(input: Readonly<{
   if (endpointResolution.kind !== 'endpointSelected') return endpointResolution;
   const endpoint = endpointResolution.endpoint;
 
-  const resolutions = new Map<string, Extract<BindingPrincipalResolution, { kind: 'principalCandidates' }>>();
+  const uniqueQueries: string[] = [];
+  const seenQueries = new Set<string>();
+  for (const selection of input.principalSelection.selected) {
+    const query = selection.query ?? input.principalSelection.query;
+    if (!seenQueries.has(query)) {
+      seenQueries.add(query);
+      uniqueQueries.push(query);
+    }
+  }
+  const resolvedEntries = await Promise.all(uniqueQueries.map(async (query) => (
+    [query, await resolveBindingPrincipalCandidatesForEndpoint({
+      connectionId: input.connectionId,
+      expectedConnectionRevision: input.expectedConnectionRevision,
+      endpoint,
+      query,
+      context: input.context,
+    })] as const
+  )));
+  const resolutions = new Map<string, BindingPrincipalResolution>(resolvedEntries);
   const allowedPrincipalIds: string[] = [];
   for (const selection of input.principalSelection.selected) {
     const query = selection.query ?? input.principalSelection.query;
-    let principalResolution = resolutions.get(query);
-    if (principalResolution === undefined) {
-      const resolution = await resolveBindingPrincipalCandidatesForEndpoint({
-        connectionId: input.connectionId,
-        expectedConnectionRevision: input.expectedConnectionRevision,
-        endpoint,
-        query,
-        context: input.context,
-      });
-      if (resolution.kind !== 'principalCandidates') return resolution;
-      principalResolution = resolution;
-      resolutions.set(query, resolution);
+    const resolution = resolutions.get(query);
+    if (resolution === undefined || resolution.kind !== 'principalCandidates') {
+      return resolution ?? bindingResolutionStale();
     }
-    const principal = principalResolution.candidates.find((candidate) => (
+    const principal = resolution.candidates.find((candidate) => (
       candidate.id === selection.id && candidate.kind === selection.kind
     ));
     if (principal === undefined) return bindingResolutionStale();
@@ -4584,14 +4593,18 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
           }
         } else if (demandConnectionIds.size >= 2) {
           const ids = [...demandConnectionIds];
+          const idChunks: string[][] = [];
           for (let start = 0; start < ids.length; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
-            const page = await collection.query({
-              index: CHANNEL_STATE_INDEX_ID.byKind,
-              prefixes: ids.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1).map(id => [CHANNEL_STATE_RECORD_KIND.connection, id]),
-              order: 'asc',
-              limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
-            }, { signal: context.signal });
-            assertNotAborted(context.signal);
+            idChunks.push(ids.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1));
+          }
+          const pages = await Promise.all(idChunks.map((chunk) => collection.query({
+            index: CHANNEL_STATE_INDEX_ID.byKind,
+            prefixes: chunk.map(id => [CHANNEL_STATE_RECORD_KIND.connection, id]),
+            order: 'asc',
+            limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+          }, { signal: context.signal })));
+          assertNotAborted(context.signal);
+          for (const page of pages) {
             for (const stored of page.rows) {
               const row = asChannelStateRow(stored);
               if (row !== undefined) {
@@ -4603,10 +4616,12 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
         }
         const maxBindingsPerDeleteBatch = Math.max(1, PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1 - 1);
         for (const [connId, group] of byConnection) {
-          let demandConnectionRow = demandConnectionRows.get(connId);
-          if (group.some((candidate) => candidate.binding.enabled) && demandConnectionRow === undefined) {
+          if (group.some((candidate) => candidate.binding.enabled) && demandConnectionRows.get(connId) === undefined) {
             throw pluginError('channels_binding_delete_connection_not_found', 'Binding deletion owner connection does not exist.');
           }
+        }
+        await Promise.all([...byConnection.entries()].map(async ([connId, group]) => {
+          let demandConnectionRow = demandConnectionRows.get(connId);
           for (let start = 0; start < group.length; start += maxBindingsPerDeleteBatch) {
             const chunk = group.slice(start, start + maxBindingsPerDeleteBatch);
             const nowMs = Date.now();
@@ -4652,7 +4667,7 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
               if (nextConnRev !== undefined) demandConnectionRow = { ...demandConnectionRow, revision: nextConnRev };
             }
           }
-        }
+        }));
       }
       return { kind: 'removed' };
     }
