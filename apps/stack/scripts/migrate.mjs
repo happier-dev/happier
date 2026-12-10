@@ -1,6 +1,7 @@
 import './utils/env/env.mjs';
-import { cp, mkdir, readFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { cp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 
 import { parseArgs } from './utils/cli/args.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
@@ -10,11 +11,12 @@ import { getComponentDir, getRootDir, resolveStackEnvPath } from './utils/paths/
 import { ensureDepsInstalled } from './utils/proc/pm.mjs';
 import { ensureHappyServerManagedInfra, applyHappyServerMigrations } from './utils/server/infra/happy_server_infra.mjs';
 import { pickNextFreeTcpPort } from './utils/net/ports.mjs';
-import { resolveServerFilesBackend } from './utils/server/apply_runtime_server_database_env.mjs';
+import { readExistingLightMasterSecret, resolveServerFilesBackend } from './utils/server/apply_runtime_server_database_env.mjs';
 import { resolvePersonalHomeRuntimeLayout } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/layout';
 import { getEnvValue } from './utils/env/values.mjs';
 import { runServerDatabaseTask } from './utils/server/server_database_task.mjs';
 import { resolveEffectiveDbProvider } from './utils/server/effective_db_provider.mjs';
+import { getServerLightDataDirFromEnvOrDefault } from './utils/stack/dirs.mjs';
 import { acquirePgliteDirLock, recoverPgliteFormatPublication } from '@happier-dev/cli-common/firstPartyRuntime/server';
 
 function usage() {
@@ -31,19 +33,16 @@ function usage() {
 
 const readEnvObject = readEnvObjectFromFile;
 
-async function ensureTargetSecretMatchesSource({ sourceSecretPath, targetSecretPath }) {
+async function installTargetMasterSecret({ secret, path }) {
+  const directory = dirname(path);
+  const tempFile = join(directory, `.handy-master-secret.${randomUUID()}.tmp`);
   try {
-    const src = (await readFile(sourceSecretPath, 'utf-8')).trim();
-    if (!src) return null;
-    await mkdir(join(targetSecretPath, '..'), { recursive: true }).catch(() => {});
-    const { rename, writeFile } = await import('node:fs/promises');
-    // Write with a trailing newline, via atomic replace.
-    const tmp = join(join(targetSecretPath, '..'), `.handy-master-secret.${Date.now()}.tmp`);
-    await writeFile(tmp, src + '\n', { encoding: 'utf-8', mode: 0o600 });
-    await rename(tmp, targetSecretPath);
-    return src;
-  } catch {
-    return null;
+    await mkdir(directory, { recursive: true });
+    await writeFile(tempFile, secret + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    await rename(tempFile, path);
+  } catch (error) {
+    await rm(tempFile, { force: true }).catch(() => {});
+    throw new Error('[migrate] could not install the target master secret', { cause: error });
   }
 }
 
@@ -78,7 +77,7 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     );
   }
 
-  const fromDataDir = getEnvValue(fromEnv, 'HAPPIER_SERVER_LIGHT_DATA_DIR') || join(from.baseDir, 'server-light');
+  const fromDataDir = getServerLightDataDirFromEnvOrDefault({ stackBaseDir: from.baseDir, env: fromEnv });
   const fromFilesDir = getEnvValue(fromEnv, 'HAPPIER_SERVER_LIGHT_FILES_DIR') || join(fromDataDir, 'files');
   const fromDbDir = getEnvValue(fromEnv, 'HAPPIER_SERVER_LIGHT_DB_DIR') || join(fromDataDir, 'pglite');
 
@@ -97,6 +96,19 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
   const targetEnv = { ...process.env, ...toEnv };
   if (includeFiles && resolveServerFilesBackend({ env: targetEnv, serverComponentName: toFlavor }) === 's3') {
     throw new Error('[migrate] For an external S3 backend, copy public files to your bucket separately and omit --include-files.');
+  }
+  const sourceSecret = readExistingLightMasterSecret({ env: fromEnv, dataDir: fromDataDir, sourceLabel: '[migrate] source' });
+  const managedTarget = targetEnv.HAPPIER_STACK_MANAGED_INFRA !== '0';
+  // Light uses a configured sealing secret verbatim. Managed targets trim both input forms.
+  if (managedTarget && sourceSecret !== sourceSecret.trim()) {
+    throw new Error('[migrate] the managed target cannot preserve the source master secret verbatim');
+  }
+  const configuredTargetSecret = managedTarget ? getEnvValue(targetEnv, 'HANDY_MASTER_SECRET') : toEnv.HANDY_MASTER_SECRET;
+  if (!managedTarget && !configuredTargetSecret?.trim()) {
+    throw new Error('[migrate] an unmanaged target must configure HANDY_MASTER_SECRET in its stack env');
+  }
+  if (configuredTargetSecret && configuredTargetSecret !== sourceSecret) {
+    throw new Error('[migrate] target HANDY_MASTER_SECRET differs from the source master secret');
   }
 
   // Resolve component dirs (prefer stack-pinned dirs).
@@ -164,14 +176,13 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
   });
 
   // The database copy owns admission. Only a successful copy may replace the target secret.
-  await ensureTargetSecretMatchesSource({
-    sourceSecretPath: join(fromDataDir, 'handy-master-secret.txt'),
-    targetSecretPath: infra.secretFile,
-  });
-  await ensureEnvFileUpdated({
-    envPath: to.envPath,
-    updates: [{ key: 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE', value: infra.secretFile }],
-  });
+  if (managedTarget && !getEnvValue(toEnv, 'HANDY_MASTER_SECRET')) {
+    await installTargetMasterSecret({ secret: sourceSecret, path: infra.secretFile });
+    await ensureEnvFileUpdated({
+      envPath: to.envPath,
+      updates: [{ key: 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE', value: infra.secretFile }],
+    });
+  }
 
   let toFilesDir;
   if (includeFiles) {

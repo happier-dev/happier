@@ -132,7 +132,7 @@ For an external S3 destination, copy public files to the configured bucket separ
 
 Notes:
 - This preserves IDs (session URLs remain valid on the target server).
-- It also copies the `HANDY_MASTER_SECRET` from the source stack into the target stack’s secret file so auth tokens remain valid.
+- The source needs its existing master secret, either as `HANDY_MASTER_SECRET` in the source stack configuration or in its light data directory. If the managed target uses a secret file, hstack installs the source secret there after copying the database. An unmanaged target requires `HANDY_MASTER_SECRET` in its stack configuration. A directly configured target secret must match the source before the copy can start.
 - Current limitation: the migration tool expects the source light stack to be `--db-provider=pglite` (SQLite light stacks are not supported yet).
 
 ## Prisma behavior (why start is safer under LaunchAgents)

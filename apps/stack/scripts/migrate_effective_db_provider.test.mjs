@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -36,6 +36,7 @@ async function createMigrationFixture(t, { sourceProvider, targetProvider, targe
       HAPPIER_STACK_STORAGE_DIR: storageDir,
       HAPPIER_STACK_ENV_FILE: join(root, 'nonexistent-active-env'),
     },
+    fromEnvPath,
     toEnvPath,
     sourceDataDir: join(storageDir, 'from', 'server-light'),
     targetDataDir: join(storageDir, 'to', 'happier-server'),
@@ -98,6 +99,7 @@ async function createCopyFixture(t, targetSessionCount) {
   t.after(() => rm(root, { recursive: true, force: true }));
   const repositoryDir = join(root, 'repo');
   const serverDir = join(repositoryDir, 'apps', 'server');
+  const copiedSessionPath = join(root, 'copied-session');
   // Stand in for database I/O and process dependencies. The command still runs
   // the real database copy task, including its nonempty-target decision.
   await writeFakeServerDatabaseOwner({
@@ -106,7 +108,11 @@ async function createCopyFixture(t, targetSessionCount) {
       const session = {
         count: async () => ${targetSessionCount},
         findMany: async () => provider === 'pglite' ? [{ id: 'source-session' }] : [],
-        createMany: async () => ({ count: 1 }),
+        createMany: async () => {
+          const { writeFile } = await import('node:fs/promises');
+          await writeFile(${JSON.stringify(copiedSessionPath)}, 'copied');
+          return { count: 1 };
+        },
       };
       const empty = { findMany: async () => [], count: async () => 0 };
       return { session, sessionMessage: empty, account: empty, machine: empty,
@@ -145,7 +151,7 @@ async function createCopyFixture(t, targetSessionCount) {
   await writeFile(join(sourceDbDir, 'PG_VERSION'), '19\n');
   await writeFile(join(fixture.sourceDataDir, 'handy-master-secret.txt'), 'source-secret\n');
   await writeFile(targetSecretPath, 'target-secret\n');
-  return { ...fixture, targetSecretPath };
+  return { ...fixture, targetSecretPath, copiedSessionPath };
 }
 
 test('light-to-server installs and pins the source master secret after copying data', { skip: process.platform === 'win32' }, async (t) => {
@@ -166,4 +172,103 @@ test('light-to-server leaves the target secret and its env setting intact when t
   assert.match(result.stderr, /target database is not empty \(sessions=1, messages=0\)/);
   assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
   assert.doesNotMatch(await readFile(fixture.toEnvPath, 'utf8'), /^HAPPIER_STACK_HANDY_MASTER_SECRET_FILE=/m);
+});
+
+test('light-to-server prefers the configured source master secret to the source file', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0);
+  await appendFile(fixture.fromEnvPath, 'HANDY_MASTER_SECRET=direct-source-secret\n');
+
+  const result = await runMigration(fixture);
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).migrated.sessions, 1);
+  assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'direct-source-secret\n');
+});
+
+test('light-to-server refuses a different configured target master secret before copying data', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0);
+  await appendFile(fixture.toEnvPath, 'HANDY_MASTER_SECRET=direct-target-secret\n');
+
+  const result = await runMigration(fixture);
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /target HANDY_MASTER_SECRET differs from the source master secret/);
+  await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
+  assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
+});
+
+test('light-to-server accepts the matching configured target master secret without replacing its fallback file', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0);
+  await appendFile(fixture.toEnvPath, 'HANDY_MASTER_SECRET=source-secret\n');
+
+  const result = await runMigration(fixture);
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).migrated.sessions, 1);
+  assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
+});
+
+test('light-to-server refuses a direct source key the target would trim before copying data', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0);
+  await appendFile(fixture.fromEnvPath, 'HANDY_MASTER_SECRET=" source-secret "\n');
+
+  const result = await runMigration(fixture);
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /target cannot preserve the source master secret verbatim/);
+  await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
+  assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
+});
+
+test('light-to-server refuses an unmanaged target whose startup will ignore the secret file', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0);
+  await appendFile(fixture.toEnvPath, 'HAPPIER_STACK_MANAGED_INFRA=0\n');
+
+  const result = await runMigration(fixture);
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /unmanaged target must configure HANDY_MASTER_SECRET/);
+  await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
+  assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
+});
+
+test('light-to-server preserves a verbatim key configured directly on an unmanaged target', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0);
+  await appendFile(fixture.fromEnvPath, 'HANDY_MASTER_SECRET=" source-secret "\n');
+  await appendFile(fixture.toEnvPath, 'HAPPIER_STACK_MANAGED_INFRA=0\nHANDY_MASTER_SECRET=" source-secret "\n');
+
+  const result = await runMigration(fixture);
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).migrated.sessions, 1);
+  assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
+});
+
+for (const state of ['missing', 'empty']) {
+  test(`light-to-server refuses a source master secret that is ${state} before copying data`, { skip: process.platform === 'win32' }, async (t) => {
+    const fixture = await createCopyFixture(t, 0);
+    const sourcePath = join(fixture.sourceDataDir, 'handy-master-secret.txt');
+    if (state === 'missing') await rm(sourcePath);
+    else await writeFile(sourcePath, '\n');
+
+    const result = await runMigration(fixture);
+
+    assert.notEqual(result.code, 0);
+    assert.match(result.stderr, /source at-rest secret is (unavailable|empty)/);
+    await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
+    assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
+  });
+}
+
+test('light-to-server refuses to report success when the destination master secret cannot be installed', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0);
+  const blockedPath = join(fixture.targetDataDir, 'directory');
+  await mkdir(blockedPath);
+  await appendFile(fixture.toEnvPath, `HAPPIER_STACK_HANDY_MASTER_SECRET_FILE=${blockedPath}\n`);
+
+  const result = await runMigration(fixture);
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /could not install the target master secret/);
+  assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
 });

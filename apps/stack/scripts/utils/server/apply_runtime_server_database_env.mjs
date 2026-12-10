@@ -27,6 +27,16 @@ export function resolveServerFilesBackend({ env = {}, serverComponentName = env.
     ?? (serverComponentName === 'happier-server' && env.HAPPIER_STACK_MANAGED_INFRA === '0' ? 's3' : 'local');
 }
 
+export function readExistingLightMasterSecret({ env, dataDir, sourceLabel }) {
+  const configured = String(env.HANDY_MASTER_SECRET ?? '');
+  if (configured.trim()) return configured;
+  let secret;
+  try { secret = readFileSync(join(dataDir, 'handy-master-secret.txt'), 'utf8').trim(); }
+  catch { throw new Error(`${sourceLabel} at-rest secret is unavailable`); }
+  if (!secret) throw new Error(`${sourceLabel} at-rest secret is empty`);
+  return secret;
+}
+
 export function applySharedDatabaseSourceEnv({ env }) {
   if (String(env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK ?? '').trim()) {
     // Read the existing authority privately provisioned on the selected server
@@ -41,12 +51,9 @@ export function applySharedDatabaseSourceEnv({ env }) {
     const socketAdapter = readServerConfig(source, SERVER_CONFIG.HAPPIER_SOCKET_ADAPTER);
     const redisUrl = readServerConfig(source, SERVER_CONFIG.REDIS_URL);
     const sourceDataDir = getServerLightDataDirFromEnvOrDefault({ stackBaseDir: dirname(sourceEnvPath), env: source });
-    let secret = String(source.HANDY_MASTER_SECRET ?? '').trim();
-    if (!secret) {
-      try { secret = readFileSync(join(sourceDataDir, 'handy-master-secret.txt'), 'utf8').trim(); }
-      catch { throw new Error('[shared-db] existing source server at-rest secret is unavailable'); }
-    }
-    if (!secret) throw new Error('[shared-db] existing source server at-rest secret is empty');
+    const secret = readExistingLightMasterSecret({
+      env: source, dataDir: sourceDataDir, sourceLabel: '[shared-db] existing source server',
+    });
     const databaseUrl = firstNonEmpty(explicitUrl, renderPrismaCompatibleSqliteDatabaseUrl({
       dbPath: join(sourceDataDir, 'happier-server-light.sqlite'), platform: process.platform,
       sqlite: resolveServerLightSqliteDatabaseUrlOptionsFromEnv(source),
