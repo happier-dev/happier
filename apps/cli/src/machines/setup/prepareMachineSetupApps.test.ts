@@ -1,12 +1,10 @@
 import axios from 'axios';
-import { readFile } from 'node:fs/promises';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse, getMachineSetupDesiredV1 } from '@happier-dev/protocol';
 import { seedInputByFieldHints } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { PLUGIN_MANIFEST as MACHINE_RECIPES_MANIFEST } from '@happier-dev/plugins-machine-recipes/manifest';
-import { PLUGIN_MANIFEST as DEPLOYMENT_TEMPLATES_MANIFEST } from '@happier-dev/plugins-deployment-templates/manifest';
-import { createRegistryHostV1, DeploymentTemplateV1Schema, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,
+import { BUILT_IN_REGISTRY_SOURCES_V1, createRegistryHostV1, DeploymentTemplateV1Schema, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,
     type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { normalizeComposeTemplateV1 } from '@happier-dev/protocol/registries/formats/composeTemplateNormalizationV1';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -35,7 +33,7 @@ it.each(['none', 'missing', 'bound', 'selected', 'plaintext', 'required', 'paral
     const kuma = address === 'uptime-kuma';
     const requiredAddress = address !== 'none' && !kuma;
     const parallel = address === 'parallel' || address === 'parallel-refusal';
-    const domainBindings = kuma ? [{ templateDomainId: 'UPTIME_KUMA', hostname: 'kuma.example.test' }]
+    const domainBindings = kuma ? [{ templateDomainId: 'SERVICE_URL_UPTIMEKUMA_3001', hostname: 'kuma.example.test' }]
         : requiredAddress && address !== 'missing'
         ? [{ templateDomainId: 'SERVICE_URL_REDISINSIGHT_5540', hostname: 'insight.example.test' }] : undefined;
     const bindings = address === 'selected' ? [
@@ -46,13 +44,9 @@ it.each(['none', 'missing', 'bound', 'selected', 'plaintext', 'required', 'paral
     ] : address === 'plaintext' ? [{ purpose: 'variable' as const, phase: 'runtime' as const,
         name: 'SERVICE_PASSWORD_RI_ENCRYPTION_KEY', source: { kind: 'value' as const, value: 'not-a-secret-reference' } }] : [];
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
-    const { entrypoints: _entrypoints, ...templatesManifest } = DEPLOYMENT_TEMPLATES_MANIFEST;
-    const templatePackagePath = 'resources/registry/apps.json';
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', accountEncryptionMode: 'plain',
         accountId: 'owner', homeId: 'home', machineId: 'target', serverHttpBaseUrl: 'https://home.test',
-        token: `${token}-daemon`, ...(kuma ? { additionalPlugins: [{ manifest: templatesManifest, files: {
-            [templatePackagePath]: await readFile(new URL(`../../../../../packages/plugins/deployment-templates/${templatePackagePath}`, import.meta.url), 'utf8'),
-        } }, { manifest: MACHINE_RECIPES_MANIFEST, files: {} }] } : {}) });
+        token: `${token}-daemon`, ...(kuma ? { additionalPlugins: [{ manifest: MACHINE_RECIPES_MANIFEST, files: {} }] } : {}) });
     const identity = await readOrCreateInstallationIdentity();
     // The requester keeps its bearer; the installed daemon has independent custody.
     const credentials = { token, encryption: null };
@@ -82,7 +76,21 @@ it.each(['none', 'missing', 'bound', 'selected', 'plaintext', 'required', 'paral
         return { sourceId, itemId, version: selected.summary.version!, ref: selected.payload.ref };
     };
     const { origin: _origin, removable: _removable, ...sourceRow } = source;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(catalog));
+    const kumaSource = BUILT_IN_REGISTRY_SOURCES_V1.find(candidate => candidate.id === 'builtin:compose-catalog');
+    if (!kumaSource) throw new Error('Missing built-in service templates catalog');
+    const kumaCommit = 'a'.repeat(40);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async request => {
+        const url = new URL(request instanceof Request ? request.url : request);
+        if (url.href === source.url) return Response.json(catalog);
+        if (kuma && url.href === 'https://api.github.com/repos/coollabsio/coolify/commits/HEAD') return Response.json({ sha: kumaCommit });
+        const catalogRoot = `https://raw.githubusercontent.com/coollabsio/coolify/${kumaCommit}/templates`;
+        if (kuma && url.href === `${catalogRoot}/service-templates.json`) return Response.json([{ name: 'uptime-kuma' }]);
+        if (kuma && url.href === `${catalogRoot}/compose/uptime-kuma.yaml`) return new Response([
+            'services:', '  uptime-kuma:', '    image: louislam/uptime-kuma:2',
+            '    environment:', '      - SERVICE_URL_UPTIMEKUMA_3001',
+        ].join('\n'));
+        throw new Error(`Unexpected registry read ${url.href}`);
+    });
     fixture.setHomeRead(url => {
         if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
         if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
@@ -118,7 +126,7 @@ it.each(['none', 'missing', 'bound', 'selected', 'plaintext', 'required', 'paral
         }),
     });
     const templateRef = kuma ? await readTemplateRef('uptime-kuma', createCliRegistryHostV1({ credentials, operationContext: operation }),
-        `${templatesManifest.id}/data-services`) : await readTemplateRef('app');
+        kumaSource.id) : await readTemplateRef('app');
     // Normal Preset Use sends saved app intent, not preconstructed P45 operands.
     const appPreparation = { async prepareDeploymentTemplateInstantiation({ input, context }) {
         const prepared = await templates.prepare(input, context);
@@ -249,9 +257,9 @@ it.each(['none', 'missing', 'bound', 'selected', 'plaintext', 'required', 'paral
     if (kuma) {
         const app = planned.appReviews?.[0]?.review;
         expect(app).toMatchObject({ firstRunSetup: true, generatedSecrets: [], services: ['uptime-kuma'], domains: [
-            { key: 'UPTIME_KUMA', hostname: 'kuma.example.test' },
+            { key: 'SERVICE_URL_UPTIMEKUMA_3001', hostname: 'kuma.example.test' },
         ] });
-        expect(app?.document).toContain('@sha256:d4cc60d8f4f2b103425ae4206ddbb2f2cc8f01b3280c7b9f9b4f1a5dc9eb279e');
+        expect(templateRef.ref).toMatchObject({ kind: 'gitTree', commit: kumaCommit });
         const recipeIds = planned.recipePlans?.flatMap(({ plan: { basis } }) =>
             basis.kind === 'setup' && basis.selection ? [basis.selection.ref.recipeId] : []);
         expect(recipeIds?.filter(id => id === 'docker-engine' || id === 'caddy')).toEqual(['docker-engine', 'caddy']);
