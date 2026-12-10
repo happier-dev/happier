@@ -1,4 +1,6 @@
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
+import { WIDGET_DEFINITION_SAVE_FROM_SESSION_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/definitionIdsV1';
+import { WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import axios from '@/api/client/credentialAxios';
 import { applySessionBoardItemPlacementV1, applySessionBoardLayoutOperationV1, resolveSessionBoardItemPlacementDestinationV1, removeSessionBoardItemPlacementsV1 } from '@happier-dev/protocol/sessions/board/layoutOperations';
 import { isSessionSurfaceItemSourceCompatible, SessionSurfaceItemV1Schema, SessionSurfaceItemV1StoredSchema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
@@ -109,7 +111,11 @@ export function createSessionBoardActionDeps(options: Readonly<{
     const declared = bindSessionBoardMutationRequestV1({ sessionId, mutation: SessionBoardMutationV1Schema.parse(input) });
     const mutation = declared.body;
     const path = declared.path;
-    const authorization = resolveExternalActionServerRequestHeaders({ context, effectActionId: actionId,
+    const binding = context.externalActionExecutionAuthorization?.binding;
+    const effectActionId = actionId === 'session.board.item.upsert'
+      && binding && 'grant' in binding && binding.actionId === WIDGET_SNAPSHOT_POST_ACTION_ID_V1
+      ? binding.actionId : actionId;
+    const authorization = resolveExternalActionServerRequestHeaders({ context, effectActionId,
       method: declared.method, path, body: mutation, daemonToken: options.credentials.token, serverIdentityId: options.serverIdentityId,
       ...(options.externalActionMachineRequestPrivateKey ? { privateKey: options.externalActionMachineRequestPrivateKey } : {}),
       ...(options.externalActionMachineInstallationId ? { installationId: options.externalActionMachineInstallationId } : {}),
@@ -160,11 +166,15 @@ export function createSessionBoardActionDeps(options: Readonly<{
     const common = parsed.data;
     const sessionId = common.sessionId ?? context.defaultSessionId;
     if (!sessionId) return createSessionBoardFailureV1('session_board_invalid');
+    const binding = context.externalActionExecutionAuthorization?.binding;
+    // Widget Actions retain Account placement. Their Board phase signs the
+    // Session already selected by the admitted input.
+    const boardContext: ActionExecutorContext = binding && 'grant' in binding && context.externalActionTarget?.kind === 'machine'
+      && (binding.actionId === WIDGET_DEFINITION_SAVE_FROM_SESSION_ACTION_ID_V1 || binding.actionId === WIDGET_SNAPSHOT_POST_ACTION_ID_V1)
+      ? { ...context, externalActionTarget: { kind: 'session', sessionId } } : context;
     const resolveAuthorizationHeaders = (request: Readonly<{ method: 'GET'; path: string }>) => {
-      // A composed read spends its admitted root, not a second Board Action.
-      // Mutation effects remain explicit in put(); these headers only serve GETs.
-      const effectActionId = context.externalActionExecutionAuthorization?.binding.actionId ?? actionId;
-      const authorization = resolveExternalActionServerRequestHeaders({ context, effectActionId,
+      const effectActionId = binding?.actionId ?? actionId;
+      const authorization = resolveExternalActionServerRequestHeaders({ context: boardContext, effectActionId,
         method: request.method, path: request.path, daemonToken: options.credentials.token, serverIdentityId: options.serverIdentityId,
         ...(options.externalActionMachineRequestPrivateKey ? { privateKey: options.externalActionMachineRequestPrivateKey } : {}),
         ...(options.externalActionMachineInstallationId ? { installationId: options.externalActionMachineInstallationId } : {}),
@@ -329,7 +339,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
       ...(layout ? { placement: { expectedLayoutRevision, layoutContent: sealSessionSystemRecordContent(crypto,
         validateSessionSystemRecordOpenedContent(layoutAddress, layout, 'plugin_session_record_invalid_request')) } } : {}),
     });
-    const result = await put(actionId, sessionId, request, args, context, signal);
+    const result = await put(actionId, sessionId, request, args, boardContext, signal);
     if (!result.ok) return result;
     return SessionBoardMutationActionResultV1Schema.parse({ v: 1, serverId, sessionId, result: result.result,
       itemDestination,

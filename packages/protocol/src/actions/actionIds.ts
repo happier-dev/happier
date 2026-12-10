@@ -363,7 +363,7 @@ import { THEME_ACTION_ID_LIST } from './themeActionIdsV1.js';
 import { CLIPBOARD_ACTION_IDS } from './clipboardActionIdsV1.js';
 import { SCREEN_CAPTURE_ACTION_IDS } from './screenCaptureActionIds.js';
 import { EXTERNAL_LINK_ACTION_IDS } from './externalLinkActionIdsV1.js';
-import { WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_INSTANCE_ACTION_IDS_V1, WIDGET_ITEM_LIST_ACTION_ID_V1 } from '../widgets/instanceIdsV1.js';
+import { WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_INSTANCE_ACTION_IDS_V1, WIDGET_ITEM_LIST_ACTION_ID_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '../widgets/instanceIdsV1.js';
 import { WIDGET_DEFINITION_ACTION_IDS_V1 } from '../widgets/definitionIdsV1.js';
 import { WIDGET_LAYOUT_FRAGMENT_ACTION_IDS_V1 } from '../widgets/fragmentIdsV1.js';
 import { WORKFLOW_EFFECT_ACTION_IDS_V1 } from '../workflows/workflowEffectActionIdsV1.js';
@@ -621,7 +621,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   connected_services_configuration: CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1,
   usage_sources: USAGE_SOURCE_ACTION_IDS,
   boards: WORK_BOARD_ACTION_IDS_V1,
-  widgets: [...WIDGET_INSTANCE_ACTION_IDS_V1, ...WIDGET_DEFINITION_ACTION_IDS_V1, ...WIDGET_LAYOUT_FRAGMENT_ACTION_IDS_V1, 'widgets.snapshot.post'],
+  widgets: [...WIDGET_INSTANCE_ACTION_IDS_V1, ...WIDGET_DEFINITION_ACTION_IDS_V1, ...WIDGET_LAYOUT_FRAGMENT_ACTION_IDS_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1],
   roles: ROLE_ACTION_IDS_V1,
   launch_profiles: ['launch_profiles.publish', ...PROFILE_ACTION_IDS_V1],
   mcp_servers: MCP_SERVER_ACTION_IDS_V1,

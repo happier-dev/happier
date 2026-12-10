@@ -9676,6 +9676,109 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it.each(['widgets.definition.saveFromSession', 'widgets.snapshot.post'] as const)(
+        'spends only the scoped %s root for its Session Board effect', async actionId => {
+            const fixture = await createFixture({ qualifiedPat: false });
+            const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+            const createSession = (accountId: string) => db.session.create({
+                data: { accountId, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}', active: true },
+            });
+            const [session, foreign] = await Promise.all([createSession(fixture.account.id), createSession(outsider.id)]);
+            await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
+                sessionId: session.id, data: 'opaque-source-key' } });
+            const { app } = await createApp(fixture.team.id, false, async () => fixture.machine.id,
+                undefined, false, registerSessionSystemRecordRoutes);
+            const serverId = await getOrCreateServerIdentityId();
+            const account = { serverId, accountId: fixture.account.id };
+            const itemId = 'widget-board';
+            const title = 'Widget Board snapshot';
+            const document = { version: 1, root: { kind: 'text', text: title } };
+            const preview = { v: 1, document, asOf: '2026-12-10T00:00:00.000Z', provenance: [{ label: title }] };
+            const placement = { tabId: 'snapshot-tab', tabTitle: 'Snapshots' };
+            const item = { v: 1, title, frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+                source: { kind: 'declarative', document }, snapshot: { asOf: preview.asOf, provenance: preview.provenance, postedByAccountId: account.accountId } };
+            const transcriptMutation = { operation: 'upsert_item', itemId, expectedItemRevision: null, destination: 'transcript',
+                itemContent: { t: 'plain', v: item } };
+            const pat = await auth.createApiToken({
+                accountId: fixture.account.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(fixture.account.id, 'widget-board'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] }, approve: false },
+            });
+            const inputFor = (sessionId: string) => actionId === 'widgets.definition.saveFromSession'
+                ? { account, session: { serverId, sessionId }, itemId, artifactId: crypto.randomUUID() }
+                : { surface: { ...account, owner: { kind: 'sessionBoard', sessionId } }, itemId, title, preview, placement };
+            const issue = (sessionId: string) => mint(app, fixture, actionId, { ...fixture.envelope,
+                requestId: crypto.randomUUID(), input: inputFor(sessionId) }, pat.token);
+            const detail = `/v2/sessions/${session.id}`;
+            const board = `${detail}/board`;
+            const signed = (authorization: ExternalActionExecutionAuthorizationV1, sessionId: string, method: 'GET' | 'PUT',
+                path: string, payload?: unknown) => app.inject({ method, url: path, payload, headers: {
+                    ...machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId, method, path,
+                        body: payload, privateKey: fixture.keyPair.secretKey, target: { kind: 'session', sessionId } }),
+                    [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER]: SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE,
+                } });
+            vi.stubEnv('HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED', '1');
+            try {
+                const authorization = await issue(session.id);
+                const save = actionId === 'widgets.definition.saveFromSession';
+                if (save) {
+                    const token = await auth.createToken(fixture.account.id, undefined, {
+                        signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                    });
+                    const seed = await app.inject({ method: 'PUT', url: board, payload: transcriptMutation,
+                        headers: { authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders } });
+                    expect(seed.statusCode, seed.body).toBe(200);
+                }
+                const { createSessionBoardActionDeps } = await importTestModule<{
+                    createSessionBoardActionDeps(options: {
+                        credentials: TestStoredCredentials;
+                        serverId: string;
+                        serverIdentityId: string;
+                        serverHttpBaseUrl: string;
+                        externalActionMachineInstallationId: string;
+                        externalActionMachineRequestPrivateKey: Uint8Array;
+                        resolveServerFeaturesSnapshot: () => { status: 'ready'; provenance: 'authenticated'; features: ReturnType<typeof FeaturesResponseSchema.parse> };
+                    }): Pick<ActionExecutorDeps, 'sessionBoardAction'>;
+                }>('../../../../../../cli/src/session/board/sessionBoardActionDeps');
+                const deps = createSessionBoardActionDeps({
+                    credentials: { token: fixture.pat.token, encryption: null }, serverId, serverIdentityId: serverId,
+                    serverHttpBaseUrl: await app.listen({ host: '127.0.0.1', port: 0 }),
+                    externalActionMachineInstallationId: fixture.machine.installationId!,
+                    externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey,
+                    resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+                        features: FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, board: { enabled: true } } }, capabilities: {} }) }),
+                });
+                const run = (proof: ExternalActionExecutionAuthorizationV1, sessionId: string) => deps.sessionBoardAction!({
+                    actionId: save ? 'session.board.get' : 'session.board.item.upsert',
+                    input: save ? { sessionId, itemIds: [itemId] } : { sessionId, itemId, item, placement, expectedItemRevision: null },
+                    context: { surface: 'rpc', authority: 'account_automation', serverId,
+                        externalActionExecutionAuthorization: proof, externalActionTarget: proof.binding.target },
+                });
+                const result = await run(authorization, session.id);
+                if (save) {
+                    expect(result).toMatchObject({ items: [{ itemId, item }] });
+                } else {
+                    expect(result).toMatchObject({ result: { operation: 'upsert_item', itemId, outcome: 'created' } });
+                    expect(await readSessionSystemRecordV1({ actorUserId: fixture.account.id, sessionId: session.id,
+                        authentication: createPresentUserSessionAccessAuthentication(),
+                        address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: itemId } }))
+                        .toMatchObject({ ok: true, record: { content: { t: 'plain', v: { ...item, destination: 'board' } } } });
+                }
+                const transcript = await signed(authorization, session.id, 'GET', `/v1/sessions/${session.id}/messages`);
+                expect(transcript.statusCode, transcript.body).toBe(401);
+                const mismatched = await signed(authorization, session.id, 'GET', `/v2/sessions/${foreign.id}`);
+                expect(mismatched.statusCode, mismatched.body).toBe(401);
+                const foreignAuthorization = await issue(foreign.id);
+                expect(await run(foreignAuthorization, foreign.id)).toMatchObject({ ok: false, errorCode: 'session_board_forbidden' });
+                const refused = await signed(authorization, session.id, 'PUT', board, transcriptMutation);
+                expect(refused.statusCode, refused.body).toBe(401);
+            } finally {
+                vi.unstubAllEnvs();
+                await app.close();
+            }
+        },
+    );
+
     it('round-trips signed CLI Board writes with exact Session scope and revisions', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
