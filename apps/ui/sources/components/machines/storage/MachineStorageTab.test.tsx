@@ -111,6 +111,7 @@ const { machineStorageStore } = await import('@/sync/domains/machines/storage/ma
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { MachineStorageTab } = await import('./MachineStorageTab');
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 const GB = 1_000_000_000;
 const size = (bytes: number) => ({ allocatedBytes: bytes, freesBytes: bytes, sharedBytes: 0, sharedExtentsUnmeasured: false, atLeast: false });

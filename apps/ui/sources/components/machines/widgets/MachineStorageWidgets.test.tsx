@@ -51,6 +51,7 @@ const { MachineWorktreesWidget } = await import('./MachineWorktreesWidget');
 const { MachineSuggestionWidget } = await import('./MachineSuggestionWidget');
 const { t } = await import('@/text');
 const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 const GB = 1_000_000_000;
 const size = (bytes: number) => ({
@@ -274,7 +275,10 @@ afterEach(async () => {
 describe('Machine storage widgets', () => {
   it('Worktrees marks retained rows as last known without borrowing the summary time', async () => {
     const { screen, serverId } = await mount('worktrees', 'medium');
-    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('widget.review')).not.toBeNull()); });
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(screen.findByTestId('widget.review')).not.toBeNull();
+    });
     transport.rpc.mockRejectedValue(new Error('refresh failed'));
     const resolution = await resolveServerCredentialAccountScope(serverId);
     if (resolution.kind !== 'bound') throw new Error('Widget Home must be bound');
