@@ -16,13 +16,6 @@ const storeReview = vi.hoisted(() => ({
     isAvailableAsync: vi.fn(async () => false),
     requestReview: vi.fn(async () => {}),
 }));
-const interactionManagerMockState = vi.hoisted(() => ({
-    runAfterInteractions: vi.fn((fn: () => void) => {
-        fn();
-        return { cancel: () => {} };
-    }),
-}));
-
 installSettingsViewCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -38,9 +31,6 @@ installSettingsViewCommonModuleMocks({
             },
             Text: 'Text',
             ActivityIndicator: 'ActivityIndicator',
-            InteractionManager: {
-                runAfterInteractions: interactionManagerMockState.runAfterInteractions,
-            },
         });
     },
     router: async () => {
@@ -259,30 +249,18 @@ describe('SettingsView (native connect terminal)', () => {
         expect(settingsViewScanProcessAuthUrlSpy).toHaveBeenCalledWith('happier://terminal?key=abc123&server=https%3A%2F%2Frelay.example.test');
     });
 
-    it('waits for native interactions before showing below-fold settings sections', async () => {
-        interactionManagerMockState.runAfterInteractions.mockClear();
-        let releaseInteractions: (() => void) | null = null;
-        interactionManagerMockState.runAfterInteractions.mockImplementationOnce((fn: () => void) => {
-            releaseInteractions = fn;
-            return { cancel: () => {} };
-        });
-
+    it('shows below-fold settings after the native render deferral', async () => {
         const { SettingsView } = await import('./SettingsView');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 
-        vi.useFakeTimers();
+        vi.useFakeTimers({ toFake: ['queueMicrotask'] });
         try {
             const screen = await renderSettingsView(<InjectedAuthProvider credentials={null}><SettingsView /></InjectedAuthProvider>, { flushOptions: { cycles: 0 } });
-
-            await flushDeferredSettingsDelay(1000);
-
-            expect(interactionManagerMockState.runAfterInteractions).toHaveBeenCalledTimes(1);
             expect(Boolean(findItemByTitle(screen.tree, 'settingsAgents.title'))).toBe(false);
 
             await act(async () => {
-                releaseInteractions?.();
+                vi.runAllTicks();
             });
-            await flushDeferredSettingsDelay();
 
             expect(findItemByTitle(screen.tree, 'settingsAgents.title')).toBeTruthy();
         } finally {
@@ -291,35 +269,29 @@ describe('SettingsView (native connect terminal)', () => {
     });
 
     it('skips the Store Review inquiry if Settings closes before About mounts', async () => {
-        let releaseInteractions: (() => void) | null = null;
-        interactionManagerMockState.runAfterInteractions.mockImplementationOnce((fn: () => void) => {
-            releaseInteractions = fn;
-            return { cancel: () => {} };
-        });
         storeReview.isAvailableAsync.mockClear();
         const { SettingsView } = await import('./SettingsView');
-        const screen = await renderSettingsView(<InjectedAuthProvider credentials={null}><SettingsView /></InjectedAuthProvider>, { flushOptions: { cycles: 0 } });
+        vi.useFakeTimers({ toFake: ['queueMicrotask'] });
+        try {
+            const screen = await renderSettingsView(<InjectedAuthProvider credentials={null}><SettingsView /></InjectedAuthProvider>, { flushOptions: { cycles: 0 } });
+            await screen.unmount();
+            await act(async () => {
+                vi.runAllTicks();
+            });
 
-        await act(async () => {
-            screen.tree.unmount();
-            releaseInteractions?.();
-        });
-
-        expect(storeReview.isAvailableAsync).not.toHaveBeenCalled();
+            expect(storeReview.isAvailableAsync).not.toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
-    it('defers every below-fold settings section to one step after interactions settle', async () => {
-        let releaseInteractions: (() => void) | null = null;
-        interactionManagerMockState.runAfterInteractions.mockImplementationOnce((fn: () => void) => {
-            releaseInteractions = fn;
-            return { cancel: () => {} };
-        });
+    it('reveals every below-fold settings section in the same deferred commit', async () => {
         const { SettingsView } = await import('./SettingsView');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 
         storeReview.isAvailableAsync.mockClear();
         storeReview.isAvailableAsync.mockResolvedValueOnce(true);
-        vi.useFakeTimers();
+        vi.useFakeTimers({ toFake: ['queueMicrotask'] });
         try {
             const screen = await renderSettingsView(<InjectedAuthProvider credentials={null}><SettingsView /></InjectedAuthProvider>, { flushOptions: { cycles: 0 } });
 
@@ -330,11 +302,9 @@ describe('SettingsView (native connect terminal)', () => {
             expect(findItemByTitle(screen.tree, 'settings.github')).toBeUndefined();
             const availabilityCallsBeforeAbout = storeReview.isAvailableAsync.mock.calls.length;
 
-            // One deferred step, no timer cascade: releasing interactions with zero elapsed time reveals every section.
             await act(async () => {
-                releaseInteractions?.();
+                vi.runAllTicks();
             });
-            await flushDeferredSettingsDelay();
 
             expect(findItemByTitle(screen.tree, 'settingsAgents.title')).toBeTruthy();
             expect(screen.findByTestId('settings-plugin-marketplace-item')).toBeTruthy();
