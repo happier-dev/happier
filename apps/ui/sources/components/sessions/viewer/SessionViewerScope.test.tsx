@@ -17,20 +17,31 @@ import { PanePresentationProvider } from '@/components/appShell/panes/panePresen
 
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 let deviceType: 'phone' | 'desktop' = 'desktop';
-vi.mock('@/utils/platform/responsive', () => ({ useDeviceType: () => deviceType }));
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({
+        useWindowDimensions: () => deviceType === 'phone' ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+    });
+});
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
 vi.mock('@/sync/domains/state/storage', async () => {
     const { createStorageModuleStub, createStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
     const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
     const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const machines = [
+        createMachineFixture({ activeAt: Date.now() }),
+        createMachineFixture({ id: 'machine-off', active: false }),
+    ];
+    publishMachineActivityForTest(machines);
     const storage = createStorageStoreMock({
         sessions: {
             session_online: createSessionFixture({ id: 'session_online', serverId: 'server_1' }),
             session_offline: createSessionFixture({ id: 'session_offline', serverId: 'server_1', metadata: { path: '/work', host: 'h', machineId: 'machine-off' } }),
             session_nomachine: createSessionFixture({ id: 'session_nomachine', serverId: 'server_1', metadata: { path: '/work', host: 'h' } }),
         },
-        machineListByServerId: { server_1: [createMachineFixture(), createMachineFixture({ id: 'machine-off', active: false })] },
+        machineListByServerId: { server_1: machines },
     });
     return createStorageModuleStub({ storage, getStorage: () => storage });
 });
@@ -150,7 +161,7 @@ describe('SessionViewerScope presentable sources', () => {
             expect(pane?.scopeState?.right.isOpen).toBe(true);
             expect(pane?.scopeState?.right.activeTabId).toBe('browser');
             expect(presentPane).not.toHaveBeenCalled();
-            expect(resolveRightSidebarTabs({ scope: 'session', presentation: 'desktop' })
+            expect(resolveRightSidebarTabs({ scope: 'session', presentation: 'desktop', browserFeatureEnabled: true })
                 .map(tab => tab.id)).toContain(pane?.scopeState?.right.activeTabId);
             await apply({ kind: 'viewer.float' });
             expect(pane?.scopeState?.right.isOpen).toBe(previouslyOpen);
