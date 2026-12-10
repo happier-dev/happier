@@ -4,6 +4,8 @@ import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { createStablePluginConnectedAccountsHost } from '@/plugins/runtime/invocation/services/connectedAccounts';
 
+import { cloudProviderConformance } from '../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
+
 import { createDroidAgentRuntime } from './factory.js';
 import { FACTORY_CLOUD_ORIGIN, FACTORY_CLOUD_QUALIFIED_PURPOSE } from '../../connectedAccounts/cloudIdentity.js';
 
@@ -11,6 +13,11 @@ const signal = new AbortController().signal;
 const account = { service: { pluginId: 'happier.agent.droid', localId: 'factory-cloud' }, accountId: 'factory' };
 const materialize = () => Promise.resolve({ kind: 'httpHeaders', headers: { authorization: 'Bearer synthetic-factory-key' } });
 const input = { inputIds: ['first'] as [string], input: { text: 'Review this repository' }, delivery: { kind: 'newTurn', turnId: 'turn-one' } as const };
+
+function submittedPrompts(request: ReturnType<typeof fixture>['request']): string[] {
+  return request.mock.calls.flatMap(([call]) => call.method === 'POST' && call.body
+    ? [JSON.parse(new TextDecoder().decode(call.body)).prompt] : []);
+}
 
 function fixture() {
   let pending = true;
@@ -92,10 +99,13 @@ describe('Factory hosted Droid Session', () => {
       await expect(session.send({ ...input, causalPermissionAuthority: {
         kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo',
       } })).resolves.toEqual({ status: 'admitted' });
-      expect(factory.request).toHaveBeenCalledTimes(1);
-      expect(events).toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId: 'factory-session' }));
-      await expect(session.readCloudTranscript?.({ after: null, signal })).resolves.toMatchObject({ status: 'replay',
-        events: expect.arrayContaining([expect.objectContaining({ messageId: 'factory-input:request-one' })]) });
+      cloudProviderConformance.unsupportedStop(session);
+      cloudProviderConformance.admittedPrompt(events, submittedPrompts(factory.request), 'first', input.input.text);
+      cloudProviderConformance.providerThread(events, 'factory-session');
+      const waiting = await session.readCloudTranscript!({ after: null, signal });
+      if (waiting.status !== 'replay') throw new Error('Expected Factory elicitation replay');
+      cloudProviderConformance.actionNeeded([...waiting.events, ...(waiting.terminalTurn ? [waiting.terminalTurn] : [])], { messageId: 'factory-input:request-one' });
+      cloudProviderConformance.noPromptEcho(waiting.events, input.input.text);
       expect(factory.request.mock.calls.map(([call]) => new URL(call.url).pathname)).toContain('/api/v0/sessions/factory-session/elicitations');
       expect(events).not.toContainEqual(expect.objectContaining({ kind: 'turn-complete' }));
       factory.finishVendorQuestion();
@@ -108,14 +118,19 @@ describe('Factory hosted Droid Session', () => {
       expect(running).not.toHaveProperty('terminalTurn');
       factory.recordReply();
       const completion = expect.objectContaining({ kind: 'turn-complete', turnId: 'turn-one', sessionId: 'happier-session' });
-      await expect(session.readCloudTranscript?.({ after: null, signal })).resolves.toMatchObject({
+      const finished = await session.readCloudTranscript!({ after: null, signal });
+      expect(finished).toMatchObject({
         status: 'replay', terminalTurn: completion, events: expect.arrayContaining([
           expect.objectContaining({ messageId: 'reply-one', text: 'Review ready' }),
           expect.objectContaining({ messageId: 'factory-review:review-one', text: expect.stringContaining('https://github.com/example/project/pull/42') }),
         ]),
       });
       // Reusing the same cursor represents a failed durable replay. The adapter leaves completion to the host.
-      await expect(session.readCloudTranscript?.({ after: null, signal })).resolves.toMatchObject({ status: 'replay', terminalTurn: completion });
+      const replay = await session.readCloudTranscript!({ after: null, signal });
+      expect(replay).toMatchObject({ status: 'replay', terminalTurn: completion });
+      if (finished.status !== 'replay' || replay.status !== 'replay') throw new Error('Expected Factory terminal replay');
+      cloudProviderConformance.stableReplay(finished.events, replay.events, 'reply-one');
+      cloudProviderConformance.terminal(replay.terminalTurn ? [replay.terminalTurn] : [], 'turn-one', 'turn-complete');
       expect(events).not.toContainEqual(completion);
       await expect(session.send({ ...input, inputIds: ['next'], input: { text: 'Continue the review' }, delivery: { kind: 'newTurn', turnId: 'turn-two' } })).resolves.toEqual({ status: 'admitted' });
       expect(factory.request.mock.calls.filter(([call]) => call.method === 'POST')).toHaveLength(2);
@@ -179,6 +194,7 @@ describe('Factory hosted Droid Session', () => {
       expect(request?.method).toBe('POST');
       expect(JSON.parse(new TextDecoder().decode(request?.body))).toMatchObject({ target: { kind: 'session', sessionId: 'factory-session' } });
       expect(events).toContainEqual(expect.objectContaining({ kind: 'input-custody-unknown', issue: expect.objectContaining({ code: 'input_custody_unknown' }) }));
+      cloudProviderConformance.ambiguousSubmit(events, submittedPrompts(factory.request), 'first', input.input.text);
       await expect(session.send(input)).resolves.toMatchObject({ status: 'rejected' });
       expect(factory.request).toHaveBeenCalledTimes(1);
     } finally {

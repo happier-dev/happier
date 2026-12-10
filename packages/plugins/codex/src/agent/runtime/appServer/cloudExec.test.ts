@@ -7,6 +7,8 @@ import type {
 import type { ExecService, PluginProcessHandle, PluginProcessOutput, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { readSessionStartupFailurePreview } from '@happier-dev/plugin-sdk/sessions';
+import { cloudProviderConformance } from '../../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
+
 import { createCodexAgentRuntime } from '../engine.js';
 
 const threadId = '5db9d20b-19f9-41b8-a786-0f42369fd81d';
@@ -169,17 +171,25 @@ describe('Codex Cloud Session Exec boundary', () => {
       stdin: encoder.encode(input.input.text),
     });
     initial!.emit(threadStarted);
-    expect(events).toMatchObject([{ kind: 'provider-session-id', providerSessionId: threadId }]);
+    cloudProviderConformance.providerThread(events, threadId);
     initial!.emit(turnStarted, assistantMessage);
     expect(events.slice(1)).toMatchObject([
       { kind: 'input-accepted', inputIds: ['first'] },
       { kind: 'turn-start', turnId: 'turn' },
       { kind: 'transcript-message-committed', turnId: 'turn', text: 'une rose 🌹' },
     ]);
+    // A replayed native item keeps the same deduplication key at the host boundary.
+    const beforeReplay = events.slice();
+    const message = beforeReplay.find(event => event.kind === 'transcript-message-committed');
+    if (!message?.messageId) throw new Error('Expected the Codex assistant message identity');
+    initial!.emit(assistantMessage);
+    cloudProviderConformance.stableReplay(beforeReplay, events.slice(beforeReplay.length), message.messageId);
+    cloudProviderConformance.noPromptEcho(events, input.input.text);
     initial!.emit(turnCompleted);
     initial!.exit();
     await expect(send).resolves.toEqual({ status: 'admitted' });
-    expect(events.at(-1)).toMatchObject({ kind: 'turn-complete', turnId: 'turn' });
+    cloudProviderConformance.admittedPrompt(events, fixture.spawn.mock.calls.map(([call]) => new TextDecoder().decode(call.stdin)), 'first', input.input.text);
+    cloudProviderConformance.terminal(events, 'turn', 'turn-complete');
 
     const next = session.send({ ...input, inputIds: ['next'], delivery: { kind: 'newTurn', turnId: 'next-turn' } });
     await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledTimes(2));
@@ -200,6 +210,7 @@ describe('Codex Cloud Session Exec boundary', () => {
     const [child] = fixture.children;
     child!.emit(threadStarted, turnStarted);
     try {
+      cloudProviderConformance.unsupportedStop(session);
       expect(await session.cancel?.({ turnId: 'turn', reason: 'user' })).toMatchObject({ status: 'unsupported' });
       expect(await session.updateConfiguration?.({
         mode: { value: null, updatedAtMs: 0 },
@@ -228,7 +239,7 @@ describe('Codex Cloud Session Exec boundary', () => {
     fixture.children[0]!.loseProcess();
     await expect(send).resolves.toEqual({ status: 'admitted' });
     expect(events).toMatchObject(expected);
-    expect(fixture.spawn).toHaveBeenCalledOnce();
+    cloudProviderConformance.ambiguousSubmit(events, fixture.spawn.mock.calls.map(([call]) => new TextDecoder().decode(call.stdin)), 'first', input.input.text);
   });
 
   it('keeps the allocated thread through a diagnostic and resumes it on a later deliberate send', async () => {
@@ -288,6 +299,7 @@ describe('Codex Cloud Session Exec boundary', () => {
     fixture.children[0]!.emit(threadStarted, turnStarted, assistantMessage);
     fixture.children[0]!.exit({ kind: 'exit', exitCode: 1 }, `Cloud thread ${threadId} is waiting for approval or user input.`);
     await expect(send).resolves.toEqual({ status: 'admitted' });
+    cloudProviderConformance.actionNeeded(events, { code: 'approval_context_unavailable' });
     expect(events).toMatchObject([
       { kind: 'provider-session-id', providerSessionId: threadId },
       { kind: 'input-accepted', inputIds: ['first'] },

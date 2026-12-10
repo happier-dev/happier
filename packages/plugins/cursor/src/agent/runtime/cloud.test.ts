@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 
+import { cloudProviderConformance } from '../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
+
 import { createCursorAgentRuntime } from './engine.js';
 
 const origin = 'https://api.cursor.com';
@@ -12,8 +14,10 @@ const frame = (type: string, data: unknown, id?: string) =>
   (id ? 'id: ' + id + '\r\n' : '') + 'event: ' + type + '\r\n' + 'data: ' + JSON.stringify(data) + '\r\n\r\n';
 
 describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
-  it('resumes a run with its opaque cursor and continues on the same Agent without submitting twice', async () => {
+  async function openFixture(outcome: 'success' | 'stalled' | 'ambiguous') {
     const calls: unknown[] = [];
+    const submissions: string[] = [];
+    const cursors: (string | null)[] = [];
     let releaseFirstStream = () => {};
     const firstChunkObserved = new Promise<void>(resolve => { releaseFirstStream = resolve; });
     const http = {
@@ -26,6 +30,10 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
           method: request.method, headerNames: ['authorization'],
         });
         expect(request.redirect).toBe('error');
+        if (request.method === 'POST') {
+          submissions.push(body.prompt.text);
+          if (outcome === 'ambiguous') throw new Error('Connection lost after the vendor received the body');
+        }
         const run = (id: string) => ({ id, agentId, status: 'CREATING' });
         const payload = path === '/v1/environments/saved-one' ? { id: 'saved-one', name: 'Named environment' }
           : path === '/v1/agents' ? { agent: { id: agentId, url: 'https://cursor.com/agents/fixture' }, run: run('run-one') }
@@ -33,6 +41,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
           : path.endsWith('/usage?runId=run-one') ? {
             runs: [{ id: 'run-one', usage: { inputTokens: 7, outputTokens: 3, cacheWriteTokens: 0, cacheReadTokens: 0, totalTokens: 10 } }],
           } : path.endsWith('/usage?runId=run-two') ? { runs: [] }
+          : path.endsWith('/runs/run-one') && outcome === 'stalled' ? { ...run('run-one'), status: 'FINISHED', result: 'Recovered stalled reply' }
           : path.endsWith('/runs/run-two') ? { ...run('run-two'), status: 'FINISHED', result: 'Recovered final reply' } : undefined;
         if (!payload) throw new Error('Unexpected public vendor path ' + path);
         return { status: 200, finalUrl: request.url, headers: {}, body: json(payload) };
@@ -41,13 +50,15 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         const path = request.url.slice(origin.length);
         const after = request.headers?.['Last-Event-ID'];
         calls.push(['stream', path, after]);
+        cursors.push(after ?? null);
+        if (cursors.length > 2 && outcome === 'stalled') throw new Error('Unexpected reconnect after a stalled stream');
         expect(request.credentialBinding).toMatchObject({ kind: 'connectedAccountPurpose', purpose: 'cloud-session', origin, method: 'GET' });
         const response = { finalUrl: request.url, headers: { 'content-type': 'text/event-stream' }, async dispose() {} };
         if (path.endsWith('/run-two/stream')) return { ...response, status: 410, chunks: [] };
         async function* chunks() {
           const status = frame('status', { runId: 'run-one', status: 'RUNNING' });
           const first = frame('assistant', { text: 'Hello 🌍' }, 'opaque~first');
-          const remainder = after ? frame('assistant', { text: ' again' }, 'opaque~second')
+          const remainder = after && outcome !== 'stalled' ? frame('assistant', { text: ' again' }, 'opaque~second')
             + frame('result', { runId: 'run-one', status: 'FINISHED', text: 'Hello 🌍 again' }, 'opaque~terminal')
             + frame('done', {}, 'opaque~terminal') : '';
           for (const byte of encoder.encode(status + first + remainder)) yield Uint8Array.of(byte);
@@ -71,6 +82,12 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     expect(calls).toEqual([]);
 
     const send = (turnId: string, text: string) => session.send({ inputIds: [turnId], input: { text }, delivery: { kind: 'newTurn', turnId } });
+    return { session, calls, submissions, cursors, events, send, signal };
+  }
+
+  it('resumes a run with its opaque cursor and continues on the same Agent without submitting twice', async () => {
+    const { session, calls, submissions, events, send } = await openFixture('success');
+    cloudProviderConformance.unsupportedStop(session);
     await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
     await expect(send('second', 'Continue here')).resolves.toEqual({ status: 'admitted' });
     expect(calls).toEqual([
@@ -84,17 +101,46 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       ['GET', '/v1/agents/' + agentId + '/runs/run-two', undefined],
       ['GET', '/v1/agents/' + agentId + '/usage?runId=run-two', undefined],
     ]);
-    expect(events.filter(event => event.kind === 'provider-session-id')).toMatchObject([{ providerSessionId: agentId }]);
+    cloudProviderConformance.providerThread(events, agentId);
+    cloudProviderConformance.admittedPrompt(events, submissions, 'first', 'Start here');
+    cloudProviderConformance.admittedPrompt(events, submissions, 'second', 'Continue here');
+    cloudProviderConformance.noPromptEcho(events, 'Start here');
     expect(events.filter(event => event.kind === 'message-delta')).toMatchObject([{ text: 'Hello 🌍' }, { text: ' again' }]);
     expect(events.filter(event => event.kind === 'transcript-message-committed')).toMatchObject([
       { turnId: 'first', text: 'https://cursor.com/agents/fixture' },
       { turnId: 'first', text: 'Hello 🌍 again' }, { turnId: 'second', text: 'Recovered final reply' },
     ]);
-    expect(events.filter(event => event.kind === 'turn-complete')).toMatchObject([{ turnId: 'first' }]);
+    cloudProviderConformance.terminal(events, 'first', 'turn-complete');
     expect(events.filter(event => event.kind === 'turn-failed')).toMatchObject([
       { turnId: 'second', diagnostic: { code: 'cursor_cloud_observation_gap' } },
     ]);
     expect(events.filter(event => event.kind === 'usage-observed')).toMatchObject([{ turnId: 'first' }]);
     await session.dispose();
+  });
+  it('reconnects after progress and stops at a repeated stream cursor', async () => {
+    const { session, cursors, events, send, signal } = await openFixture('stalled');
+    try {
+      await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
+      cloudProviderConformance.reconnectAfterProgress(cursors, 'opaque~first');
+      cloudProviderConformance.terminal(events, 'first', 'turn-failed');
+      // A stalled run can later recover one exact result through an explicit history read.
+      const first = await session.readCloudTranscript!({ after: null, signal });
+      const replay = await session.readCloudTranscript!({ after: null, signal });
+      if (first.status !== 'replay' || replay.status !== 'replay') throw new Error('Expected the exact Cursor result');
+      cloudProviderConformance.stableReplay(first.events, replay.events, 'run-one');
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it('reports an ambiguous POST without automatically resending it', async () => {
+    const { session, submissions, events, send, signal } = await openFixture('ambiguous');
+    try {
+      await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
+      await session.readCloudTranscript!({ after: null, signal });
+      cloudProviderConformance.ambiguousSubmit(events, submissions, 'first', 'Start here');
+    } finally {
+      await session.dispose();
+    }
   });
 });

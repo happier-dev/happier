@@ -2,6 +2,8 @@ import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent, AgentSession
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import { expect, it } from 'vitest';
 
+import { cloudProviderConformance } from '../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
+
 import { createDevinCloudRuntime } from './runtime.js';
 import { DEVIN_REST_PURPOSE } from './selection.js';
 
@@ -11,7 +13,10 @@ const followUp = {
     delivery: { kind: 'newTurn', turnId: 'follow-up' },
 } satisfies AgentSessionSendRequest;
 
-async function createSessionFixture({ echoPrompt = false } = {}) {
+async function createSessionFixture({ echoPrompt = false, outcome }: {
+    echoPrompt?: boolean;
+    outcome?: 'ambiguous' | 'stalled';
+} = {}) {
     const sessionId = 'devin-retained';
     const orgId = 'org-fixture';
     const base = `/v3/organizations/${orgId}/sessions`;
@@ -29,6 +34,8 @@ async function createSessionFixture({ echoPrompt = false } = {}) {
     };
     let statusDetail = 'finished';
     const calls: Array<Readonly<{ path: string; method: string; body: unknown }>> = [];
+    const submissions: string[] = [];
+    const historyCursors: (string | null)[] = [];
     const http = createPluginHttpFixture({
         async request(request) {
             const url = new URL(request.url);
@@ -40,11 +47,17 @@ async function createSessionFixture({ echoPrompt = false } = {}) {
             expect(request.headers).toHaveProperty('authorization', 'Bearer fixture');
             let value: unknown;
             if (request.method === 'POST' && path === base) {
+                if (typeof body?.prompt === 'string') submissions.push(body.prompt);
+                if (outcome === 'ambiguous') throw new Error('Connection lost after request body');
                 value = { ...session, status: 'new' };
             } else if (request.method === 'POST' && path === `${base}/${sessionId}/messages`) {
                 value = session;
             } else if (request.method === 'GET' && path === `${base}/${sessionId}`) {
                 value = { ...session, status_detail: statusDetail };
+            } else if (request.method === 'GET' && url.pathname === `${base}/${sessionId}/messages` && outcome === 'stalled') {
+                historyCursors.push(url.searchParams.get('after'));
+                if (historyCursors.length > 2) throw new Error('Unexpected request after a repeated cursor');
+                value = { items: [], end_cursor: 'vendor-page', has_next_page: true };
             } else if (request.method === 'GET' && path === `${base}/${sessionId}/messages?after=previous%2Bcursor`) {
                 value = {
                     items: [
@@ -79,18 +92,20 @@ async function createSessionFixture({ echoPrompt = false } = {}) {
         } }],
     } as const;
     return {
-        runtime, context, request, signal, sessionId, orgId, base, calls,
+        runtime, context, request, signal, sessionId, orgId, base, calls, submissions, historyCursors,
         setStatusDetail(value: string) { statusDetail = value; },
     };
 }
 
 it('continues the exact retained Devin session and reads its terminal result and history', async () => {
-    const { runtime, context, request, signal, sessionId, orgId, base, calls } = await createSessionFixture();
+    const { runtime, context, request, signal, sessionId, orgId, base, calls, submissions } = await createSessionFixture();
     const started = await runtime.sessions!.open({ ...request, kind: 'create' }, context);
     const events: AgentSessionRuntimeEvent[] = [];
     started.watch(event => events.push(event));
     await started.send({ inputIds: ['first'], input: { text: 'Start on this repository' }, delivery: { kind: 'newTurn', turnId: 'start' } });
-    expect(events).toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId: sessionId }));
+    cloudProviderConformance.unsupportedStop(started);
+    cloudProviderConformance.admittedPrompt(events, submissions, 'first', 'Start on this repository');
+    cloudProviderConformance.providerThread(events, sessionId);
     await started.dispose();
 
     const resumed = await runtime.sessions!.open({ ...request, kind: 'resume', providerSessionId: sessionId }, context);
@@ -106,15 +121,15 @@ it('continues the exact retained Devin session and reads its terminal result and
     ] });
     expect(events).not.toContainEqual(expect.objectContaining({ kind: 'turn-complete' }));
     if (page.status !== 'replay') throw new Error('Expected replay');
+    cloudProviderConformance.terminal(page.terminalTurn ? [page.terminalTurn] : [], 'follow-up', 'turn-complete');
     const refreshed = await resumed.readCloudTranscript!({ after: page.nextCursor, signal });
     expect(refreshed).toMatchObject({ status: 'replay', nextCursor: 'next/cursor', events: [expect.objectContaining({
         messageId: expect.stringMatching(/^devin-result:/), text: expect.stringContaining(`${orgId} / ${sessionId}`),
     })] });
     if (refreshed.status !== 'replay') throw new Error('Expected refreshed replay');
-    const refreshedResult = refreshed.events.find(event => event.kind === 'transcript-message-committed');
     const firstResult = page.events.find(event => event.kind === 'transcript-message-committed' && event.messageId !== 'event-2');
     if (firstResult?.kind !== 'transcript-message-committed') throw new Error('Expected status result');
-    expect(refreshedResult?.messageId).toBe(firstResult.messageId);
+    cloudProviderConformance.stableReplay(page.events, refreshed.events, firstResult.messageId);
     expect(calls).toEqual([
         { path: base, method: 'POST', body: { prompt: 'Start on this repository', repos: ['fixture/project'] } },
         { path: `${base}/${sessionId}/messages`, method: 'POST', body: { message: 'Continue this session' } },
@@ -133,7 +148,7 @@ it('does not commit the vendor echo of a prompt Happier already persisted', asyn
     const page = await resumed.readCloudTranscript!({ after: 'previous+cursor', signal });
     if (page.status !== 'replay') throw new Error('Expected replay');
     expect(page.events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', role: 'assistant', text: 'PR ready' }));
-    expect(page.events).not.toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', text: followUp.input.text }));
+    cloudProviderConformance.noPromptEcho(page.events, followUp.input.text);
 });
 
 it.each([
@@ -148,9 +163,37 @@ it.each([
     const held = await resumed.readCloudTranscript!({ after: 'previous+cursor', signal });
     if (held.status !== 'replay') throw new Error('Expected replay');
     expect(held.terminalTurn).toBeUndefined();
-    expect(held.events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', role: 'assistant', text: expect.stringMatching(actionNeeded) }));
+    cloudProviderConformance.actionNeeded(held.events, { text: actionNeeded });
 
     setStatusDetail('finished');
     const finished = await resumed.readCloudTranscript!({ after: held.nextCursor, signal });
     expect(finished).toMatchObject({ status: 'replay', terminalTurn: { kind: 'turn-complete', turnId: followUp.delivery.turnId } });
+});
+
+it('keeps an ambiguous Devin submit in uncertain custody without another POST', async () => {
+    const { runtime, context, request, signal, submissions } = await createSessionFixture({ outcome: 'ambiguous' });
+    const session = await runtime.sessions!.open({ ...request, kind: 'create' }, context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch(event => events.push(event));
+    try {
+        await expect(session.send(followUp)).resolves.toEqual({ status: 'admitted' });
+        await session.readCloudTranscript!({ after: null, signal });
+        cloudProviderConformance.ambiguousSubmit(events, submissions, 'follow-up', followUp.input.text);
+    } finally {
+        await session.dispose();
+    }
+});
+
+it('settles a stalled Devin history page without requesting a third page', async () => {
+    const { runtime, context, request, signal, historyCursors } = await createSessionFixture({ outcome: 'stalled' });
+    const session = await runtime.sessions!.open({ ...request, kind: 'create' }, context);
+    try {
+        await expect(session.send(followUp)).resolves.toEqual({ status: 'admitted' });
+        await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({
+            status: 'unavailable', diagnostic: { code: 'devin_cloud_cursor_stalled' },
+        });
+        cloudProviderConformance.reconnectAfterProgress(historyCursors, 'vendor-page');
+    } finally {
+        await session.dispose();
+    }
 });

@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, expect, it, vi } from 'vitest';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
-import type { AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService, PluginProcessHandle, PluginProcessOutput, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+
+import { cloudProviderConformance } from '../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
 
 import { activate } from '../../activate.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
@@ -12,6 +14,8 @@ import { PLUGIN_MANIFEST } from '../../manifest.js';
 const taskId = 'workspace_b2c0f838-68cf-4e31-b89c-38ad469e8201';
 const messageId = 'msg_000000000001abcdefghijklmn';
 const assistantId = 'msg_000000000002abcdefghijklmn';
+const input = { inputIds: ['input'] as [string], input: { text: 'Read README.md' }, delivery: { kind: 'newTurn', turnId: 'turn' } as const };
+const submittedText = ({ stdin }: { stdin?: Uint8Array }) => new TextDecoder().decode(stdin);
 
 const request = {
   kind: 'create', sessionId: 'session', cwd: '/private-controller',
@@ -25,7 +29,7 @@ async function fixture() {
   const registration = activation.registration('agents', 'kilo');
   if (!registration?.factory) throw new Error('Expected registered Kilo runtime');
   const signal = new AbortController().signal;
-  const spawn = vi.fn().mockRejectedValue(new PluginError({
+  const spawn = vi.fn<ExecService['spawn']>().mockRejectedValue(new PluginError({
     code: 'credential_scope_denied', message: 'The requester cannot use this native account.', effectAttempted: false,
   }));
   const run = vi.fn<ExecService['run']>();
@@ -38,11 +42,11 @@ async function fixture() {
   return { activation, registration, sessions: runtime.sessions, context, spawn, resolve, run };
 }
 
-function cliOutput(value: unknown): PluginProcessResult {
+function cliOutput(value: unknown, exitCode = 0): PluginProcessResult {
   return {
     stdout: new TextEncoder().encode(JSON.stringify(value)), stderr: new Uint8Array(),
     stdoutTruncated: false, stderrTruncated: false,
-    termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+    termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } },
   };
 }
 
@@ -110,8 +114,13 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     sendFrame({ streamEventType: 'complete', data: { exitCode: 0, messageIds: [messageId] } });
     exit.resolve(cliOutput({}));
     await expect(turn).resolves.toEqual({ status: 'admitted' });
-    expect(observe.mock.calls.flat()).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: 'provider-session-id', providerSessionId: taskId }),
+    const events = observe.mock.calls.flat();
+    cloudProviderConformance.unsupportedStop(session);
+    cloudProviderConformance.providerThread(events, taskId);
+    cloudProviderConformance.admittedPrompt(events, spawn.mock.calls.map(([call]) => submittedText(call)), 'input', input.input.text);
+    cloudProviderConformance.noPromptEcho(events, input.input.text);
+    cloudProviderConformance.terminal(events, 'turn', 'turn-complete');
+    expect(events).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'transcript-message-committed', messageId: assistantId, text: 'Confirmed' }),
       expect.objectContaining({ kind: 'turn-complete', agentTurnId: messageId }),
     ]));
@@ -123,6 +132,7 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     const { activation, sessions, context, run, spawn } = await fixture();
     const receipt = { cloudAgentSessionId: taskId, messageId };
     run.mockResolvedValueOnce(cliOutput({ ...receipt, status: 'started' }))
+      .mockResolvedValueOnce(cliOutput({ ...receipt, status: 'running' }, 2))
       .mockResolvedValueOnce(cliOutput({ ...receipt, status: 'completed', assistant: { messageId: assistantId, text: 'Confirmed' } }));
     const runtimeDescriptorV1 = sessions.resolveRetainedSourceDescriptor?.({
       kind: 'provider_session.v1', source: 'cloud', providerSessionId: taskId,
@@ -136,13 +146,40 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     expect(run).toHaveBeenCalledTimes(1);
     expect(run.mock.calls[0]?.[0].args).toEqual(['--pure', 'cloud', 'send', '--session-id', taskId, '--prompt-stdin']);
     expect(spawn).not.toHaveBeenCalled();
-    await expect(session.readCloudTranscript?.({ after: null, signal: context.signal })).resolves.toMatchObject({
+    await expect(session.readCloudTranscript!({ after: null, signal: context.signal })).resolves.toEqual({
+      status: 'replay', events: [], nextCursor: null,
+    });
+    const first = await session.readCloudTranscript!({ after: null, signal: context.signal });
+    expect(first).toMatchObject({
       status: 'replay', events: [{ kind: 'transcript-message-committed', messageId: assistantId, text: 'Confirmed' }],
       terminalTurn: { kind: 'turn-complete', turnId: 'turn', agentTurnId: messageId },
     });
     expect(run.mock.calls[1]?.[0].args).toEqual(['--pure', 'cloud', 'result', '--session-id', taskId, '--message-id', messageId]);
+    const replay = await session.readCloudTranscript!({ after: null, signal: context.signal });
+    if (first.status !== 'replay' || replay.status !== 'replay') throw new Error('Expected the retained Kilo result');
+    cloudProviderConformance.stableReplay(first.events, replay.events, assistantId);
+    await expect(session.readCloudTranscript!({ after: replay.nextCursor, signal: context.signal })).resolves.toMatchObject({ events: [], nextCursor: messageId });
+    expect(run).toHaveBeenCalledTimes(3);
     await session.dispose();
     await activation.dispose();
+  });
+
+  it('leaves a lost submit receipt in uncertain custody without running another send', async () => {
+    const { activation, sessions, context, run } = await fixture();
+    const runtimeDescriptorV1 = sessions.resolveRetainedSourceDescriptor?.({ kind: 'provider_session.v1', source: 'cloud', providerSessionId: taskId });
+    assert.ok(runtimeDescriptorV1);
+    const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch(event => events.push(event));
+    run.mockRejectedValueOnce(new Error('Lost the process result after sending stdin'));
+    try {
+      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+      await session.readCloudTranscript!({ after: null, signal: context.signal });
+      cloudProviderConformance.ambiguousSubmit(events, run.mock.calls.map(([call]) => submittedText(call)), 'input', input.input.text);
+    } finally {
+      await session.dispose();
+      await activation.dispose();
+    }
   });
 
   it.each([[null, 'personal'], ['b2c0f838-68cf-4e31-b89c-38ad469e8201', 'organization']])(

@@ -1,5 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
+import { cloudProviderConformance } from '../../../../../../../packages/plugin-sdk/src/testing/cloudProviderConformance.js';
+
 import { createCloudTranscriptObservation } from './cloudTranscriptObservation';
 import { projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from './projectRuntimeTranscriptEvent';
 
@@ -44,7 +46,7 @@ it.each(['turn-complete', 'turn-failed'] as const)('holds the cursor and correla
     expect(new Set(delivered).size).toBe(2);
     expect(delivered).toHaveLength(2);
     await expect(observe()).resolves.toEqual({ status: 'observed' });
-    expect(readCloudTranscript.mock.calls.map(([request]) => request.after)).toEqual([null, null, 'provider-receipt']);
+    cloudProviderConformance.cursorAfterPersistence(readCloudTranscript.mock.calls.map(([request]) => request.after), 'provider-receipt');
     expect(observeTerminalTurn).toHaveBeenCalledExactlyOnceWith(terminalTurn);
 });
 
