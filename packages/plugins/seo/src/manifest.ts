@@ -2,7 +2,7 @@ import { definePlugin, PluginError, type PluginInvocationContext } from '@happie
 import { defineProtocolObject, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { seoDatabase, openSeoDatabase } from './database.js';
 import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { readSite, removeMachineSite, saveSiteInput, siteInput, text, trackAdmittedHistoryWork, trackMachineHistoryWork } from './sites.js';
+import { readHistoryPlacement, readSite, removeMachineSite, saveSiteInput, siteInput, text, trackAdmittedHistoryWork, trackMachineHistoryWork } from './sites.js';
 import { saveSite } from './saveSite.js';
 import { accountDefinition, accountStorageAccess, global, gscBindings, gscConnectedAccountAccess, gscNetwork, gscNetworkAccess, readAuditExtensions, safe, type AuditResult } from './accountActions.js';
 import { listCloudCrawls, readAuditSnapshot } from './crawlRepository.js';
@@ -56,25 +56,26 @@ const actions = {
         connectedAccountPurposeBindings: [{ path: 'bingAccount', purpose: BING_PURPOSE }],
         run: trackMachineHistoryAction((input: ReturnType<typeof searchSyncInput.parse>, context: PluginInvocationContext) => syncBing(input, context, publish)) },
     [ids.searchReport]: { ...safe, title: 'Read search performance', inputSchema: searchReportInput,
-        resultSchema: searchReportResult, run: reportSearchPerformance },
+        resultSchema: searchReportResult, run: trackMachineHistoryAction(reportSearchPerformance) },
     [ids.gscInspect]: { ...safe, title: 'Inspect a URL in Search Console', inputSchema: gscInspectInput,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings, run: inspectUrl },
-    [ids.cwvRead]: { ...safe, title: 'Read Core Web Vitals', inputSchema: cwvInput, run: readCwv },
+    [ids.cwvRead]: { ...safe, title: 'Read Core Web Vitals', inputSchema: cwvInput, run: trackMachineHistoryAction(readCwv) },
     [ids.cwvSync]: { ...cwvSyncAction, cli: { path: ['seo', 'cwv', 'sync'] } },
     [ids.cwvCruxSync]: cwvSyncAction,
     [ids.cwvLabRun]: { ...global, dangerLevel: 'externalSideEffect' as const, title: 'Measure lab performance', inputSchema: labInput,
         confirmation: { title: 'Measure lab performance', body: 'Load the public page using local Chrome or PageSpeed Insights.' },
         hostAccess: ['psi-api'], run: trackMachineHistoryAction((input: ReturnType<typeof labInput.parse>, context: PluginInvocationContext) => runLab(input, context, publish)) },
     [ids.redirectSuggestions]: { ...safe, surfaces: ['plugin'] as const, title: 'Find live redirect destinations',
-        inputSchema: redirectSuggestionInput, resultSchema: redirectSuggestionResult, run: suggestRedirects },
+        inputSchema: redirectSuggestionInput, resultSchema: redirectSuggestionResult, run: trackMachineHistoryAction(suggestRedirects) },
     [ids.indexNowSubmit]: { ...global, surfaces: ['ui', 'agent', 'mcp', 'cli'] as const, dangerLevel: 'externalSideEffect' as const,
         title: 'Submit public URLs to IndexNow', inputSchema: indexNowInput, cli: { path: ['seo', 'indexnow', 'submit'] },
         confirmation: { title: 'Submit public URLs', body: 'Notify IndexNow about the selected URLs or the public URLs changed by this deployment.' },
         hostAccess: ['indexnow-api'], run: trackMachineHistoryAction(submitIndexNow) },
     [ids.indexNowReceipts]: { ...safe, title: 'Read IndexNow submission receipts', inputSchema: indexNowReceiptsInput,
-        cli: { path: ['seo', 'indexnow', 'receipts'] }, run: readIndexNowReceipts },
+        cli: { path: ['seo', 'indexnow', 'receipts'] }, run: trackMachineHistoryAction(readIndexNowReceipts) },
     [ids.deployLearning]: { ...global, dangerLevel: 'writesRemote' as const, title: 'Write deploy impact takeaways', inputSchema: siteInput,
-        confirmation: { title: 'Save deploy takeaways', body: 'Create an editable Markdown Artifact in your Account.' }, run: learnDeployImpact },
+        confirmation: { title: 'Save deploy takeaways', body: 'Create an editable Markdown Artifact in your Account.' },
+        run: trackMachineHistoryAction(learnDeployImpact) },
     [ids.keywordsList]: accountDefinition.actions[ids.keywordsList],
     [ids.keywordsSave]: { ...global, dangerLevel: 'writesRemote' as const, title: 'Save a keyword list', inputSchema: saveKeywordsInput,
         tool: { name: 'seo_keywords_save' }, cli: { path: ['seo', 'keywords', 'save'] },
@@ -120,18 +121,16 @@ const actions = {
     [ids.crawlsList]: { ...safe, title: 'List SEO crawls', inputSchema: siteInput,
         async run({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) {
             const { value: site } = await readSite(siteId, context);
-            const service = context.services.growthPlacement;
-            const placement = await service?.read(siteId, { signal: context.signal }) ?? null;
-            if (service && growthPlacementHasCloudHistory(placement)) return listCloudCrawls(service, siteId, context.signal);
+            const { service, placement } = await readHistoryPlacement(siteId, context);
+            if (growthPlacementHasCloudHistory(placement)) return listCloudCrawls(service, siteId, context.signal);
             if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             const { db } = await history(siteId, context);
             return listCrawls(site, db, context.signal);
         } },
     [ids.crawlDiff]: { ...safe, title: 'Compare SEO crawls', inputSchema: crawlSelection,
         async run({ siteId, crawlId, after }: ReturnType<typeof crawlSelection.parse>, context: PluginInvocationContext) {
-            const service = context.services.growthPlacement;
-            const placement = await service?.read(siteId, { signal: context.signal }) ?? null;
-            if (service && growthPlacementHasCloudHistory(placement)) return diffCloudCrawl(siteId, crawlId, service, context.signal, after);
+            const { service, placement } = await readHistoryPlacement(siteId, context);
+            if (growthPlacementHasCloudHistory(placement)) return diffCloudCrawl(siteId, crawlId, service, context.signal, after);
             if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             const { db } = await history(siteId, context);
             return diffCrawl(siteId, crawlId, db, context.signal, after);
@@ -162,9 +161,8 @@ const actions = {
         } },
     [ids.pagesList]: { ...safe, title: 'List crawled pages', inputSchema: pagesInput,
         async run(value: ReturnType<typeof pagesInput.parse>, context: PluginInvocationContext) {
-            const service = context.services.growthPlacement;
-            const placement = await service?.read(value.siteId, { signal: context.signal }) ?? null;
-            if (service && growthPlacementHasCloudHistory(placement)) return listCloudPages(value, service, context.signal);
+            const { service, placement } = await readHistoryPlacement(value.siteId, context);
+            if (growthPlacementHasCloudHistory(placement)) return listCloudPages(value, service, context.signal);
             if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             const { db } = await history(value.siteId, context);
             return listPages(value, db, context.signal);
@@ -177,8 +175,10 @@ const actions = {
     [ids.gscReportLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read local Search Console report', inputSchema: gscReportInput,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
         async run(value: ReturnType<typeof gscReportInput.parse>, context: PluginInvocationContext) {
-            const { db, site } = await history(value.siteId, context);
-            return reportSearch(value, context, db, site);
+            return trackMachineHistoryWork(value.siteId, context, async () => {
+                const { db, site } = await history(value.siteId, context);
+                return reportSearch(value, context, db, site);
+            });
         } },
     [ids.keywordMetric]: { ...safe, title: 'Look up keyword volume and difficulty', inputSchema: keywordMetricInput,
         async run(value: ReturnType<typeof keywordMetricInput.parse>, { services, signal }: PluginInvocationContext): Promise<{ metric: KeywordMetric | null }> {

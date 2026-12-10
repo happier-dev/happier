@@ -4,7 +4,7 @@ import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-s
 import { isPluginActionApprovalRequestCreated, type PluginActionInputById } from '@happier-dev/plugin-sdk/actions';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, PluginEventAutomationSetupResultV1Schema } from '@happier-dev/plugin-sdk/events';
 import { GSC_SERVICE, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { httpUrl, mutateHistory, readSite, removeTrigger, saveSiteInput, siteCollection, SITE_PAGE_LIMIT,
+import { httpUrl, mutateHistory, readHistoryPlacement, readSite, removeTrigger, saveSiteInput, siteCollection, SITE_PAGE_LIMIT,
     triggerKinds, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
 import { crawlAfterDeploy, dailySearchSync } from './workflow.js';
 
@@ -117,11 +117,9 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     }
     if (site.crawlAfterDeploy && !site.environmentId) throw new PluginError({ code: 'seo_trigger_environment_required' });
     if (site.syncGscDaily && (!site.gscConnectedAccountId || !site.gscProperty)) throw new PluginError({ code: 'seo_trigger_gsc_required' });
-    const placementService = context.services.growthPlacement;
-    if (site.syncGscDaily && !placementService) throw new PluginError({ code: 'gsc_placement_unavailable' });
     const refs: SiteTriggers = { ...old?.workflowTriggers };
-    const placement = site.syncGscDaily || refs.daily
-        ? await placementService?.read(site.id, { signal: context.signal }) : null;
+    const placement = site.crawlAfterDeploy || site.syncGscDaily || refs.deploy || refs.daily
+        ? (await readHistoryPlacement(site.id, context)).placement : null;
     const dailyCloud = placement?.placement.kind === 'cloud';
     const store = siteCollection(context);
     const save = (value: Site) => store.put({ ...value, ...(Object.keys(refs).length || old?.workflowTriggers ? { workflowTriggers: refs } : {}), updatedAt: now },

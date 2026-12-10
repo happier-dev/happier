@@ -10,7 +10,7 @@ import { collectPages, GSC_DAILY_SQL, GSC_DEPLOYS_SQL, GSC_DIMENSION_SQL, GSC_LA
 import { keywordCannibalization, trackedKeywords } from './keywords.js';
 import { gscStorageProperty, replaceSearchWindow, storeSearchRows } from './searchPerformance.js';
 import { noindex } from './robots.js';
-import { httpUrl, readSite, sites, text, writeSiteHistory, type Site } from './sites.js';
+import { httpUrl, readHistoryPlacement, readSite, sites, text, writeSiteHistory, type Site } from './sites.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
 
 const day = 86_400_000;
@@ -177,8 +177,7 @@ export function fetchHostedGscSync(input: {
 
 export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void): Promise<JsonValue> {
     const { value: site } = await readSite(input.siteId, context, true);
-    if (!context.services.growthPlacement) throw new PluginError({ code: 'gsc_placement_unavailable' });
-    const placement = await context.services.growthPlacement.read(site.id, { signal: context.signal });
+    const { placement } = await readHistoryPlacement(site.id, context);
     if (placement?.placement.kind === 'cloud') return { skipped: 'cloud_placement' as const };
     if (placement?.placement.kind === 'moving') return { skipped: 'placement_moving' as const };
     const db = await openSeoDatabase(context);
@@ -300,9 +299,7 @@ function searchDate(value: string | undefined) {
 export async function reportPlacedSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginAccountActionContext): Promise<JsonValue> {
     const row = await context.services.storage.account.collection(sites).get(input.siteId, { signal: context.signal });
     if (!row) throw new PluginError({ code: 'seo_site_not_found' });
-    const placementService = context.services.growthPlacement;
-    if (!placementService) throw new PluginError({ code: 'gsc_placement_unavailable' });
-    const placement = await placementService.read(input.siteId, { signal: context.signal });
+    const { placement } = await readHistoryPlacement(input.siteId, context);
     if (growthPlacementHasCloudHistory(placement)) return reportCloudSearch(input, context, row.value);
     if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
     return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.gscReportLocal }, input,

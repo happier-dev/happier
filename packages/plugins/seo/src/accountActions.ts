@@ -10,7 +10,7 @@ import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN
 import { keywordLists, listKeywords, listKeywordsInput } from './keywords.js';
 import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { moveSite, moveSiteInput, readSitePlacement } from './siteMove.js';
-import { listSites, listSitesInput, readSite, removeSite, siteInput, sites, type Site } from './sites.js';
+import { listSites, listSitesInput, readHistoryPlacement, readSite, removeSite, siteInput, sites, type Site } from './sites.js';
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 export const global = { surfaces, scopes: ['global'] as const, placementBindings: [] };
@@ -56,9 +56,8 @@ const actions = {
         async run(value: ReturnType<typeof gscAuditInput.parse>, context: PluginAccountActionContext): Promise<AuditResult> {
             const { value: site } = await readSite(value.siteId, context);
             const { signal, services } = context;
-            const service = services.growthPlacement;
-            const placement = await service?.read(site.id, { signal }) ?? null;
-            if (service && growthPlacementHasCloudHistory(placement)) {
+            const { service, placement } = await readHistoryPlacement(site.id, context);
+            if (growthPlacementHasCloudHistory(placement)) {
                 const snapshot = await readCloudAuditSnapshot(service, site.id, signal, value.crawlId);
                 if (!snapshot) return { crawl: null, findings: [], extensions: [], sourceErrors: [] };
                 const sourceErrors: AuditSourceError[] = [];

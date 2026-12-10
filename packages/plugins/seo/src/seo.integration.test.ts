@@ -1368,6 +1368,32 @@ describe('SEO daemon Actions', () => {
         expect(triggers.size).toBe(0);
     });
 
+    it('refuses Machine history reads and writes when Home placement is unreadable', async () => {
+        const { baseUrl, requests } = await siteFixture();
+        const { site, action } = await hostFixture(baseUrl, { placementUnavailable: true });
+        await expect(action('crawls/run', { siteId: site.id })).rejects.toMatchObject({ code: 'gsc_placement_unavailable' });
+        await expect(action('crawls/list', { siteId: site.id })).rejects.toMatchObject({ code: 'gsc_placement_unavailable' });
+        await expect(action('pages/list', { siteId: site.id, crawlId: 'missing' })).rejects.toMatchObject({ code: 'gsc_placement_unavailable' });
+        await expect(action('audit/run', { siteId: site.id })).rejects.toMatchObject({ code: 'gsc_placement_unavailable' });
+        expect(requests).toEqual([]);
+    });
+
+    it('refuses a saved Cloud site without placement authority before writing Machine history', async () => {
+        const { baseUrl, requests } = await siteFixture();
+        const { site, action } = await hostFixture(baseUrl, { cloudPlacement: true, placementUnavailable: true });
+        await expect(action('crawls/run', { siteId: site.id })).rejects.toMatchObject({ code: 'gsc_placement_unavailable' });
+        expect(requests).toEqual([]);
+    });
+
+    it('passes through the Home placement refusal for a saved Machine site', async () => {
+        const { baseUrl, requests } = await siteFixture();
+        const { site, action } = await hostFixture(baseUrl, { growthPlacementService: {
+            async read() { throw new PluginError({ code: 'gsc_placement_unavailable' }); },
+        } as GrowthPlacementService });
+        await expect(action('crawls/run', { siteId: site.id })).rejects.toMatchObject({ code: 'gsc_placement_unavailable' });
+        expect(requests).toEqual([]);
+    });
+
     it('replaces an existing Machine daily trigger when the site moves to Cloud', async () => {
         const { baseUrl } = await siteFixture();
         const { site, action, triggers, placementState } = await hostFixture(baseUrl);

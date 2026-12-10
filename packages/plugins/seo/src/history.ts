@@ -12,7 +12,7 @@ import {
     crawlMemberPrefix, readCloudCrawlPage, readCrawlPages, readPage, transferPrefix,
     type CloudHistoryReader, type Crawl, type PageRow,
 } from './crawlRepository.js';
-import { httpUrl, integer, readSite, text, writeSiteHistory, type Site } from './sites.js';
+import { httpUrl, integer, readHistoryPlacement, readSite, text, writeSiteHistory, type Site } from './sites.js';
 
 export const crawlInput = defineProtocolObject({ siteId: text, deploymentId: text.optional(),
     receiptRevision: integer.optional(), deploymentObservedAt: integer.optional(), trigger: text.optional() }, { policy: 'closed' });
@@ -33,11 +33,10 @@ export async function runCrawl(
     input: ReturnType<typeof crawlInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void,
 ): Promise<CrawlResult> {
     const { value: site } = await readSite(input.siteId, context);
-    const service = context.services.growthPlacement;
-    const placement = await service?.read(site.id, { signal: context.signal });
+    const { service, placement } = await readHistoryPlacement(site.id, context);
     if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
     if (placement?.placement.kind === 'cloud') {
-        if (input.deploymentId || !service?.runSeoCrawl) throw new PluginError({ code: 'seo_cloud_crawl_unavailable' });
+        if (input.deploymentId || !service.runSeoCrawl) throw new PluginError({ code: 'seo_cloud_crawl_unavailable' });
         const result = await service.runSeoCrawl(site.id, {
             baseUrl: site.baseUrl, maxPages: site.sitemapPageLimit ?? site.noSitemapPageLimit, displayName: site.displayName,
         }, { idempotencyKey: context.invocationId ?? randomUUID(), signal: context.signal });
