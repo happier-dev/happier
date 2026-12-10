@@ -34,7 +34,7 @@ type CaptureRuntimeContext = {
   logger?: BackgroundServiceContext['services']['logger'];
  };
 };
-type CaptureRuntimeLease = { runtime: CaptureRuntime; release(): Promise<void> };
+type CaptureRuntimeLease = { runtime: CaptureRuntime; openStorage(): Promise<DaemonDatabase>; release(): Promise<void> };
 type RunningCapture = {
  openRuntime: () => Promise<CaptureRuntimeLease>;
  signal: AbortSignal;
@@ -52,7 +52,8 @@ export function createCaptureBackgroundOwner() {
   logger: CaptureRuntimeContext['services']['logger'];
   database?: Promise<{ database: DaemonDatabase; close(): Promise<void> }>;
  };
- let shared: { opening: Promise<CaptureRuntime>; runtime?: CaptureRuntime; bindings: Set<Binding> } | null = null;
+ let shared: { opening: Promise<CaptureRuntime>; runtime?: CaptureRuntime; bindings: Set<Binding>;
+  openStorage(): Promise<DaemonDatabase> } | null = null;
  const listeners = new Map<string, Map<PartitionListener, CaptureListenerSelection | undefined>>();
  const publish: CapturePublish = (partitions, changes) => {
   const affected = new Map<PartitionListener, string[]>();
@@ -141,7 +142,7 @@ export function createCaptureBackgroundOwner() {
       }
      }
     },
-   }), bindings };
+   }), bindings, openStorage: activeDatabase };
   }
   const state = shared;
   state.bindings.add(binding);
@@ -157,7 +158,7 @@ export function createCaptureBackgroundOwner() {
    throw error;
   }
   let released: Promise<void> | undefined;
-  return { runtime, release() {
+  return { runtime, openStorage: state.openStorage, release() {
    return released ??= (async () => {
     try { if (state.bindings.size === 1) await runtime.ingest.settled(); }
     finally {
@@ -287,7 +288,9 @@ export function createCaptureBackgroundOwner() {
    const state = running;
    if (!state || state.signal.aborted) throw new PluginError({ code: 'plugin_service_unavailable', message: 'Local database capture is not running' });
    const { worktreeSource, partition } = input;
-   const acquisition = state.openRuntime().then(({ runtime }) => {
+   const preparesRecording = input.enabled && !input.signal.aborted && (input.urls.length > 0 || input.otlpPort !== undefined);
+   const acquisition = state.openRuntime().then(async ({ runtime, openStorage }) => {
+    if (preparesRecording) await openStorage();
     const publishFindings = state.publishWorktreeFindings;
     return bindLocalCapture({ ...input, runtime,
      ...(publishFindings && worktreeSource && { onWorktreeTracesCommitted(traceIds, subjects) {
@@ -307,7 +310,7 @@ export function createCaptureBackgroundOwner() {
     state.leases.set(lease, binding);
     return lease;
    });
-   if (input.enabled && !input.signal.aborted && (input.urls.length > 0 || input.otlpPort !== undefined)) {
+   if (preparesRecording) {
     state.pending.set(acquisition, { ...input.projectScope, ownerAccountId: input.ownerAccountId, partition: input.partition, signal: input.signal });
     const settled = () => state.pending.delete(acquisition);
     void acquisition.then(settled, settled);

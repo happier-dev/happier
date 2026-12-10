@@ -9,7 +9,6 @@ import { TELEMETRY_REQUESTS_FIELD_ID_V1, TELEMETRY_REQUESTS_LIST_EXTENSION_ID_V1
 import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, CapturedDatabaseFindingV1Schema } from '@happier-dev/database-protocol';
 import { createAnalyticsActions } from './analytics/actions.js';
 import { localCaptureBackground } from './background.js';
-import { telemetryCollectorRunner } from './telemetry/runner.js';
 import { productionFindingEventParts } from './telemetry/productionFindingEvent.js';
 import { telemetryExceptionManifestParts, telemetryExceptionSourceContribution } from './exceptions/contribution.js';
 import { TELEMETRY_ACCOUNT_DEFINITION } from './exceptions/serviceFacts.js';
@@ -161,7 +160,12 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
   action: databaseActionLocalIdV1(TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1) } },
  backgroundServices: [
   { declaration: { id: 'local-capture', title: 'Local database capture', placement: 'daemon', activation: 'continuous' }, runner: localCaptureBackground.run },
-  { declaration: { id: 'telemetry-collector', title: 'Production telemetry', placement: 'daemon', activation: 'continuous' }, runner: telemetryCollectorRunner },
+  { declaration: { id: 'telemetry-collector', title: 'Production telemetry', placement: 'daemon', activation: 'continuous' },
+   async runner(context) {
+    const { telemetryCollectorRunner } = await import('./telemetry/runner.js');
+    return telemetryCollectorRunner(context);
+   },
+  },
  ],
 
  serviceLaunchEnvironments: { 'capture-launch': { declaration: { environmentNames: [...LOCAL_CAPTURE_ENVIRONMENT_NAMES] }, runtime: createLocalCaptureContribution({

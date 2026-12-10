@@ -45,7 +45,7 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
             if (!stillActive()) return result;
             const selected = await input.selectSubjects(trace, endpointKeys);
             if (!selected.size) return result;
-            projectCaptureFindings({ source, sourceScope, pageSize, coverage: runtime.ingest.coverage(partition) },
+            projectCaptureFindings({ source, sourceScope, pageSize, coverage: await runtime.ingest.readCoverage(partition) },
                 trace.summaries, [...selected.keys()], (finding, repetition) => {
                     const subject = selected.get(repetition);
                     if (!subject) return;

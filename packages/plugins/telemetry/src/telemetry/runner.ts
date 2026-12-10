@@ -3,6 +3,7 @@ import type { BackgroundServiceContext, BackgroundServiceRunner } from '@happier
 import { isPluginError, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
 import type { DaemonDatabaseService } from '@happier-dev/plugin-sdk/storage';
 import { localCaptureBackground, type createCaptureBackgroundOwner } from '../background.js';
+import { publishLocalTelemetryCollector } from './activeCollector.js';
 import { startTelemetryCollector, type TelemetryCollector } from './collector.js';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { startCollectorIssueProjection } from '../exceptions/collectorIssues.js';
@@ -22,12 +23,6 @@ export interface TelemetryCollectorRunnerContext {
     findings?: Readonly<{ context: BackgroundServiceContext; serverId: string; machineId: string }>;
     issues?: Readonly<{ account: PluginAccountStorageScope | undefined; publicationBatch: ExceptionIssuePublicationBatch }>;
 }
-let activeCollector: { serverId: string; collector: TelemetryCollector } | undefined;
-
-/** Reuse the production collector's push-reconciled assignments for checks on this daemon and Home. */
-export function readLocalTelemetryCollector(serverId: string | undefined): Pick<TelemetryCollector, 'assignment'> | undefined {
-    return activeCollector && activeCollector.serverId === serverId ? activeCollector.collector : undefined;
-}
 
 export async function runTelemetryCollector(context: TelemetryCollectorRunnerContext,
     owner: ReturnType<typeof createCaptureBackgroundOwner> = localCaptureBackground): Promise<void> {
@@ -37,6 +32,7 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
     const reportStartupFailure = context.services.deploymentTelemetry.reportReceiverStartupFailure;
     reportStartupFailure?.(null);
     let collector: TelemetryCollector | undefined;
+    let withdrawCollector: (() => void) | undefined;
     let withdrawEndpoint: (() => void) | undefined;
     let teams = new Map<string, string>();
     let findings: ReturnType<typeof startProductionFindingObserver> | undefined;
@@ -54,12 +50,21 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
             async acquireRuntime(assignments) {
                 const demand = assignments.length > 0;
                 if (!demand && await context.services.storage.daemon.databaseExists?.('capture', { signal: context.signal }) === false) return;
-                const acquisition = await owner.acquireRuntime(context).catch((error: unknown) => {
+                let acquisition: Awaited<ReturnType<typeof owner.acquireRuntime>> | undefined;
+                try {
+                    acquisition = await owner.acquireRuntime(context);
+                    await acquisition.openStorage();
+                } catch (error) {
                     if (error instanceof Error && 'code' in error && error.code === 'daemon_database_quota_exceeded') {
                         reportStartupFailure?.(error.code);
                     }
+                    await acquisition?.release().catch((cleanupError: unknown) => {
+                        context.services.logger?.warn('Telemetry storage cleanup failed', {
+                            code: readUnexpectedActionErrorDiagnosticV1(cleanupError).errorCode ?? 'action_failed',
+                        });
+                    });
                     throw error;
-                });
+                }
                 if (!demand) return acquisition;
 
                 const lifetime = new AbortController();
@@ -130,7 +135,7 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
                     : context.services.deploymentTelemetry.exposeEndpoint(() => endpoint);
             },
         });
-        if (serverId && owner === localCaptureBackground) activeCollector = { serverId, collector };
+        if (serverId && owner === localCaptureBackground) withdrawCollector = publishLocalTelemetryCollector(serverId, collector);
         const shutdown = new Promise<void>(resolve => {
             if (context.signal.aborted) resolve();
             else context.signal.addEventListener('abort', () => resolve(), { once: true });
@@ -139,7 +144,7 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
     } catch (error) {
         if (!context.signal.aborted) throw error;
     } finally {
-        if (activeCollector?.collector === collector) activeCollector = undefined;
+        withdrawCollector?.();
         withdrawEndpoint?.();
         withdrawEndpoint = undefined;
         await collector?.stop();

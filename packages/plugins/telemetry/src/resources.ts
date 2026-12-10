@@ -281,11 +281,11 @@ export function createCaptureResourceRuntime(options: Readonly<{
                         if (follow.kind === 'all-retained-queries') {
                             const result = await readers.listCapturedQueries(follow.input.input);
                             return JSON.stringify({ view: follow.input.view, result,
-                                coverage: admission.runtime.ingest.coverage(admission.partition) });
+                                coverage: await admission.runtime.ingest.readCoverage(admission.partition) });
                         }
                         if (follow.kind === 'finite') return JSON.stringify(await readFiniteCapture(follow.input, readers));
                         const page = await readRollingCapturePage(follow.input, readers, admission, follow.windowMs);
-                        return JSON.stringify('window' in page ? { ...page, coverage: admission.runtime.ingest.coverage(admission.partition) } : page);
+                        return JSON.stringify('window' in page ? { ...page, coverage: await admission.runtime.ingest.readCoverage(admission.partition) } : page);
                     },
                     observe(callback) {
                         invalidate = callback;

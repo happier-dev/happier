@@ -296,7 +296,7 @@ describe('authenticated collector writer admission through HTTP and SQLite', () 
             try {
                 const restored = await open(reopened.db);
                 try {
-                    expect(restored.runtime.ingest.coverage(partition)).toEqual({
+                    expect(await restored.runtime.ingest.readCoverage(partition)).toEqual({
                         lostObservations: 8, reason: 'daemon_database_quota_exceeded',
                     });
                     expect(await restored.runtime.store.list({ worktree: partition, kind: 'query', limit: 10 }))

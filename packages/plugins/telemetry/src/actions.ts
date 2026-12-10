@@ -207,7 +207,7 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
             }) };
         },
         async captureStatus(_input: database.DatabaseCaptureStatusInputV1): Promise<Extract<database.DatabaseCaptureStatusResultV1, { ok: true }>> {
-            const status = { ok: true as const, source: selected.source, coverage: selected.runtime.ingest.coverage(selected.partition) };
+            const status = { ok: true as const, source: selected.source, coverage: await selected.runtime.ingest.readCoverage(selected.partition) };
             if (selected.source.kind !== 'environment') return status;
             const writeStatus = selected.runtime.ingest.storageFull(selected.partition) ? { storageFull: true as const } : {};
             const [capture, events] = await Promise.all([
@@ -255,7 +255,7 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
             }
             const findings = machineId === undefined || selected.databaseMember !== undefined ? undefined : [...projectCaptureFindings({
                 source, sourceScope: { serverId: source.serverId, machineId }, pageSize: input.page.limit,
-                coverage: runtime.ingest.coverage(partition),
+                coverage: await runtime.ingest.readCoverage(partition),
             }, trace.summaries, trace.worktreeRepetitions ?? trace.repeatedQueries)];
             return { ok: true as const, source, traceId: input.traceId, summaries: [...trace.summaries],
                 repeatedQueries: trace.repeatedQueries.map(query => ({ ...query, observationIds: [...query.observationIds], callsites: [...query.callsites] })),
@@ -276,7 +276,7 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
             const last = items.at(-1);
             const finding = input.endpoint && last && machineId ? projectCaptureEndpointFinding({
                 source, sourceScope: { serverId: source.serverId, machineId }, pageSize: input.page.limit,
-                coverage: runtime.ingest.coverage(partition),
+                coverage: await runtime.ingest.readCoverage(partition),
             }, input, last) : undefined;
             return { ok: true as const, source, items: [...items], ...(finding && { finding }),
                 ...(!input.endpoint && !input.orderBy && last && items.length === input.page.limit

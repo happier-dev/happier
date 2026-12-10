@@ -40,11 +40,8 @@ export async function createCaptureRuntime(input: {
  reportCheckpointFailure?: () => void;
 }) {
  const store = createCaptureStore(input.database, input.publish);
- const [retainedCoverage, quotaCoverage] = await Promise.all([
-  store.readCoverage(),
-  input.quotaCoverageStorage && openCaptureQuotaCoverage(input.quotaCoverageStorage),
- ]);
- const ingest = createCaptureIngest(store.write, input.publish, retainedCoverage, quotaCoverage, input.reportCheckpointFailure);
+ const quotaCoverage = input.quotaCoverageStorage && await openCaptureQuotaCoverage(input.quotaCoverageStorage);
+ const ingest = createCaptureIngest(store.write, input.publish, store.readCoverage, quotaCoverage, input.reportCheckpointFailure);
  const normalizeBatch = (batch: NormalizedTelemetryBatch, context: CapturePartition, deployed: boolean): CaptureEvent[] => {
   const fallbackCounts = new Map<string, number>();
   const logIdentities = batch.logs.map(log => {
@@ -99,8 +96,9 @@ export async function createCaptureRuntime(input: {
     const persistedPartitions = await store.worktreePartitions(physicalRoot);
     const partitions = new Set([...persistedPartitions, ...ingest.pendingWorktreePartitions(physicalRoot)]);
     for (const partition of partitions) {
+     const before = (await ingest.readCoverage(partition)).lostObservations;
      await store.clear(partition);
-     await ingest.clearCoverage(partition, ingest.coverage(partition).lostObservations);
+     await ingest.clearCoverage(partition, before);
      await store.forgetWorktree(partition);
     }
    });
@@ -187,7 +185,7 @@ export async function createCaptureRuntime(input: {
   },
   /** Clear shares the admitted writer lifetime; no ingestion or clearing wakes maintenance. */
   clear(partition: string) { return ingest.exclusive(async () => {
-   const before = ingest.coverage(partition).lostObservations;
+   const before = (await ingest.readCoverage(partition)).lostObservations;
    await store.clear(partition);
    await ingest.clearCoverage(partition, before);
   }); },

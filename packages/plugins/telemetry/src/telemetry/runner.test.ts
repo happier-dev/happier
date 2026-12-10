@@ -54,8 +54,11 @@ it('projects worktree findings in one summary read across healthy traces with no
         });
         expect(emitted).toMatchObject([{ subject, observation: { kind: 'suspected_n_plus_one' } }]);
         const summaryReads = fixture.statements.slice(start).filter(sql => /SELECT[\s\S]+FROM captureSummaries/.test(sql));
-        expect(summaryReads).toHaveLength(2); // one evidence query and one retention read before admitting the finding
-        expect(summaryReads.every(sql => !sql.includes('captureDetails'))).toBe(true);
+        const coverageReads = summaryReads.filter(sql => sql.includes("summary.kind = 'coverage'"));
+        expect(coverageReads).toEqual([expect.stringContaining('summary.worktree = ?')]);
+        const evidenceReads = summaryReads.filter(sql => !coverageReads.includes(sql));
+        expect(evidenceReads).toHaveLength(2); // one evidence query and one retention read before admitting the finding
+        expect(evidenceReads.every(sql => !sql.includes('captureDetails'))).toBe(true);
     } finally { fixture.close(); }
 });
 
@@ -213,10 +216,11 @@ describe('registered production collector runner', () => {
         let running: Promise<void> | undefined;
         try {
             fixture.failWrites('daemon_database_quota_exceeded');
-            await expect(runTelemetryCollector({ signal: new AbortController().signal, services }, createCaptureBackgroundOwner()))
+            await expect(runTelemetryCollector({ signal: new AbortController().signal, services }, owner))
                 .rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
             expect(readAssignments).toHaveBeenCalledTimes(1);
             expect(startupFailure).toBe('daemon_database_quota_exceeded');
+            expect(owner.readRuntime()).toBeNull();
 
             fixture.failWrites(null);
             running = runTelemetryCollector({ signal: restart.signal, services }, owner);

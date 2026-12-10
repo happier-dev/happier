@@ -115,7 +115,7 @@ describe('published selected key-flow reads', () => {
             const readAt = fixture.queryRows.length;
             const result = await host.invokeAction(actionId, selection);
             const selectedRows = fixture.queryRows.slice(readAt);
-            expect(selectedRows).toHaveLength(3); // producers, one metric window, sampled HTTP fallback
+            expect(selectedRows).toEqual([2, 2, 0, 0]); // producers, metric window, sampled HTTP fallback, cold coverage
             expect(result).toMatchObject({ view: 'overview', services: [{ serviceName: 'metrics-only', versions: ['v1', 'v2'] }],
                 selected: { serviceName: 'metrics-only', serviceVersion: 'v2' }, metrics: {
                     http: { result: { status: 'unknown' } }, heap: { result: { measurements: { value: 128 } } },
@@ -136,7 +136,7 @@ describe('published selected key-flow reads', () => {
             const scaled = await host.invokeAction(actionId, selection);
             expect(scaled).toMatchObject({ selected: { serviceName: 'metrics-only', serviceVersion: 'v2' },
                 metrics: { heap: { result: { measurements: { value: 128 } } } } });
-            expect(fixture.queryRows.slice(scaledReadAt)).toEqual(selectedRows);
+            expect(fixture.queryRows.slice(scaledReadAt)).toEqual(selectedRows.slice(0, -1));
         } finally { await host.dispose(); await lease.release(); fixture.close(); }
     });
 
@@ -262,7 +262,7 @@ describe('published selected key-flow reads', () => {
                 { ...span, id: 'other-route', endpointRoute: '/order', durationMs: 62 }]);
             const expanded = fixture.queryRows.length;
             expect(await read()).toEqual(selected);
-            expect(fixture.queryRows.slice(expanded)).toEqual(rows);
+            expect(fixture.queryRows.slice(expanded)).toEqual(rows.slice(0, -1));
         } finally { await lease.release(); fixture.close(); }
     });
     it('reads retained metric points through the real Action, scopes the source, and keeps error trends measured', async () => {

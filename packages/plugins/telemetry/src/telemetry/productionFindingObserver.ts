@@ -36,7 +36,7 @@ export function startProductionFindingObserver(
                 const findings = projectCaptureFindings({
                     source: subject, sourceScope: { serverId, machineId },
                     pageSize: PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows,
-                    coverage: runtime.ingest.coverage(partition),
+                    coverage: await runtime.ingest.readCoverage(partition),
                 }, spans, []);
                 const observations = findings.flatMap(finding => {
                     const observation = productionFindingObservation(subject, finding, Date.now());

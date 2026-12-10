@@ -39,6 +39,8 @@ export async function openCaptureQuotaCoverage(storage: StorageTransaction) {
   checkpoints = next;
  }
  return {
+  entry: (partition: string) => checkpoints.get(partition),
+  hasEntries: () => checkpoints.size > 0,
   entries: () => checkpoints.values(),
   record(entries: readonly CoverageCheckpoint[]) {
    const next = new Map(checkpoints);
@@ -73,20 +75,40 @@ function readWriteRefusal(error: unknown): CaptureWriteRefusal {
 export function createCaptureIngest(
  write: (events: readonly CaptureEvent[], coverageChangesAfterCommit?: () => Iterable<string>) => Promise<readonly string[]>,
  publish: (partitions: readonly string[]) => void = () => {},
- retainedCoverage: readonly (PartitionCoverage & { partition: string })[] = [],
+ readRetainedCoverage?: (partition: string) => Promise<PartitionCoverage | undefined>,
  quotaCoverage?: Awaited<ReturnType<typeof openCaptureQuotaCoverage>>,
  reportCheckpointFailure?: () => void,
 ) {
  let pending: Promise<void> | null = null;
  let nextBatch: PendingCaptureBatch | null = null;
  let pendingBytes = 0;
- const partitions = new Map<string, PartitionCoverage>(retainedCoverage.map(({ partition, ...marker }) => [partition, marker]));
+ const partitions = new Map<string, PartitionCoverage>();
  const dirtyPartitions = new Set<string>();
- for (const { partition, ...checkpoint } of quotaCoverage?.entries() ?? []) {
-  if ((partitions.get(partition)?.coverage.lostObservations ?? 0) >= checkpoint.coverage.lostObservations) continue;
-  partitions.delete(partition);
-  partitions.set(partition, checkpoint);
-  dirtyPartitions.add(partition);
+ const coverageLoads = new Map<string, Promise<void>>();
+ function loadCoverage(partition: string): Promise<void> | undefined {
+  if (!readRetainedCoverage) return;
+  const active = coverageLoads.get(partition);
+  if (active) return active;
+  const loading = readRetainedCoverage(partition).then(retained => {
+   const checkpoint = quotaCoverage?.entry(partition);
+   const checkpointIsNewer = checkpoint !== undefined &&
+    checkpoint.coverage.lostObservations > (retained?.coverage.lostObservations ?? 0);
+   const baseline = checkpointIsNewer ? checkpoint : retained;
+   if (!baseline) return;
+   const current = partitions.get(partition);
+   // Native observation loss may arrive while the retained marker is being read.
+   partitions.set(partition, current ? {
+    ...current,
+    physicalRootIdentity: current.physicalRootIdentity ?? baseline.physicalRootIdentity,
+    coverage: { ...current.coverage, lostObservations: baseline.coverage.lostObservations + current.coverage.lostObservations },
+   } : baseline);
+   if (checkpointIsNewer) dirtyPartitions.add(partition);
+  }).catch(error => {
+   coverageLoads.delete(partition);
+   throw error;
+  });
+  coverageLoads.set(partition, loading);
+  return loading;
  }
  function coverage(partition?: string): CaptureCoverage {
   if (partition !== undefined) return partitions.get(partition)?.coverage ?? { lostObservations: 0, reason: null };
@@ -124,10 +146,13 @@ export function createCaptureIngest(
  async function reportQuotaLoss(counts: ReadonlyMap<string, ObservationLoss>, store: CaptureStore) {
   addLoss(counts, QUOTA_EXCEEDED, store);
   if (quotaCoverage) {
-   await quotaCoverage.record([...counts.keys()].map(partition => {
-    const { coverage, physicalRootIdentity } = partitions.get(partition)!;
-    return { partition, coverage, physicalRootIdentity };
-   })).catch(() => reportCheckpointFailure?.());
+   try {
+    await Promise.all([...counts.keys()].map(loadCoverage));
+    await quotaCoverage.record([...counts.keys()].map(partition => {
+     const { coverage, physicalRootIdentity } = partitions.get(partition)!;
+     return { partition, coverage, physicalRootIdentity };
+    }));
+   } catch { reportCheckpointFailure?.(); }
   }
   publish([...counts.keys()]);
  }
@@ -148,11 +173,17 @@ export function createCaptureIngest(
   if (!events.length && !dirtyPartitions.size) return { accepted: true, changedTraceIds: [] };
   // Accepted and rejected records share the admitted OTLP partition. On failure,
   // reportLoss publishes the loss for that same partition.
-  const snapshots = [...dirtyPartitions].map(partition => ({ partition, snapshot: partitions.get(partition)! }));
-  const at = Date.now();
-  const markers: CaptureEvent[] = snapshots.map(({ partition, snapshot }) => ({ id: 'coverage', worktree: partition, kind: 'coverage', source: 'capture', at,
-   physicalRootIdentity: snapshot.physicalRootIdentity, detail: snapshot.coverage }));
   try {
+   if (quotaCoverage?.hasEntries() && events.length) {
+    const recovering = new Set(events.map(event => event.worktree).filter(partition => quotaCoverage.entry(partition)));
+    if (recovering.size) await Promise.all([...recovering].map(loadCoverage));
+   }
+   const dirty = [...dirtyPartitions];
+   if (dirty.length) await Promise.all(dirty.map(loadCoverage));
+   const snapshots = dirty.map(partition => ({ partition, snapshot: partitions.get(partition)! }));
+   const at = Date.now();
+   const markers: CaptureEvent[] = snapshots.map(({ partition, snapshot }) => ({ id: 'coverage', worktree: partition, kind: 'coverage', source: 'capture', at,
+    physicalRootIdentity: snapshot.physicalRootIdentity, detail: snapshot.coverage }));
    const changedTraceIds = await write(markers.length ? [...events, ...markers] : events, partitions.size ? () => {
     // A loss arriving while this batch commits belongs to the next snapshot.
     for (const { partition, snapshot } of snapshots) {
@@ -224,6 +255,10 @@ export function createCaptureIngest(
    return false;
   },
   coverage,
+  async readCoverage(partition: string): Promise<CaptureCoverage> {
+   await loadCoverage(partition);
+   return coverage(partition);
+  },
   storageFull: (partition: string): boolean => (partitions.get(partition)?.fullStores?.size ?? 0) > 0,
   async writeAnalytics(partition: string, count: number, write: () => Promise<{ accepted: number }>) {
    try {
@@ -244,7 +279,11 @@ export function createCaptureIngest(
    publish([partition]);
   },
   pendingWorktreePartitions(physicalRoot: string): string[] {
-   return [...dirtyPartitions].filter(partition => partitions.get(partition)?.physicalRootIdentity === physicalRoot);
+   const keys = new Set([...dirtyPartitions].filter(partition => partitions.get(partition)?.physicalRootIdentity === physicalRoot));
+   for (const checkpoint of quotaCoverage?.entries() ?? []) {
+    if (checkpoint.physicalRootIdentity === physicalRoot) keys.add(checkpoint.partition);
+   }
+   return [...keys];
   },
   /** Called after the owner's successful scoped clear, with its pre-clear snapshot. */
   async clearCoverage(partition: string, previousLostCount: number) {
