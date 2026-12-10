@@ -10,30 +10,20 @@ import { renderHook, renderScreen } from '@/dev/testkit';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-const activeServerIdRef = vi.hoisted(() => ({ current: 'server-a' }));
-
-vi.mock('@/sync/domains/server/serverRuntime', () => ({
-    getActiveServerSnapshot: () => ({
-        serverId: activeServerIdRef.current,
-        serverUrl: 'https://example.test',
-        kind: 'stack',
-        generation: 1,
-    }),
-}));
-
 describe('useMachineCapabilitiesCache (hook)', () => {
     const newSessionRequest = (): CapabilitiesDetectRequest => ({ checklistId: CHECKLIST_IDS.NEW_SESSION });
 
     it('scopes cache entries by active server when serverId is omitted', async () => {
         vi.resetModules();
 
-        activeServerIdRef.current = 'server-a';
+        const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+        const serverA = await upsertAndActivateServer({ serverUrl: 'https://server-a.example.test' });
 
         const machineCapabilitiesDetect = vi.fn(async () => {
             return { supported: true, response: { protocolVersion: 1, results: {} } };
         });
 
-        vi.doMock('@/sync/ops', () => {
+        vi.doMock('@/sync/ops/capabilities', () => {
             return {
                 machineCapabilitiesDetect,
             };
@@ -50,23 +40,23 @@ describe('useMachineCapabilitiesCache (hook)', () => {
             timeoutMs: 1,
         });
 
-        expect(getMachineCapabilitiesCacheState('m1', 'server-a')?.status).toBe('loaded');
+        expect(getMachineCapabilitiesCacheState('m1', serverA.id)?.status).toBe('loaded');
 
-        activeServerIdRef.current = 'server-b';
+        const serverB = await upsertAndActivateServer({ serverUrl: 'https://server-b.example.test' });
         await prefetchMachineCapabilities({
             machineId: 'm1',
             request: newSessionRequest(),
             timeoutMs: 1,
         });
 
-        expect(getMachineCapabilitiesCacheState('m1', 'server-a')?.status).toBe('loaded');
-        expect(getMachineCapabilitiesCacheState('m1', 'server-b')?.status).toBe('loaded');
+        expect(getMachineCapabilitiesCacheState('m1', serverA.id)?.status).toBe('loaded');
+        expect(getMachineCapabilitiesCacheState('m1', serverB.id)?.status).toBe('loaded');
     });
 
     it('does not leave the cache stuck in loading when detection throws', async () => {
         vi.resetModules();
 
-        vi.doMock('@/sync/ops', () => {
+        vi.doMock('@/sync/ops/capabilities', () => {
             return {
                 machineCapabilitiesDetect: vi.fn(async () => {
                     throw new Error('boom');
@@ -112,7 +102,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
             });
         });
 
-        vi.doMock('@/sync/ops', () => {
+        vi.doMock('@/sync/ops/capabilities', () => {
             return { machineCapabilitiesDetect };
         });
 
@@ -155,7 +145,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
                 },
             });
 
-        vi.doMock('@/sync/ops', () => ({
+        vi.doMock('@/sync/ops/capabilities', () => ({
             machineCapabilitiesDetect,
         }));
 
@@ -213,7 +203,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
                 throw new Error('boom');
             });
 
-            vi.doMock('@/sync/ops', () => {
+            vi.doMock('@/sync/ops/capabilities', () => {
                 return { machineCapabilitiesDetect };
             });
 
@@ -259,7 +249,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
             const machineCapabilitiesDetect = vi.fn()
                 .mockRejectedValueOnce(new Error('transient transport failure'))
                 .mockResolvedValue({ supported: true, response: { protocolVersion: 1, results: {} } });
-            vi.doMock('@/sync/ops', () => ({ machineCapabilitiesDetect }));
+            vi.doMock('@/sync/ops/capabilities', () => ({ machineCapabilitiesDetect }));
 
             const { useMachineCapabilitiesCache } = await import('./useMachineCapabilitiesCache');
             let latest: { status: string } | null = null;
@@ -302,7 +292,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
             const machineCapabilitiesDetect = vi.fn(async () => {
                 throw new Error('transient transport failure');
             });
-            vi.doMock('@/sync/ops', () => ({ machineCapabilitiesDetect }));
+            vi.doMock('@/sync/ops/capabilities', () => ({ machineCapabilitiesDetect }));
             const { useMachineCapabilitiesCache } = await import('./useMachineCapabilitiesCache');
 
             function Test() {
@@ -335,7 +325,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
             .mockResolvedValueOnce({ supported: false, reason: 'server-switch-abort' })
             .mockResolvedValueOnce({ supported: true, response: { protocolVersion: 1, results: {} } });
 
-        vi.doMock('@/sync/ops', () => {
+        vi.doMock('@/sync/ops/capabilities', () => {
             return { machineCapabilitiesDetect };
         });
 
@@ -380,7 +370,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
             .mockResolvedValueOnce({ supported: false, reason: 'server-switch-abort' })
             .mockResolvedValue({ supported: true, response: { protocolVersion: 1, results: {} } });
 
-        vi.doMock('@/sync/ops', () => {
+        vi.doMock('@/sync/ops/capabilities', () => {
             return { machineCapabilitiesDetect };
         });
 
@@ -414,7 +404,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
             return { supported: true, response: { protocolVersion: 1, results: {} } };
         });
 
-        vi.doMock('@/sync/ops', () => {
+        vi.doMock('@/sync/ops/capabilities', () => {
             return {
                 machineCapabilitiesDetect,
             };
@@ -460,7 +450,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
             return { supported: true, response: { protocolVersion: 1, results: {} } };
         });
 
-        vi.doMock('@/sync/ops', () => {
+        vi.doMock('@/sync/ops/capabilities', () => {
             return {
                 machineCapabilitiesDetect,
             };
@@ -517,7 +507,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
                 },
             });
 
-        vi.doMock('@/sync/ops', () => {
+        vi.doMock('@/sync/ops/capabilities', () => {
             return {
                 machineCapabilitiesDetect,
             };
@@ -579,7 +569,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
     it('exposes the latest snapshot after a prefetch', async () => {
         vi.resetModules();
 
-        vi.doMock('@/sync/ops', () => {
+        vi.doMock('@/sync/ops/capabilities', () => {
             return {
                 machineCapabilitiesDetect: vi.fn(async () => {
                     return {
@@ -636,7 +626,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
             };
         });
 
-        vi.doMock('@/sync/ops', () => {
+        vi.doMock('@/sync/ops/capabilities', () => {
             return {
                 machineCapabilitiesDetect,
             };
@@ -674,7 +664,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
             return { supported: true, response: { protocolVersion: 1, results: {} } };
         });
 
-        vi.doMock('@/sync/ops', () => {
+        vi.doMock('@/sync/ops/capabilities', () => {
             return {
                 machineCapabilitiesDetect,
             };
@@ -745,7 +735,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
             };
         });
 
-        vi.doMock('@/sync/ops', () => {
+        vi.doMock('@/sync/ops/capabilities', () => {
             return {
                 machineCapabilitiesDetect,
             };
@@ -809,7 +799,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
                 results: { 'cli.claude': { ok: false, checkedAt: Date.now(), error: { message: 'probe failed' } } },
             },
         }));
-        vi.doMock('@/sync/ops', () => ({ machineCapabilitiesDetect }));
+        vi.doMock('@/sync/ops/capabilities', () => ({ machineCapabilitiesDetect }));
         const { prefetchMachineCapabilitiesIfStale } = await import('./useMachineCapabilitiesCache');
         const updatesRequest: CapabilitiesDetectRequest = { requests: [{ id: 'cli.claude', params: { includeLatestVersion: true } }] };
 
@@ -843,7 +833,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
                 },
             };
         });
-        vi.doMock('@/sync/ops', () => ({ machineCapabilitiesDetect }));
+        vi.doMock('@/sync/ops/capabilities', () => ({ machineCapabilitiesDetect }));
         const { prefetchMachineCapabilities, prefetchMachineCapabilitiesIfStale, getMachineCapabilitiesSnapshot } = await import('./useMachineCapabilitiesCache');
         const updatesRequest: CapabilitiesDetectRequest = { requests: [{ id: 'cli.claude', params: { includeLatestVersion: true } }] };
 
@@ -858,7 +848,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
         vi.resetModules();
         includeLatestServed = true;
         machineCapabilitiesDetect.mockClear();
-        vi.doMock('@/sync/ops', () => ({ machineCapabilitiesDetect }));
+        vi.doMock('@/sync/ops/capabilities', () => ({ machineCapabilitiesDetect }));
         const fresh = await import('./useMachineCapabilitiesCache');
         await fresh.prefetchMachineCapabilities({ machineId: 'm2', request: { requests: [{ id: 'cli.claude' }] }, timeoutMs: 1 });
         await fresh.prefetchMachineCapabilitiesIfStale({ machineId: 'm2', staleMs: 60_000, request: updatesRequest, timeoutMs: 1 });
@@ -919,7 +909,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
                 },
             });
 
-        vi.doMock('@/sync/ops', () => ({
+        vi.doMock('@/sync/ops/capabilities', () => ({
             machineCapabilitiesDetect,
         }));
 
@@ -988,7 +978,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
             };
         });
 
-        vi.doMock('@/sync/ops', () => {
+        vi.doMock('@/sync/ops/capabilities', () => {
             return {
                 machineCapabilitiesDetect,
             };
@@ -1033,7 +1023,7 @@ describe('useMachineCapabilitiesCache (hook)', () => {
                 return { supported: true, response: { protocolVersion: 1, results: {} } };
             });
 
-            vi.doMock('@/sync/ops', () => {
+            vi.doMock('@/sync/ops/capabilities', () => {
                 return {
                     machineCapabilitiesDetect,
                 };
