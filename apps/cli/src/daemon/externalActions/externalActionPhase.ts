@@ -146,7 +146,7 @@ export type ExternalActionPhaseFailure = Readonly<{
   phase: string;
   errorClass: string;
   message: string;
-  executionFailure?: ActionExecuteFailure & Readonly<{ errorCode: 'project_requester_home_unavailable' | 'internal_error' | 'credential_scope_denied' | 'invalid_token' | 'action_forbidden' | 'cancelled' }>;
+  executionFailure?: ActionExecuteFailure & Readonly<{ errorCode: SignedHomeAuthorizationHttpError['code'] | 'project_requester_home_unavailable' | 'internal_error' | 'cancelled' }>;
 }>;
 
 type ModuleSourceLocation = Readonly<{ file: string; line: number; column?: number }>;

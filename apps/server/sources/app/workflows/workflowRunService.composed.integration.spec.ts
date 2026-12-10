@@ -430,6 +430,51 @@ describe("workflowRunService (integration)", () => {
         expect(await resolve(claim)).toEqual(refused);
     });
 
+    it('spends a foreign Workflow Start confirmation once even after Run deletion and refuses a changed class or expired lease', async () => {
+        const owner = await seed();
+        const guest = await seed();
+        const installationId = await readMachineInstallationId(owner.machineId);
+        await db.machine.update({ where: { id: owner.machineId }, data: {
+            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+        } });
+        await makeShareEligibleForTest(owner.accountId, guest.accountId);
+        await inTx(tx => setMachineAccessGrantInTx(tx, {
+            actorAccountId: owner.accountId, machineId: owner.machineId,
+            principal: { kind: 'account', accountId: guest.accountId }, level: 'view',
+        }));
+        const prepare = async () => {
+            const runId = randomUUID();
+            const request = { accountId: guest.accountId, machineId: owner.machineId, runId,
+                origin: { kind: 'direct' as const },
+                acceptedEnvelope: await acceptedEnvelope({ accountId: guest.accountId, machineId: owner.machineId, runId }),
+            };
+            const requesterConfirmation = { installationId, accountId: guest.accountId, machineId: owner.machineId,
+                workflowRequesterConfirmation: { runId, inputDigest: 'a'.repeat(43), requesterDisclosure: {
+                    custodianAccountId: owner.accountId, effectiveAccessClass: 'full' as const,
+                } } };
+            return { request, confirmed: { ...request, requesterConfirmation } };
+        };
+        const first = await prepare();
+        await expect(admitWorkflowRun(first.confirmed)).resolves.toMatchObject({ kind: 'created' });
+        const stale = { code: 'approval_stale' };
+        await expect(admitWorkflowRun(first.confirmed)).rejects.toMatchObject(stale);
+        await db.automationRun.delete({ where: { id: first.request.runId } });
+        await expect(admitWorkflowRun(first.confirmed)).rejects.toMatchObject(stale);
+        expect(await db.automationRun.findUnique({ where: { id: first.request.runId } })).toBeNull();
+
+        const leased = await prepare();
+        await admitWorkflowRun(leased.request);
+        await db.automationRun.update({ where: { id: leased.request.runId }, data: {
+            state: 'claimed', claimedByMachineId: owner.machineId, attempt: 1, leaseExpiresAt: new Date(0),
+        } });
+        await expect(admitWorkflowRun(leased.confirmed)).rejects.toMatchObject(stale);
+
+        const changed = await prepare();
+        await db.machine.update({ where: { id: owner.machineId }, data: { accessClass: 'restricted' } });
+        await expect(admitWorkflowRun(changed.confirmed)).rejects.toMatchObject(stale);
+        expect(await db.automationRun.findUnique({ where: { id: changed.request.runId } })).toBeNull();
+    });
+
     const legacyMachineShapes = ['plain_uninstalled', 'encrypted_uninstalled', 'encrypted_installed'] as const;
     async function retainLegacyMachineShape(machineId: string, shape: typeof legacyMachineShapes[number]) {
         // Predecessor eb8cd957's api/machine/machineStoredContent.ts writes the

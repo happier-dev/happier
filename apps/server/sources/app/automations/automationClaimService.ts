@@ -771,6 +771,7 @@ async function resolveClaimReceiptTx(params: Readonly<{
         receipt.accountId !== params.accountId
         || receipt.machineId !== params.machineId
         || receipt.machineInstallationId !== params.machineInstallationId
+        || receipt.expiresAt === null
         || receipt.expiresAt.getTime() <= params.now.getTime()
     ) {
         return { run: null, accountCurrentness: null };

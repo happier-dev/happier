@@ -4019,7 +4019,7 @@ model AutomationWorkerClaimReceipt {
     machineId             String
     machineInstallationId String
     claimResultJson       String
-    expiresAt             DateTime
+    expiresAt             DateTime?
     createdAt             DateTime @default(now())
 
     @@index([accountId, machineId])

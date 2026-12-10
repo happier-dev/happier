@@ -46,7 +46,7 @@ import {
     decodeReviewedActionChildHttpProofV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { narrowCredentialAuthority } from "@/app/auth/effectiveCredentialAuthority";
-import { ExternalActionAuthorizationRefusalPhaseSchema, type ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { ExternalActionAuthorizationRefusalPhaseSchema, projectExternalActionHttpError, type ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     verifyExternalActionDomainExecutionRequest,
@@ -292,6 +292,11 @@ export function enableAuthentication(app: Fastify) {
                     onRefusal: refusal => { authorizationRefusal = refusal; } }, undefined, undefined, reason);
                 if (authorizationFailure?.errorCode === 'requester_account_material_unavailable') {
                     return reply.code(409).serializer(JSON.stringify).send({ ...authorizationFailure, code: authorizationFailure.errorCode });
+                }
+                if (authorizationFailure?.errorCode === 'approval_stale'
+                    || authorizationFailure?.errorCode === 'workflow_requester_confirmation_required') {
+                    const { statusCode, payload } = projectExternalActionHttpError(authorizationFailure.errorCode);
+                    return reply.code(statusCode).serializer(JSON.stringify).send(payload);
                 }
                 return requesterVerification?.status === 'verified' || authorizationFailure?.errorCode === 'credential_scope_denied'
                     ? reply.code(403).send({ error: 'credential_scope_denied', ...(authorizationRefusal ? { authorizationRefusal } : {}),

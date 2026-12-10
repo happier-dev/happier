@@ -49,7 +49,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { SessionManagedCreationV1Schema, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { applyManagedCreationScopeEndInTx, bindManagedCreationScopeRetentionInTx, validateManagedCreationBirthInTx } from '@/app/machines/managed/managedCreationBirth';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { buildMachineAdmissionFactsSelect, isMachineOwnedByAccountInTx, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
+import { buildMachineAdmissionFactsSelect, isMachineOwnedByAccountInTx, lockMachinePublicationInTx, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
 import { publishQueuedAutomationRuleMachineWakesInTx, publishWorkflowRunMachineWakeInTx } from './workflowRunMachineRouting';
 import { occupiesAutomationRuleSlot } from '@/app/automations/automationRunClaimEligibility';
 import { publishDeletedWorkflowRunsFollowWakesInTx, readWorkflowRunsFollowAudienceInTx } from '@/app/session/follow/changes';
@@ -94,6 +94,7 @@ import type { WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol
 import type { WorkflowDiscussionRoundProgressV1 } from '@happier-dev/protocol/workflows';
 import type { DiscussionRoundOutcomeV1 } from '@happier-dev/protocol/discussions/models';
 import { initializeDiscussionRoundOutcomeInTx, updateDiscussionRoundOutcomeInTx } from '@/app/discussions/roundOutcome';
+import { spendWorkflowRequesterConfirmationInTx, type WorkflowRequesterConfirmedRoot } from './workflowRequesterConfirmation';
 
 type WorkflowRunState = WorkflowRunSummaryV1["state"];
 type WorkflowCustodyState = "pending" | "settled";
@@ -104,7 +105,7 @@ const MAX_DATABASE_BIGINT = 9_223_372_036_854_775_807n;
 const WORKFLOW_PAGE_DATABASE_BATCH_ROWS = 128;
 
 export class WorkflowRunServiceError extends Error {
-    constructor(readonly code: "invalid_input" | "target_unavailable" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable" | "waiting_for_keys",
+    constructor(readonly code: "invalid_input" | "target_unavailable" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable" | "waiting_for_keys" | "approval_stale" | "workflow_requester_confirmation_required",
         readonly preExecutionFailure?: AutomationRunPreExecutionFailureV1) {
         super(code);
         this.name = "WorkflowRunServiceError";
@@ -506,6 +507,8 @@ async function markWorkflowRunChangedTx(
 
 export type AdmitWorkflowRunInput = Readonly<{
     accountId: string;
+    requesterConfirmation?: WorkflowRequesterConfirmedRoot;
+    requireOwnedAdmission?: boolean;
     managedCreation?: SessionManagedCreationV1;
     subjectIndex?: WorkflowRunTriageSubjectIndexV1;
     runId: string;
@@ -605,8 +608,14 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
             ...(!executionAdmission ? { admission: { sourceArtifactId: params.sourceArtifactId ?? null, authentication: params.authentication,
                 ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }) } } : {}),
         }));
-        const { subjectIndex } = params;
-        const existing = await tx.automationRun.findUnique({
+        const { requesterConfirmation, subjectIndex } = params;
+        if (requesterConfirmation) await lockMachinePublicationInTx(tx, params.machineId);
+        if (requesterConfirmation && (requesterConfirmation.workflowRequesterConfirmation.runId !== params.runId
+            || requesterConfirmation.accountId !== params.accountId || requesterConfirmation.machineId !== params.machineId
+            || !await spendWorkflowRequesterConfirmationInTx(tx, requesterConfirmation))) {
+            throw new WorkflowRunServiceError('approval_stale');
+        }
+        const existing = requesterConfirmation ? null : await tx.automationRun.findUnique({
             where: { id: params.runId }, select: { ...workflowRunSelect, subjectKind: true, subjectKey: true },
         });
         if (existing) {
@@ -630,6 +639,9 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
         assertWorkflowDisplaySummaryEnvelopeForMode(params, mode);
         const machine = await tx.machine.findUnique({ where: { id: params.machineId },
             select: withMachineContentSelect(buildMachineAdmissionFactsSelect(params.accountId)) }).then(decodeMachineStoredContent);
+        if (params.requireOwnedAdmission && machine && machine.accountId !== params.accountId) {
+            throw new WorkflowRunServiceError('workflow_requester_confirmation_required');
+        }
         const admission = await resolveMachineAdmissionFromFactsInTx(tx, machine,
             { actorAccountId: params.accountId, machineId: params.machineId, purpose: 'workflow' });
         if (admission.kind !== 'admitted' || admission.availability !== 'available') throw new WorkflowRunServiceError("target_unavailable");

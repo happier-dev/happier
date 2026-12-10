@@ -321,6 +321,7 @@ function projectRunCallerAccess(census: Pick<WorkflowRunRecipientCensusResponseV
 
 function workflowError(code: string, details?: unknown): Error & { code: string; details?: unknown } {
   return createActionExecuteFailureError({ ok: false, errorCode: code, error: code,
+    ...(code === 'approval_stale' || code === 'workflow_requester_confirmation_required' ? { effectAttempted: false } : {}),
     ...(details === undefined ? {} : { details }) });
 }
 
@@ -1493,6 +1494,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         } finally { deps.assertCurrent?.(); }
       } } };
     }
+    const rootConfirmation = args.context.externalActionExecutionAuthorization?.binding.workflowRequesterConfirmation;
+    const requesterConfirmation = rootConfirmation?.runId === input.runId ? rootConfirmation : undefined;
     let replayAccepted: ReturnType<typeof WorkflowAcceptedSnapshotV1Schema.parse> | undefined;
     const projectExisting = async (snapshot?: ReturnType<typeof parseSnapshot>) => {
       const existing = await readAccepted(
@@ -1501,6 +1504,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         admittedTarget?.machineId,
         snapshot,
       );
+      if (requesterConfirmation) throw workflowError('approval_stale');
       const existingSeed = 'executionSeed' in existing.accepted ? existing.accepted.executionSeed : undefined;
       const sameSeed = existingSeed?.kind === executionAdmission?.kind
         && sameStrictJsonValue(existingSeed?.fromOccurrencePath, fromOccurrencePath)
@@ -2063,7 +2067,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (!('origin' in accepted)) throw workflowError('invalid_input');
       if (!assertNonEscalatingPermissionMode({ requestedMode: accepted.authorization.admittedPermissionCeiling,
         callerMode: admittedCallerMode }).ok) throw workflowError('run_access_denied');
-      if (reviewedSources) await deps.approveRepositoryReview?.(reviewedSources, context);
+      if (reviewedSources && !requesterConfirmation) await deps.approveRepositoryReview?.(reviewedSources, context);
       if (replaySource) replayAccepted = accepted;
       const sourceArtifactId = accepted.source.kind === 'saved' || accepted.source.kind === 'automation'
         ? accepted.source.definitionId ?? null
@@ -2126,10 +2130,17 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         // A lost reply may already have queued the Run. Only a received client
         // refusal proves there is no new admitted work needing this custody.
         if (isConfirmedActionWriteRefusal(error)) {
-          await deps.workflowRequesterCustody?.retire(requesterScope, { signal: args.context.signal });
+          // A concurrent winner may already need the custody for this exact Run.
+          const staleConfirmation = requesterConfirmation && (responseCode === 'approval_stale' || errorCode === 'approval_stale');
+          const noCommittedRun = staleConfirmation && await readAccepted(input.runId, args.context.signal, requesterScope.machineId)
+            .then(() => false, isNotFound);
+          if (!staleConfirmation || noCommittedRun) {
+            await deps.workflowRequesterCustody?.retire(requesterScope, { signal: args.context.signal });
+          }
         }
         translateStorageError(error, { unconfirmedWrite: 'workflow_outcome_unresolved' });
       }
+      if (reviewedSources && requesterConfirmation) await deps.approveRepositoryReview?.(reviewedSources, context);
       const run = WorkflowRunSummaryV1Schema.parse(result.run);
       return WorkflowActionOutputSchemasV1['workflow.run.start'].parse({ run: { ...run,
         origin: projectAcceptedOrigin(accepted.origin, run.origin) }, admission: result.kind });

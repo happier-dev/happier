@@ -7422,6 +7422,14 @@ and `requesterAccountContext.ts` under CLI source. This permits the requester's
 own selected Agent credential on the admitted installation; it grants neither
 new admission authority nor server read access to another person's private Runs.
 
+A direct start on another Account's Machine requires the requester's confirmation
+before Home mints the relayed authorization. Home binds it to the Run id, the
+normalized start input, the Machine's custodian and the requester's effective
+access class. The receiver can still require its own review. Home rechecks the
+custodian and class at admission, and the Run claim receipt prevents reuse even
+after deletion. A direct start has no time limit of its own. A Restricted grant
+withholds the requester's Account credentials.
+
 - `AccessKey.data` is treated as an **opaque encrypted string**.
 - The server does not decode it or inspect its contents.
 

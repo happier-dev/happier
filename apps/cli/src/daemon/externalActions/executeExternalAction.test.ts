@@ -84,6 +84,7 @@ import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec } fro
 import { SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
@@ -2481,6 +2482,62 @@ describe('executeExternalAction', () => {
     expect(clientActionExecute).toHaveBeenCalledWith(expect.objectContaining({
       actionId: 'widgets.item.inputs.get', input: { ref }, context: expect.objectContaining({ defaultSessionId: target.sessionId }),
     }));
+  });
+
+  it('checks a foreign Workflow Start confirmation before running the receiver', async () => {
+    const actionId = 'workflow.run.start';
+    const target = { kind: 'machine' as const, machineId: 'workflow-machine' };
+    const installationId = 'workflow-installation';
+    const homeId = 'workflow-home';
+    const accountId = 'workflow-requester';
+    const custodianAccountId = 'workflow-owner';
+    const authentication = { kind: 'account' as const, tokenEpoch: 0 };
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const input = getActionSpec(actionId).inputSchema.parse({
+      runId,
+      source: { kind: 'saved', definitionId: 'approved-workflow', revision: { headerVersion: 1, bodyVersion: 1 } },
+    });
+    const envelope = { v: 1 as const, requestId: 'foreign-workflow-start', target, input };
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const execute = vi.fn<ExternalActionExecutor['execute']>().mockResolvedValue({
+      ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+    });
+    const receipt = { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+      requesterDisclosure: { custodianAccountId, effectiveAccessClass: 'full' as const } };
+    const run = (workflowRequesterConfirmation?: typeof receipt, homeStale = false) => executeExternalAction({
+      actionId, envelope, principal: { accountId, authentication, authority: 'present_user' },
+      currentMachineId: target.machineId, currentInstallationId: installationId,
+      currentAccountId: custodianAccountId, currentServerId: homeId,
+      executionAuthorization: { v: 1, token: 'verified-home-root', binding: {
+        accountId, custodianAccountId, authentication, accountEncryptionMode: 'plain', serverIdentityId: homeId,
+        machineId: target.machineId, installationId, actionId, requestId: envelope.requestId, target,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        ...(workflowRequesterConfirmation ? { workflowRequesterConfirmation } : {}),
+      } },
+      externalActionMachineRequestPrivateKey: installation.secretKey,
+      verifyExecutionAuthorization: async () => {
+        if (homeStale) throw new SignedHomeAuthorizationHttpError(409, {
+          ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false,
+        }, undefined);
+        return true;
+      },
+      resolveTarget: async () => target, executor: { execute },
+    });
+
+    await expect(run()).resolves.toMatchObject({ kind: 'invalid_request', errorCode: 'workflow_requester_confirmation_required' });
+    for (const invalid of [{ ...receipt, runId: '22222222-2222-4222-8222-222222222222' },
+      { ...receipt, inputDigest: 'a'.repeat(43) },
+    ]) {
+      await expect(run(invalid)).resolves.toMatchObject({ kind: 'response', response: {
+        execution: { ok: false, errorCode: 'approval_stale', effectAttempted: false },
+      } });
+    }
+    await expect(run(receipt, true)).resolves.toMatchObject({ kind: 'invalid_request', errorCode: 'approval_stale' });
+    expect(execute).not.toHaveBeenCalled();
+    await expect(run(receipt)).resolves.toMatchObject({ kind: 'response', response: {
+      execution: { ok: false, errorCode: 'action_interactive_review_required' },
+    } });
+    expect(execute).toHaveBeenCalledOnce();
   });
 
   it('uses the current signed grant instead of a wider cached PAT grant', async () => {

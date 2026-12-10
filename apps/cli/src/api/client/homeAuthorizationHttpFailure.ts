@@ -6,7 +6,8 @@ import { HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1 } from '@happier-dev/protoco
 import { HttpStatusError } from './httpStatusError';
 
 const verifyPath = new RegExp(`^${EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_VERIFY_HTTP_PATH_TEMPLATE_V1.replace(':actionId', '[^/]+')}$`);
-type SignedHomeRefusalCode = 'action_forbidden' | 'credential_scope_denied' | 'invalid_token';
+type SignedHomeRefusalCode = 'action_forbidden' | 'credential_scope_denied' | 'invalid_token'
+    | 'approval_stale' | 'workflow_requester_confirmation_required';
 
 /** Redacted recovery for a signed request whose admitted HTTP purpose was not matched. */
 export function readHomeAuthorizationRefusalDetails(phase: string): Readonly<{
@@ -32,7 +33,7 @@ export class SignedHomeAuthorizationHttpError extends HttpStatusError {
     }
 
     constructor(
-        status: 401 | 403,
+        status: 401 | 403 | 409,
         readonly failure: ActionExecuteFailure & { errorCode: SignedHomeRefusalCode },
         readonly authorizationRefusal: ExternalActionAuthorizationRefusalPhase | undefined,
     ) {

@@ -12,7 +12,8 @@ import { executeAdmittedHomeDomainAction } from './executeAdmittedHomeDomainActi
 import { resolveHomeAccountRead } from './executeHomeAccountRead';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { isExternalActionManagedWakeRootV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isExternalActionManagedWakeRootV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isWorkflowRequesterConfirmationCurrentInTx } from '@/app/workflows/workflowRequesterConfirmation';
 import { isExactDeploymentBuildLogCarrierAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isNewDeploymentOrBotWorkEnabled } from './actionFeatureAdmission';
 import { isManagedPresentUser } from '@/app/machines/managed/managedRequestAuthority';
@@ -384,6 +385,13 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
         || !isExternalActionAuthorizationBoundToEnvelope(root, { actionId, machineId: body.machineId, envelope: body.envelope })
         || !usageParent && request.externalActionExecutionAuthorized === true
             && request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] !== authorization.token) return refuseRootRelay('proof_shape');
+    if (requiresWorkflowRequesterConfirmationV1(root)) {
+        const workflowRequesterConfirmation = root.workflowRequesterConfirmation;
+        if (!workflowRequesterConfirmation) return { kind: 'refused', refusalCode: 'workflow_requester_confirmation_required' };
+        if (!await inReadSnapshot(tx => isWorkflowRequesterConfirmationCurrentInTx(tx, { ...root, workflowRequesterConfirmation }))) {
+            return { kind: 'refused', refusalCode: 'approval_stale' };
+        }
+    }
     if (authorization.requesterAccountContext) {
         const effectiveAccessClass = root.restrictedTarget ? 'restricted' : await inReadSnapshot(tx =>
             resolveEffectiveMachineAccessClassInTx(tx, { machineId: root.machineId, actorAccountId: root.accountId }));

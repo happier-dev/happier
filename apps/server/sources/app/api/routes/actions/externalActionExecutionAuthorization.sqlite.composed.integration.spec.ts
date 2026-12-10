@@ -3215,6 +3215,72 @@ describe("external Action execution authorization", () => {
                 if (confirmation) {
                     const proof = await auth.verifyExternalActionExecutionAuthorization(admitted.json().token);
                     expect(proof?.workflowRequesterConfirmation).toEqual(confirmation);
+                    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json());
+                    authorizationRequests.set(authorization.token, { target: authorization.binding.target,
+                        requestId: authorization.binding.requestId, installationId: fixture.machine.installationId! });
+                    const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
+                    const body = { v: 1, binding: authorization.binding, admittedMachineRole: authorization.binding.admittedMachineRole };
+                    const verify = () => app.inject({ method: 'POST', url: path, payload: body,
+                        headers: machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId, method: 'POST',
+                            path, body, privateKey: fixture.keyPair.secretKey }) });
+                    const current = await verify();
+                    expect(current.statusCode).toBe(200);
+                    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                        actorAccountId: guest.id, machineId: fixture.machine.id,
+                        principal: { kind: 'team', teamId: fixture.team.id }, restrictSelf: true,
+                    }))).toMatchObject({ kind: 'saved' });
+                    const stale = await verify();
+                    expect(stale.statusCode).toBe(409);
+                    const { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } =
+                        await import('@happier-dev/protocol/actions/externalActionHttpError');
+                    expect(projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse(stale.json())))
+                        .toMatchObject({ errorCode: 'approval_stale', effectAttempted: false });
+                    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                        actorAccountId: guest.id, machineId: fixture.machine.id,
+                        principal: { kind: 'team', teamId: fixture.team.id }, restrictSelf: false,
+                    }))).toMatchObject({ kind: 'saved' });
+                    const currentnessPath = '/v1/account/encryption/currentness';
+                    const currentness = await app.inject({ method: 'GET', url: currentnessPath,
+                        headers: machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId, method: 'GET',
+                            path: currentnessPath, body: undefined, privateKey: fixture.keyPair.secretKey }) });
+                    expect(currentness.statusCode).toBe(200);
+                    const accountCurrentness = AccountEncryptionCurrentnessResponseSchema.parse(currentness.json());
+                    const snapshot = await materializeWorkflowAcceptedSnapshotFixture({ definition: { version: 1,
+                        defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } }, blocks: ['work'] },
+                        context: { source: { kind: 'inline' }, inputs: {}, machineId: fixture.machine.id,
+                            executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId: fixture.machine.id,
+                                directory: '/repo', checkoutRootPath: '/repo' } }, origin: { kind: 'direct' },
+                            authorization: { principal: { kind: 'host' } } } });
+                    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: guest.id, runId }, acceptedSnapshot: snapshot,
+                    }));
+                    const storagePath = '/v3/automations/runs/workflow-storage';
+                    const storageBody = { operation: 'admit', publisherMachineId: fixture.machine.id, machineId: fixture.machine.id,
+                        runId, origin: { kind: 'direct' }, acceptedEnvelope,
+                        accountCurrentness: { mode: accountCurrentness.mode, version: accountCurrentness.version,
+                            contentKeyFingerprint: accountCurrentness.contentKeyFingerprint } };
+                    const publish = (body: typeof storageBody, signed: boolean) => app.inject({ method: 'POST', url: storagePath, payload: body, headers: {
+                        ...(signed ? machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId, method: 'POST',
+                            path: storagePath, body, privateKey: fixture.keyPair.secretKey }) : { authorization: `Bearer ${guestBearer}` }),
+                        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                            keyPair: fixture.keyPair, machineId: fixture.machine.id, installationId: fixture.machine.installationId!, path: storagePath, body,
+                        }),
+                    } });
+                    const guestBearer = await auth.createToken(guest.id, undefined,
+                        { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                    const unsignedAdmission = await publish(storageBody, false);
+                    expect(unsignedAdmission.statusCode, unsignedAdmission.body).toBe(409);
+                    expect(unsignedAdmission.json()).toMatchObject({ error: 'workflow_requester_confirmation_required' });
+                    const swappedRun = await publish({ ...storageBody, runId: crypto.randomUUID() }, true);
+                    expect(swappedRun.statusCode, swappedRun.body).toBe(409);
+                    expect(swappedRun.json()).toMatchObject({ error: 'approval_stale' });
+                    const created = await publish(storageBody, true);
+                    expect(created.statusCode, created.body).toBe(200);
+                    expect(created.json()).toMatchObject({ kind: 'created', run: { id: runId } });
+                    const replay = await publish(storageBody, true);
+                    expect(replay.statusCode, replay.body).toBe(409);
+                    expect(replay.json()).toMatchObject({ error: 'approval_stale' });
+                    expect((await verify()).statusCode).toBe(409);
                 }
                 if (actionId === 'execution.run.start') {
                     expect(await resolveMachineAdmission({ actorAccountId: guest.id, machineId: fixture.machine.id,

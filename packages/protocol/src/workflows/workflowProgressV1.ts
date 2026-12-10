@@ -1024,7 +1024,7 @@ const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'not_authenticated',
   'admission_unavailable', 'invalid_token',
   'run_not_found', 'visible_team_not_granted',
-  'approval_required', 'present_user_required',
+  'approval_required', 'approval_stale', 'workflow_requester_confirmation_required', 'present_user_required',
   'missing_reference', 'invalid_reference_scope',
   'workflow_input_too_large', 'workflow_outcome_unresolved',
   'workflow_interaction_capacity_exceeded',
@@ -1097,6 +1097,8 @@ const workflowProblemCopy = {
 
 export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   approval_required: workflowProblemCopy.approvalWantedBody,
+  approval_stale: workflowProblemCopy.approvalWantedBody,
+  workflow_requester_confirmation_required: workflowProblemCopy.approvalWantedBody,
   not_authenticated: workflowProblemCopy.authenticationFailed,
   admission_unavailable: workflowProblemCopy.admission_unavailable,
   invalid_token: workflowProblemCopy.authenticationFailed,

@@ -3709,6 +3709,15 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
       validateStatus: () => true,
     });
     traceExternalActionInnerStage('requester.root_verification.http', { httpStatus: response.status });
+    if (response.status === 409 && input.authorization.binding.actionId === 'workflow.run.start') {
+      const refusal = ExternalActionHttpErrorSchema.safeParse(response.data);
+      if (refusal.success && 'code' in refusal.data && (refusal.data.code === 'approval_stale'
+        || refusal.data.code === 'workflow_requester_confirmation_required')) {
+        throw new SignedHomeAuthorizationHttpError(response.status, {
+          ...projectExternalActionHttpFailureV1(refusal.data), errorCode: refusal.data.code,
+        }, undefined);
+      }
+    }
     if (response.status < 200 || response.status >= 300) {
       const failure = createHttpStatusError(response.status, 'External Action authorization is unavailable');
       refuseExternalActionPhase('signed_root_http_status', input.authorization.binding.machineId, failure, {
