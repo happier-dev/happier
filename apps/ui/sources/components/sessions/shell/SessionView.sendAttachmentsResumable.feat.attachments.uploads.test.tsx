@@ -1180,7 +1180,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             await act(async () => {
                 invokeTestInstanceHandler(readInput(), 'onChangeText', 'Describe this image', 'AgentInput');
                 invokeTestInstanceHandler(readInput(), 'onAttachmentsAdded', [
-                    { name: 'screen.png', size: 1, type: 'image/png', slice: () => new Blob([new Uint8Array([1])]) },
+                    new File([new Uint8Array([1])], 'screen.png', { type: 'image/png' }),
                 ], 'AgentInput');
             });
             const { storage } = originalStorageModule;
@@ -1248,7 +1248,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             let agentInput = findTestInstanceByTypeWithProps(renderedFirstTree, 'AgentInput' as any, {}) as any;
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'draft-note.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([97])]) } as any,
+                    new File([new Uint8Array([97])], 'draft-note.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -1316,7 +1316,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             const firstHomeInput = findTestInstanceByTypeWithProps(mountedFirstHomeTree, 'AgentInput' as any, {}) as any;
             await act(async () => {
                 invokeTestInstanceHandler(firstHomeInput, 'onAttachmentsAdded', [
-                    { name: 'home-one.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([97])]) } as any,
+                    new File([new Uint8Array([97])], 'home-one.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -1489,7 +1489,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onChangeText', 'hello', 'AgentInput');
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'a.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([97])]) } as any,
+                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -1560,7 +1560,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             const agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'a.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([97])]) } as any,
+                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -1641,7 +1641,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             const agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'a.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([97])]) } as any,
+                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -3510,7 +3510,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
 
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'a.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([97])]) } as any,
+                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -3602,7 +3602,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'a.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([97])]) } as any,
+                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -3622,7 +3622,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'next.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([98])]) } as any,
+                    new File([new Uint8Array([98])], 'next.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -3694,7 +3694,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'a.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([97])]) } as any,
+                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -3715,7 +3715,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'next.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([98])]) } as any,
+                    new File([new Uint8Array([98])], 'next.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -3795,7 +3795,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'a.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([97])]) } as any,
+                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -3811,7 +3811,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
 
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'next.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([98])]) } as any,
+                    new File([new Uint8Array([98])], 'next.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -3918,7 +3918,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'a.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([97])]) } as any,
+                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -4024,7 +4024,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'a.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([97])]) } as any,
+                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -4107,7 +4107,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'a.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([97])]) } as any,
+                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -4134,7 +4134,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
 
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'next.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([98])]) } as any,
+                    new File([new Uint8Array([98])], 'next.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
@@ -4220,7 +4220,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             const agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    { name: 'a.txt', size: 1, type: 'text/plain', slice: () => new Blob([new Uint8Array([97])]) } as any,
+                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
                 ], 'AgentInput');
             });
 
