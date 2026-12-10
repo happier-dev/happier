@@ -29,11 +29,12 @@ export type ExtensionBridgeErrorCode =
   | 'request_timeout'
   | 'request_aborted'
   | 'bridge_command_failed'
-  | 'capture_target_unavailable';
+  | 'capture_target_unavailable'
+  | 'runtime_action_disabled';
 
 export type ExtensionBridgeCaptureDeliveryResult =
   | Readonly<{ captured: true }>
-  | Readonly<{ captured: false; errorCode: 'capture_target_unavailable'; error: string }>;
+  | Readonly<{ captured: false; errorCode: ExtensionBridgeErrorCode; error: string }>;
 
 export type ExtensionBridgeDragInAuthorizeResult = Readonly<{
   allowed: boolean;
@@ -326,9 +327,13 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       await Promise.all(listeners.map((listener) => Promise.resolve(listener(capture))));
       return { captured: true };
     } catch (error) {
+      const errorCode: ExtensionBridgeErrorCode =
+        error instanceof ExtensionBridgeTransportError
+          ? error.code
+          : 'capture_target_unavailable';
       return {
         captured: false,
-        errorCode: 'capture_target_unavailable',
+        errorCode,
         error: error instanceof Error ? error.message : 'Capture target is unavailable.',
       };
     }

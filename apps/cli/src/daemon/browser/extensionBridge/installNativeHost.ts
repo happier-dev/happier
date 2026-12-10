@@ -1,8 +1,16 @@
 import { execFile } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { access, chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import {
+  resolveInstalledFirstPartyComponentPaths,
+  resolveManagedCliReleaseChannelSync,
+} from '@happier-dev/cli-common/firstPartyRuntime';
+
+import { projectPath } from '@/projectPath';
+import { extensionIdFromPublicKey } from '../extensions/crx';
 
 const execFileAsync = promisify(execFile);
 
@@ -58,6 +66,13 @@ const DISALLOWED_INTERPRETER_BASENAMES = new Set([
   'bunx.exe',
 ]);
 
+function isBinarySafeHostPath(hostExecutablePath: string): boolean {
+  const trimmed = hostExecutablePath.trim();
+  if (!trimmed) return false;
+  const base = basename(trimmed).toLowerCase();
+  return !DISALLOWED_INTERPRETER_BASENAMES.has(base);
+}
+
 function assertBinarySafeHostPath(hostExecutablePath: string): void {
   const trimmed = hostExecutablePath.trim();
   if (!trimmed) {
@@ -69,6 +84,78 @@ function assertBinarySafeHostPath(hostExecutablePath: string): void {
       `Native host executable path "${hostExecutablePath}" is not binary-safe (direct ${base} spawns are forbidden).`,
     );
   }
+}
+
+export function resolveDefaultNativeHostExecutablePath(options?: Readonly<{
+  processEnv?: NodeJS.ProcessEnv;
+  execPath?: string;
+}>): string {
+  const processEnv = options?.processEnv ?? process.env;
+  const execPath = (options?.execPath ?? process.execPath).trim();
+  const channel = resolveManagedCliReleaseChannelSync({ processEnv }).ringId;
+  const installed = resolveInstalledFirstPartyComponentPaths({
+    componentId: 'happier-cli',
+    channel,
+    processEnv,
+  });
+  for (const candidate of [...installed.shimPaths, installed.binaryPath]) {
+    if (candidate && isBinarySafeHostPath(candidate) && existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  if (execPath && isBinarySafeHostPath(execPath)) {
+    return execPath;
+  }
+  return installed.shimPaths[0] ?? installed.binaryPath;
+}
+
+export function resolveDefaultNativeHostExtensionIds(options?: Readonly<{
+  processEnv?: NodeJS.ProcessEnv;
+  extensionDir?: string;
+}>): readonly string[] {
+  const processEnv = options?.processEnv ?? process.env;
+  const ids: string[] = [];
+  const envRaw = processEnv.HAPPIER_BROWSER_EXTENSION_IDS?.trim();
+  if (envRaw) {
+    for (const part of envRaw.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed) ids.push(trimmed);
+    }
+  }
+
+  const extensionDir = options?.extensionDir ?? resolve(projectPath(), '..', 'browser-extension');
+  const chromiumManifestPath = join(extensionDir, 'manifest.json');
+  if (existsSync(chromiumManifestPath)) {
+    try {
+      const manifest = JSON.parse(readFileSync(chromiumManifestPath, 'utf8')) as { key?: unknown };
+      if (typeof manifest.key === 'string' && manifest.key.trim().length > 0) {
+        ids.push(extensionIdFromPublicKey(Buffer.from(manifest.key.trim(), 'base64')));
+      } else {
+        ids.push(extensionIdFromPublicKey(Buffer.from(resolve(extensionDir), 'utf8')));
+      }
+    } catch {
+      // Ignore unreadable companion manifest; explicit IDs or fail-closed validation still applies.
+    }
+  }
+
+  let firefoxId = DEFAULT_FIREFOX_EXTENSION_ID;
+  const firefoxManifestPath = join(extensionDir, 'manifest.firefox.json');
+  if (existsSync(firefoxManifestPath)) {
+    try {
+      const manifest = JSON.parse(readFileSync(firefoxManifestPath, 'utf8')) as {
+        browser_specific_settings?: { gecko?: { id?: unknown } };
+      };
+      const geckoId = manifest.browser_specific_settings?.gecko?.id;
+      if (typeof geckoId === 'string' && geckoId.trim().length > 0) {
+        firefoxId = geckoId.trim();
+      }
+    } catch {
+      // Fall back to DEFAULT_FIREFOX_EXTENSION_ID.
+    }
+  }
+  ids.push(firefoxId);
+
+  return [...new Set(ids)];
 }
 
 const DARWIN_BROWSER_DIRS: Record<SupportedChromiumBrowser, string> = {
@@ -319,7 +406,7 @@ export async function installNativeHostManifests(input: Readonly<{
   const chromiumPayload = hasChromiumTarget
     ? buildNativeHostManifestPayload({
         hostExecutablePath: wrapperPath,
-        extensionIds: chromiumExtensionIds.length > 0 ? chromiumExtensionIds : input.extensionIds,
+        extensionIds: chromiumExtensionIds,
       })
     : null;
   const firefoxPayload = hasFirefoxTarget

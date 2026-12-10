@@ -478,6 +478,8 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         ...(extensionBridgeControlAdapter
           ? { adapter: extensionBridgeControlAdapter }
           : {}),
+        featureGate: browserDaemonFeatureGate,
+        processEnv: params.processEnv,
         onCaptureAccepted: extensionBridgeCaptureSink,
       })
     : null;

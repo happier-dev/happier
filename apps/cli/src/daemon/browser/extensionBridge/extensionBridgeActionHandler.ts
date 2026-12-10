@@ -14,6 +14,7 @@ import {
 } from '@happier-dev/protocol/browser/policy/v1';
 
 import { browserCommandScope, type BrowserCommandScope } from '../control/types';
+import type { BrowserDaemonFeatureGate } from '../featureGate';
 import {
   redactExtensionBridgeCapturePayload,
   type ExtensionBridgeControlAdapter,
@@ -26,6 +27,8 @@ import {
 } from './extensionCdpControlTransport';
 import {
   installNativeHostManifests,
+  resolveDefaultNativeHostExecutablePath,
+  resolveDefaultNativeHostExtensionIds,
   SUPPORTED_NATIVE_HOST_BROWSERS,
   type NativeHostPlatform,
   type SupportedNativeHostBrowser,
@@ -51,6 +54,8 @@ export type CreateExtensionBridgeActionHandlerInput = Readonly<{
   installHost?: typeof installNativeHostManifests;
   homeDir?: string;
   platform?: NativeHostPlatform;
+  processEnv?: NodeJS.ProcessEnv;
+  featureGate?: Pick<BrowserDaemonFeatureGate, 'isEnabled'>;
   onCaptureAccepted?: (
     capture: ExtensionBridgeCapturePayload & Readonly<{ redacted: true }>,
   ) => Promise<void> | void;
@@ -80,14 +85,32 @@ export function createExtensionBridgeActionHandler(
     return raw ?? DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1.userBrowserExtension;
   }
 
+  function admitCapture(scope: BrowserCommandScope):
+    | Readonly<{ allowed: true }>
+    | Readonly<{ allowed: false; code: 'runtime_action_disabled' | 'permission_denied'; message: string }> {
+    if (options.featureGate && !options.featureGate.isEnabled('browser.context')) {
+      return {
+        allowed: false,
+        code: 'runtime_action_disabled',
+        message: 'runtime_action_disabled:browser:browser_context_route_unavailable',
+      };
+    }
+    const policyDecision = evaluateUserBrowserExtensionPolicyV1(resolveExtensionPolicy(scope), 'capture');
+    if (!policyDecision.allowed) {
+      return {
+        allowed: false,
+        code: 'permission_denied',
+        message: policyDecision.message,
+      };
+    }
+    return { allowed: true };
+  }
+
   const unsubscribeCaptures = options.onCaptureAccepted
     ? options.bridge.subscribeCaptures(async (rawCapture) => {
-        const policyDecision = evaluateUserBrowserExtensionPolicyV1(
-          resolveExtensionPolicy(browserCommandScope(undefined)),
-          'capture',
-        );
-        if (!policyDecision.allowed) {
-          throw new Error(policyDecision.message);
+        const admission = admitCapture(browserCommandScope(undefined));
+        if (!admission.allowed) {
+          throw new ExtensionBridgeTransportError(admission.code, admission.message);
         }
         const redactedCapture = redactExtensionBridgeCapturePayload(rawCapture);
         await options.onCaptureAccepted!(redactedCapture);
@@ -147,8 +170,12 @@ export function createExtensionBridgeActionHandler(
           }
           browsers = input.browsers as SupportedNativeHostBrowser[];
         }
-        const extensionIds = input.extensionIds ?? options.defaultExtensionIds ?? [];
-        const hostExecutablePath = options.hostExecutablePath ?? process.execPath;
+        const extensionIds =
+          input.extensionIds && input.extensionIds.length > 0
+            ? input.extensionIds
+            : (options.defaultExtensionIds ?? resolveDefaultNativeHostExtensionIds({ processEnv: options.processEnv }));
+        const hostExecutablePath =
+          options.hostExecutablePath ?? resolveDefaultNativeHostExecutablePath({ processEnv: options.processEnv });
         try {
           const installed = await installHost({
             hostExecutablePath,
@@ -271,12 +298,19 @@ export function createExtensionBridgeActionHandler(
             message: decision.message,
           };
         }
-        const capturePolicyDecision = evaluateUserBrowserExtensionPolicyV1(resolveExtensionPolicy(scope), 'capture');
-        if (!capturePolicyDecision.allowed) {
+        const captureAdmission = admitCapture(scope);
+        if (!captureAdmission.allowed) {
+          if (captureAdmission.code === 'runtime_action_disabled') {
+            return {
+              ok: false,
+              errorCode: 'runtime_action_disabled',
+              error: captureAdmission.message,
+            };
+          }
           return {
             status: 'failed',
             errorCode: 'permission_denied',
-            message: capturePolicyDecision.message,
+            message: captureAdmission.message,
           };
         }
         const rawCapture: ExtensionBridgeCapturePayload = {

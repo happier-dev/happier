@@ -827,4 +827,62 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       bridge.dispose();
     }
   });
+
+  it('fresh browser.bridge.installHost succeeds with default binary-safe executable and derived extension IDs when omitted', async () => {
+    const tempHome = await mkdtemp(join(tmpdir(), 'happier-bridge-fresh-install-'));
+    tempDirs.push(tempHome);
+
+    const custodianAccountId = 'acct-custodian-fresh-install';
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const handler = createExtensionBridgeActionHandler({
+      bridge,
+      custodianAccountId,
+      homeDir: tempHome,
+      platform: 'linux',
+      processEnv: { HAPPIER_HOME_DIR: join(tempHome, '.happier') },
+    });
+
+    try {
+      const result = await handler.execute(
+        'browser.bridge.installHost',
+        { browsers: ['chrome', 'firefox'] },
+        {
+          authorization: {
+            kind: 'session.browser',
+            sessionId: 'sess-fresh-install',
+            actorAccountId: custodianAccountId,
+            custodianAccountId,
+            machineId: 'machine-fresh-install',
+            installationId: 'install-fresh-install',
+            effectiveAccess: 'admin',
+          },
+        },
+      );
+      expect(result).toMatchObject({
+        status: 'installed',
+        writtenPaths: [
+          expect.stringContaining('dev.happier.browser.json'),
+          expect.stringContaining('dev.happier.browser.json'),
+        ],
+      });
+      const writtenPaths = (result as { writtenPaths: string[] }).writtenPaths;
+      const chromeManifest = JSON.parse(await readFile(writtenPaths[0]!, 'utf8')) as {
+        path: string;
+        allowed_origins: string[];
+      };
+      const firefoxManifest = JSON.parse(await readFile(writtenPaths[1]!, 'utf8')) as {
+        path: string;
+        allowed_extensions: string[];
+      };
+      expect(chromeManifest.allowed_origins).toHaveLength(1);
+      expect(chromeManifest.allowed_origins[0]).toMatch(/^chrome-extension:\/\/[a-p]{32}\/$/);
+      expect(firefoxManifest.allowed_extensions).toEqual(['browser-bridge@happier.dev']);
+      const wrapperContent = await readFile(chromeManifest.path, 'utf8');
+      expect(wrapperContent).not.toMatch(/\/node['"\s]/);
+      expect(wrapperContent).toContain('browser native-host');
+    } finally {
+      handler.dispose();
+      bridge.dispose();
+    }
+  });
 });

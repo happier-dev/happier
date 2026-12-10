@@ -4,8 +4,11 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  DEFAULT_FIREFOX_EXTENSION_ID,
   HAPPIER_NATIVE_HOST_NAME,
   installNativeHostManifests,
+  resolveDefaultNativeHostExecutablePath,
+  resolveDefaultNativeHostExtensionIds,
   resolveNativeHostManifestTargets,
   SUPPORTED_CHROMIUM_BROWSERS,
   uninstallNativeHostManifests,
@@ -201,5 +204,44 @@ describe('extensionBridge installNativeHost', () => {
     const winManifest = JSON.parse(readFileSync(winInstalled.written[0]!.manifestPath, 'utf8')) as Record<string, unknown>;
     expect(winManifest.allowed_extensions).toEqual(['browser-bridge@happier.dev']);
     expect(winManifest).not.toHaveProperty('allowed_origins');
+  });
+
+  it('derives binary-safe default executable path and Chromium/Firefox extension IDs from runtime/extension owners', () => {
+    const tempHome = mkdtempSync(join(tmpdir(), 'happier-nm-defaults-'));
+    tempDirs.push(tempHome);
+
+    const execPath = resolveDefaultNativeHostExecutablePath({
+      execPath: '/usr/bin/node',
+      processEnv: { HAPPIER_HOME_DIR: join(tempHome, '.happier') },
+    });
+    expect(execPath).not.toMatch(/(?:^|[\\/])node(?:\.exe)?$/i);
+    expect(execPath).toContain('.happier');
+
+    const defaultIds = resolveDefaultNativeHostExtensionIds({ processEnv: {} });
+    expect(defaultIds).toContain(DEFAULT_FIREFOX_EXTENSION_ID);
+    const chromiumIds = defaultIds.filter((id) => !id.includes('@'));
+    expect(chromiumIds.length).toBeGreaterThanOrEqual(1);
+    expect(chromiumIds[0]).toMatch(/^[a-p]{32}$/);
+
+    const envIds = resolveDefaultNativeHostExtensionIds({
+      processEnv: { HAPPIER_BROWSER_EXTENSION_IDS: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, custom@happier.dev' },
+    });
+    expect(envIds).toContain('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+    expect(envIds).toContain('custom@happier.dev');
+  });
+
+  it('refuses Chromium install when only a Firefox addon ID is supplied instead of emitting invalid chrome-extension origin', async () => {
+    const tempHome = mkdtempSync(join(tmpdir(), 'happier-nm-ff-only-'));
+    tempDirs.push(tempHome);
+
+    await expect(
+      installNativeHostManifests({
+        platform: 'linux',
+        homeDir: tempHome,
+        hostExecutablePath: '/usr/local/bin/happier',
+        extensionIds: [DEFAULT_FIREFOX_EXTENSION_ID],
+        browsers: ['chrome'],
+      }),
+    ).rejects.toThrow(/extensionId/i);
   });
 });

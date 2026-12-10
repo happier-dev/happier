@@ -913,6 +913,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
           },
         },
         getApiMachineForSessions: () => fakeApiMachine as unknown as import('@/api/apiMachine').ApiMachineClient,
+        browserDaemonFeatureGate: { isEnabled: () => true, refresh: async () => {} },
         extensionBridge,
         extensionBridgeCustodianAccountId: custodianAccountId,
         processEnv: {},
@@ -1207,6 +1208,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
           },
         },
         getApiMachineForSessions: () => fakeApiMachine as unknown as import('@/api/apiMachine').ApiMachineClient,
+        browserDaemonFeatureGate: { isEnabled: () => true, refresh: async () => {} },
         extensionBridge,
         extensionBridgeCustodianAccountId: custodianAccountId,
         processEnv: {},
@@ -1357,6 +1359,74 @@ describe('daemon live extension bridge wiring (composed)', () => {
       });
       expect(nonSessionActive).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable' });
       expect(stagedMessages).toHaveLength(0);
+    } finally {
+      await publication.dispose();
+      extensionBridge.dispose();
+    }
+  });
+
+  it('refuses native capture_submit with the same typed runtime_action_disabled cause when browser.context feature is disabled', async () => {
+    const custodianAccountId = 'acct-custodian-feature-gate';
+    const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const deliveredSessions: string[] = [];
+
+    const disabledFeatures = FeaturesResponseSchema.parse({
+      features: {
+        browser: {
+          enabled: true,
+          viewTargets: { enabled: true },
+          internal: { enabled: true },
+          sidecar: { enabled: true },
+          context: { enabled: false },
+        },
+      },
+    });
+
+    const publication = createBrowserRoutePublication({
+      readSessionAccountId: () => custodianAccountId,
+      params: {
+        machineId: 'machine-ext-feature-gate',
+        serverId: 'home-fg',
+        credentials: {
+          token: 'test-token',
+          encryption: { type: 'legacy', secret: new Uint8Array(32) },
+        },
+        serverBaseUrl: 'https://api.happier.example.test',
+        daemonSessionMutationCustody: {
+          stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
+          stageTranscriptMessage: async () => {},
+        },
+        getApiMachineForSessions: () => null,
+        extensionBridge,
+        extensionBridgeCustodianAccountId: custodianAccountId,
+        deliverExtensionBridgeSessionComposerCapture: ({ sessionId }) => {
+          deliveredSessions.push(sessionId);
+        },
+        processEnv: {},
+      },
+      runtimeActionRouteProviderTarget: {},
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: disabledFeatures }),
+      setGuardBrowserResourceOwner: () => {},
+      shutdownSignal: new AbortController().signal,
+    });
+
+    try {
+      await publication.refreshBrowserRouteOwners();
+      const result = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'tab',
+        destination: 'active_session',
+        sessionId: 'sess-fg-1',
+        url: 'https://app.example.com/page',
+        title: 'Blocked Page',
+        payload: { kind: 'tab', textExcerpt: 'Should be blocked by browser.context gate' },
+      });
+      expect(result).toEqual({
+        captured: false,
+        errorCode: 'runtime_action_disabled',
+        error: 'runtime_action_disabled:browser:browser_context_route_unavailable',
+      });
+      expect(deliveredSessions).toEqual([]);
     } finally {
       await publication.dispose();
       extensionBridge.dispose();

@@ -29,9 +29,14 @@ export function groupAttachedTabs(attachedTabs) {
   for (const tab of attachedTabs) {
     if (!tab || typeof tab !== 'object') continue;
     const label = normalizeLabel(tab.sessionLabel, 'session');
-    const key = typeof tab.sessionId === 'string' && tab.sessionId.trim()
-      ? tab.sessionId.trim()
-      : label;
+    const canonicalSessionId =
+      typeof tab.sessionId === 'string' && tab.sessionId.trim()
+        ? tab.sessionId.trim()
+        : null;
+    const key =
+      canonicalSessionId ||
+      (typeof tab.groupKey === 'string' && tab.groupKey.trim() ? tab.groupKey.trim() : null) ||
+      label;
     let entry = byKey.get(key);
     if (!entry) {
       const idx = byKey.size;
@@ -40,7 +45,7 @@ export function groupAttachedTabs(attachedTabs) {
         : SWATCH_ORDER[idx % SWATCH_ORDER.length];
       entry = {
         key,
-        sessionId: typeof tab.sessionId === 'string' && tab.sessionId.trim() ? tab.sessionId.trim() : null,
+        sessionId: canonicalSessionId,
         label,
         count: 0,
         color: rawColor,
@@ -156,6 +161,21 @@ export function derivePopupViewModel(status, ui = {}) {
     destination,
     activeSessionLabel,
   };
+}
+
+/**
+ * Resolve destination `<select>` options from the popup view model.
+ * Carries canonical `sessionId` (empty string when unscoped) and never reuses `label` as `sessionId`.
+ */
+export function resolveDestinationOptions(vm) {
+  if (Array.isArray(vm?.groups) && vm.groups.length > 0) {
+    return vm.groups.map((g) => ({
+      value: g.key,
+      sessionId: typeof g.sessionId === 'string' && g.sessionId.trim() ? g.sessionId.trim() : '',
+      label: g.label,
+    }));
+  }
+  return [{ value: '', sessionId: '', label: vm?.activeSessionLabel || 'Active Session' }];
 }
 
 function buildGroupRow(group, index, onClick) {
@@ -296,6 +316,7 @@ async function initPopup() {
 
   const uiState = {
     destination: 'active_session',
+    selectedGroupKey: '',
     selectedSessionId: '',
     selectedSessionLabel: '',
     busyMode: null,
@@ -343,14 +364,7 @@ async function initPopup() {
     destIconChat.hidden = isSide;
     destIconSideChat.hidden = !isSide;
 
-    const options = [];
-    if (vm.groups.length > 0) {
-      for (const g of vm.groups) {
-        options.push({ value: g.sessionId || g.label, label: g.label });
-      }
-    } else {
-      options.push({ value: '', label: vm.activeSessionLabel });
-    }
+    const options = resolveDestinationOptions(vm);
 
     destinationTargetSelect.replaceChildren();
     for (const opt of options) {
@@ -360,9 +374,13 @@ async function initPopup() {
       destinationTargetSelect.appendChild(el);
     }
 
-    const matched = options.find((o) => o.value === uiState.selectedSessionId) || options[0];
+    const matched =
+      options.find((o) => o.value === uiState.selectedGroupKey) ||
+      (uiState.selectedSessionId ? options.find((o) => o.sessionId === uiState.selectedSessionId) : null) ||
+      options[0];
     destinationTargetSelect.value = matched.value;
-    uiState.selectedSessionId = matched.value;
+    uiState.selectedGroupKey = matched.value;
+    uiState.selectedSessionId = matched.sessionId;
     uiState.selectedSessionLabel = matched.label;
 
     destinationTargetLabel.textContent = isSide
@@ -431,7 +449,8 @@ async function initPopup() {
         groupsList.replaceChildren(
           ...vm.groups.map((g, i) =>
             buildGroupRow(g, i, (group) => {
-              uiState.selectedSessionId = group.sessionId || group.label;
+              uiState.selectedGroupKey = group.key;
+              uiState.selectedSessionId = group.sessionId || '';
               syncDestinationControls(vm);
               setFeedback(`Selected ${group.label}.`);
             }),
@@ -519,7 +538,8 @@ async function initPopup() {
   destSessionBtn?.addEventListener('click', () => setDestination('active_session'));
   destSideChatBtn?.addEventListener('click', () => setDestination('side_chat'));
   destinationTargetSelect?.addEventListener('change', () => {
-    uiState.selectedSessionId = destinationTargetSelect.value;
+    uiState.selectedGroupKey = destinationTargetSelect.value;
+    uiState.selectedSessionId = '';
     if (uiState.lastStatus) render(uiState.lastStatus);
   });
 

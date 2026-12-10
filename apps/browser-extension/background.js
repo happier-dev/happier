@@ -146,8 +146,13 @@ function renderHappierAgentPointerInPage(x, y, click) {
       });
       setTimeout(() => ripple.remove(), 350);
     }
-  } catch {
-    // Non-fatal: CSP or custom attachShadow overrides never fail automation steps.
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      errorCode: 'overlay_skipped',
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 
@@ -160,8 +165,13 @@ function removeHappierAgentPointerInPage() {
     delete window.__happierAgentPointerState;
     const leftover = document.querySelector('[data-happier-agent-pointer]');
     if (leftover) leftover.remove();
-  } catch {
-    // Non-fatal cleanup.
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      errorCode: 'overlay_skipped',
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 
@@ -449,29 +459,53 @@ export function createExtensionController(chromeApi) {
     return groupId;
   }
 
-  async function clearPointerOverlay(tabId) {
-    if (!chromeApi.scripting?.executeScript) return;
+  async function evaluatePointerInAttachedTab(tabId, expression) {
+    if (!chromeApi.debugger?.sendCommand) {
+      return { ok: false, errorCode: 'overlay_skipped', error: 'Debugger API unavailable.' };
+    }
     try {
-      await chromeApi.scripting.executeScript({
-        target: { tabId },
-        func: removeHappierAgentPointerInPage,
+      const response = await chromeApi.debugger.sendCommand({ tabId }, 'Runtime.evaluate', {
+        expression,
+        returnByValue: true,
       });
-    } catch {
-      // Tab may already be closed or restricted.
+      if (response?.exceptionDetails) {
+        const message =
+          (typeof response.exceptionDetails.exception?.description === 'string' &&
+            response.exceptionDetails.exception.description) ||
+          (typeof response.exceptionDetails.text === 'string' && response.exceptionDetails.text) ||
+          'Pointer overlay evaluation failed.';
+        return { ok: false, errorCode: 'overlay_skipped', error: message };
+      }
+      const value = response?.result?.value;
+      if (value && typeof value === 'object' && value.ok === false) {
+        return {
+          ok: false,
+          errorCode: typeof value.errorCode === 'string' ? value.errorCode : 'overlay_skipped',
+          error: typeof value.error === 'string' ? value.error : 'Pointer overlay skipped.',
+        };
+      }
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        errorCode: 'overlay_skipped',
+        error: error instanceof Error ? error.message : String(error),
+      };
     }
   }
 
+  async function clearPointerOverlay(tabId) {
+    return await evaluatePointerInAttachedTab(
+      tabId,
+      `(${removeHappierAgentPointerInPage.toString()})()`,
+    );
+  }
+
   async function showPointerOverlay(tabId, x, y, click) {
-    if (!chromeApi.scripting?.executeScript) return;
-    try {
-      await chromeApi.scripting.executeScript({
-        target: { tabId },
-        func: renderHappierAgentPointerInPage,
-        args: [x, y, Boolean(click)],
-      });
-    } catch {
-      // Non-fatal on restricted pages.
-    }
+    return await evaluatePointerInAttachedTab(
+      tabId,
+      `(${renderHappierAgentPointerInPage.toString()})(${JSON.stringify(x)}, ${JSON.stringify(y)}, ${JSON.stringify(Boolean(click))})`,
+    );
   }
 
   async function attachDebuggerToTab({ tabId, ownerSessionId, viewId, sessionLabel, groupId, mine }) {
@@ -511,20 +545,39 @@ export function createExtensionController(chromeApi) {
     };
     attachedTabs.set(tabId, record);
     syncKeepaliveAlarm();
-    await Promise.all([
-      Promise.resolve()
-        .then(() => chromeApi.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }))
+    try {
+      await Promise.all([
+        Promise.resolve()
+          .then(() => chromeApi.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }))
+          .catch(() => {
+            // Non-fatal if browser version does not support focus emulation.
+          }),
+        Promise.resolve()
+          .then(() => chromeApi.debugger.sendCommand({ tabId }, 'Runtime.enable', {}))
+          .catch(() => {
+            // Non-fatal if browser version does not support Runtime.enable.
+          }),
+        persistAttachedTabs(),
+      ]);
+    } catch (error) {
+      attachedTabs.delete(tabId);
+      syncKeepaliveAlarm();
+      await Promise.resolve()
+        .then(() => chromeApi.debugger.detach({ tabId }))
         .catch(() => {
-          // Non-fatal if browser version does not support focus emulation.
-        }),
-      Promise.resolve()
-        .then(() => chromeApi.debugger.sendCommand({ tabId }, 'Runtime.enable', {}))
-        .catch(() => {
-          // Non-fatal if browser version does not support Runtime.enable.
-        }),
-      persistAttachedTabs(),
-    ]);
+          // Already detached.
+        });
+      throw error;
+    }
     return record;
+  }
+
+  function pruneEmptySessionGroup(ownerSessionId, hadExistingGroup) {
+    if (hadExistingGroup) return;
+    for (const attached of attachedTabs.values()) {
+      if (attached.ownerSessionId === ownerSessionId) return;
+    }
+    sessionGroups.delete(ownerSessionId);
   }
 
   async function detachTabRecord(tabId, { reason, closeIfMine, skipSync = false, skipRelease = false }) {
@@ -537,16 +590,14 @@ export function createExtensionController(chromeApi) {
       syncKeepaliveAlarm();
       await persistAttachedTabs();
     }
-    await Promise.all([
-      clearPointerOverlay(tabId),
-      reason !== 'debugger_on_detach'
-        ? Promise.resolve()
-            .then(() => chromeApi.debugger.detach({ tabId }))
-            .catch(() => {
-              // Already detached.
-            })
-        : Promise.resolve(),
-    ]);
+    if (reason !== 'debugger_on_detach') {
+      await clearPointerOverlay(tabId);
+      await Promise.resolve()
+        .then(() => chromeApi.debugger.detach({ tabId }))
+        .catch(() => {
+          // Already detached.
+        });
+    }
 
     let closed = false;
     if (closeIfMine && record.mine) {
@@ -654,15 +705,26 @@ export function createExtensionController(chromeApi) {
           active: Boolean(message.focus),
         });
         const ownerSessionId = resolveOwnerSessionId(message.sessionId);
-        const groupId = await ensureSessionTabGroup(tab.id, ownerSessionId, message.sessionLabel);
-        const record = await attachDebuggerToTab({
-          tabId: tab.id,
-          ownerSessionId,
-          sessionLabel: message.sessionLabel || 'session',
-          groupId,
-          mine: true,
-        });
-        replyOk({ targetId: record.targetId, sessionId: record.sessionId, mine: true });
+        const hadExistingGroup = sessionGroups.has(ownerSessionId);
+        try {
+          const groupId = await ensureSessionTabGroup(tab.id, ownerSessionId, message.sessionLabel);
+          const record = await attachDebuggerToTab({
+            tabId: tab.id,
+            ownerSessionId,
+            sessionLabel: message.sessionLabel || 'session',
+            groupId,
+            mine: true,
+          });
+          replyOk({ targetId: record.targetId, sessionId: record.sessionId, mine: true });
+        } catch (error) {
+          pruneEmptySessionGroup(ownerSessionId, hadExistingGroup);
+          await Promise.resolve()
+            .then(() => chromeApi.tabs.remove(tab.id))
+            .catch(() => {
+              // Cleanup never replaces the original attach/open failure.
+            });
+          throw error;
+        }
         return;
       }
 
@@ -676,27 +738,47 @@ export function createExtensionController(chromeApi) {
           replyError('bridge_command_failed', 'attach_tab requires an integer tabId.');
           return;
         }
-        await chromeApi.tabs.get(tabId);
+        const existingTab = await chromeApi.tabs.get(tabId);
+        const previousGroupId = typeof existingTab?.groupId === 'number' ? existingTab.groupId : -1;
         const ownerSessionId = resolveOwnerSessionId(message.sessionId);
-        const groupId = await ensureSessionTabGroup(tabId, ownerSessionId, message.sessionLabel);
-        const record = await attachDebuggerToTab({
-          tabId,
-          ownerSessionId,
-          viewId: message.viewId,
-          sessionLabel: message.sessionLabel || 'session',
-          groupId,
-          mine: false,
-        });
-        postToNativeHost({
-          kind: 'tab_lifecycle',
-          event: 'attached',
-          targetId: record.targetId,
-          sessionId: record.sessionId,
-          browserSessionId: record.ownerSessionId,
-          ...(record.viewId ? { viewId: record.viewId } : {}),
-          mine: false,
-        });
-        replyOk({ targetId: record.targetId, sessionId: record.sessionId, mine: false });
+        const hadExistingGroup = sessionGroups.has(ownerSessionId);
+        let assignedGroupId = null;
+        try {
+          const groupId = await ensureSessionTabGroup(tabId, ownerSessionId, message.sessionLabel);
+          assignedGroupId = groupId;
+          const record = await attachDebuggerToTab({
+            tabId,
+            ownerSessionId,
+            viewId: message.viewId,
+            sessionLabel: message.sessionLabel || 'session',
+            groupId,
+            mine: false,
+          });
+          postToNativeHost({
+            kind: 'tab_lifecycle',
+            event: 'attached',
+            targetId: record.targetId,
+            sessionId: record.sessionId,
+            browserSessionId: record.ownerSessionId,
+            ...(record.viewId ? { viewId: record.viewId } : {}),
+            mine: false,
+          });
+          replyOk({ targetId: record.targetId, sessionId: record.sessionId, mine: false });
+        } catch (error) {
+          pruneEmptySessionGroup(ownerSessionId, hadExistingGroup);
+          if (typeof assignedGroupId === 'number' && assignedGroupId !== previousGroupId) {
+            await Promise.resolve()
+              .then(() =>
+                previousGroupId >= 0
+                  ? chromeApi.tabs.group({ tabIds: [tabId], groupId: previousGroupId })
+                  : chromeApi.tabs.ungroup(tabId),
+              )
+              .catch(() => {
+                // Never close user-owned tab; cleanup failure never replaces the original error.
+              });
+          }
+          throw error;
+        }
         return;
       }
 
@@ -752,12 +834,22 @@ export function createExtensionController(chromeApi) {
           typeof message.params.x === 'number' &&
           typeof message.params.y === 'number'
         ) {
-          void showPointerOverlay(
+          const overlayResult = await showPointerOverlay(
             record.tabId,
             message.params.x,
             message.params.y,
             message.params.type === 'mousePressed',
           );
+          if (!overlayResult.ok) {
+            postToNativeHost({
+              kind: 'overlay_diagnostic',
+              event: 'overlay_skipped',
+              targetId: record.targetId,
+              sessionId: record.sessionId,
+              errorCode: overlayResult.errorCode,
+              error: overlayResult.error,
+            });
+          }
         }
         const result = await chromeApi.debugger.sendCommand(
           { tabId: record.tabId },
@@ -845,8 +937,14 @@ export function createExtensionController(chromeApi) {
     });
     const resolvedDestination = destination || 'active_session';
     const attachedActiveTab = attachedTabs.get(activeTab.id);
+    const explicitSessionId =
+      typeof sessionId === 'string' &&
+      sessionId.trim() &&
+      !sessionId.trim().startsWith('unscoped-session-')
+        ? sessionId.trim()
+        : undefined;
     const resolvedSessionId =
-      (typeof sessionId === 'string' && sessionId.trim()) ||
+      explicitSessionId ||
       (resolvedDestination !== 'side_chat' &&
       attachedActiveTab?.ownerSessionId &&
       !attachedActiveTab.ownerSessionId.startsWith('unscoped-session-')
@@ -1055,11 +1153,21 @@ export function createExtensionController(chromeApi) {
             connected,
             supportsCdpAutomation,
             attachedCount: attachedTabs.size,
-            attachedTabs: [...attachedTabs.values()].map((t) => ({
-              targetId: t.targetId,
-              sessionLabel: t.sessionLabel,
-              mine: t.mine,
-            })),
+            attachedTabs: [...attachedTabs.values()].map((t) => {
+              const canonicalSessionId =
+                typeof t.ownerSessionId === 'string' &&
+                t.ownerSessionId.trim() &&
+                !t.ownerSessionId.startsWith('unscoped-session-')
+                  ? t.ownerSessionId.trim()
+                  : null;
+              return {
+                targetId: t.targetId,
+                ...(canonicalSessionId ? { sessionId: canonicalSessionId } : {}),
+                groupKey: t.ownerSessionId,
+                sessionLabel: t.sessionLabel,
+                mine: t.mine,
+              };
+            }),
           });
           return false;
         }

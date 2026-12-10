@@ -1660,4 +1660,243 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
     expect(firefox.connectionText).toContain('Capture only');
     expect(firefox.captureDisabled).toBe(false);
   });
+
+  it('carries canonical sessionId through popup_status and popup destination resolution without ever reusing sessionLabel or collapsing identical labels', async () => {
+    const mock = createMockChrome();
+    mock.tabs.set(71, { id: 71, url: 'https://example.com/a', title: 'A', groupId: -1, windowId: 1 });
+    mock.tabs.set(72, { id: 72, url: 'https://example.com/b', title: 'B', groupId: -1, windowId: 1 });
+
+    let runtimeMessageListener: ((msg: Record<string, unknown>, sender: unknown, sendResponse: (res: unknown) => void) => unknown) | null = null;
+    (mock.chrome.runtime as Record<string, unknown>).onMessage = {
+      addListener: (fn: (msg: Record<string, unknown>, sender: unknown, sendResponse: (res: unknown) => void) => unknown) => {
+        runtimeMessageListener = fn;
+      },
+    };
+
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    // Attach two distinct sessions with the EXACT same custom label
+    await controller.handleNativeMessage({
+      kind: 'attach_tab',
+      requestId: 'req-id-1',
+      tabId: 71,
+      sessionId: 'sess-canonical-alpha',
+      sessionLabel: 'Design Review',
+    });
+    await controller.handleNativeMessage({
+      kind: 'attach_tab',
+      requestId: 'req-id-2',
+      tabId: 72,
+      sessionId: 'sess-canonical-beta',
+      sessionLabel: 'Design Review',
+    });
+
+    let popupStatus: Record<string, unknown> | null = null;
+    runtimeMessageListener!({ kind: 'popup_status' }, {}, (res) => {
+      popupStatus = res as Record<string, unknown>;
+    });
+
+    expect(popupStatus).not.toBeNull();
+    const attachedList = (popupStatus as unknown as { attachedTabs: Array<Record<string, unknown>> }).attachedTabs;
+    expect(attachedList).toHaveLength(2);
+    expect(attachedList[0]).toMatchObject({
+      targetId: 'tab-71',
+      sessionId: 'sess-canonical-alpha',
+      sessionLabel: 'Design Review',
+    });
+    expect(attachedList[1]).toMatchObject({
+      targetId: 'tab-72',
+      sessionId: 'sess-canonical-beta',
+      sessionLabel: 'Design Review',
+    });
+    // Never leaks CDP ext-tab-* id as canonical sessionId
+    expect(attachedList[0]!.sessionId).not.toMatch(/^ext-tab-/);
+
+    const mod = (await import('../../../../../browser-extension/popup.js')) as Record<string, unknown>;
+    const derivePopupViewModel = mod.derivePopupViewModel as (
+      status: Record<string, unknown>,
+      ui: Record<string, unknown>,
+    ) => { groups: Array<{ key: string; sessionId: string | null; label: string }> };
+    const resolveDestinationOptions = mod.resolveDestinationOptions as (
+      vm: Record<string, unknown>,
+    ) => Array<{ value: string; sessionId: string; label: string }>;
+
+    expect(typeof resolveDestinationOptions).toBe('function');
+    const vm = derivePopupViewModel(popupStatus!, { destination: 'active_session' });
+    // Identical display labels with distinct sessionIds MUST NOT collapse
+    expect(vm.groups).toHaveLength(2);
+    expect(vm.groups.map((g) => g.sessionId)).toEqual(['sess-canonical-alpha', 'sess-canonical-beta']);
+
+    const options = resolveDestinationOptions(vm);
+    expect(options).toEqual([
+      { value: 'sess-canonical-alpha', sessionId: 'sess-canonical-alpha', label: 'Design Review' },
+      { value: 'sess-canonical-beta', sessionId: 'sess-canonical-beta', label: 'Design Review' },
+    ]);
+
+    // Unscoped tab (no sessionId) NEVER reuses sessionLabel as sessionId
+    const unscopedVm = derivePopupViewModel(
+      {
+        connected: true,
+        supportsCdpAutomation: true,
+        attachedTabs: [{ targetId: 'tab-99', groupKey: 'unscoped-session-1', sessionLabel: 'Custom Label', mine: false }],
+      },
+      { destination: 'active_session' },
+    );
+    const unscopedOptions = resolveDestinationOptions(unscopedVm);
+    expect(unscopedOptions[0]).toMatchObject({ sessionId: '', label: 'Custom Label' });
+    expect(unscopedOptions[0]!.sessionId).not.toBe('Custom Label');
+  });
+
+  it('routes pointer overlay show/clear through attached CDP Runtime.evaluate (zero chrome.scripting) and emits typed error on restricted pages', async () => {
+    const mock = createMockChrome();
+    mock.chrome.scripting.executeScript.mockRejectedValue(
+      new Error('Cannot access contents of the page. Extension manifest must request permission to access the respective host.'),
+    );
+
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    await controller.handleNativeMessage({
+      kind: 'open_tab',
+      requestId: 'req-ptr-open',
+      url: 'https://example.com/app',
+      focus: false,
+      sessionId: 'sess-ptr-1',
+      sessionLabel: 'Pointer Test',
+    });
+
+    const openReply = mock.postedNativeMessages.find(
+      (m) => (m as Record<string, unknown>).requestId === 'req-ptr-open',
+    ) as { result: { targetId: string } };
+    const targetId = openReply.result.targetId;
+
+    mock.chrome.debugger.sendCommand.mockClear();
+    mock.chrome.scripting.executeScript.mockClear();
+
+    // Mouse event must render pointer via CDP Runtime.evaluate, never chrome.scripting.executeScript
+    await controller.handleNativeMessage({
+      kind: 'cdp_command',
+      requestId: 'req-ptr-click',
+      targetId,
+      method: 'Input.dispatchMouseEvent',
+      params: { type: 'mousePressed', x: 120, y: 240, button: 'left', clickCount: 1 },
+    });
+
+    expect(mock.chrome.scripting.executeScript).not.toHaveBeenCalled();
+    expect(mock.chrome.debugger.sendCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ tabId: expect.any(Number) }),
+      'Runtime.evaluate',
+      expect.objectContaining({
+        expression: expect.stringContaining('data-happier-agent-pointer'),
+        returnByValue: true,
+      }),
+    );
+
+    // Restricted page / Runtime.evaluate failure emits typed overlay_skipped diagnostic instead of silent catch
+    mock.postedNativeMessages.length = 0;
+    mock.chrome.debugger.sendCommand.mockImplementationOnce(async () => {
+      throw new Error('Cannot access a chrome:// URL');
+    });
+    await controller.handleNativeMessage({
+      kind: 'cdp_command',
+      requestId: 'req-ptr-restricted',
+      targetId,
+      method: 'Input.dispatchMouseEvent',
+      params: { type: 'mouseMoved', x: 10, y: 20 },
+    });
+    expect(mock.chrome.scripting.executeScript).not.toHaveBeenCalled();
+    const skippedDiagnostic = mock.postedNativeMessages.find(
+      (m) => (m as Record<string, unknown>).kind === 'overlay_diagnostic',
+    ) as Record<string, unknown> | undefined;
+    expect(skippedDiagnostic).toMatchObject({
+      kind: 'overlay_diagnostic',
+      event: 'overlay_skipped',
+      targetId,
+      errorCode: 'overlay_skipped',
+      error: expect.stringContaining('chrome://'),
+    });
+
+    // Closing tab removes pointer via Runtime.evaluate BEFORE debugger.detach, never chrome.scripting
+    const callOrder: string[] = [];
+    mock.chrome.debugger.sendCommand.mockImplementation(async (_target, method) => {
+      callOrder.push(`sendCommand:${String(method)}`);
+      return { result: { value: { ok: true } } };
+    });
+    mock.chrome.debugger.detach.mockImplementation(async () => {
+      callOrder.push('debugger.detach');
+    });
+
+    await controller.handleNativeMessage({
+      kind: 'close_tab',
+      requestId: 'req-ptr-close',
+      targetId,
+    });
+    expect(mock.chrome.scripting.executeScript).not.toHaveBeenCalled();
+    expect(callOrder.indexOf('sendCommand:Runtime.evaluate')).toBeGreaterThanOrEqual(0);
+    expect(callOrder.indexOf('debugger.detach')).toBeGreaterThan(callOrder.indexOf('sendCommand:Runtime.evaluate'));
+  });
+
+  it('cleans up newly created tab/group on failed open_tab and ungroups (never closes) user tab on failed attach_tab', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    // 1. Failed open_tab: debugger.attach rejects -> newly created mine tab is removed, zero attached records
+    mock.chrome.debugger.attach.mockRejectedValueOnce(new Error('Enterprise policy forbids debugger attachment'));
+    await controller.handleNativeMessage({
+      kind: 'open_tab',
+      requestId: 'req-fail-open',
+      url: 'https://example.com/blocked',
+      focus: false,
+      sessionId: 'sess-fail-open',
+      sessionLabel: 'Fail Open',
+    });
+
+    expect(mock.chrome.tabs.create).toHaveBeenCalledTimes(1);
+    expect(mock.chrome.tabs.remove).toHaveBeenCalledTimes(1);
+    expect(controller.getAttachedTabs().size).toBe(0);
+    const openFailReply = mock.postedNativeMessages.find(
+      (m) => (m as Record<string, unknown>).requestId === 'req-fail-open',
+    ) as Record<string, unknown>;
+    expect(openFailReply).toMatchObject({
+      kind: 'bridge_reply',
+      requestId: 'req-fail-open',
+      ok: false,
+      errorCode: 'bridge_command_failed',
+      error: expect.stringContaining('Enterprise policy'),
+    });
+
+    // 2. Failed attach_tab on existing user tab: NEVER removes user tab, ungroups it out of newly created group
+    mock.chrome.tabs.remove.mockClear();
+    mock.chrome.tabs.ungroup.mockClear();
+    mock.tabs.set(88, { id: 88, url: 'https://user.example.com', title: 'User Tab', groupId: -1, windowId: 1 });
+    mock.chrome.debugger.attach.mockRejectedValueOnce(new Error('User cancelled attach'));
+
+    await controller.handleNativeMessage({
+      kind: 'attach_tab',
+      requestId: 'req-fail-attach',
+      tabId: 88,
+      sessionId: 'sess-fail-attach',
+      sessionLabel: 'Fail Attach',
+    });
+
+    expect(mock.chrome.tabs.remove).not.toHaveBeenCalled();
+    expect(mock.chrome.tabs.ungroup).toHaveBeenCalledWith(88);
+    expect(mock.tabs.get(88)?.groupId).toBe(-1);
+    expect(controller.getAttachedTabs().size).toBe(0);
+    const attachFailReply = mock.postedNativeMessages.find(
+      (m) => (m as Record<string, unknown>).requestId === 'req-fail-attach',
+    ) as Record<string, unknown>;
+    expect(attachFailReply).toMatchObject({
+      kind: 'bridge_reply',
+      requestId: 'req-fail-attach',
+      ok: false,
+      errorCode: 'bridge_command_failed',
+      error: expect.stringContaining('User cancelled attach'),
+    });
+  });
 });
