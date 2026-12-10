@@ -223,21 +223,38 @@ const teamControllerSelectorFields = () => ({
     kind: z.literal('teamController'), accountId: id, machineId: id, installationId: id,
 });
 
-const restrictedDelegationFields = () => ({
+const armingDelegationFields = () => ({
     v: z.literal(1),
     homeId: z.string().check(z.regex(SERVER_IDENTITY_ID_PATTERN)),
     accountId: id,
     automationId: id,
     templateVersion: AutomationEventPositiveSafeIntegerV1Schema,
     armingGrantId: z.uuid(),
-    presetId: id,
     resources: z.array(AutomationArmingResourceV1Schema),
     expiresAtMs: z.number().check(z.int(), z.positive()),
+});
+const homeArmingDelegate = () => z.strictObject({
+    kind: z.literal('home'), keyId: id, mlDsa65Pk: restrictedDelegatePublicKey,
+});
+const restrictedDelegationFields = () => ({
+    ...armingDelegationFields(),
+    presetId: id,
     capability: z.literal('restrictedEnrollmentAndFirstRun'),
     delegate: z.discriminatedUnion('kind', [
-        z.strictObject({ kind: z.literal('home'), keyId: id, mlDsa65Pk: restrictedDelegatePublicKey }),
+        homeArmingDelegate(),
         z.strictObject({ ...teamControllerSelectorFields(), mlDsa65Pk: restrictedDelegatePublicKey }),
     ]),
+});
+const scheduledChannelsArmingDelegationFields = () => ({
+    ...armingDelegationFields(),
+    capability: z.literal('scheduledChannelsDelivery'),
+    delegate: homeArmingDelegate(),
+    dataViewId: id,
+    dataViewRevision: AutomationEventPositiveSafeIntegerV1Schema,
+    connectionId: id,
+    connectionRevision: AutomationEventPositiveSafeIntegerV1Schema,
+    destinationDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
+    sealedContentDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
 });
 const restrictedDelegatePublicKey = z.string().check(z.refine(
     value => decodeCanonicalBase64UrlFixedLength(value, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) !== null,
@@ -250,6 +267,23 @@ export const RestrictedArmingDelegationV1Schema = lazyZodSchema(() => z.strictOb
     accountSignature: MachineInstallationBindingV1Schema.shape.accountSignature,
 }));
 export type RestrictedArmingDelegationV1 = z.infer<typeof RestrictedArmingDelegationV1Schema>;
+
+const ScheduledChannelsArmingDelegationScopeV1Schema = lazyZodSchema(() => z.strictObject(scheduledChannelsArmingDelegationFields()));
+const ScheduledChannelsArmingDelegationV1Schema = lazyZodSchema(() => z.strictObject({
+    ...ScheduledChannelsArmingDelegationScopeV1Schema.shape,
+    accountSignature: MachineInstallationBindingV1Schema.shape.accountSignature,
+}));
+
+const AutomationArmingDelegationScopeV1Schema = lazyZodSchema(() => z.discriminatedUnion('capability', [
+    RestrictedArmingDelegationScopeV1Schema,
+    ScheduledChannelsArmingDelegationScopeV1Schema,
+]));
+type AutomationArmingDelegationScopeV1 = z.infer<typeof AutomationArmingDelegationScopeV1Schema>;
+export const AutomationArmingDelegationV1Schema = lazyZodSchema(() => z.discriminatedUnion('capability', [
+    RestrictedArmingDelegationV1Schema,
+    ScheduledChannelsArmingDelegationV1Schema,
+]));
+type AutomationArmingDelegationV1 = z.infer<typeof AutomationArmingDelegationV1Schema>;
 
 export const HostedRestrictedRunGrantOriginV2Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(2),
@@ -272,7 +306,7 @@ export type RestrictedArmingDelegationContextV1 = Readonly<{
     nowMs: number;
 }>;
 
-function restrictedArmingDelegationSigningInput(scope: RestrictedArmingDelegationScopeV1): Uint8Array {
+function restrictedArmingDelegationSigningInput(scope: AutomationArmingDelegationScopeV1): Uint8Array {
     return utf8.encode(createCanonicalJsonSigningInput({ domain: 'happier:restricted-arming-delegation:v1', scope }));
 }
 
@@ -361,19 +395,29 @@ export async function readTeamControllerArmingSigningSeedV1(input: Readonly<{
     }
 }
 
-/** Sign only after the Account device authenticates the selected delegate's key. */
-export async function signRestrictedArmingDelegationV1(input: Readonly<{
-    scope: RestrictedArmingDelegationScopeV1;
+type SignArmingDelegationInput<TScope> = Readonly<{
+    scope: TScope;
     accountMlDsa65Pk: string;
     recoverySecret: Uint8Array;
     randomBytes: (length: number) => Uint8Array;
     /** From the current Machine recipient admitted for this exact placement. */
     teamControllerProof?: TeamControllerArmingKeyProof;
-}>): Promise<RestrictedArmingDelegationV1 | null> {
-    const scope = RestrictedArmingDelegationScopeV1Schema.parse(input.scope);
+}>;
+
+/** Sign only after the Account device authenticates the selected delegate's key. */
+export function signRestrictedArmingDelegationV1(
+    input: SignArmingDelegationInput<RestrictedArmingDelegationScopeV1>,
+): Promise<RestrictedArmingDelegationV1 | null>;
+export function signRestrictedArmingDelegationV1(
+    input: SignArmingDelegationInput<Extract<AutomationArmingDelegationScopeV1, { capability: 'scheduledChannelsDelivery' }>>,
+): Promise<Extract<AutomationArmingDelegationV1, { capability: 'scheduledChannelsDelivery' }> | null>;
+export async function signRestrictedArmingDelegationV1(
+    input: SignArmingDelegationInput<AutomationArmingDelegationScopeV1>,
+): Promise<AutomationArmingDelegationV1 | null> {
+    const scope = AutomationArmingDelegationScopeV1Schema.parse(input.scope);
     const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
     if (!accountKey || input.recoverySecret.length !== 32) return null;
-    if (scope.delegate.kind === 'teamController') {
+    if (scope.capability === 'restrictedEnrollmentAndFirstRun' && scope.delegate.kind === 'teamController') {
         const proof = input.teamControllerProof;
         if (!proof || proof.installation.homeId !== scope.homeId
             || proof.installation.accountId !== scope.delegate.accountId
@@ -394,7 +438,7 @@ export async function verifyRestrictedArmingDelegationV1(input: Readonly<{
     delegation: unknown;
     accountMlDsa65Pk: string;
 }>): Promise<boolean> {
-    const parsed = RestrictedArmingDelegationV1Schema.safeParse(input.delegation);
+    const parsed = AutomationArmingDelegationV1Schema.safeParse(input.delegation);
     if (!parsed.success) return false;
     const { accountSignature, ...scope } = parsed.data;
     const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);

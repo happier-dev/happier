@@ -1,29 +1,41 @@
+import { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
+import { HostedTelegramDeliveryMaterialV1Schema } from '@happier-dev/plugins-channel-telegram/hosted';
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { openMachineSecretGrantBoxV1, verifyRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import {
     AccountArmedWorkflowGrantV1Schema,
+    automationArmingGrantXWingContextV1,
     type AccountArmedWorkflowGrantV1,
     type AutomationArmingGrantV1,
     type MachineAutomationRunSecretGrantV1,
 } from '@happier-dev/protocol/automations/automationApiV3';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import type { TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import type { TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 
 import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
-import { allowSavedSecretAutomationUsesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { allowSavedSecretAutomationUsesInTx, readOwnedHostedCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT, resolveTeamCredentialEntitlementForResourceInTx } from '@/app/teams/credentials/resourceAccess';
 import { resolveTeamCredentialResourceSourceInTx } from '@/app/teams/credentials/resourceSourceResolver';
 import { readTeamCredentialSourceBinding } from '@/app/teams/credentials/sourceBindingRead';
+import { decryptBytes, encryptBytes, hasActiveServerSealingKey } from '@/modules/encrypt';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
-import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { persistentMachineWhere } from '@/app/machines/machineSelection';
+import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
@@ -34,19 +46,167 @@ import { hasExplicitAutomationRunTarget, readAutomationRunPresetPlacement } from
 import { failAutomationRunWithoutContentInTx } from './automationRunSucceeded';
 import { AutomationValidationError } from './automationValidation';
 
-async function readGrantCredentialEpochInTx(
+async function readGrantAccountBindingInTx(
     tx: Tx,
     accountId: string,
-    grant: AutomationArmingGrantV1,
-): Promise<number | null> {
+    grant: Pick<AccountArmedWorkflowGrantV1, 'homeId' | 'recipientBindingDigest'>,
+): Promise<{ tokenEpoch: number; mlDsa65Pk: string } | null> {
     const [homeId, signing, account] = await Promise.all([
         readCurrentServerIdentityId(process.env, tx),
         readCurrentAccountPqBindingInTx(tx, accountId),
-        tx.account.findUnique({ where: { id: accountId }, select: { tokenEpoch: true } }),
+        tx.account.findUnique({ where: { id: accountId }, select: { tokenEpoch: true, status: true } }),
     ]);
-    if (!account || !signing || homeId !== grant.homeId || signing.binding.homeId !== grant.homeId
+    if (!account || account.status !== 'active' || !signing || homeId !== grant.homeId || signing.binding.homeId !== grant.homeId
         || computeAccountPqBindingDigestV1(signing.proof) !== grant.recipientBindingDigest) return null;
-    return account.tokenEpoch;
+    return { tokenEpoch: account.tokenEpoch, mlDsa65Pk: signing.binding.mlDsa65Pk };
+}
+
+type HostedEscrowArm = Extract<AccountArmedWorkflowGrantV1, { issuerMode: 'hosted_escrow' }>;
+type HostedEscrowRequest = Extract<AutomationArmingGrantV1, { issuerMode: 'hosted_escrow' }>;
+type HostedDeliveryDelegation = Extract<HostedEscrowArm['armingDelegation'], { capability: 'scheduledChannelsDelivery' }>;
+type HostedDataViewPin = Readonly<{ dataViewId: string; revision: number }>;
+
+async function isCurrentHostedEscrowScope(
+    grant: HostedEscrowRequest | HostedEscrowArm,
+    input: Readonly<{ accountId: string; mlDsa65Pk: string; nowMs: number }>,
+): Promise<boolean> {
+    const { armingDelegation: delegation } = grant;
+    return delegation.delegate.kind === 'home' && delegation.delegate.keyId === grant.armingGrantId
+        && delegation.expiresAtMs > input.nowMs
+        && delegation.homeId === grant.homeId && delegation.accountId === input.accountId
+        && delegation.automationId === grant.automationId && delegation.templateVersion === grant.templateVersion
+        && delegation.armingGrantId === grant.armingGrantId
+        && (delegation.capability !== 'scheduledChannelsDelivery'
+            || delegation.sealedContentDigest === computeSha256HexDigest(grant.sealedContent))
+        && createCanonicalJsonSigningInput(delegation.resources) === createCanonicalJsonSigningInput(grant.resources)
+        && await verifyRestrictedArmingDelegationV1({ delegation, accountMlDsa65Pk: input.mlDsa65Pk });
+}
+
+async function readCurrentHostedDeliveryBindingInTx(tx: Tx, delegation: HostedDeliveryDelegation) {
+    const binding = await readHostedDataViewDeliveryBindingInTx(tx, delegation);
+    if (!binding || binding.connectionId !== delegation.connectionId
+        || binding.connectionRevision !== delegation.connectionRevision
+        || binding.destinationDigest !== delegation.destinationDigest) return null;
+    const [credential] = delegation.resources;
+    if (delegation.resources.length !== 1 || credential?.kind !== 'savedSecret'
+        || credential.ownerAccountId !== delegation.accountId || credential.resourceId !== binding.credentialResourceId
+        || credential.resourceRevision !== binding.credentialRevision) return null;
+    const row = await tx.pluginCollectionRow.findFirst({ where: {
+        accountId: delegation.accountId, pluginId: CONVERSATION_CORE_PLUGIN_ID_V1,
+        collectionId: CHANNEL_STATE_COLLECTION_ID, rowId: binding.connectionId,
+        revision: binding.connectionRevision, deletedAt: null,
+    }, select: { id: true } });
+    return row ? binding : null;
+}
+
+function hostedEscrowStoragePath(arm: Pick<HostedEscrowArm,
+    'homeId' | 'accountId' | 'automationId' | 'templateVersion' | 'armingGrantId' | 'sealedContent'>): string[] {
+    return ['storage', 'automation_hosted_escrow', arm.homeId, arm.accountId, arm.automationId,
+        String(arm.templateVersion), arm.armingGrantId, computeSha256HexDigest(arm.sealedContent)];
+}
+
+async function openHostedEscrowContent(arm: HostedEscrowArm): Promise<Uint8Array | null> {
+    let keys: Uint8Array;
+    try {
+        keys = decryptBytes(hostedEscrowStoragePath(arm), decodeBase64(arm.hostedEscrowSealedKeys));
+    } catch {
+        return null;
+    }
+    try {
+        if (keys.length !== 64) return null;
+        return await openMachineSecretGrantBoxV1({
+            sealedContent: arm.sealedContent, recipientXWingSeed: keys.subarray(32),
+            context: automationArmingGrantXWingContextV1(arm),
+        });
+    } finally {
+        keys.fill(0);
+    }
+}
+
+async function readHostedDeliveryMaterial(arm: HostedEscrowArm, delegation: HostedDeliveryDelegation) {
+    const plaintext = await openHostedEscrowContent(arm);
+    if (!plaintext) return null;
+    try {
+        const material = HostedTelegramDeliveryMaterialV1Schema.safeParse(JSON.parse(new TextDecoder().decode(plaintext)));
+        if (!material.success || material.data.connection.connectionId !== delegation.connectionId
+            || material.data.destination.connectionId !== delegation.connectionId
+            || computeSha256HexDigest(createCanonicalJsonSigningInput(material.data.destination)) !== delegation.destinationDigest) return null;
+        return material.data;
+    } catch {
+        return null;
+    } finally {
+        plaintext.fill(0);
+    }
+}
+
+/** Re-read the consented revision and sealed subject for the active Cloud delivery attempt. */
+export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    automationId: string;
+    dataViewId: string;
+    dataViewRevision: number;
+    now: Date;
+}>) {
+    if (!pqcWriterActivationEnabled) return null;
+    const { accountId, automationId, dataViewId, dataViewRevision, now } = input;
+    const automation = await tx.automation.findFirst({
+        where: { id: automationId, accountId, enabled: true, deletedAt: null,
+            cloudJobKind: 'data_view_run', cloudDataViewId: dataViewId, cloudDataViewRevision: dataViewRevision },
+        select: { templateVersion: true, armedWorkflowGrant: true },
+    });
+    const parsed = AccountArmedWorkflowGrantV1Schema.safeParse(automation?.armedWorkflowGrant);
+    if (!automation || !parsed.success || parsed.data.issuerMode !== 'hosted_escrow') return null;
+    const arm = parsed.data;
+    const delegation = arm.armingDelegation;
+    if (arm.accountId !== accountId || arm.automationId !== automationId || arm.templateVersion !== automation.templateVersion
+        || delegation.capability !== 'scheduledChannelsDelivery' || delegation.dataViewId !== dataViewId
+        || delegation.dataViewRevision !== dataViewRevision) return null;
+    const account = await readGrantAccountBindingInTx(tx, accountId, arm);
+    if (!account || account.tokenEpoch !== arm.tokenEpoch
+        || !await isCurrentHostedEscrowScope(arm, { accountId, mlDsa65Pk: account.mlDsa65Pk, nowMs: now.getTime() })) return null;
+    const binding = await readCurrentHostedDeliveryBindingInTx(tx, delegation);
+    if (!binding) return null;
+    const material = await readHostedDeliveryMaterial(arm, delegation);
+    return material && { ...material, resourceId: binding.credentialResourceId,
+        expectedRevision: binding.credentialRevision, armExpiresAt: new Date(delegation.expiresAtMs) };
+}
+
+async function prepareHostedEscrowKeys(
+    grant: Extract<AutomationArmingGrantV1, { issuerMode: 'hosted_escrow' }>,
+    accountId: string,
+    tokenEpoch: number,
+    retainedGrant: unknown,
+): Promise<HostedEscrowArm> {
+    const { hostedEscrowKeys, ...grantFields } = grant;
+    const delegateSeed = decodeBase64(hostedEscrowKeys.delegateSigningSeed, 'base64url');
+    const recipientSeed = decodeBase64(hostedEscrowKeys.recipientSeed, 'base64url');
+    const keys = new Uint8Array(delegateSeed.length + recipientSeed.length);
+    try {
+        const { mlDsa65Pk } = grant.armingDelegation.delegate;
+        if (encodeBase64(await deriveAccountMlDsa65PublicKey(delegateSeed), 'base64url') !== mlDsa65Pk) {
+            throw new AutomationValidationError('automation_rearm_required');
+        }
+        const recipient = await createXWingDraft11Recipient(recipientSeed);
+        recipient.secretKey.fill(0);
+        const armFields = { ...grantFields, accountId, tokenEpoch,
+            hostedEscrowRecipientDigest: computeSha256HexDigest(recipient.publicKey) };
+
+        const retained = AccountArmedWorkflowGrantV1Schema.safeParse(retainedGrant);
+        if (retained.success && retained.data.issuerMode === 'hosted_escrow') {
+            const { hostedEscrowSealedKeys, ...retainedFields } = retained.data;
+            if (createCanonicalJsonSigningInput(retainedFields) === createCanonicalJsonSigningInput(armFields)) {
+                return { ...armFields, hostedEscrowSealedKeys };
+            }
+        }
+
+        keys.set(delegateSeed);
+        keys.set(recipientSeed, delegateSeed.length);
+        return { ...armFields, hostedEscrowSealedKeys: encodeBase64(encryptBytes(hostedEscrowStoragePath(armFields), keys)) };
+    } finally {
+        keys.fill(0);
+        delegateSeed.fill(0);
+        recipientSeed.fill(0);
+    }
 }
 
 async function selectedResourceRefusalInTx(tx: Tx, accountId: string, selected: AutomationArmingGrantV1['resources']): Promise<
@@ -133,17 +293,27 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     scopeSessionId: string | null;
     templateCiphertext: string;
     templateVersion: number;
+    cloudDataView?: HostedDataViewPin | undefined;
     grant: AutomationArmingGrantV1;
+    termsAcceptance?: HostedTermsAcceptance;
+    retainedGrant?: unknown;
 }>): Promise<AccountArmedWorkflowGrantV1> {
     const { accountId, automationId, grant } = input;
-    const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(input.templateCiphertext);
-    const preset = recipe.kind === 'available' ? recipe.recipe.presetTarget : undefined;
-    if (!input.enabled || input.scopeSessionId !== null || !preset
-        || grant.homeId !== preset.homeId || grant.automationId !== automationId
-        || grant.templateVersion !== input.templateVersion) {
+    const delivery = grant.issuerMode === 'hosted_escrow' && grant.armingDelegation.capability === 'scheduledChannelsDelivery'
+        ? grant.armingDelegation : undefined;
+    const recipe = delivery ? null : parseAutomationStoredWorkflowDefinitionRecipeV2(input.templateCiphertext);
+    const preset = recipe?.kind === 'available' ? recipe.recipe.presetTarget : undefined;
+    if (!input.enabled || input.scopeSessionId !== null || grant.automationId !== automationId
+        || grant.templateVersion !== input.templateVersion
+        || (!delivery && (!preset || grant.homeId !== preset.homeId))) {
         throw new AutomationValidationError('automation_rearm_required');
     }
-    if (!preset.controllerMachineId || !await hasFullControllerInTx(tx, accountId, preset.controllerMachineId)) {
+    if (delivery && (input.cloudDataView?.dataViewId !== delivery.dataViewId
+        || input.cloudDataView.revision !== delivery.dataViewRevision)) {
+        throw new AutomationValidationError('automation_rearm_required');
+    }
+    if (grant.issuerMode !== 'hosted_escrow'
+        && (!preset?.controllerMachineId || !await hasFullControllerInTx(tx, accountId, preset.controllerMachineId))) {
         throw new AutomationValidationError('automation_controller_online_required');
     }
     const sealedLength = readCanonicalPaddedBase64DecodedLength(grant.sealedContent);
@@ -151,11 +321,33 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
         || decodeBase64(grant.sealedContent)[0] !== ENCRYPTED_DATA_KEY_OTHER_TAG) {
         throw new AutomationValidationError('automation_rearm_required');
     }
-    const tokenEpoch = await readGrantCredentialEpochInTx(tx, accountId, grant);
-    if (tokenEpoch === null) throw new AutomationValidationError('automation_rearm_required');
+    const account = await readGrantAccountBindingInTx(tx, accountId, grant);
+    if (account === null) throw new AutomationValidationError('automation_rearm_required');
     const resourceRefusal = await selectedResourceRefusalInTx(tx, accountId, grant.resources);
     if (resourceRefusal !== null) throw new AutomationValidationError(resourceRefusal);
-    return { ...grant, accountId, tokenEpoch };
+
+    if (grant.issuerMode === 'hosted_escrow') {
+        if (!delivery || !pqcWriterActivationEnabled || !hasActiveServerSealingKey()
+            || !await isCurrentHostedEscrowScope(grant, { accountId, mlDsa65Pk: account.mlDsa65Pk, nowMs: Date.now() })) {
+            throw new AutomationValidationError('automation_rearm_required');
+        }
+        const binding = await readCurrentHostedDeliveryBindingInTx(tx, delivery);
+        if (!binding) throw new AutomationValidationError('automation_resource_consent_required');
+        const pin = await readOwnedHostedCredentialPinInTx(tx, {
+            requesterAccountId: accountId, resourceId: binding.credentialResourceId, purpose: 'telegram_automation_result',
+        });
+        if (!pin.ok || pin.value.revision !== binding.credentialRevision) {
+            throw new AutomationValidationError('automation_resource_consent_required');
+        }
+        await acceptHostedTermsOptInInTx(tx, { accountId, context: 'hosted_secret_delegation',
+            acceptance: input.termsAcceptance, env: process.env });
+        const arm = await prepareHostedEscrowKeys(grant, accountId, account.tokenEpoch, input.retainedGrant);
+        if (!await readHostedDeliveryMaterial(arm, delivery)) {
+            throw new AutomationValidationError('automation_rearm_required');
+        }
+        return arm;
+    }
+    return { ...grant, accountId, tokenEpoch: account.tokenEpoch };
 }
 
 const rearmRequired = { status: 'automation_rearm_required' } as const;
@@ -182,7 +374,6 @@ export async function withdrawQueuedArmedWorkflowStartsInTx(
         });
     }
 }
-
 
 export type AutomationArmingRunPinV1 = Readonly<{
     homeId: string;
@@ -252,7 +443,7 @@ export async function readArmedWorkflowStartForRunInTx(
     }
 
     const parsed = AccountArmedWorkflowGrantV1Schema.safeParse(row.armedWorkflowGrant);
-    if (!parsed.success) return rearmRequired;
+    if (!parsed.success || parsed.data.issuerMode === 'hosted_escrow') return rearmRequired;
     const grant = parsed.data;
     const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(row.templateCiphertext);
     if (grant.accountId !== accountId || grant.automationId !== run.automationId || grant.templateVersion !== row.templateVersion
@@ -273,7 +464,7 @@ export async function readArmedWorkflowStartForRunInTx(
         return rearmRequired;
     }
     if (!await hasFullControllerInTx(tx, accountId, preset.controllerMachineId, placement?.controllerInstallationId)
-        || await readGrantCredentialEpochInTx(tx, accountId, grant) !== grant.tokenEpoch
+        || (await readGrantAccountBindingInTx(tx, accountId, grant))?.tokenEpoch !== grant.tokenEpoch
         || await selectedResourceRefusalInTx(tx, accountId, grant.resources) !== null) return rearmRequired;
 
     const [accountCurrentness, trigger] = await Promise.all([

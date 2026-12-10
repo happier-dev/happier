@@ -4,7 +4,8 @@ import type {
 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { PluginWebhookTelegramStatusNoticeBindingV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
-import type { Tx } from '@/storage/inTx';
+import type { CloudDataViewClaim } from '@/app/automations/automationCloudClaimService';
+import { inTx, type Tx } from '@/storage/inTx';
 
 const ADMITTED_SECRET_USE_BRAND = Symbol('happier.savedSecrets.admittedSecretUse');
 
@@ -366,4 +367,39 @@ export async function mintDataViewSecretUseInTx(
         bindingId: view.id, workerIdentity: input.workerIdentity,
         expiresAt: input.expiresAt, now: input.now ?? new Date(),
     });
+}
+
+/** Open a Telegram credential only for the current consented, leased View occurrence. */
+export async function acquireHostedChannelsDelivery(input: Readonly<{ claim: CloudDataViewClaim; workerId: string }>) {
+    const { claim, workerId } = input;
+    const [{ readActiveCloudDataViewLeaseInTx }, { readCurrentHostedChannelsArmInTx },
+        { acquireWorkflowPublicationLocksInTx }, { readHostedWorkerSavedSecretInTx }] = await Promise.all([
+        import('@/app/automations/automationCloudClaimService'),
+        import('@/app/automations/automationArmingGrant'),
+        import('@/app/workflows/acquireWorkflowPublicationLocksInTx'),
+        import('./savedSecretResourceService'),
+    ]);
+    return await inTx(async tx => {
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: claim.requesterAccountId,
+            automationIds: [claim.automationId], runIds: [claim.runId] });
+        const now = new Date();
+        const leaseExpiresAt = await readActiveCloudDataViewLeaseInTx(tx, { claim, workerId, now });
+        if (!leaseExpiresAt) return null;
+        const arm = await readCurrentHostedChannelsArmInTx(tx, {
+            accountId: claim.requesterAccountId, automationId: claim.automationId,
+            dataViewId: claim.dataViewId, dataViewRevision: claim.dataViewRevision, now,
+        });
+        if (!arm) return null;
+        const { connection, destination, armExpiresAt, ...credential } = arm;
+        const admitted = createAdmittedSecretUse({
+            ...credential, domainOwner: 'data_view', requesterAccountId: claim.requesterAccountId,
+            service: 'always_on', purpose: 'telegram_automation_result', jobId: claim.runId,
+            bindingId: claim.dataViewId, workerIdentity: workerId, now: new Date(),
+            expiresAt: armExpiresAt < leaseExpiresAt ? armExpiresAt : leaseExpiresAt,
+        });
+        if (!admitted.ok) return null;
+        const secret = await readHostedWorkerSavedSecretInTx(tx, admitted.value);
+        if (!secret.ok) return null;
+        return { connection, destination, secretValue: secret.value.secretValue };
+    }, { transactionClass: 'hosted-channels-delivery-credential' });
 }

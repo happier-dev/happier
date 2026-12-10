@@ -304,6 +304,29 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
     return null;
 }
 
+export type CloudDataViewClaim = Extract<CloudAutomationClaim, { jobKind: 'data_view_run' }>;
+
+/** Re-read the exact running attempt at the point it requests authority for an outward effect. */
+export async function readActiveCloudDataViewLeaseInTx(tx: Tx, input: Readonly<{
+    claim: CloudDataViewClaim;
+    workerId: string;
+    now: Date;
+}>): Promise<Date | null> {
+    const { claim, workerId, now } = input;
+    const run = await tx.automationRun.findFirst({
+        where: {
+            id: claim.runId, accountId: claim.requesterAccountId, automationId: claim.automationId,
+            cloudJobKind: claim.jobKind, cloudDataViewId: claim.dataViewId, cloudDataViewRevision: claim.dataViewRevision,
+            causeKind: 'trigger', causeTriggerKind: 'schedule', triggerId: claim.triggerId,
+            causeTriggerRevision: claim.causeTriggerRevision, causeScheduledFor: new Date(claim.causeScheduledFor),
+            occurrenceKey: claim.occurrenceKey, attempt: claim.attempt, claimedByWorkerId: workerId,
+            state: 'running', leaseExpiresAt: workerLeaseActiveWhere(now),
+        },
+        select: { leaseExpiresAt: true },
+    });
+    return run?.leaseExpiresAt ?? null;
+}
+
 export async function heartbeatCloudAutomationRun(params: { runId: string; workerId: string; attempt: number }): Promise<boolean> {
     const now = new Date();
     const updated = await db.automationRun.updateMany({ where: { id: params.runId, cloudJobKind: { not: null },

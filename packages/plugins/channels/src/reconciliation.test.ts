@@ -11,6 +11,7 @@ import {
   readConversationBindingInputModesNoLongerDeliverable,
   readConversationProviderConnectionForCaller,
   readConversationProviderConnectionForInvocation,
+  projectHostedChannelsDeliveryConnection,
   type ConversationReconciliationConnectionStateV1,
 } from './reconciliation.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
@@ -87,6 +88,29 @@ function reconciliationConnectionStateBase() {
 }
 
 describe('Conversation provider reconciliation', () => {
+  it('projects only the current provider input for the selected hosted delivery connection', () => {
+    const authority = {
+      ...reconciliationConnectionStateBase(),
+      providerContributionSelection: { contributionId: 'discord-provider' },
+      providerSetupInput: { unrelatedSetupFlag: true },
+      routingIdentityKey: 'r'.repeat(43),
+      integrationPrincipal: { id: 'discord:application-1' },
+    };
+    const scope = { connectionId: 'selected', connectionRevision: 7, providerPluginId: authority.providerPluginId };
+    const row = { rowId: scope.connectionId, revision: 7, value: createCurrentConversationConnectionFixture({
+      connectionId: scope.connectionId, authority, transport: { kind: 'socket' },
+    }) };
+    expect(projectHostedChannelsDeliveryConnection(row, scope)).toEqual({
+      v: 1, connectionId: scope.connectionId, providerConnectionKey: authority.providerConnectionKey,
+      providerConfigVersion: 1, providerConfig: authority.providerConfig, credentialRef: null,
+    });
+    expect(projectHostedChannelsDeliveryConnection({ ...row, revision: 8 }, scope)).toBeNull();
+    expect(projectHostedChannelsDeliveryConnection({ ...row, rowId: 'sibling' }, scope)).toBeNull();
+    expect(projectHostedChannelsDeliveryConnection(row, { ...scope, providerPluginId: 'another.provider' })).toBeNull();
+    const disabled = createCurrentConversationConnectionFixture({ connectionId: scope.connectionId, authority, enabled: false });
+    expect(projectHostedChannelsDeliveryConnection({ ...row, value: disabled }, scope)).toBeNull();
+  });
+
   it('reads only one connection scope and keeps a provider reconciliation linear at 50 connections / 500 bindings', async () => {
     const collection = new MemoryCollection();
     const authority = {

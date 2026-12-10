@@ -97,6 +97,34 @@ async function fixture() {
 }
 
 describe('hosted Restricted Run grant origin', () => {
+    it('authenticates one scheduled Channels destination without granting Restricted enrollment', async () => {
+        const input = await fixture();
+        const scope = {
+            v: 1, homeId: input.scope.homeId, accountId: input.scope.accountId,
+            automationId: 'auto_00000000000000000000000000', templateVersion: 1,
+            armingGrantId: '00000000-0000-4000-8000-000000000001',
+            resources: [{ kind: 'savedSecret', ownerAccountId: 'owner', resourceId: 'telegram', resourceRevision: 7 }],
+            expiresAtMs: Date.UTC(2026, 11, 9, 23), capability: 'scheduledChannelsDelivery',
+            delegate: { kind: 'home', keyId: '00000000-0000-4000-8000-000000000001',
+                mlDsa65Pk: key(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(17))) },
+            dataViewId: 'view', dataViewRevision: 3, connectionId: 'connection', connectionRevision: 4,
+            destinationDigest: computeSha256HexDigest('destination'), sealedContentDigest: computeSha256HexDigest(input.sealedContent),
+        } as const;
+        const statement = new TextEncoder().encode(createCanonicalJsonSigningInput({
+            domain: 'happier:restricted-arming-delegation:v1', scope,
+        }));
+        const accountSignature = key(await signInitialAccountMlDsa65Proof(statement, input.recoverySecret, randomBytes));
+        const delegation = { ...scope, accountSignature };
+        const verify = (candidate: unknown) => contract.verifyRestrictedArmingDelegationV1({
+            delegation: candidate, accountMlDsa65Pk: input.accountMlDsa65Pk,
+        });
+        expect(await verify(delegation)).toBe(true);
+        expect(await verify({ ...delegation, dataViewRevision: 4 })).toBe(false);
+        expect(await verify({ ...delegation, connectionId: 'another-connection' })).toBe(false);
+        expect(await verify({ ...delegation, destinationDigest: computeSha256HexDigest('another-destination') })).toBe(false);
+        expect(contract.RestrictedArmingDelegationV1Schema.safeParse(delegation).success).toBe(false);
+    });
+
     it('requires the current controller installation to authenticate the exact per-arm key before the Account signs', async () => {
         const input = await fixture();
         const privateKey = deriveEd25519KeyPair(new Uint8Array(32).fill(17));

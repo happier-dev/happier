@@ -12114,6 +12114,14 @@ that supply it require the matching strict runtime event reader. The Session
 host consumes the correlation before publishing the boundary. Existing
 provider-turn events and persisted checkpoints keep their shapes.
 
+The unreleased scheduled Channels arm adds a `scheduledChannelsDelivery`
+subject inside the existing Home escrow grant on the Automation definition.
+Issuance requires an exact matching hosted View consent. The subject pins the
+View and Channels connection revisions, destination digest, Saved Secret
+revision, and the digest of the sealed delivery material. Existing
+Restricted Workflow readers keep their original subject. Hosts and writers
+must use matching Protocol builds to use the new arm.
+
 The unreleased 0.3 Analytics Views hosted-consent Action takes a closed request
 with the Artifact's exact `viewRef`, explicit Cloud source and database-login
 consent, and the current Cloud Terms acceptance when required. Analytics Views

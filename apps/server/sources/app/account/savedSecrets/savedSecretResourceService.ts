@@ -1378,7 +1378,9 @@ export async function readHostedWorkerMaterialInTx(
         emitHostedWorkerSecretAudit(admitted, { outcome: 'admission_expired' });
         return { ok: false, error: 'admission_expired' };
     }
-    return await readConsentedHostedWorkerSavedSecretInTx(tx, admitted, options?.authentication);
+    return await readConsentedHostedWorkerSavedSecretInTx(tx, admitted, options?.authentication, {
+        ownerOnly: admitted.purpose === 'telegram_automation_result',
+    });
 }
 
 export async function readHostedWorkerSavedSecretInTx(
@@ -1797,7 +1799,7 @@ async function writeSavedSecretResourceInTx(
             ? input.storedContent.v.hostedWorkerConsents : undefined;
         if (!consents?.length || consents.some(grant => grant.service !== 'always_on'
             || (grant.purpose !== 'api_deploy' && grant.purpose !== 'data_view_query'
-                && !grant.purpose.startsWith('growth_')))
+                && grant.purpose !== 'telegram_automation_result' && !grant.purpose.startsWith('growth_')))
             || recipients.length || teams.length || groups.length) return { ok: false, error: "account_mode_mismatch" };
     }
     if (!await acceptNewHostedWorkerConsentsInTx(tx, input)) return { ok: false, error: 'terms_acceptance_required' };

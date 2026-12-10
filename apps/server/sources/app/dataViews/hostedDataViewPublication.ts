@@ -3,10 +3,10 @@ import { computeSavedDatabaseQueryContentDigestV1, type SavedDatabaseQueryRefV1,
 import type { DatabaseStatementV1 } from '@happier-dev/plugin-sdk/database';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
 import { acquireArtifactPublicationLocksInTx, resolveArtifactAccessInTx, resolveArtifactAccessWithTimestampsInTx } from '@/app/artifacts/artifactAccessService';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import type { HostedDataViewPublishInputV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { HostedDataViewDeliveryBindingV1Schema, type HostedDataViewPublishInputV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 
 type DatabaseSource = Readonly<{
@@ -42,6 +42,20 @@ type PublicationResult = Readonly<{ ok: true; id: string; revision: number }>
 
 const ROW_LIMIT = 1000;
 const OUTPUT_BYTES_LIMIT = 65536;
+
+/** A delivery binding is usable only on its present-person consented View revision. */
+export async function readHostedDataViewDeliveryBindingInTx(tx: Tx, input: Readonly<{
+    accountId: string; dataViewId: string; dataViewRevision: number;
+}>) {
+    const view = await tx.dataView.findFirst({
+        where: { accountId: input.accountId, id: input.dataViewId, revision: input.dataViewRevision, invalidatedAt: null },
+        select: { sourceRef: true, consentedAt: true },
+    });
+    if (!view?.consentedAt || !view.sourceRef || typeof view.sourceRef !== 'object'
+        || Array.isArray(view.sourceRef)) return null;
+    const binding = HostedDataViewDeliveryBindingV1Schema.safeParse(view.sourceRef.deliveryBinding);
+    return binding.success ? binding.data : null;
+}
 
 /** Publishes a client-admitted definition to the Cloud after its explicit consent. */
 export async function publishHostedDataView(input: PublishHostedDataViewInput, env = process.env): Promise<PublicationResult> {

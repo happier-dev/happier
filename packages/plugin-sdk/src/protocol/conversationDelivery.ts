@@ -9,7 +9,7 @@ import {
 } from './protocolFacade.js';
 
 export { AUTOMATION_CONVERSATION_ADMIT_REFUSAL_REASONS_V1 } from '@happier-dev/protocol/automations/automationConversationAdmitRefusalReasonsV1';
-export { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
+export { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 
 // Shared V1 provider outcomes for Channels and Email Transports.
 export const MAX_CONVERSATION_ENDPOINT_STABLE_ID_UTF8_BYTES = 512;

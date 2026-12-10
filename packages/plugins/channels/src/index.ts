@@ -1,4 +1,5 @@
 export { activate } from './activate.js';
+export { projectHostedChannelsDeliveryConnection } from './reconciliation.js';
 export {
   CHANNELS_PLUGIN,
   PLUGIN_MANIFEST,

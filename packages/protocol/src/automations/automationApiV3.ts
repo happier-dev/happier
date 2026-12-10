@@ -1,8 +1,9 @@
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
-import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
+import { AutomationArmingDelegationV1Schema, AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
 import { HomeMonitorDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1 } from '../deployments/healthCheckV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
+import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 import { AutomationTriggerReferenceV1Schema } from './automationTriggerIdentity.js';
 import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema } from './automationEventSetupResultV1.js';
 import { AutomationTriggerActionIdV1Schema, AutomationActionPhaseV1Schema } from './automationActionIdentityV1.js';
@@ -251,7 +252,7 @@ export type AutomationCloudDataViewTarget = z.infer<typeof AutomationCloudDataVi
 
 export { AutomationArmingResourceV1Schema };
 
-export const AutomationArmingGrantV1Schema = lazyZodSchema(() => z.strictObject({
+const automationArmingGrantFields = () => ({
   v: z.literal(1),
   homeId: IDENTIFIER_SCHEMA,
   automationId: asProtocolZod(AutomationIdV1Schema),
@@ -260,14 +261,48 @@ export const AutomationArmingGrantV1Schema = lazyZodSchema(() => z.strictObject(
   recipientBindingDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)),
   resources: z.array(AutomationArmingResourceV1Schema),
   sealedContent: IDENTIFIER_SCHEMA,
-}));
+});
+
+const hostedEscrowArmingFields = () => ({
+  issuerMode: z.literal('hosted_escrow'),
+  armingDelegation: AutomationArmingDelegationV1Schema,
+});
+
+export const AutomationArmingGrantV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    ...automationArmingGrantFields(),
+    issuerMode: z.optional(z.never()),
+  }),
+  z.strictObject({
+    ...automationArmingGrantFields(),
+    ...hostedEscrowArmingFields(),
+    hostedEscrowKeys: z.strictObject({
+      delegateSigningSeed: z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)),
+      recipientSeed: z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)),
+    }),
+  }),
+]));
 export type AutomationArmingGrantV1 = z.infer<typeof AutomationArmingGrantV1Schema>;
 
-export const AccountArmedWorkflowGrantV1Schema = lazyZodSchema(() => z.extend(AutomationArmingGrantV1Schema, {
+const accountArmedWorkflowGrantFields = () => ({
+  ...automationArmingGrantFields(),
   accountId: IDENTIFIER_SCHEMA,
   tokenEpoch: z.number().check(z.int(), z.nonnegative()),
-  armingDelegation: z.optional(RestrictedArmingDelegationV1Schema),
-}));
+});
+
+export const AccountArmedWorkflowGrantV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    ...accountArmedWorkflowGrantFields(),
+    issuerMode: z.optional(z.never()),
+    armingDelegation: z.optional(RestrictedArmingDelegationV1Schema),
+  }),
+  z.strictObject({
+    ...accountArmedWorkflowGrantFields(),
+    ...hostedEscrowArmingFields(),
+    hostedEscrowSealedKeys: IDENTIFIER_SCHEMA,
+    hostedEscrowRecipientDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
+  }),
+]));
 export type AccountArmedWorkflowGrantV1 = z.infer<typeof AccountArmedWorkflowGrantV1Schema>;
 
 /** The requesting Account seals this arm before writing the Automation definition. */
@@ -281,6 +316,7 @@ export function automationArmingGrantXWingContextV1(input: Pick<AccountArmedWork
 const AutomationDefinitionCreateRequestBaseSchema = lazyZodSchema(() => z.strictObject({
   ...automationDefinitionDispatchFields(),
   restrictedArmingGrant: z.optional(AutomationArmingGrantV1Schema),
+  termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
   automationId: asProtocolZod(AutomationIdV1Schema),
   name: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   description: z.optional(z.nullable(z.string().check(z.maxLength(2_000)))),
@@ -423,6 +459,7 @@ export type AutomationTriggerReconcileNewItem = z.infer<
 export const AutomationDefinitionReconcileRequestSchema = lazyZodSchema(() => z.strictObject({
   ...automationDefinitionDispatchFields(),
   restrictedArmingGrant: z.optional(AutomationArmingGrantV1Schema),
+  termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
   expectedTemplateVersion: z.number().check(z.int(), z.nonnegative(), z.int()),
   name: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   description: z.nullable(z.string().check(z.maxLength(2_000))),

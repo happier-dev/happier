@@ -10,6 +10,7 @@ import {
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, type PluginCollectionQuery } from '@happier-dev/plugin-sdk/collections';
 import type {
   ConversationEndpointAudienceV1,
+  ConversationProviderConnectionInputV1,
   ConversationProviderConnectionReadInputV1,
   ConversationProviderConnectionReadResultV1,
   ConversationProviderConnectionReconciliationSnapshotV1,
@@ -225,6 +226,19 @@ function requiresFullSharedMessageContent(
   ));
 }
 
+function projectProviderConnectionInput(
+  connection: ConversationReconciliationConnectionStateV1,
+): ConversationProviderConnectionInputV1 {
+  return {
+    v: connection.v,
+    connectionId: connection.connectionId,
+    providerConnectionKey: connection.providerConnectionKey,
+    providerConfigVersion: connection.providerConfigVersion,
+    providerConfig: connection.providerConfig,
+    credentialRef: connection.credentialRef,
+  };
+}
+
 /**
  * The sole list/read projection gate. The persisted current row and the
  * immediate host-stamped caller must carry the same Home/Machine/plugin route;
@@ -240,30 +254,14 @@ function projectReconciliationSnapshotForVerifiedConnection(
   connection: ConversationReconciliationConnectionStateV1,
   derivedDemand: boolean,
 ): ConversationProviderConnectionReconciliationSnapshotV1 {
-  if (connection.deletionState === 'none') return {
-    v: connection.v,
-    connectionId: connection.connectionId,
-    providerConnectionKey: connection.providerConnectionKey,
-    providerConfigVersion: connection.providerConfigVersion,
-    providerConfig: connection.providerConfig,
-    credentialRef: connection.credentialRef,
+  const snapshot = {
+    ...projectProviderConnectionInput(connection),
     authorityEpoch: connection.authorityEpoch,
-    enabled: connection.enabled,
-    deletionState: 'none',
     requiresFullSharedMessageContent: derivedDemand,
   };
-  return {
-    v: connection.v,
-    connectionId: connection.connectionId,
-    providerConnectionKey: connection.providerConnectionKey,
-    providerConfigVersion: connection.providerConfigVersion,
-    providerConfig: connection.providerConfig,
-    credentialRef: connection.credentialRef,
-    authorityEpoch: connection.authorityEpoch,
-    enabled: false,
-    deletionState: connection.deletionState,
-    requiresFullSharedMessageContent: derivedDemand,
-  };
+  return connection.deletionState === 'none'
+    ? { ...snapshot, enabled: connection.enabled, deletionState: 'none' }
+    : { ...snapshot, enabled: false, deletionState: connection.deletionState };
 }
 
 function projectReconciliationSnapshotForCaller(
@@ -330,6 +328,18 @@ function connectionStateFromCollectionValue(
     connectionId: row['connection-id'],
     v: row.v,
   };
+}
+
+/** Project one already schema-validated Collection row selected by the hosted delivery binding. */
+export function projectHostedChannelsDeliveryConnection(
+  row: Readonly<{ rowId: string; revision: number; value: JsonValue }>,
+  scope: Readonly<{ connectionId: string; connectionRevision: number; providerPluginId: string }>,
+): ConversationProviderConnectionInputV1 | null {
+  if (row.rowId !== scope.connectionId || row.revision !== scope.connectionRevision) return null;
+  const connection = connectionStateFromCollectionValue(row.value);
+  if (!connection || connection.connectionId !== scope.connectionId || connection.providerPluginId !== scope.providerPluginId
+    || !connection.enabled || connection.deletionState !== 'none') return null;
+  return projectProviderConnectionInput(connection);
 }
 
 function bindingPolicyFromCollectionValue(

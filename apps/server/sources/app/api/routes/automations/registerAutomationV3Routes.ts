@@ -89,6 +89,7 @@ import {
 } from "@/app/automations/automationReplyHandoffService";
 import type { AutomationListItem, AutomationPatchInput, AutomationRunItem } from "@/app/automations/automationTypes";
 import { requirePresentUser } from "../../utils/requirePresentUser";
+import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
@@ -357,6 +358,7 @@ export function registerAutomationV3Routes(
                 accountId: request.userId,
                 io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
+                termsAcceptance: body.termsAcceptance,
                 input: {
                     automationId: body.automationId,
                     name: body.name,
@@ -383,6 +385,7 @@ export function registerAutomationV3Routes(
             const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness);
             return reply.send({ ...detail, ...(managedGithubRepositoryHooks ? { managedGithubRepositoryHooks } : {}) });
         } catch (error) {
+            if (error instanceof HostedTermsOptInRequiredError) return reply.code(409).send({ error: 'terms_acceptance_required' });
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);
             }
@@ -489,6 +492,7 @@ export function registerAutomationV3Routes(
                 ...(managedGithubRepositoryHookRemovalError ? { managedGithubRepositoryHookRemovalError } : {}),
             });
         } catch (error) {
+            if (error instanceof HostedTermsOptInRequiredError) return reply.code(409).send({ error: 'terms_acceptance_required' });
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);
             }

@@ -5,6 +5,15 @@ import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 const id = z.string().check(z.minLength(1));
 const positiveInt = z.number().check(z.int(), z.positive());
 
+export const HostedDataViewDeliveryBindingV1Schema = z.strictObject({
+  connectionId: id,
+  connectionRevision: positiveInt,
+  destinationDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
+  credentialResourceId: id,
+  credentialRevision: positiveInt,
+});
+export type HostedDataViewDeliveryBindingV1 = z.infer<typeof HostedDataViewDeliveryBindingV1Schema>;
+
 export const HOSTED_DATA_VIEW_PUBLISH_PATH_V1 = '/v3/data-views/hosted' as const;
 export const HOSTED_DATA_VIEW_INVALIDATE_PATH_V1 = '/v3/data-views/hosted/invalidate' as const;
 export const HOSTED_DATA_VIEW_RESULT_PATH_V1 = '/v3/data-views/hosted/runs/:runId/result' as const;

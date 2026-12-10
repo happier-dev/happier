@@ -88,6 +88,7 @@ import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecy
 import { validateAutomationRunLifecycleSourceTx } from "./automationRunLifecycleAdmission";
 import { admitAutomationRunTx, causeCarriesOccurrenceEvidence } from "./automationRunAdmissionService";
 import { resolveAutomationPresetPoolSelections } from "./automationPresetPoolSelection";
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { AutomationPresetPoolSelection } from "./automationPresetPoolSelection";
 import { ManagedRefusalCodeV1Schema } from "@happier-dev/protocol/machines/managed/managedRefusalCodeV1";
 import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
@@ -1166,6 +1167,7 @@ async function tryRejoinAutomationCreateTx(params: Readonly<{
     authentication?: DeploymentAuthentication;
     input: AutomationCurrentUpsertInput;
     skipLocks?: boolean;
+    termsAcceptance?: HostedTermsAcceptance;
     accountFence?: Extract<AccountEncryptionTransitionFenceResult, { status: "ready" }>;
 }>): Promise<AutomationListItem | null> {
     if (!params.skipLocks) {
@@ -1203,6 +1205,7 @@ async function tryRejoinAutomationCreateTx(params: Readonly<{
             accountId: params.accountId, automationId: existing.id, enabled: existing.enabled,
             scopeSessionId: existing.scopeSessionId, templateCiphertext: existing.templateCiphertext,
             templateVersion: existing.templateVersion, grant: requestedGrant,
+            cloudDataView: params.input.cloudDataView, termsAcceptance: params.termsAcceptance, retainedGrant: armedWorkflowGrant,
         });
         if (createCanonicalJsonSigningInput(armedWorkflowGrant) !== createCanonicalJsonSigningInput(expected)) {
             throw new AutomationDefinitionCreateConflictError();
@@ -5146,6 +5149,7 @@ const automationScalarSelect = {
 export async function createAutomationInTx(tx: Tx, params: Readonly<{
     accountId: string;
     authentication?: DeploymentAuthentication;
+    termsAcceptance?: HostedTermsAcceptance;
     input: AutomationUpsertInput;
     serverIdentityId?: string | null;
     newbornSession?: AutomationSessionBirthContext;
@@ -5196,6 +5200,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             accountId: params.accountId,
             authentication: params.authentication,
             input: currentUpsert,
+            termsAcceptance: params.termsAcceptance,
             skipLocks: true,
         });
         if (rejoined) return rejoined;
@@ -5345,7 +5350,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         ? await prepareArmedWorkflowGrantInTx(tx, {
             accountId: params.accountId, automationId, enabled: params.input.enabled,
             scopeSessionId: params.input.scopeSessionId ?? null, templateCiphertext: definition.templateCiphertext,
-            templateVersion: 1, grant: currentUpsert.restrictedArmingGrant,
+            templateVersion: 1, cloudDataView, grant: currentUpsert.restrictedArmingGrant, termsAcceptance: params.termsAcceptance,
         })
         : undefined;
     const created = await tx.automation.create({
@@ -5499,6 +5504,7 @@ async function prepareAutomationCrudPoolSelections(params: AutomationCrudPoolPre
 export async function createAutomation(params: AutomationCrudPoolPreflight & {
     accountId: string;
     authentication?: DeploymentAuthentication;
+    termsAcceptance?: HostedTermsAcceptance;
     input: AutomationUpsertInput;
 }): Promise<AutomationListItem> {
     const triggerInputs = resolveAutomationCreateTriggerInputs(params.input);
@@ -5547,6 +5553,7 @@ export async function createAutomation(params: AutomationCrudPoolPreflight & {
             accountId: params.accountId,
             authentication: params.authentication,
             input: currentInput,
+            termsAcceptance: params.termsAcceptance,
         }), {
             isolationLevel: "ReadCommitted",
             transactionClass: "automation-definition-create-rejoin",
@@ -6362,7 +6369,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             ? await prepareArmedWorkflowGrantInTx(tx, {
                 accountId: params.accountId, automationId: existing.id, enabled: params.input.enabled,
                 scopeSessionId: effectiveAutomation.scopeSessionId, templateCiphertext: effectiveAutomation.templateCiphertext,
-                templateVersion: revisionUpdate.templateVersion, grant: params.input.restrictedArmingGrant,
+                templateVersion: revisionUpdate.templateVersion, cloudDataView, grant: params.input.restrictedArmingGrant,
+                termsAcceptance: params.input.termsAcceptance,
             })
             : prismaRuntime.DbNull;
         await withdrawQueuedArmedWorkflowStartsInTx(tx, { accountId: params.accountId, automationId: existing.id, now });

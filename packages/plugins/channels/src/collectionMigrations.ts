@@ -2,10 +2,12 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountCollectionMigration } from '@happier-dev/plugin-sdk/collections';
 import { PluginMachineExecutionOriginV1Schema, getPluginMachineExecutionRouting } from '@happier-dev/plugin-sdk/actions';
 import { arePluginMachineExecutionOriginsEqual } from '@happier-dev/plugin-sdk';
+import { CHANNEL_STATE_COLLECTION_ID } from '@happier-dev/plugin-sdk/protocol';
 import { ConversationProviderConnectionStopInputV1Schema, conversationConnectionWebhookSourceInstanceIdV1 } from '@happier-dev/channels-protocol/v1';
 
+export { CHANNEL_STATE_COLLECTION_ID };
+
 /** Canonical Data contribution identifiers; never publish camelCase aliases. */
-export const CHANNEL_STATE_COLLECTION_ID = 'channel-state';
 export const CHANNEL_DELIVERIES_COLLECTION_ID = 'channel-deliveries';
 export const CHANNEL_STATE_MIGRATIONS_ARTIFACT_ID = 'channel-state-migrations';
 

@@ -93,6 +93,7 @@ export const HostedWorkerSecretPurposeV1Schema = z.enum([
   'voice_mint',
   'webhook_ingress',
   'channel_status_notice',
+  'telegram_automation_result',
   'cloud_machine_wake',
   'api_deploy',
   'data_view_query',

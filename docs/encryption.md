@@ -4512,6 +4512,15 @@ in this alpha handoff. For a selected resource shared by another Account, arming
 requires automation consent on the applicable Saved Secret share or the pinned
 brokered Team Credential share. Home rechecks that consent before the next start.
 
+For the planned scheduled Telegram delivery, the existing hosted View publication
+records consent for the exact View revision, destination and owned Saved Secret
+revision. The existing Automation write verifies a signed Channels subject for that
+consent. Its Home-keyring-protected escrow holds the selected connection projection
+and route. Before opening the credential, Home rechecks the active Cloud Run lease,
+the View consent, the arm and the current connection row revision. Withdrawing
+consent or the arm refuses further delivery acquisitions, and a new View revision
+requires fresh consent. The delivery material is accessible to the Home server.
+
 Terminal pairings that advertise support in the authenticated installation candidate can
 receive an Account ML-DSA-65 public key inside the sealed terminal provisioning response.
 The terminal keeps that pin only with the matching Account-signed installation binding.
