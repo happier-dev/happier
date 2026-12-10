@@ -197,17 +197,12 @@ async function startP04ComposerSession(params: Readonly<{
         `${uiBaseUrl}/machines/${encodeURIComponent(machineId)}?serverId=${encodeURIComponent(serverId)}&happier_hmr=0`,
         180_000,
     );
-    const agentsRow = page.getByTestId('machine-page-row-agents');
-    await expect(agentsRow).toBeVisible({ timeout: 60_000 });
-    await agentsRow.click();
+    // The Overview's Setup tile opens the Agents & tools tab in place; the page header (Start session) stays on every tab.
+    const agentsTile = page.getByTestId('machine-setup-tile-agents');
+    await expect(agentsTile).toBeVisible({ timeout: 60_000 });
+    await agentsTile.click();
     await expect(page.getByTestId('machine-agents.checkAgain')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('machine-agents.claude')).toContainText(/Ready/i, { timeout: 60_000 });
-    const subPageBack = page.getByTestId('machine-sub-page-back-agents');
-    if ((await subPageBack.count()) > 0) {
-        await subPageBack.click();
-    } else {
-        await page.goBack();
-    }
     const startSession = page.getByTestId('machine-detail-start-session');
     await expect(startSession).toBeEnabled({ timeout: 60_000 });
     await startSession.click();
