@@ -67,7 +67,7 @@ export interface SessionHostBridgeContract {
   resolveContinueWithReplayBackendTarget(params: Readonly<{
     agent?: string;
     backendTarget?: BackendTargetRefV2Input | null;
-  }>): ContinueWithReplayBackendTargetResolution;
+  }>): Promise<ContinueWithReplayBackendTargetResolution>;
   resolveSessionForkBackendTarget(
     params: SessionForkBackendTargetParams,
   ): Promise<SessionForkBackendTargetResolution>;

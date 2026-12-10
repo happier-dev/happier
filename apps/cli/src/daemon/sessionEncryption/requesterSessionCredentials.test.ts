@@ -58,7 +58,7 @@ import { createRequesterSessionRuntimeContext } from './createRequesterSessionRu
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import type { TrackedSession } from '../types';
-import { createSessionLifecycleRpcActionExecutor } from '@/rpc/handlers/sessionLifecycle';
+import { createSessionLifecycleRpcActionExecutor } from '@/rpc/handlers/sessionLifecycleActionExecutor';
 import * as sessionLifecycleRpc from '@/rpc/handlers/sessionLifecycle';
 import { sealSessionRequesterHandoffPreflightBootstrapRpcRequestV1, sealExternalActionRequesterAccountContextV1, sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createForkSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createForkSessionLifecycleActionHandler';
@@ -2159,7 +2159,7 @@ describe('requester Session lifecycle custody', () => {
     runtimeFixture ??= await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
     const bridge = getSessionHostBridge();
-    expect(bridge.resolveContinueWithReplayBackendTarget({ backendTarget: input.backendTarget })).toMatchObject({ ok: true });
+    await expect(bridge.resolveContinueWithReplayBackendTarget({ backendTarget: input.backendTarget })).resolves.toMatchObject({ ok: true });
     const handler = createContinueWithReplayLifecycleActionHandler({ sessionHostBridge: bridge,
       spawnSession: async () => { throw new Error('Unexpected physical launch'); } });
     const executor = createSessionLifecycleRpcActionExecutor({ 'session.continue_with_replay': handler });

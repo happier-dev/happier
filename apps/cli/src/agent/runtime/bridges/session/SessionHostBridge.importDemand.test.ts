@@ -5,13 +5,15 @@ import { describe, expect, it } from 'vitest';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 describe('SessionHostBridge import demand', () => {
-  it('loads attach, handoff, fork, external-link and hook owners only when their operations run', async () => {
+  it('loads operation owners only when their operations run', async () => {
     const source = await readFile(new URL('./SessionHostBridge.ts', import.meta.url), 'utf8');
     const file = ts.createSourceFile('SessionHostBridge.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
     const operationOwners = new Set([
       '@/session/attach/evaluateCliSessionAttachEligibility',
       '@/session/handoff/resolveSessionHandoffEligibility',
       '@/session/fork/backendTarget',
+      '@/session/replay/resolveContinueWithReplayBackendTarget',
+      '@/agent/catalog/snapshot',
       './externalSessionSourceCanonicalization',
       '@/agent/runtime/bridges/_shared/emitBridgeLifecycleHookEventBestEffort',
     ]);

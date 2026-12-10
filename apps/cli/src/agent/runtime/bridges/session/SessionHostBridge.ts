@@ -16,7 +16,6 @@ import type {
   BackendExecutionSurfaces,
   resolveBackendEngineAdapterResolution,
 } from '@/agent/runtime/registry/engineRegistry';
-import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { buildRuntimePublicationFromEngineResolution } from '@/agent/runtime/identity/buildRuntimePublicationFromEngineResolution';
 import type {
   ProviderMessageMetaEnricher,
@@ -25,10 +24,7 @@ import type {
   CliSessionAttachEligibility,
   CliSessionAttachEligibilityParams,
 } from '@/session/attach/evaluateCliSessionAttachEligibility';
-import {
-  resolveContinueWithReplayBackendTarget,
-  type ContinueWithReplayBackendTargetResolution,
-} from '@/session/replay/resolveContinueWithReplayBackendTarget';
+import type { ContinueWithReplayBackendTargetResolution } from '@/session/replay/resolveContinueWithReplayBackendTarget';
 import type {
   SessionForkBackendTargetParams,
   SessionForkBackendTargetResolution,
@@ -108,7 +104,10 @@ export class SessionHostBridge implements SessionHostBridgeContract {
   async resolveCurrentExecutionSurfacesForCatalogAgent(
     agentId: string,
   ): Promise<CurrentCatalogAgentExecutionSurfaces | null> {
-    const { resolveEngineBackendIdForCatalogAgent } = await import('@/agent/runtime/registry/engineRegistry');
+    const [{ resolveEngineBackendIdForCatalogAgent }, { readAgentCatalogSnapshot }] = await Promise.all([
+      import('@/agent/runtime/registry/engineRegistry'),
+      import('@/agent/catalog/snapshot'),
+    ]);
     const initialSnapshot = readAgentCatalogSnapshot({ agentId });
     const backendId = resolveEngineBackendIdForCatalogAgent(initialSnapshot, agentId);
     const agentTarget = AgentExecutionTargetV1Schema.safeParse({
@@ -398,10 +397,11 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     });
   }
 
-  resolveContinueWithReplayBackendTarget(params: Readonly<{
+  async resolveContinueWithReplayBackendTarget(params: Readonly<{
     agent?: string;
     backendTarget?: BackendTargetRefV2Input | null;
-  }>): ContinueWithReplayBackendTargetResolution {
+  }>): Promise<ContinueWithReplayBackendTargetResolution> {
+    const { resolveContinueWithReplayBackendTarget } = await import('@/session/replay/resolveContinueWithReplayBackendTarget');
     return resolveContinueWithReplayBackendTarget(params);
   }
 

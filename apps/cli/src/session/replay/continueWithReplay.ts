@@ -66,7 +66,7 @@ export async function continueSessionWithReplay(
         replay,
   } = params;
 
-    const resolvedBackend = getSessionHostBridge().resolveContinueWithReplayBackendTarget({ backendTarget });
+    const resolvedBackend = await getSessionHostBridge().resolveContinueWithReplayBackendTarget({ backendTarget });
     if (!resolvedBackend.ok) {
         return {
             type: 'error',

@@ -4514,7 +4514,7 @@ export function createDaemonControlApp({
     }
     const requestBody = parsedRequest.data;
 
-    const resolvedBackend = getSessionHostBridge().resolveContinueWithReplayBackendTarget({
+    const resolvedBackend = await getSessionHostBridge().resolveContinueWithReplayBackendTarget({
       backendTarget: requestBody.backendTarget,
     });
     if (!resolvedBackend.ok) {

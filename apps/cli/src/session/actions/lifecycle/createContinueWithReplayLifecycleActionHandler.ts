@@ -37,7 +37,7 @@ export function createContinueWithReplayLifecycleActionHandler(params: Readonly<
                 errorMessage: 'Requester Session authority is unavailable' }),
             run: async ({ requester, spawnSession, isCurrent }) => {
         const parsedData = parsed.data as typeof parsed.data & { spawnNonce?: unknown };
-        const resolvedBackend = params.sessionHostBridge.resolveContinueWithReplayBackendTarget({
+        const resolvedBackend = await params.sessionHostBridge.resolveContinueWithReplayBackendTarget({
             backendTarget: parsedData.backendTarget,
         });
         if (!resolvedBackend.ok) {
