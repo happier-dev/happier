@@ -10,6 +10,7 @@ export const costMigration: DaemonDatabaseMigration = { version: 5, id: 'gen-ai-
     await tx.execute('ALTER TABLE captureSummaries ADD COLUMN genAi TEXT');
 } };
 export type CostOperandsInput = Omit<DatabaseCaptureCostsReadInputV1, 'source'> & Readonly<{ worktree: string }>;
+type CostProducer = Readonly<{ serviceName?: string; serviceVersion?: string }>;
 
 /** Resolve the nearest retained server span using the same trace ancestry as endpoint evidence. */
 const selectedCallRoutes = `
@@ -35,44 +36,63 @@ selected AS (
 
 export function createCostStore(queryPage: <T extends DaemonDatabaseRow>(statement: string, params: readonly DaemonDatabaseValue[], requested: number)
     => Promise<{ rows: readonly T[]; pageSize: number }>) {
+    async function readOperands(input: CostOperandsInput, includeProducers: boolean) {
+        const filters = ['worktree=?', 'at>=?', 'at<?', 'genAi IS NOT NULL'];
+        const params: DaemonDatabaseValue[] = [input.worktree, input.since, input.until];
+        for (const [field, value] of [['serviceName', input.serviceName], ['serviceVersion', input.serviceVersion]] as const) {
+            if (value !== undefined) { filters.push(`${field}=?`); params.push(value); }
+        }
+        const bucketMs = input.granularity === 'hour' ? 3_600_000 : input.granularity === 'day' ? 86_400_000 : null;
+        const bucket = bucketMs === null ? String(input.since) : `CAST(at/${bucketMs} AS INTEGER)*${bucketMs}`;
+        const metadata = ['provider', 'modelId', 'requestedModel', 'operation'] as const;
+        const field = (path: string) => `json_extract(genAi,'$.${path}')`;
+        const categoriesKnown = "json_type(genAi,'$.tokenCategories')='object'";
+        const routeDimensions = input.groupByRoute ? 'endpointMethod,endpointRoute,' : '';
+        const routeProjection = input.groupByRoute
+            ? "'route',CASE WHEN endpointRoute IS NULL THEN NULL ELSE json_object('method',endpointMethod,'path',endpointRoute) END,"
+            : '';
+        const group = `json_array(bucketStartMs,${routeDimensions}${metadata.map(key => field(key)).join(',')},${field('reportedCost.currency')},${categoriesKnown},${DATABASE_CAPTURE_COST_TOKEN_FIELDS_V1.map(key => `json_type(genAi,'$.tokens.${key}')`).join(',')})`;
+        const summedTokens = (path: string) => `json_object(${DATABASE_CAPTURE_COST_TOKEN_FIELDS_V1.map(key => `'${key}',SUM(${field(`${path}.${key}`)})`).join(',')})`;
+        const projection = `json_object('bucketStartMs',bucketStartMs,${routeProjection}${metadata.map(key => `'${key}',${field(key)}`).join(',')},
+            'callCount',COUNT(*),'tokens',${summedTokens('tokens')},
+            'tokenCategories',CASE WHEN ${categoriesKnown} THEN ${summedTokens('tokenCategories')} ELSE NULL END,
+            'reportedCost',CASE WHEN ${field('reportedCost.currency')} IS NULL THEN NULL ELSE json_object('currency',${field('reportedCost.currency')},'amount',SUM(${field('reportedCost.amount')})) END,
+            'firstSeenMs',MIN(at),'lastSeenMs',MAX(at))`;
+        const from = `FROM captureSummaries WHERE ${filters.join(' AND ')}`;
+        const columns = `at,genAi,${includeProducers ? 'serviceName,serviceVersion,' : ''}${bucket} AS bucketStartMs`;
+        const selected = input.groupByRoute
+            ? `selectedCalls AS MATERIALIZED (SELECT id,traceId,spanId,parentSpanId,${columns} ${from}),${selectedCallRoutes}`
+            : `selected AS (SELECT ${columns} ${from})`;
+        if (input.groupByRoute) params.push(input.worktree);
+        const items: DatabaseCaptureCostOperandV1[] = [];
+        const producers: CostProducer[] = [];
+        // Page distinct producers beside the operands so a window with many versions can use the existing row and byte bounds.
+        const producerRows = includeProducers ? `UNION ALL
+            SELECT 'producer:' || json_array(serviceName,serviceVersion),
+                json_object('serviceName',serviceName,'serviceVersion',serviceVersion), 1
+            FROM selected GROUP BY serviceName,serviceVersion` : '';
+        let after = '';
+        while (true) {
+            const { rows, pageSize } = await queryPage(`WITH RECURSIVE ${selected},
+                operands AS (SELECT ${group} AS groupKey,${projection} AS body${includeProducers ? ',0 AS producer' : ''} FROM selected GROUP BY groupKey
+                    ${producerRows})
+                SELECT groupKey,body${includeProducers ? ',producer' : ''} FROM operands WHERE groupKey>? ORDER BY groupKey LIMIT ?`, [...params, after], limits.maximumResultRows);
+            for (const row of rows) {
+                if (row.producer === 1) {
+                    const { serviceName, serviceVersion } = JSON.parse(String(row.body)) as {
+                        serviceName: string | null; serviceVersion: string | null;
+                    };
+                    producers.push({ ...(serviceName === null ? {} : { serviceName }), ...(serviceVersion === null ? {} : { serviceVersion }) });
+                } else {
+                    items.push(JSON.parse(String(row.body)) as DatabaseCaptureCostOperandV1);
+                }
+            }
+            if (rows.length < pageSize) return { items, producers };
+            after = String(rows.at(-1)!.groupKey);
+        }
+    }
     return {
-        async costOperands(input: CostOperandsInput): Promise<DatabaseCaptureCostOperandV1[]> {
-            const filters = ['worktree=?', 'at>=?', 'at<?', 'genAi IS NOT NULL'];
-            const params: DaemonDatabaseValue[] = [input.worktree, input.since, input.until];
-            for (const [field, value] of [['serviceName', input.serviceName], ['serviceVersion', input.serviceVersion]] as const) {
-                if (value !== undefined) { filters.push(`${field}=?`); params.push(value); }
-            }
-            const bucketMs = input.granularity === 'hour' ? 3_600_000 : input.granularity === 'day' ? 86_400_000 : null;
-            const bucket = bucketMs === null ? String(input.since) : `CAST(at/${bucketMs} AS INTEGER)*${bucketMs}`;
-            const metadata = ['provider', 'modelId', 'requestedModel', 'operation'] as const;
-            const field = (path: string) => `json_extract(genAi,'$.${path}')`;
-            const categoriesKnown = "json_type(genAi,'$.tokenCategories')='object'";
-            const routeDimensions = input.groupByRoute ? 'endpointMethod,endpointRoute,' : '';
-            const routeProjection = input.groupByRoute
-                ? "'route',CASE WHEN endpointRoute IS NULL THEN NULL ELSE json_object('method',endpointMethod,'path',endpointRoute) END,"
-                : '';
-            const group = `json_array(bucketStartMs,${routeDimensions}${metadata.map(key => field(key)).join(',')},${field('reportedCost.currency')},${categoriesKnown},${DATABASE_CAPTURE_COST_TOKEN_FIELDS_V1.map(key => `json_type(genAi,'$.tokens.${key}')`).join(',')})`;
-            const summedTokens = (path: string) => `json_object(${DATABASE_CAPTURE_COST_TOKEN_FIELDS_V1.map(key => `'${key}',SUM(${field(`${path}.${key}`)})`).join(',')})`;
-            const projection = `json_object('bucketStartMs',bucketStartMs,${routeProjection}${metadata.map(key => `'${key}',${field(key)}`).join(',')},
-                'callCount',COUNT(*),'tokens',${summedTokens('tokens')},
-                'tokenCategories',CASE WHEN ${categoriesKnown} THEN ${summedTokens('tokenCategories')} ELSE NULL END,
-                'reportedCost',CASE WHEN ${field('reportedCost.currency')} IS NULL THEN NULL ELSE json_object('currency',${field('reportedCost.currency')},'amount',SUM(${field('reportedCost.amount')})) END,
-                'firstSeenMs',MIN(at),'lastSeenMs',MAX(at))`;
-            const from = `FROM captureSummaries WHERE ${filters.join(' AND ')}`;
-            const selected = input.groupByRoute
-                ? `selectedCalls AS MATERIALIZED (SELECT id,traceId,spanId,parentSpanId,at,genAi,${bucket} AS bucketStartMs ${from}),${selectedCallRoutes}`
-                : `selected AS (SELECT at,genAi,${bucket} AS bucketStartMs ${from})`;
-            if (input.groupByRoute) params.push(input.worktree);
-            const items: DatabaseCaptureCostOperandV1[] = [];
-            let after = '';
-            while (true) {
-                const { rows, pageSize } = await queryPage(`WITH RECURSIVE ${selected},
-                    operands AS (SELECT ${group} AS groupKey,${projection} AS body FROM selected GROUP BY groupKey)
-                    SELECT groupKey,body FROM operands WHERE groupKey>? ORDER BY groupKey LIMIT ?`, [...params, after], limits.maximumResultRows);
-                for (const row of rows) items.push(JSON.parse(String(row.body)) as DatabaseCaptureCostOperandV1);
-                if (rows.length < pageSize) return items;
-                after = String(rows.at(-1)!.groupKey);
-            }
-        },
+        async costOperands(input: CostOperandsInput) { return (await readOperands(input, false)).items; },
+        async costOperandsWithProducers(input: CostOperandsInput) { return readOperands(input, true); },
     };
 }

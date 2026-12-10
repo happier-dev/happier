@@ -82,8 +82,9 @@ export async function resolveDeploymentRegression(input: {
 export function compareWindows(
     basis: { liveDeploymentId: string; previousDeploymentId: string },
     [before, after]: readonly { measurements: NonNullable<HealthCheckResultV1['measurements']>; evidence: HealthCheckResultV1 }[],
+    retainedExposure?: Parameters<typeof compareDatabaseEvidenceWindowsV1>[2],
 ) {
-    const comparison = compareDatabaseEvidenceWindowsV1(before!.measurements, after!.measurements);
+    const comparison = compareDatabaseEvidenceWindowsV1(before!.measurements, after!.measurements, retainedExposure);
     const evidence = { ...basis, before: before!.evidence, after: after!.evidence };
     return comparison.status === 'comparable'
         ? { ...evidence, status: comparison.status, change: comparison.change, changePercent: comparison.changePercent }

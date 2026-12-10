@@ -8,6 +8,7 @@ import { captureMigrations } from './store/capture.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
 import type { NormalizedMetricPoint } from './otlp/types.js';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
+import type { TelemetryKeyFlowMeasureV1 } from '@happier-dev/database-protocol';
 
 const oldLabel = { kind: 'repository', sha: 'a'.repeat(40) } as const;
 const liveLabel = { kind: 'repository', sha: 'b'.repeat(40) } as const;
@@ -88,9 +89,9 @@ describe('retained regression Actions', () => {
             const genAi = { provider: 'openai', modelId: 'private-model', requestedModel: 'private-model', operation: 'chat',
                 tokens, tokenCategories: tokens, reportedCost: { amount: 99, currency: 'EUR' } };
             await lease.runtime.store.write([
-                { id: 'cost-before', worktree: 'environment:env', kind: 'span', source: 'otlp', at: 1500, serviceName: 'checkout', genAi },
+                { id: 'cost-before', worktree: 'environment:env', kind: 'span', source: 'otlp', at: 1500, serviceName: 'checkout', serviceVersion: 'old', genAi },
                 { id: 'cost-after', worktree: 'environment:env', kind: 'span', source: 'otlp', at: 2500, serviceName: 'checkout',
-                    genAi: { ...genAi, tokens: doubled, tokenCategories: doubled } },
+                    serviceVersion: 'live', genAi: { ...genAi, tokens: doubled, tokenCategories: doubled } },
             ]);
             const compare = (environmentId = 'env') => host.invokeAction('capture/regressions/compare', { serverId: 'home', environmentId,
                 serviceName: 'checkout', windowMs: 1000, measure: { kind: 'spend', costMode: 'api_equivalent' } });
@@ -115,6 +116,19 @@ describe('retained regression Actions', () => {
             await expect(compare('other-account-environment')).rejects.toMatchObject({ code: 'source_access_denied' });
             expect(admissions).toBe(2);
             expect(calls).toEqual([]);
+            await lease.runtime.store.write([
+                { id: 'cost-carryover', worktree: 'environment:env', kind: 'span', source: 'otlp', at: 2600,
+                    serviceName: 'checkout', serviceVersion: 'old', genAi },
+            ]);
+            fixture.statements.length = 0;
+            const mixed = await compare();
+            expect(fixture.statements.filter(sql => sql.includes('captureSummaries'))).toHaveLength(2);
+            expect(mixed).toMatchObject({ status: 'inconclusive', reasons: ['mixed_versions'], after: { measurements: {
+                value: 12, producers: expect.arrayContaining([
+                    { serviceName: 'checkout', serviceVersion: 'old' }, { serviceName: 'checkout', serviceVersion: 'live' },
+                ]),
+            } } });
+            expect(mixed).not.toHaveProperty('changePercent');
             appLlmCost = false; calls.length = 0;
             expect(await compare()).toEqual({ status: 'inconclusive', reasons: ['app_llm_cost_disabled'] });
             expect(calls).toEqual([]);
@@ -180,9 +194,8 @@ describe('retained regression Actions', () => {
                 { worktree: 'environment:env', kind: 'metric', metric: histogram(3000, 4000, 'live', ['1', '0', '0']) },
             ]);
             fixture.statements.length = 0;
-            const compare = () => host.invokeAction('capture/regressions/compare', { serverId: 'home', environmentId: 'env',
-                serviceName: 'checkout', windowMs,
-                measure: { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'p95' } });
+            const compare = (measure: TelemetryKeyFlowMeasureV1 = { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'p95' }) =>
+                host.invokeAction('capture/regressions/compare', { serverId: 'home', environmentId: 'env', serviceName: 'checkout', windowMs, measure });
             expect(await compare()).toMatchObject({ status: 'comparable', liveDeploymentId: 'live', previousDeploymentId: 'old',
                 before: { measurements: { window: { since: 1000, until: 2000 }, value: expect.closeTo(9.5) } },
                 after: { measurements: { window: { since: 2000, until: 3000 }, value: expect.closeTo(95.5) } },
@@ -207,6 +220,37 @@ describe('retained regression Actions', () => {
             expect(await compare()).toMatchObject({ status: 'comparable', changePercent: 0,
                 before: { measurements: { window: { since: 1000, until: 2000 } } },
                 after: { measurements: { window: { since: 3000, until: 4000 }, value: expect.closeTo(9.5) } } });
+
+            const runtimeSum = (start: number, finish: number, version: string): NormalizedMetricPoint => ({
+                metricType: 'sum', name: 'process.cpu.time', unit: 's', temporality: 'delta', isMonotonic: true,
+                serviceName: 'checkout', serviceVersion: version, serviceInstanceId: 'one', dimensions: {},
+                startTimeUnixNano: String(start * 1_000_000), timeUnixNano: String(finish * 1_000_000), value: (finish - start) / 1000,
+            });
+            await lease.runtime.store.write([
+                { worktree: 'environment:env', kind: 'metric', metric: runtimeSum(1500, 2000, 'old') },
+                { worktree: 'environment:env', kind: 'metric', metric: runtimeSum(3000, 3500, 'live') },
+                { worktree: 'environment:env', kind: 'metric', metric: runtimeSum(3500, 4000, 'live') },
+            ]);
+            const sum = { kind: 'runtime', metricName: 'process.cpu.time', statistic: 'sum' } as const;
+            vi.setSystemTime(3500);
+            expect(await compare(sum)).toMatchObject({ status: 'comparable', changePercent: 0,
+                before: { measurements: { value: 0.5, observedWindow: { since: 1500, until: 2000 } } },
+                after: { measurements: { value: 0.5, observedWindow: { since: 3000, until: 3500 } } } });
+            vi.setSystemTime(4000);
+            const unequal = await compare(sum);
+            expect(unequal).toMatchObject({ status: 'inconclusive', reasons: ['incompatible_windows'],
+                before: { measurements: { value: 0.5, observedWindow: { since: 1500, until: 2000 } } },
+                after: { measurements: { value: 1, observedWindow: { since: 3000, until: 4000 } } } });
+            expect(unequal).not.toHaveProperty('changePercent');
+
+            // A second series can fill the display envelope without replacing the missing half of the first series.
+            await lease.runtime.store.write([
+                { worktree: 'environment:env', kind: 'metric', metric: { ...runtimeSum(1000, 2000, 'old'), serviceInstanceId: 'two' } },
+                { worktree: 'environment:env', kind: 'metric', metric: { ...runtimeSum(3000, 4000, 'live'), serviceInstanceId: 'two' } },
+            ]);
+            expect(await compare(sum)).toMatchObject({ status: 'inconclusive', reasons: ['incompatible_windows'],
+                before: { measurements: { value: 1.5, observedWindow: { since: 1000, until: 2000 } } },
+                after: { measurements: { value: 2, observedWindow: { since: 3000, until: 4000 } } } });
 
             // Advance the storage boundary past the old interval while preserving deployment history and current traffic.
             await fixture.db.transaction(async tx => {

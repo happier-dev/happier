@@ -15,7 +15,7 @@ const tokens = { input: 1_000_000, output: 1_000_000, cacheRead: 0, cacheWrite: 
 const genAi: DatabaseCaptureCostMetadataV1 = { provider: 'openai', modelId: 'model', requestedModel: 'model',
     operation: 'chat', tokens, tokenCategories: tokens, reportedCost: { amount: 4.25, currency: 'EUR' } };
 
-async function fixture() {
+async function fixture(serviceVersion?: string) {
     const sqlite = createCaptureSqliteFixture();
     for (const migration of captureMigrations) await migration.up(sqlite.db);
     // SQLite and the SDK's host Action/admission services are process boundaries;
@@ -36,7 +36,7 @@ async function fixture() {
     }) } as unknown as PluginServices['deploymentDatabases'];
     const deploymentTelemetry = { readAssignments: async () => [{ environmentId: 'env', tokenHash: null,
         capabilities: capabilities() }] } as unknown as PluginServices['deploymentTelemetry'];
-    const config = { environmentId: 'env', serviceName: 'api', windowMs: 1000,
+    const config = { environmentId: 'env', serviceName: 'api', ...(serviceVersion === undefined ? {} : { serviceVersion }), windowMs: 1000,
         measure: { kind: 'spend', costMode: 'api_equivalent' }, threshold: { operator: 'above', value: 10 } };
     const healthChecks = { readSource: async () => ({ v: 1, subject: { kind: 'environment', environmentId: 'env' },
         checks: [{ checkId: 'spend', kind: { pluginId: 'happier.telemetry', localId: 'key-flow' },
@@ -46,7 +46,7 @@ async function fixture() {
     const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
         services: { storage, actions, deploymentDatabases, deploymentTelemetry, healthChecks } });
     await lease.runtime.store.write([{ id: 'call', kind: 'span', source: 'otlp', worktree: 'environment:env', at: 1000,
-        serviceName: 'api', genAi }, { id: 'sibling', kind: 'span', source: 'otlp', worktree: 'environment:other', at: 1000,
+        serviceName: 'api', serviceVersion: 'current', genAi }, { id: 'sibling', kind: 'span', source: 'otlp', worktree: 'environment:other', at: 1000,
         serviceName: 'api', genAi }]);
     return { sqlite, lease, host, setOverrides(value: UsageModelPriceOverridesV1) { overrides = value; },
         disable() { enabled = false; }, priceCalls: () => prices,
@@ -64,12 +64,15 @@ async function fixture() {
 
 describe('App spend on the collector', () => {
     it('prices a saved check with its owning Account and leaves viewer pricing outside the collector', async () => {
-        const f = await fixture();
+        const f = await fixture('current');
         try {
             vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(2000);
+            await f.lease.runtime.store.write([{ id: 'old-version', kind: 'span', source: 'otlp', worktree: 'environment:env', at: 1200,
+                serviceName: 'api', serviceVersion: 'old', genAi }]);
             await expect(f.read()).rejects.toMatchObject({ code: 'unsupported_action' });
             expect(f.priceCalls()).toBe(0);
-            expect(await f.check()).toMatchObject({ status: 'up', measurements: { value: 6, unit: 'USD' } });
+            expect(await f.check()).toMatchObject({ status: 'up', measurements: { value: 6, unit: 'USD',
+                producers: [{ serviceName: 'api', serviceVersion: 'current' }] } });
             f.setOverrides({ model: { kind: 'rates', inputUsdPerMillion: 10, outputUsdPerMillion: 20 } });
             const failed = await f.check();
             expect(failed).toMatchObject({ status: 'degraded', measurements: { value: 30, unit: 'USD' },

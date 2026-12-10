@@ -30,6 +30,19 @@ describe('database stats comparisons', () => {
         expect(compare(partialBefore, { ...partialAfter, completeness: 'unknown', reasons: ['boundary_gap', 'gap'] }))
             .toEqual({ status: 'inconclusive', reasons: ['boundary_gap', 'gap'] });
     });
+    it('requires equal measured exposure for additive aggregates from requested windows of equal length', () => {
+        const before: DatabaseMeasuredWindowV1 = { measure: 'process.cpu.time', unit: 's', basis: 'metric_points', value: 20,
+            window: { since: 0, until: 60_000 }, observedWindow: { since: 40_000, until: 60_000 },
+            completeness: 'partial', reasons: ['boundary_gap'], producers: [] };
+        const after: DatabaseMeasuredWindowV1 = { ...before, window: { since: 60_000, until: 120_000 },
+            observedWindow: { since: 100_000, until: 120_000 } };
+        expect(compareDatabaseEvidenceWindowsV1(before, after, { previousMs: 20_000, currentMs: 20_000 }))
+            .toMatchObject({ status: 'comparable', changePercent: 0 });
+        expect(compareDatabaseEvidenceWindowsV1(before, { ...after, value: 40, observedWindow: { since: 80_000, until: 120_000 } },
+            { previousMs: 20_000, currentMs: 40_000 })).toEqual({ status: 'inconclusive', reasons: ['incompatible_windows'] });
+        expect(compareDatabaseEvidenceWindowsV1(before, after, { previousMs: undefined, currentMs: 20_000 }))
+            .toEqual({ status: 'inconclusive', reasons: ['incompatible_windows'] });
+    });
     it('compares common keys with lossless deltas and computes mean from total time rather than subtracting means', () => {
         const before = sample([{ key: 'db:user:query:top', calls: '9007199254740993', totalTimeMs: 100, rows: '9007199254740998' },
             { key: 'evicted', calls: '5', totalTimeMs: 20, rows: '5' }], 1000);

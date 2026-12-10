@@ -26,7 +26,7 @@ import { analyzeKeyFlow, analyzeKeyFlowEvidence, evaluateKeyFlow, keyFlowRouteKe
 import type { MetricInterval } from './analysis/metrics.js';
 import { keyFlowConfigSchema, keyFlowReadInputSchema, keyFlowReadResultSchema, type KeyFlowReadInput } from './healthSchemas.js';
 import type { NormalizedMetricPoint } from './otlp/types.js';
-import { readCaptureCostWindow, loadCaptureCostPricingContext, type CaptureCostWindow, type CaptureCostPricingContext } from './costs.js';
+import { readCaptureSpendWindow, loadCaptureCostPricingContext, type CaptureCostWindow, type CaptureCostPricingContext } from './costs.js';
 
 type TrafficReadInput = Omit<KeyFlowReadInput, 'serverId' | 'measure' | 'serviceName'> & { serviceName?: string;
     measure: Exclude<KeyFlowReadInput['measure'], { kind: 'spend' }> };
@@ -92,7 +92,9 @@ async function projectKeyFlowTraffic(runtime: CaptureRuntime, input: TrafficRead
     const analyzed = analyzeKeyFlowEvidence({ ...selection, points: selectedPoints, spans });
     const measurements = withCoverage(analyzed.measurements);
     const routes: Array<{ method: string; route: string; measurements: KeyFlowMeasurements }> = [];
-    if (!includeTrend) return { measurements, routes, trend: [] as MetricInterval[] };
+    const intervalDurationMs = analyzed.metric?.summary.intervalDurationMs;
+    const result = { measurements, routes, ...(intervalDurationMs === undefined ? {} : { intervalDurationMs }) };
+    if (!includeTrend) return { ...result, trend: [] as MetricInterval[] };
     let trend: readonly MetricInterval[];
     if (input.measure.kind !== 'runtime') {
         if (input.measure.kind === 'route') {
@@ -144,27 +146,26 @@ async function projectKeyFlowTraffic(runtime: CaptureRuntime, input: TrafficRead
     } else {
         trend = analyzed.metric?.summary.intervals ?? [];
     }
-    return { measurements, routes, trend: [...trend].sort((left, right) => left.since - right.since || left.until - right.until) };
+    return { ...result, trend: [...trend].sort((left, right) => left.since - right.since || left.until - right.until) };
 }
 
 /** Both deploy windows share one viewer pricing context; ordinary reads demand just one window. */
 export async function readKeyFlowWindows(runtime: CaptureRuntime, inputs: readonly Omit<KeyFlowReadInput, 'serverId'>[],
     context: PluginInvocationContext): Promise<KeyFlowWindow[]> {
     const costReads = await Promise.all(inputs.map(input => input.measure.kind !== 'spend' ? undefined
-        : readCaptureCostWindow(runtime, { worktree: telemetryPartition(input.environmentId), serviceName: input.serviceName,
+        : readCaptureSpendWindow(runtime, { worktree: telemetryPartition(input.environmentId), serviceName: input.serviceName,
             serviceVersion: input.serviceVersion, since: input.since, until: input.until, granularity: 'hour' })));
     const windows = costReads.filter(read => read !== undefined);
     const pricing = windows.length ? await loadCaptureCostPricingContext(context, appCallsPricingModelIds(windows)) : undefined;
     return Promise.all(inputs.map(async (input, index): Promise<KeyFlowWindow> => {
         if (input.measure.kind !== 'spend') return readKeyFlowWindow(runtime, { ...input, measure: input.measure }, false);
         const read = costReads[index]!;
-        return projectKeyFlowSpend(input, input.measure.costMode, read, pricing!);
+        return projectKeyFlowSpend(input.measure.costMode, read, pricing!, read.producers);
     }));
 }
 
-function projectKeyFlowSpend(input: Omit<KeyFlowReadInput, 'serverId'>,
-    costMode: Extract<KeyFlowReadInput['measure'], { kind: 'spend' }>['costMode'],
-    read: CaptureCostWindow, pricing: CaptureCostPricingContext): KeyFlowWindow {
+function projectKeyFlowSpend(costMode: Extract<KeyFlowReadInput['measure'], { kind: 'spend' }>['costMode'],
+    read: CaptureCostWindow, pricing: CaptureCostPricingContext, producers: KeyFlowMeasurements['producers']): KeyFlowWindow {
     const app = projectDatabaseCaptureUsageV1(read, pricing.catalog, pricing.viewerOverrides,
         { granularity: 'hour', costMode: costMode });
     const selected = projectUsagePageCost(app.accounting, costMode);
@@ -176,8 +177,7 @@ function projectKeyFlowSpend(input: Omit<KeyFlowReadInput, 'serverId'>,
             : [...app.accounting.coverage?.reasons ?? []];
     const measurements: KeyFlowMeasurements = { measure: 'spend', unit: 'USD', basis: 'catalog_estimate',
         ...(unpriced ? {} : { value: selected.amountUsd! }),
-        producers: [{ serviceName: input.serviceName, ...(input.serviceVersion ? { serviceVersion: input.serviceVersion } : {}) }],
-        window: { since: input.since, until: input.until },
+        producers, window: { since: read.since, until: read.until },
         completeness: reasons.includes('capture_coverage_lost') || reasons.includes('no_traffic') || unpriced
             ? 'unknown' : app.accounting.coverage?.status ?? 'unknown', reasons };
     return { measurements, routes: [], trend: [...projectDatabaseAppCostMetricSeriesV1(app)], usage: selected.accounting };
@@ -284,7 +284,10 @@ async function readRemoteKeyFlow(
             });
         }
         const pricing = await loadCaptureCostPricingContext(context, appCallsPricingModelIds([operands]));
-        return projectKeyFlowSpend(input, measure.costMode, operands, pricing);
+        // The remote raw cost response guarantees only the admitted service/version filter.
+        const producers = operands.coverage.callCount === 0 ? [] : [{ serviceName: input.serviceName,
+            ...(input.serviceVersion === undefined ? {} : { serviceVersion: input.serviceVersion }) }];
+        return projectKeyFlowSpend(measure.costMode, operands, pricing, producers);
     }
     const metrics = TelemetryMetricsReadResultV1Schema.parse(result);
     return { measurements: metrics.result.measurements ?? unknown(input, metrics.result.cause?.reason ?? 'measurement_unavailable') };

@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import type { DatabaseCaptureCostMetadataV1 } from '@happier-dev/database-protocol';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { captureMigrations, createCaptureStore } from './capture.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
 
@@ -86,5 +87,25 @@ it('buckets only admitted service calls by UTC day and their nearest retained re
         });
         expect(items.find(item => item.bucketStartMs === span.at * 2)).toMatchObject({ callCount: 1, route: null });
         expect(sqlite.queryRows.slice(before)).toEqual([2]);
+    } finally { sqlite.close(); }
+});
+
+it('pages distinct spend producers without splitting otherwise identical cost operands', async () => {
+    const sqlite = createCaptureSqliteFixture();
+    try {
+        for (const migration of captureMigrations) await migration.up(sqlite.db);
+        const store = createCaptureStore(sqlite.db, () => {});
+        const worktree = 'environment:0';
+        const producers = Array.from({ length: PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows },
+            (_, index) => ({ serviceName: 'api', serviceVersion: `build-${index}` }));
+        await store.write([
+            ...producers.map((producer, index) => ({ id: `call-${index}`, worktree, kind: 'span' as const, source: 'otlp' as const,
+                at: 1000, ...producer, genAi: usage })),
+            { id: 'legacy', worktree, kind: 'span', source: 'otlp', at: 1000, serviceName: 'api', genAi: usage },
+        ]);
+        const read = await store.costOperandsWithProducers({ worktree, since: 1000, until: 2000 });
+        expect(read.items).toMatchObject([{ callCount: producers.length + 1 }]);
+        expect(read.producers).toHaveLength(producers.length + 1);
+        expect(read.producers).toEqual(expect.arrayContaining([...producers, { serviceName: 'api' }]));
     } finally { sqlite.close(); }
 });

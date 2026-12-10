@@ -14,7 +14,15 @@ export type CaptureCostPricingContext = Readonly<{ catalog: UsageModelPriceCatal
 
 /** One selected SQL aggregate is shared by the raw Action, Resource and demanded spend measures. */
 export async function readCaptureCostWindow(runtime: CaptureRuntime, input: CostOperandsInput): Promise<CaptureCostWindow> {
-    const items = await runtime.store.costOperands(input);
+    return projectCostWindow(runtime, input, await runtime.store.costOperands(input));
+}
+
+export async function readCaptureSpendWindow(runtime: CaptureRuntime, input: CostOperandsInput) {
+    const { items, producers } = await runtime.store.costOperandsWithProducers(input);
+    return { ...await projectCostWindow(runtime, input, items), producers };
+}
+
+async function projectCostWindow(runtime: CaptureRuntime, input: CostOperandsInput, items: CaptureCostWindow['items']): Promise<CaptureCostWindow> {
     const coverage = items.reduce((sum, item) => ({ callCount: sum.callCount + item.callCount,
         tokenCategoryCallCount: sum.tokenCategoryCallCount + (item.tokenCategories === null ? 0 : item.callCount),
         reportedCostCallCount: sum.reportedCostCallCount + (item.reportedCost === null ? 0 : item.callCount),

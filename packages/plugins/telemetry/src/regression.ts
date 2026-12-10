@@ -91,10 +91,12 @@ export const telemetryRegressionActions = {
                 const read = await readKeyFlowWindows(runtime!, windows.map(window => ({
                     ...window, environmentId: input.environmentId, serviceName: input.serviceName, measure: input.measure,
                 })), context);
+                const retainedExposure = input.measure.kind === 'runtime' && input.measure.statistic === 'sum'
+                    ? { previousMs: read[0]?.intervalDurationMs, currentMs: read[1]?.intervalDurationMs } : undefined;
                 result = compareWindows(basis, read.map(window => ({
                     measurements: window.measurements,
                     evidence: evaluateKeyFlowWindow(window, undefined, context.invokedAtMs, admitted.collectorMachineId),
-                })));
+                })), retainedExposure);
             }
             // The JSON projection only omits undefined optional members from the typed result.
             return projectNativeJsonValueForTransport(result) as typeof result;

@@ -5,6 +5,7 @@ export type MetricWindowOptions = Readonly<{since:number;until:number;statistic?
 export type MetricWindowAnalysis = Readonly<{
  status:'complete'|'partial'|'inconclusive';value?:number;unit:string;p50?:number;p95?:number;count?:number;
  reasons:readonly string[];window:Readonly<{since:number;until:number}>;observedWindow?:Readonly<{since:number;until:number}>;
+ intervalDurationMs?:number;
  producers:readonly Readonly<{serviceName?:string;serviceVersion?:string;serviceInstanceId?:string}>[];
  intervals:readonly MetricInterval[];
 }>;
@@ -121,11 +122,15 @@ export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],opti
   }
  }
  const producers=[...producersMap.values()];
+ const intervalDurations=new Set<number>();
  const result=(measurements:Pick<MetricInterval,'value'|'p50'|'p95'|'count'>,intervals:readonly MetricInterval[]):MetricWindowAnalysis=> {
   const inconclusive=[...reasons].some(reason=>reason!=='boundary_gap');
   const {value,...otherMeasurements}=measurements;
+  // The trend envelope can hide a shorter contributing series.
+  const intervalDurationMs=intervalDurations.size===1?intervalDurations.values().next().value:undefined;
   return {status:inconclusive?'inconclusive':reasons.size?'partial':'complete',unit:outputUnit,...otherMeasurements,...(!inconclusive&&value!==undefined?{value}:{}),reasons:[...reasons],window,
-   ...(intervals.length?{observedWindow:intervals.reduce((bounds,interval)=>({since:Math.min(bounds.since,interval.since),until:Math.max(bounds.until,interval.until)}),{since:intervals[0]!.since,until:intervals[0]!.until})}:{}),producers,intervals};
+   ...(intervals.length?{observedWindow:intervals.reduce((bounds,interval)=>({since:Math.min(bounds.since,interval.since),until:Math.max(bounds.until,interval.until)}),{since:intervals[0]!.since,until:intervals[0]!.until})}:{}),
+   ...(intervalDurationMs===undefined?{}:{intervalDurationMs}),producers,intervals};
  };
  if(!first){reasons.add('no_traffic');return result({},[]);}
  const statistic=options.statistic??(first.metricType==='gauge'||(first.metricType==='sum'&&!first.isMonotonic)?'latest':first.metricType==='histogram'?'p95':'sum');
@@ -151,6 +156,7 @@ export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],opti
    for(const point of samples){const at=time(point.timeUnixNano);intervals.push({point,since:at,until:at});}
    continue;
   }
+  let coveredSince=0;
   let coveredUntil:number|undefined;
   let needsBaseline=false;
   for(let index=0;index<group.length;index++) {
@@ -190,7 +196,10 @@ export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],opti
     } else if(since===0||since<options.since) {needsBaseline=true;reasons.add('boundary_gap');continue;}
    }
    if(since<options.since){reasons.add('boundary_gap');continue;}
-   if(coveredUntil===undefined) {if(since>options.since)reasons.add('boundary_gap');}
+   if(coveredUntil===undefined) {
+    coveredSince=since;
+    if(since>options.since)reasons.add('boundary_gap');
+   }
    else {
     if(since>coveredUntil)reasons.add('gap');
     if(since<coveredUntil)reasons.add('overlap');
@@ -201,7 +210,10 @@ export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],opti
    naturalIntervals.push({point:delta,since,until});
   }
   if(coveredUntil===undefined)reasons.add(needsBaseline?'missing_baseline':'no_complete_interval');
-  else if(coveredUntil<options.until)reasons.add('boundary_gap');
+  else {
+   if(coveredUntil<options.until)reasons.add('boundary_gap');
+   if(statistic==='sum'||statistic==='count')intervalDurations.add(coveredUntil-coveredSince);
+  }
  }
  if(statistic==='latest'&&new Set(intervals.map(interval=>interval.until)).size>1)reasons.add('incomparable_intervals');
  const measurements=summarize(intervals,statistic,reasons);

@@ -44,7 +44,8 @@ export type DatabaseEvidenceWindowComparisonV1 = Readonly<{
 
 /** P4 owns comparison arithmetic; telemetry supplies its retained, already measured windows. */
 export function compareDatabaseEvidenceWindowsV1(previous: DatabaseMeasuredWindowV1,
-    current: DatabaseMeasuredWindowV1): DatabaseEvidenceWindowComparisonV1 {
+    current: DatabaseMeasuredWindowV1,
+    retainedExposure?: Readonly<{ previousMs: number | undefined; currentMs: number | undefined }>): DatabaseEvidenceWindowComparisonV1 {
     // The metric owner retains complete export intervals inside a person’s
     // window. Boundary-only coverage stays visibly partial; it does not mean
     // that those measured intervals are missing, reset or sampled.
@@ -65,6 +66,10 @@ export function compareDatabaseEvidenceWindowsV1(previous: DatabaseMeasuredWindo
     const duration = previous.window.until - previous.window.since;
     if (duration <= 0 || current.window.until - current.window.since !== duration
         || previous.window.until > current.window.since) return { status: 'inconclusive', reasons: ['incompatible_windows'] };
+    if (retainedExposure && (retainedExposure.previousMs === undefined || retainedExposure.previousMs <= 0
+        || retainedExposure.previousMs !== retainedExposure.currentMs)) {
+        return { status: 'inconclusive', reasons: ['incompatible_windows'] };
+    }
     const change = current.value - previous.value;
     return { status: 'comparable', before: previous.value, after: current.value, change,
         changePercent: previous.value === 0 ? null : change / previous.value * 100 };
