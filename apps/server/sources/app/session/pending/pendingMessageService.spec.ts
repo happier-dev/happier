@@ -147,7 +147,7 @@ describe("pendingMessageService", () => {
         currentTx = {
             reservePendingPosition: vi.fn(async () => [{ pendingQueueSeq: 1 }]),
             $queryRaw: async (query: TemplateStringsArray, ...values: unknown[]) => {
-                if (/UPDATE "Session"\s+SET "pendingQueueSeq"/.test(query[0])) {
+                if (/UPDATE "Session"\s+SET "pendingQueueSeq"|AS "pendingQueueSeq"\s+FROM "Session"/.test(query.join(" "))) {
                     return currentTx.reservePendingPosition();
                 }
                 return inTxPostgresControlStatementMock.$queryRaw(query, ...values);

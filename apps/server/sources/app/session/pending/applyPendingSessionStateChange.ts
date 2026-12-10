@@ -33,6 +33,7 @@ SET
     "pendingCount" = GREATEST(0, s."pendingCount" + $2::integer),
     "pendingBlockedCount" = GREATEST(0, s."pendingBlockedCount" + $3::integer),
     "meaningfulActivityAt" = COALESCE(CAST($4 AS timestamp), s."meaningfulActivityAt"),
+    "pendingQueueSeq" = CASE WHEN $6::integer IS NULL THEN s."pendingQueueSeq" ELSE GREATEST(s."pendingQueueSeq", $6::integer) END,
     "updatedAt" = CAST($5 AS timestamp)
 FROM (
     SELECT
@@ -77,6 +78,7 @@ export async function applyPendingSessionStateChange(params: {
     sessionId: string;
     pendingCountDelta?: number;
     pendingBlockedCountDelta?: number;
+    pendingQueueSeq?: number;
     meaningfulActivityAt?: Date;
     activationTarget?: Readonly<{ accountId: string; requestId: string }>;
 }): Promise<{
@@ -99,6 +101,9 @@ export async function applyPendingSessionStateChange(params: {
         ? params.pendingBlockedCountDelta
         : 0;
     const hasMeaningfulActivityAt = meaningfulActivityAt instanceof Date && Number.isFinite(meaningfulActivityAt.getTime());
+    const hasPendingQueueSeq = typeof params.pendingQueueSeq === "number"
+        && Number.isInteger(params.pendingQueueSeq)
+        && params.pendingQueueSeq > 0;
 
     if (
         resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres"
@@ -111,6 +116,7 @@ export async function applyPendingSessionStateChange(params: {
             pendingBlockedCountDelta,
             hasMeaningfulActivityAt ? meaningfulActivityAt.toISOString() : null,
             new Date().toISOString(),
+            hasPendingQueueSeq ? params.pendingQueueSeq : null,
         );
         const row = Array.isArray(rows) ? rows[0] : undefined;
         if (row && typeof row.accountId === "string" && row.pendingVersion !== undefined) {
@@ -178,6 +184,7 @@ export async function applyPendingSessionStateChange(params: {
             pendingCount: true,
             pendingBlockedCount: true,
             pendingVersion: true,
+            pendingQueueSeq: true,
             pendingPermissionRequestCount: true,
             pendingUserActionRequestCount: true,
             active: true,
@@ -187,11 +194,15 @@ export async function applyPendingSessionStateChange(params: {
     const baseData: {
         pendingVersion: { increment: 1 };
         meaningfulActivityAt?: Date;
+        pendingQueueSeq?: number;
     } = {
         pendingVersion: { increment: 1 },
     };
     if (hasMeaningfulActivityAt) {
         baseData.meaningfulActivityAt = meaningfulActivityAt;
+    }
+    if (hasPendingQueueSeq) {
+        baseData.pendingQueueSeq = Math.max(before.pendingQueueSeq ?? 0, params.pendingQueueSeq!);
     }
 
     // The Session resource lock above (SQLite: the single writer) holds this row

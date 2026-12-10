@@ -90,7 +90,7 @@ import {
     type SessionMessageAcceptedTurnV1,
 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { resolveEncryptionWriteRejectionCode, type EncryptionPolicyRejectionCode } from "@/app/session/encryptionRejectionCodes";
-import { inPendingQueuePositionTx, reserveNextPendingQueuePosition } from "@/app/session/pending/reserveNextPendingQueuePosition";
+import { inPendingQueuePositionTx, peekNextPendingQueuePosition, reserveNextPendingQueuePosition } from "@/app/session/pending/reserveNextPendingQueuePosition";
 import { parseStoredSessionTurnTranscriptAnchors } from '@/app/session/turns/parseSessionTurnState';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { parseSessionMessageRole, resolveSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
@@ -1783,8 +1783,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 }
             }
 
-            const position = await reserveNextPendingQueuePosition(tx, sessionId);
             if (suppressedFollow) {
+                const position = await reserveNextPendingQueuePosition(tx, sessionId);
                 await retainSuppressedSessionFollowInputInTx(tx, { ...suppressedFollow,
                     destinationSessionId: sessionId, localId, content, requestedAction, receipt: inputAdmissionReceipt, position });
                 return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_muted' } as const;
@@ -1864,6 +1864,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 if (muted === null) return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_target_unavailable',
                     failureCause: projectActionFailureCauseV1(undefined, 'session.input.follow_mute_authority') } as const;
                 if (muted) {
+                    const position = await reserveNextPendingQueuePosition(tx, sessionId);
                     await retainSuppressedFollowInputInTx(tx, { destinationSessionId: sessionId, localId,
                         content, requestedAction, receipt: inputAdmissionReceipt, position });
                     // Keep per-original rejected custody without moving the
@@ -1871,6 +1872,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_muted' } as const;
                 }
             }
+            const position = await peekNextPendingQueuePosition(tx, sessionId);
             const created = await tx.sessionPendingMessage.create({
                 data: {
                     sessionId,
@@ -1939,6 +1941,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 sessionId,
                 pendingCountDelta: targetExecutionRunId === null ? 1 : 0,
                 ...(foreignDiscussionHold ? { pendingBlockedCountDelta: 1 } : {}),
+                pendingQueueSeq: position,
                 meaningfulActivityAt: created.createdAt,
                 activationTarget,
             });
@@ -4815,7 +4818,7 @@ export async function sendPendingDeliveryAsNew(params: {
             });
             if (transcriptCollision) return { ok: false, error: "identity-conflict" } as const;
 
-            const position = await reserveNextPendingQueuePosition(tx, sessionId);
+            const position = await peekNextPendingQueuePosition(tx, sessionId);
             const persisted = pendingDeliveryStatusToPersistence({ status: "discarded", reason: "resent_as_new" });
             await tx.sessionPendingMessage.update({
                 where: { sessionId_localId: { sessionId, localId } },
@@ -4848,6 +4851,7 @@ export async function sendPendingDeliveryAsNew(params: {
                 tx,
                 sessionId,
                 pendingBlockedCountDelta: targetExecutionRunId === null ? -1 : 0,
+                pendingQueueSeq: position,
             });
             return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged, didWrite: true, newLocalId };
         }));
@@ -5150,8 +5154,10 @@ export async function restorePendingMessage(params: {
             }
 
             const target = { status: "queued" } as const;
+            let reservedPosition: number | undefined;
             if (canTransitionPendingDeliveryStatus(existing, target) && readPendingDeliveryStatus(existing).status === "discarded") {
-                const position = await reserveNextPendingQueuePosition(tx, sessionId);
+                const position = await peekNextPendingQueuePosition(tx, sessionId);
+                reservedPosition = position;
                 const persisted = pendingDeliveryStatusToPersistence(target);
 
                 await tx.sessionPendingMessage.update({
@@ -5169,6 +5175,7 @@ export async function restorePendingMessage(params: {
                 tx,
                 sessionId,
                 pendingCountDelta: targetExecutionRunId === null && existing.status === "discarded" ? 1 : 0,
+                ...(reservedPosition !== undefined ? { pendingQueueSeq: reservedPosition } : {}),
             });
             return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged };
         }));

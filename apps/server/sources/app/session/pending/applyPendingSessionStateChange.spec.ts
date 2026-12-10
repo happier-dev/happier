@@ -17,6 +17,7 @@ type SessionState = {
     pendingCount: number;
     pendingBlockedCount: number;
     pendingVersion: number;
+    pendingQueueSeq: number;
     accountSeq: number;
 };
 
@@ -24,6 +25,7 @@ type SessionMutationData = {
     pendingCount?: number;
     pendingBlockedCount?: number;
     pendingVersion?: { increment?: number };
+    pendingQueueSeq?: number;
     meaningfulActivityAt?: Date;
 };
 
@@ -39,6 +41,10 @@ function applySessionMutation(state: SessionState, data: SessionMutationData): v
     if (data.pendingVersion?.increment) {
         state.pendingVersion += data.pendingVersion.increment;
     }
+
+    if (typeof data.pendingQueueSeq === "number") {
+        state.pendingQueueSeq = data.pendingQueueSeq;
+    }
 }
 
 function createSessionTx(initialPendingCount: number) {
@@ -46,6 +52,7 @@ function createSessionTx(initialPendingCount: number) {
         pendingCount: initialPendingCount,
         pendingBlockedCount: 0,
         pendingVersion: 5,
+        pendingQueueSeq: 2,
         accountSeq: 0,
     };
     const accountChangeUpsert = vi.fn(async () => ({}));
@@ -71,6 +78,7 @@ function createSessionTx(initialPendingCount: number) {
                 pendingCount: state.pendingCount,
                 pendingBlockedCount: state.pendingBlockedCount,
                 pendingVersion: state.pendingVersion,
+                pendingQueueSeq: state.pendingQueueSeq,
                 lastViewedSessionSeq: 0,
                 pendingPermissionRequestCount: 0,
                 pendingUserActionRequestCount: 0,
@@ -119,6 +127,7 @@ function createSessionTx(initialPendingCount: number) {
         readState: () => ({
             pendingCount: state.pendingCount,
             pendingVersion: state.pendingVersion,
+            pendingQueueSeq: state.pendingQueueSeq,
         }),
     };
 }
@@ -156,6 +165,16 @@ describe("applyPendingSessionStateChange", () => {
         const result = await applyPendingInTransaction({ tx, sessionId: "s1", pendingCountDelta: -1 });
 
         expect(result).toMatchObject({ pendingCount: 0, pendingVersion: 6 });
-        expect(readState()).toEqual({ pendingCount: 0, pendingVersion: 6 });
+        expect(readState()).toEqual({ pendingCount: 0, pendingVersion: 6, pendingQueueSeq: 2 });
+    });
+
+    it("folds pendingQueueSeq monotonically into the single Session update", async () => {
+        const { tx, readState } = createSessionTx(1);
+
+        await applyPendingInTransaction({ tx, sessionId: "s1", pendingCountDelta: 1, pendingQueueSeq: 5 });
+        expect(readState()).toEqual({ pendingCount: 2, pendingVersion: 6, pendingQueueSeq: 5 });
+
+        await applyPendingInTransaction({ tx, sessionId: "s1", pendingCountDelta: 0, pendingQueueSeq: 3 });
+        expect(readState()).toEqual({ pendingCount: 2, pendingVersion: 7, pendingQueueSeq: 5 });
     });
 });

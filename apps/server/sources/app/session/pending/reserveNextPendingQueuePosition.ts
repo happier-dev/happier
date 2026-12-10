@@ -52,6 +52,44 @@ export async function inPendingQueuePositionTx<T>(
     }, { transactionClass: "pending-input-admission" });
 }
 
+/**
+ * Computes the next monotonic queue position without writing `"Session"`, so
+ * callers inside `inPendingQueuePositionTx` that commit via
+ * `applyPendingSessionStateChange({ ..., pendingQueueSeq: position })` fold both
+ * `"Session"` row updates into one UPDATE (halving Pending Session WAL & dead
+ * tuples). The enclosing `inPendingQueuePositionTx` holds the canonical row lock.
+ */
+export async function peekNextPendingQueuePosition(tx: Tx, sessionId: string): Promise<number> {
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+    if (dialect === "postgres" || dialect === "sqlite") {
+        const prisma = getActivePrismaRuntime();
+        const greatest = prisma.raw(dialect === "sqlite" ? "MAX" : "GREATEST");
+        const [next] = await tx.$queryRaw<{ pendingQueueSeq: number | bigint }[]>`
+            SELECT ${greatest}(s."pendingQueueSeq", COALESCE((
+                SELECT MAX("position") FROM "SessionPendingMessage"
+                WHERE "sessionId" = ${sessionId} AND "status" = 'queued'
+            ), 0)) + 1 AS "pendingQueueSeq"
+            FROM "Session" s
+            WHERE s."id" = ${sessionId}
+        `;
+        if (next) return Number(next.pendingQueueSeq);
+        // Report a missing Session through the same Prisma error as other providers.
+    }
+
+    const session = await tx.session.findUniqueOrThrow({
+        where: { id: sessionId },
+        select: { pendingQueueSeq: true },
+    });
+
+    const highestQueued = await tx.sessionPendingMessage.findFirst({
+        where: { sessionId, status: "queued" },
+        orderBy: [{ position: "desc" }, { createdAt: "desc" }, { localId: "desc" }],
+        select: { position: true },
+    });
+
+    return Math.max(session.pendingQueueSeq, highestQueued?.position ?? 0) + 1;
+}
+
 export async function reserveNextPendingQueuePosition(tx: Tx, sessionId: string): Promise<number> {
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
     if (dialect === "postgres" || dialect === "sqlite") {
