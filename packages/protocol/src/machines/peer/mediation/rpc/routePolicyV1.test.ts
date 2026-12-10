@@ -17,7 +17,7 @@ import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '../../../../connect/connectedServicePoolSelection.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../../../../connect/connectedAccountDaemonRpcV1.js';
 import { resolveSocketRpcSessionAuthorization } from '../../../../rpc/socket.js';
-import { ACTION_IDS, isWorkspaceSyncRelationshipWriteActionId } from '../../../../actions/actionIds.js';
+import { ACTION_IDS, REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId } from '../../../../actions/actionIds.js';
 import { MACHINE_CAPABILITIES_DETECT_ACTION_ID } from '../../../../actions/specs/machineConnectionActionIdsV1.js';
 
 async function importRpcPolicy() {
@@ -125,7 +125,8 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolve(methods['projects.inspect'], binding)).toBe('projects.inspect');
     expect(resolve(methods['projects.manifest.update'], binding)).toBeNull();
   });
-  it.each(['execution.run.start', 'execution.run.ensure', 'execution.run.ensure_or_start'] as const)(
+  it.each(['execution.run.start', 'execution.run.ensure', 'execution.run.ensure_or_start',
+    REVIEW_START_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1] as const)(
     'retains %s only for passive preflight on its installed Machine', async actionId => {
       const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
       const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'run-root', binding: {

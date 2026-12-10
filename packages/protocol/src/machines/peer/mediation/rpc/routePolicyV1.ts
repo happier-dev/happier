@@ -21,7 +21,7 @@ import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '../../../../actions/projec
 import { PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '../../../../actions/projectDefinitionActionIdsV1.js';
 import { USAGE_SOURCE_ACTION_IDS, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '../../../../usage/usageSourcesActionIdsV1.js';
 import { LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS } from '../../../../local/services/actionIdsV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, isExecutionRunStartActionIdV1, isMachineAgentInventoryReadActionIdV1, isWorkspaceSyncRelationshipWriteActionId, readMachineAgentSignInOperationV1, WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS, type WorkflowActionIdV1 } from '../../../../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isExecutionRunStartActionIdV1, isMachineAgentInventoryReadActionIdV1, isReviewInitialRunActionIdV1, isWorkspaceSyncRelationshipWriteActionId, readMachineAgentSignInOperationV1, WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS, type WorkflowActionIdV1 } from '../../../../actions/actionIds.js';
 import { MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1, type ActionId } from '../../../../actions/actionIds.js';
 import { AGENT_SIGN_IN_PREPARE_RPC_METHOD, AGENT_SIGN_IN_STATUS_RPC_METHOD } from '../../../../daemon/agentSignInMethods.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../../../../rpc/methods.js';
@@ -1279,7 +1279,8 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
   if (binding?.actionId === PROJECT_SETUP_SET_ACTION_ID_V1) return readProjectSetupSetChildRpcEffectV1(binding.actionId, method);
   const creation = readSessionActionChildCreationRpcEffectV1(method, binding, selectedTarget, reviewedChild);
   if (creation !== null) return creation;
-  if (method === RPC_METHODS.CAPABILITIES_DESCRIBE && binding && isExecutionRunStartActionIdV1(binding.actionId)) {
+  if (method === RPC_METHODS.CAPABILITIES_DESCRIBE && binding
+    && (isExecutionRunStartActionIdV1(binding.actionId) || isReviewInitialRunActionIdV1(binding.actionId))) {
     // Passive preflight spends the existing Run root on its exact installation;
     // it grants neither capability detection nor a different Machine effect.
     return binding.target.kind === 'machine' && binding.target.machineId === binding.machineId

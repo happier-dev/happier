@@ -106,6 +106,10 @@ export function isReviewTriageRunActionV1(actionId: string, runActionId: unknown
   return actionId === 'execution.run.action' && runActionId === 'review.triage';
 }
 export const REVIEW_NEW_ROUND_ACTION_ID_V1 = 'review.new_round' as const;
+/** Initial Review roots that start a native Review or decode a saved result. */
+export function isReviewInitialRunActionIdV1(actionId: string): boolean {
+  return actionId === REVIEW_START_ACTION_ID_V1 || actionId === REVIEW_IMPORT_ACTION_ID_V1;
+}
 /** Review comparison preparation spends only its native capture and source-facts children. */
 export function isReviewScmPreparationEffectV1(rootActionId: string, effectActionId: string): boolean {
   return effectActionId === 'scm.diffSummary.capture'
