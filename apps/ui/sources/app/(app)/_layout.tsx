@@ -656,8 +656,6 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                 />
                 <Stack.Screen name="new/pick/preview-machine" options={rootStackRouteOptions['new/pick/preview-machine']} />
                 <Stack.Screen name="new/pick/secret" options={rootStackRouteOptions['new/pick/secret']} />
-                <Stack.Screen name="new/pick/resume" options={rootStackRouteOptions['new/pick/resume']} />
-                <Stack.Screen name="new/pick/resume-browse" options={rootStackRouteOptions['new/pick/resume-browse']} />
                 <Stack.Screen
                     name="new/index"
                     options={({ navigation }) => {

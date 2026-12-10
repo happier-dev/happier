@@ -2660,7 +2660,6 @@
     "sources/components/sessions/new/navigation/newSessionRouteParams.test.ts",
     "sources/components/sessions/new/navigation/newSessionSourceContextNavigation.test.ts",
     "sources/components/sessions/new/navigation/presentCreatedNewSession.currentness.test.ts",
-    "sources/components/sessions/new/navigation/resolveResumePickerBackendTarget.test.ts",
     "sources/components/sessions/new/navigation/setNewSessionPickerReturnParams.test.ts",
     "sources/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession.recovery.test.ts",
     "sources/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession.test.ts",
