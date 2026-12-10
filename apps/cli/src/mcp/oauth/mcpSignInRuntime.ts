@@ -117,13 +117,13 @@ function client(registration: Registration, clientSecret?: string) {
 }
 async function saveTokens(store: HostConnectedAccountAuthenticationContext['attemptCredentials'], tokens: OAuthTokens, now: number, requestedScopes: readonly string[]) {
     if (tokens.token_type.toLowerCase() !== 'bearer') throw new Error('Unsupported MCP token scheme');
-    await store.set('accessToken', tokens.access_token);
-    if (tokens.refresh_token) await store.set('refreshToken', tokens.refresh_token);
-    else await store.delete('refreshToken');
-    if (tokens.expires_in !== undefined) await store.set('expiresAtMs', String(now + tokens.expires_in * 1000));
-    else await store.delete('expiresAtMs');
     const scopes = tokens.scope === undefined ? [...requestedScopes] : tokens.scope.split(/\s+/).filter(Boolean);
-    await store.set('scopes', JSON.stringify(scopes));
+    await Promise.all([
+        store.set('accessToken', tokens.access_token),
+        tokens.refresh_token ? store.set('refreshToken', tokens.refresh_token) : store.delete('refreshToken'),
+        tokens.expires_in !== undefined ? store.set('expiresAtMs', String(now + tokens.expires_in * 1000)) : store.delete('expiresAtMs'),
+        store.set('scopes', JSON.stringify(scopes)),
+    ]);
     return scopes;
 }
 
@@ -195,8 +195,10 @@ export function createMcpSignInRuntime(): HostConnectedAccountRuntime {
                     if (!discovered.code_challenge_methods_supported?.includes('S256')) return { status: 'rejected', diagnostic: diagnostic('mcp_oauth_pkce_required') };
                     if (input.callbackUrl !== MCP_OAUTH_CALLBACK_URL_V1) return { status: 'rejected', diagnostic: diagnostic('mcp_oauth_callback_invalid') };
                     const authorization = requireHttpsEndpoint(discovered.authorization_endpoint);
-                    const clientSecrets = await secrets(context);
-                    const suppliedRaw = await context.configuration.getSecret('clientRegistration');
+                    const [clientSecrets, suppliedRaw] = await Promise.all([
+                        secrets(context),
+                        context.configuration.getSecret('clientRegistration'),
+                    ]);
                     const supplied = suppliedRaw === null ? undefined : McpOAuthClientRegistrationV1Schema.parse(JSON.parse(suppliedRaw));
                     let registration: Registration | undefined = configuration.registrations[issuer];
                     if (supplied === null) { registration = undefined; delete clientSecrets[issuer]; }
@@ -243,9 +245,11 @@ export function createMcpSignInRuntime(): HostConnectedAccountRuntime {
                         registrations: { ...configuration.registrations, [issuer]: registration } };
                     // An explicit empty dictionary clears a previous DCR secret
                     // when this issuer switches to a public CIMD client.
-                    await context.stageAccountConfiguration({ values, secretValues: { clientSecrets: JSON.stringify(clientSecrets) } });
-                    await context.attemptCredentials.set(completionKey, JSON.stringify({ issuer, resource: resource.href,
-                        serverId: configuration.serverId, registration, clientSecret: clientSecrets[issuer], scopes }));
+                    await Promise.all([
+                        context.stageAccountConfiguration({ values, secretValues: { clientSecrets: JSON.stringify(clientSecrets) } }),
+                        context.attemptCredentials.set(completionKey, JSON.stringify({ issuer, resource: resource.href,
+                            serverId: configuration.serverId, registration, clientSecret: clientSecrets[issuer], scopes })),
+                    ]);
                     const query = { response_type: 'code', client_id: clientId, redirect_uri: input.callbackUrl, state: input.state,
                         code_challenge: input.pkce.challenge, code_challenge_method: 'S256', resource: resource.href };
                     for (const [key, value] of Object.entries(query)) authorization.searchParams.set(key, value);
@@ -289,13 +293,15 @@ export function createMcpSignInRuntime(): HostConnectedAccountRuntime {
         async refresh(context) {
             const network = transport(context.signal);
             try {
-                const { refreshAuthorization } = await import('@modelcontextprotocol/sdk/client/auth.js');
-                const { configuration, issuer, registration, clientSecret } = await established(context);
-                const refreshToken = await context.credentials.get('refreshToken');
+                const [{ refreshAuthorization }, { configuration, issuer, registration, clientSecret }, refreshToken, previousScopes] = await Promise.all([
+                    import('@modelcontextprotocol/sdk/client/auth.js'),
+                    established(context),
+                    context.credentials.get('refreshToken'),
+                    context.credentials.get('scopes'),
+                ]);
                 if (!refreshToken) return { status: 'reconnectRequired', diagnostic: diagnostic('mcp_oauth_refresh_missing') };
                 const tokens = await refreshAuthorization(issuer, { metadata: metadata(issuer, registration),
                     clientInformation: client(registration, clientSecret), refreshToken, resource: resourceUrl(configuration.resource), fetchFn: network.send });
-                const previousScopes = await context.credentials.get('scopes');
                 const scopes = await saveTokens(context.stagedCredentials, tokens, Date.now(), previousScopes ? z.array(z.string()).parse(JSON.parse(previousScopes)) : []);
                 return { status: 'connected', scopes };
             } catch (cause) {
@@ -309,8 +315,10 @@ export function createMcpSignInRuntime(): HostConnectedAccountRuntime {
         async revoke(context) {
             const network = transport(context.signal);
             try {
-                const { selectClientAuthMethod } = await import('@modelcontextprotocol/sdk/client/auth.js');
-                const { registration, clientSecret } = await established(context);
+                const [{ selectClientAuthMethod }, { registration, clientSecret }] = await Promise.all([
+                    import('@modelcontextprotocol/sdk/client/auth.js'),
+                    established(context),
+                ]);
                 if (!registration.revocationEndpoint) return { status: 'remoteUnsupported' };
                 const token = await context.credentials.get('refreshToken') ?? await context.credentials.get('accessToken');
                 if (!token) return { status: 'remoteUnsupported' };
@@ -330,8 +338,10 @@ export function createMcpSignInRuntime(): HostConnectedAccountRuntime {
             }
         },
         async status(context) {
-            const accessToken = await context.credentials.get('accessToken');
-            const expiresAt = await context.credentials.get('expiresAtMs');
+            const [accessToken, expiresAt] = await Promise.all([
+                context.credentials.get('accessToken'),
+                context.credentials.get('expiresAtMs'),
+            ]);
             if (!accessToken) return { status: 'reconnectRequired' };
             if (expiresAt !== null && Number(expiresAt) <= Date.now()) {
                 return { status: await context.credentials.get('refreshToken') ? 'expired' : 'reconnectRequired' };

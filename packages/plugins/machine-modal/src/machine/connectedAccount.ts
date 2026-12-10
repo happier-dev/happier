@@ -9,8 +9,10 @@ const diagnostic = { code: 'modal_credential_unavailable', severity: 'error' as 
   message: 'The selected Modal token or profile is unavailable. Reconnect this account.' };
 
 async function profile(context: Parameters<ConnectedAccountRuntime['status']>[0]) {
-  const tokenId = await context.credentials.get(tokenIdKey);
-  const tokenSecret = await context.credentials.get(tokenSecretKey);
+  const [tokenId, tokenSecret] = await Promise.all([
+    context.credentials.get(tokenIdKey),
+    context.credentials.get(tokenSecretKey),
+  ]);
   const serverUrl = context.configuration.values.serverUrl;
   const environment = context.configuration.values.environment;
   if (!tokenId || !tokenSecret || typeof serverUrl !== 'string') return null;
@@ -29,8 +31,10 @@ export const MODAL_CONNECTED_ACCOUNT_RUNTIME: ConnectedAccountRuntime = {
     const tokenId = input.fields.tokenId?.trim();
     const tokenSecret = input.fields.tokenSecret?.trim();
     if (!tokenId || !tokenSecret) return { status: 'rejected', diagnostic };
-    await context.attemptCredentials.set(tokenIdKey, tokenId);
-    await context.attemptCredentials.set(tokenSecretKey, tokenSecret);
+    await Promise.all([
+      context.attemptCredentials.set(tokenIdKey, tokenId),
+      context.attemptCredentials.set(tokenSecretKey, tokenSecret),
+    ]);
     return { status: 'connected', displayName: 'Modal', scopes: [],
       ...(context.attempt.kind === 'reconnect' ? { accountId: context.attempt.account.accountId } : {}) };
   } } } },

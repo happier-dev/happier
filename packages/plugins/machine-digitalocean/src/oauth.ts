@@ -74,9 +74,11 @@ async function exchange(context: Context, form: URLSearchParams, signal: AbortSi
 
 type Grant = Awaited<ReturnType<typeof exchange>>;
 async function stage(store: ConnectedAccountCredentialStore, grant: Grant, signal: AbortSignal) {
-  await store.set('token', grant.access_token, { signal });
-  await store.set('refreshToken', grant.refresh_token, { signal });
-  await store.set('expiresAtMs', String(grant.expiresAt), { signal });
+  await Promise.all([
+    store.set('token', grant.access_token, { signal }),
+    store.set('refreshToken', grant.refresh_token, { signal }),
+    store.set('expiresAtMs', String(grant.expiresAt), { signal }),
+  ]);
 }
 
 function connected(identity: { subject: string; teamId: string; displayName: string }, expiresAt: number) {
@@ -85,9 +87,11 @@ function connected(identity: { subject: string; teamId: string; displayName: str
 }
 
 async function readIdentity(context: ConnectedAccountReadContext, signal: AbortSignal) {
-  const subject = await context.credentials.get('subject', { signal });
-  const teamId = await context.credentials.get('teamId', { signal });
-  const displayName = await context.credentials.get('displayName', { signal });
+  const [subject, teamId, displayName] = await Promise.all([
+    context.credentials.get('subject', { signal }),
+    context.credentials.get('teamId', { signal }),
+    context.credentials.get('displayName', { signal }),
+  ]);
   if (!subject || !teamId || !displayName) throw new GrantFailure(reconnect);
   return { subject, teamId, displayName };
 }
@@ -102,10 +106,12 @@ export const digitalOceanOAuthMode: Extract<ConnectedAccountAuthenticationModeRu
       if (!client) return publicOAuthClientUnavailable('DigitalOcean', 'digitalocean_oauth_public_client_unavailable');
       const authorizationUrl = buildOAuthAuthorizationCodeUrl(issuer + '/v1/oauth/authorize', input, client);
       if (authorizationUrl === null) return reconnect;
-      await context.attemptCredentials.set('oauthClientId', client.clientId, { signal });
       // Keep the scope vector in the same form as Cloudflare so the host does not
       // redact a matching space-delimited scope returned by the token endpoint.
-      await context.attemptCredentials.set('requestedScopes', JSON.stringify(client.scopes), { signal });
+      await Promise.all([
+        context.attemptCredentials.set('oauthClientId', client.clientId, { signal }),
+        context.attemptCredentials.set('requestedScopes', JSON.stringify(client.scopes), { signal }),
+      ]);
       return { status: 'awaitingOAuthRedirect', authorizationUrl, issuer };
     } catch (error) { return failure(error, signal); }
   },
@@ -113,8 +119,10 @@ export const digitalOceanOAuthMode: Extract<ConnectedAccountAuthenticationModeRu
     const signal = signalOf(context, options);
     try {
       const store = context.attemptCredentials;
-      const clientId = await store.get('oauthClientId', { signal });
-      const retainedScopes = await store.get('requestedScopes', { signal });
+      const [clientId, retainedScopes] = await Promise.all([
+        store.get('oauthClientId', { signal }),
+        store.get('requestedScopes', { signal }),
+      ]);
       if (!clientId || !retainedScopes || !input.pkceVerifier) return reconnect;
       const requestedScopes = z.array(text).min(1).safeParse(JSON.parse(retainedScopes));
       if (!requestedScopes.success) return reconnect;
@@ -128,9 +136,11 @@ export const digitalOceanOAuthMode: Extract<ConnectedAccountAuthenticationModeRu
       if (!grant.info) return { status: 'unavailable', diagnostic: diagnostic('team_missing',
         'DigitalOcean did not identify the team for this sign-in. Reconnect and choose a team.') };
       const identity = { subject: grant.info.uuid, teamId: grant.info.team_uuid, displayName: grant.info.team_name };
-      await stage(store, grant, signal);
-      for (const [key, value] of Object.entries(identity)) await store.set(key, value, { signal });
-      await store.delete('requestedScopes', { signal });
+      await Promise.all([
+        stage(store, grant, signal),
+        ...Object.entries(identity).map(([key, value]) => store.set(key, value, { signal })),
+        store.delete('requestedScopes', { signal }),
+      ]);
       return { ...connected(identity, grant.expiresAt), scopes };
     } catch (error) { return failure(error, signal); }
   },
@@ -140,10 +150,17 @@ export const digitalOceanOAuthMode: Extract<ConnectedAccountAuthenticationModeRu
 export async function digitalOceanOAuthStatus(context: ConnectedAccountReadContext, options?: { signal?: AbortSignal }): Promise<ConnectedAccountHealthResult> {
   const signal = signalOf(context, options);
   try {
-    const expiresAt = Number(await context.credentials.get('expiresAtMs', { signal }));
+    const [rawExpiresAt, subject, teamId, displayName] = await Promise.all([
+      context.credentials.get('expiresAtMs', { signal }),
+      context.credentials.get('subject', { signal }),
+      context.credentials.get('teamId', { signal }),
+      context.credentials.get('displayName', { signal }),
+    ]);
+    const expiresAt = Number(rawExpiresAt);
     if (!Number.isSafeInteger(expiresAt) || expiresAt <= 0) return { ...reconnect, status: 'reconnectRequired' };
     if (expiresAt <= Date.now()) return { status: 'expired' };
-    return connected(await readIdentity(context, signal), expiresAt);
+    if (!subject || !teamId || !displayName) throw new GrantFailure(reconnect);
+    return connected({ subject, teamId, displayName }, expiresAt);
   } catch (error) {
     const result = failure(error, signal);
     return { status: result.status === 'rejected' ? 'reconnectRequired' : 'unavailable', diagnostic: result.diagnostic };
@@ -153,9 +170,11 @@ export async function digitalOceanOAuthStatus(context: ConnectedAccountReadConte
 export const refreshDigitalOceanOAuth: ConnectedAccountRuntime['refresh'] = async (context, options) => {
   const signal = signalOf(context, options);
   try {
-    const refreshToken = await context.credentials.get('refreshToken', { signal });
+    const [refreshToken, identity] = await Promise.all([
+      context.credentials.get('refreshToken', { signal }),
+      readIdentity(context, signal),
+    ]);
     if (!refreshToken) throw new GrantFailure(reconnect);
-    const identity = await readIdentity(context, signal);
     const grant = await exchange(context, new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken }), signal);
     // DigitalOcean spends the previous refresh token on success.
     if (grant.refresh_token === refreshToken) throw new GrantFailure(reconnect);

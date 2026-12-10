@@ -27,7 +27,7 @@ import { isAbsolute, join } from 'node:path';
 import { configuration } from '@/configuration';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { buildScopedProcessEnv, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
-import { getAgentModelConfig } from '@happier-dev/agents';
+import { getAgentModelConfig } from '@happier-dev/agents/models';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { readDeclaredCatalogConnectedServiceIds, resolveCatalogAgentConnectedServiceIds, readDeclaredCatalogConnectedAccountServiceIds, resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { resolveProbeBackendContext } from '@/rpc/handlers/capabilitiesProbeContext';

@@ -22,6 +22,11 @@
       "types": "./dist/contracts/v1.d.ts",
       "default": "./dist/contracts/v1.js"
     },
+    "./secrets/prepareEnvironmentSecretBindingsV1": {
+      "happier-source": "./src/secrets/prepareEnvironmentSecretBindingsV1.ts",
+      "types": "./dist/secrets/prepareEnvironmentSecretBindingsV1.d.ts",
+      "default": "./dist/secrets/prepareEnvironmentSecretBindingsV1.js"
+    },
     "./testing/v1": {
       "happier-source": "./src/testing/v1.ts",
       "types": "./dist/testing/v1.d.ts",

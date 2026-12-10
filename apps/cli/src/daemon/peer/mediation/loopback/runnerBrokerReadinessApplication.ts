@@ -1,6 +1,6 @@
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
-import fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import axios from '@/api/client/credentialAxios';
 import { doesRunnerBrokerReadinessResponseMatchRequestV1, RunnerBrokerReadinessResponseV1Schema } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { RunnerBrokerReadinessRequestV1Schema } from '@happier-dev/protocol/ephemeralRunner/brokerReadinessRequestV1';
@@ -83,6 +83,7 @@ export function createRunnerBrokerReadinessApplicationLifecycle(input: Readonly<
   return Object.freeze({
     ensureListening: async () => {
       if (listening) return await listening;
+      const { default: fastify } = await import('fastify');
       const next = fastify({ logger: false, bodyLimit: RUNNER_BROKER_READINESS_BODY_LIMIT_BYTES });
       registerRunnerBrokerReadinessApplication(next, input);
       app = next;

@@ -98,15 +98,19 @@ export const boatOAuthMode: Extract<ConnectedAccountAuthenticationModeRuntime, {
       'This Home does not offer Sign in with Boat. Connect with an API key instead.');
     const authorizationUrl = buildOAuthAuthorizationCodeUrl(oauthBase + '/authorize', input, client);
     if (!authorizationUrl) return reconnect;
-    await context.attemptCredentials.set('oauthClientId', client.clientId, { signal });
-    await context.attemptCredentials.set('requiredScopes', client.scopes.join(' '), { signal });
+    await Promise.all([
+      context.attemptCredentials.set('oauthClientId', client.clientId, { signal }),
+      context.attemptCredentials.set('requiredScopes', client.scopes.join(' '), { signal }),
+    ]);
     return { status: 'awaitingOAuthRedirect', authorizationUrl, issuer };
   },
   async complete(input, context, options) {
     const signal = operationSignal(context, options);
-    const clientId = await context.attemptCredentials.get('oauthClientId', { signal });
+    const [clientId, requiredScopes] = await Promise.all([
+      context.attemptCredentials.get('oauthClientId', { signal }),
+      context.attemptCredentials.get('requiredScopes', { signal }),
+    ]);
     if (!clientId || !input.pkceVerifier) return reconnect;
-    const requiredScopes = await context.attemptCredentials.get('requiredScopes', { signal });
     return exchange(context, context.attemptCredentials, buildOAuthAuthorizationCodeForm(input, clientId), signal, undefined, requiredScopes ?? undefined);
   },
   async cancel() {},
@@ -114,9 +118,12 @@ export const boatOAuthMode: Extract<ConnectedAccountAuthenticationModeRuntime, {
 
 export const boatOAuthStatus: ConnectedAccountRuntime['status'] = async (context, options) => {
   const signal = operationSignal(context, options);
-  const expiresAt = Number(await context.credentials.get('expiresAtMs', { signal }));
-  const scope = await context.credentials.get('scope', { signal });
-  const requiredScopes = await context.credentials.get('requiredScopes', { signal });
+  const [rawExpiresAt, scope, requiredScopes] = await Promise.all([
+    context.credentials.get('expiresAtMs', { signal }),
+    context.credentials.get('scope', { signal }),
+    context.credentials.get('requiredScopes', { signal }),
+  ]);
+  const expiresAt = Number(rawExpiresAt);
   if (requiredScopes && scope && !coversScopes(scope, requiredScopes)) {
     return { ...reconnect, status: 'reconnectRequired' };
   }
@@ -126,11 +133,13 @@ export const boatOAuthStatus: ConnectedAccountRuntime['status'] = async (context
 
 export const refreshBoatOAuth: ConnectedAccountRuntime['refresh'] = async (context, options) => {
   const signal = operationSignal(context, options);
-  const clientId = await context.credentials.get('oauthClientId', { signal });
-  const refreshToken = await context.credentials.get('refreshToken', { signal });
+  const [clientId, refreshToken, scope, requiredScopes] = await Promise.all([
+    context.credentials.get('oauthClientId', { signal }),
+    context.credentials.get('refreshToken', { signal }),
+    context.credentials.get('scope', { signal }),
+    context.credentials.get('requiredScopes', { signal }),
+  ]);
   if (!clientId || !refreshToken) return { ...reconnect, status: 'reconnectRequired' };
-  const scope = await context.credentials.get('scope', { signal });
-  const requiredScopes = await context.credentials.get('requiredScopes', { signal });
   const result = await exchange(context, context.stagedCredentials, new URLSearchParams({
     grant_type: 'refresh_token', client_id: clientId, refresh_token: refreshToken,
   }), signal, { refreshToken, scope }, requiredScopes ?? undefined);

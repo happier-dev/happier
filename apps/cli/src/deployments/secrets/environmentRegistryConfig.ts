@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/mini';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { readRegistryCredentialOriginV1 } from '@happier-dev/deployments';
+import { readRegistryCredentialOriginV1 } from '@happier-dev/deployments/secrets/prepareEnvironmentSecretBindingsV1';
 
 const credentialSchema = z.union([
     z.strictObject({ username: z.string().check(z.minLength(1), z.refine(value => !value.includes(':'))), password: z.string() }),

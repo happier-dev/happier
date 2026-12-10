@@ -1,4 +1,4 @@
-import { resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents';
+import { resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents/runtime/agent-state-request-coverage';
 import * as z from 'zod/mini';
 
 import { openSessionStateValue } from '@happier-dev/sync-client';

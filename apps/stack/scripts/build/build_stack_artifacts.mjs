@@ -250,8 +250,8 @@ export async function buildRuntimeArtifactComponents({
     sourceMetadata: initialSourceMetadata,
     env,
   });
-  const missingComponents = [];
-  for (const component of selectedRuntimeComponents(selection)) {
+  const selectedComponents = selectedRuntimeComponents(selection);
+  const existingByComponent = await Promise.all(selectedComponents.map(async component => {
     const artifactFingerprint = buildRequest.artifactFingerprints?.[component];
     const existing = artifactFingerprint && !selection.forceRebuild
       ? await readReusableArtifactManifest({
@@ -259,8 +259,11 @@ export async function buildRuntimeArtifactComponents({
           artifactFingerprint,
         })
       : null;
-    if (!existing || existing.component !== component) missingComponents.push(component);
-  }
+    return { component, existing };
+  }));
+  const missingComponents = existingByComponent
+    .filter(({ component, existing }) => !existing || existing.component !== component)
+    .map(({ component }) => component);
   if (missingComponents.includes('web') || missingComponents.includes('daemon')) {
     // A projection write for one component can change another selected
     // component's generated inputs. Keep the canonical selected preparation
@@ -305,18 +308,19 @@ export async function buildRuntimeArtifactComponents({
 // Imported and locally constructed payloads use the same producer retention
 // graph, including references held by other named consumer stacks.
 export async function retainBuiltRuntimeArtifacts({ stackBaseDir, artifacts, target, env, retentionPolicy, unusedArtifactProcRoot, pruneComponentArtifactsImpl = pruneComponentArtifacts }) {
+  const externalReferenceStorageRoot = getStacksStorageRoot(env);
+  const retainedComponents = [];
   for (const [component, artifact] of Object.entries(artifacts)) {
     const support = readComponentArtifactSupportReference(artifact?.manifest);
-    for (const retainedComponent of [component, ...(support ? [support.supportComponent] : [])]) {
-      await pruneComponentArtifactsImpl({
-        stackBaseDir, component: retainedComponent,
-        keepCount: retentionPolicy.artifactKeepCount,
-        runtimeSnapshotKeepCount: retentionPolicy.runtimeSnapshotKeepCount,
-        externalReferenceStorageRoot: getStacksStorageRoot(env),
-        ...(unusedArtifactProcRoot ? { unusedArtifactProcRoot } : {}),
-      });
-    }
+    retainedComponents.push(component, ...(support ? [support.supportComponent] : []));
   }
+  await Promise.all(retainedComponents.map(retainedComponent => pruneComponentArtifactsImpl({
+    stackBaseDir, component: retainedComponent,
+    keepCount: retentionPolicy.artifactKeepCount,
+    runtimeSnapshotKeepCount: retentionPolicy.runtimeSnapshotKeepCount,
+    externalReferenceStorageRoot,
+    ...(unusedArtifactProcRoot ? { unusedArtifactProcRoot } : {}),
+  })));
 }
 
 

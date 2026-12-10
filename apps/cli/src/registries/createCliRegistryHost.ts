@@ -1,13 +1,19 @@
 import { webcrypto } from 'node:crypto';
-import { createRegistryHostV1,listRegistrySourcesV1,createPluginRegistrySourceDescriptorV1,RegistryFetchErrorV1,type RegistrySourceDescriptorV1, type RegistryHostDepsV1, type RegistryHttpResultV1, type RegistryHttpV1 } from '@happier-dev/protocol/registries';
-import { createCliRegistryBotTemplateReaderV1 } from './botTemplates';
+import type { createRegistryHostV1, RegistrySourceDescriptorV1, RegistryHostDepsV1, RegistryHttpResultV1, RegistryHttpV1 } from '@happier-dev/protocol/registries';
+
+type RegistriesModule = typeof import('@happier-dev/protocol/registries');
+let registriesModulePromise: Promise<RegistriesModule> | undefined;
+function loadRegistriesModule(): Promise<RegistriesModule> {
+  registriesModulePromise ??= import('@happier-dev/protocol/registries');
+  return registriesModulePromise;
+}
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { readPromptLibraryCatalogRecordV1,updatePromptLibraryRegistrySourcesV1,type PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { createCliPromptLibraryStore } from '@/settings/prompts/promptLibraryStore';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { StoredCredentials } from '@/persistence';
-import { createRegistryHttpV1 } from './registryHttp';
-import { createRegistryGitProtocolV1 } from './gitProtocol';
+import type { createRegistryHttpV1 } from './registryHttp';
+import type { createRegistryGitProtocolV1 } from './gitProtocol';
 import { warmActiveAccountSettingsSnapshotBestEffort } from '@/settings/accountSettings/warmActiveAccountSettingsSnapshot';
 import { logger } from '@/ui/logger';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -20,14 +26,16 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/socketRpc';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { createCliRegistryPackageContentV1 } from './packageContent';
+import type { createCliRegistryPackageContentV1 } from './packageContent';
 import { createAppCatalogReadsV1 } from './appCatalogReads';
-import { readRegistryConnectedAccountTokenV1 } from './connectedAccountToken';
 
 /** One Account snapshot source projection, shared by daemon fetch and later marketplace exact review. */
 export async function readCliRegistrySourcesV1(input:Readonly<{credentials?:StoredCredentials;serverHttpBaseUrl?:string;port?:PromptLibraryStackActionPortV1;signal?:AbortSignal;pluginRuntime?:PluginReloadController}>={}):Promise<readonly RegistrySourceDescriptorV1[]> {
   input.signal?.throwIfAborted();
-  const snapshot=input.port?await input.port.readCatalog(input.signal,'registry-sources'):null;
+  const [{ createPluginRegistrySourceDescriptorV1, listRegistrySourcesV1, RegistryFetchErrorV1 }, snapshot] = await Promise.all([
+    loadRegistriesModule(),
+    input.port ? input.port.readCatalog(input.signal, 'registry-sources') : Promise.resolve(null),
+  ]);
   const active=input.port?null:getActiveAccountSettingsSnapshot();
   const read=readPromptLibraryCatalogRecordV1(snapshot?{...snapshot,key:'registry-sources'}:{catalog:active?.promptLibraryCatalog??{status:'loading'},rawSettings:active?.rawSettings,key:'registry-sources'});
   if(read.status!=='ready'||read.record.key!=='registry-sources')throw new RegistryFetchErrorV1({state:'unreachable'});
@@ -80,10 +88,16 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
   let port=input.port;
   const resolvePort=async()=>{
     if(operation&&(!await operation.isCurrent()||operation.readSnapshot()?.scopeKey!==scopeKey
-      ||input.credentials&&input.credentials.token!==operation.credentials.token))throw new RegistryFetchErrorV1({state:'auth_failed'});
+      ||input.credentials&&input.credentials.token!==operation.credentials.token)){
+      const { RegistryFetchErrorV1 } = await loadRegistriesModule();
+      throw new RegistryFetchErrorV1({state:'auth_failed'});
+    }
     if(port||!credentials)return port;
     if(!operation&&getActiveAccountSettingsSnapshot()?.scopeKey!==scopeKey
-      &&!await warmActiveAccountSettingsSnapshotBestEffort({credentials,logger,notificationChannels:'skip'}))throw new RegistryFetchErrorV1({state:'unreachable'});
+      &&!await warmActiveAccountSettingsSnapshotBestEffort({credentials,logger,notificationChannels:'skip'})){
+      const { RegistryFetchErrorV1 } = await loadRegistriesModule();
+      throw new RegistryFetchErrorV1({state:'unreachable'});
+    }
     const store=createCliPromptLibraryStore({credentials,signal:input.signal,operationContext:operation});
     port={serverId:'',assertCurrent:store.assertCurrent,readCatalog:store.readCatalog,writeRecord:store.writeRecord};
     return port;
@@ -110,13 +124,16 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
         serverHttpBaseUrl:resolveServerHttpBaseUrl(),machineAdmission:input.machineAdmission,
         isCurrent:async()=>getActiveAccountSettingsSnapshotLifetimeToken()===lifetime
           &&getActiveAccountSettingsSnapshot()?.scopeKey===scopeKey});
+      const { readRegistryConnectedAccountTokenV1 } = await import('./connectedAccountToken');
       return readRegistryConnectedAccountTokenV1({source,operationContext:accountOperation,
         controller:input.pluginRuntime??pluginReloadController,signal:input.signal});
     }
     // A shared Machine grant does not lend the custodian's private Account
     // credential. Only authenticated ingress supplies this fact.
-    if(input.machineAdmission&&input.machineAdmission.actorAccountId!==input.machineAdmission.custodianAccountId)
+    if(input.machineAdmission&&input.machineAdmission.actorAccountId!==input.machineAdmission.custodianAccountId){
+      const { RegistryFetchErrorV1 } = await loadRegistriesModule();
       throw new RegistryFetchErrorV1({state:'auth_failed'});
+    }
     const snapshot=operation?operation.readSnapshot():getActiveAccountSettingsSnapshot();
     const expectedScopeKey=scopeKey??snapshot?.scopeKey;if(!expectedScopeKey)return null;
     if(credentials)await resolvePort();
@@ -162,22 +179,65 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
       ...(rawHttp.postForm ? { postForm: rawHttp.postForm } : {}),
     };
   };
+  const createLazyHttp = (opts: Parameters<typeof createRegistryHttpV1>[0]): RegistryHttpV1 => {
+    let httpPromise: Promise<RegistryHttpV1> | undefined;
+    const ensureHttp = () => (httpPromise ??= import('./registryHttp').then(({ createRegistryHttpV1 }) => createRegistryHttpV1(opts)));
+    return {
+      getBytes: async (...args) => (await ensureHttp()).getBytes(...args),
+      getText: async (...args) => (await ensureHttp()).getText(...args),
+      getJson: async (...args) => (await ensureHttp()).getJson(...args),
+      postForm: async (...args) => {
+        const http = await ensureHttp();
+        if (!http.postForm) return { ok: false, status: { state: 'unreachable' } };
+        return http.postForm(...args);
+      },
+    };
+  };
+  const createLazyPackageContent = (): ReturnType<typeof createCliRegistryPackageContentV1> => {
+    let contentPromise: Promise<ReturnType<typeof createCliRegistryPackageContentV1>> | undefined;
+    const ensureContent = () => (contentPromise ??= import('./packageContent').then(({ createCliRegistryPackageContentV1 }) => createCliRegistryPackageContentV1(input)));
+    return {
+      read: async (...args) => (await ensureContent()).read(...args),
+    };
+  };
+  const createLazyGit = (resolve: typeof resolveToken): ReturnType<typeof createRegistryGitProtocolV1> => {
+    let gitPromise: Promise<ReturnType<typeof createRegistryGitProtocolV1>> | undefined;
+    const ensureGit = () => (gitPromise ??= import('./gitProtocol').then(({ createRegistryGitProtocolV1 }) => createRegistryGitProtocolV1({
+      signal: input.signal,
+      resolveToken: async source => {
+        const credential = await resolve(source);
+        return typeof credential === 'string' ? credential : credential?.value ?? null;
+      },
+    })));
+    return {
+      withOperation: async consume => {
+        const git = await ensureGit();
+        return git.withOperation ? git.withOperation(consume) : consume(git);
+      },
+      withCheckout: async (...args) => (await ensureGit()).withCheckout(...args),
+      list: async (...args) => (await ensureGit()).list(...args),
+      read: async (...args) => (await ensureGit()).read(...args),
+      files: async (...args) => (await ensureGit()).files(...args),
+      latest: async (...args) => (await ensureGit()).latest(...args),
+    };
+  };
   const createFetchContext = (resolve: typeof resolveToken) => ({ signal: input.signal,
     sha256Bytes: async (bytes: Uint8Array) => new Uint8Array(await webcrypto.subtle.digest('SHA-256', new Uint8Array(bytes))),
     withAppCatalog: createAppCatalogReadsV1(scopeKey, {
-      http: createRegistryHttpV1({resolveToken:resolve}), signal: input.signal,
+      http: createLazyHttp({resolveToken:resolve}), signal: input.signal,
     }),
-    http: wrapOperationHttp(createRegistryHttpV1({signal:input.signal,resolveToken:resolve})),
-    packageContent:createCliRegistryPackageContentV1(input),
-    git: createRegistryGitProtocolV1({signal:input.signal,resolveToken:async source=>{
-      const credential=await resolve(source);return typeof credential==='string'?credential:credential?.value??null;
-    }}) });
+    http: wrapOperationHttp(createLazyHttp({signal:input.signal,resolveToken:resolve})),
+    packageContent: createLazyPackageContent(),
+    git: createLazyGit(resolve) });
   const baseContext = createFetchContext(resolveToken);
-  const admittedSources = new Map<string, Promise<ReturnType<typeof createFetchContext>>>();
+  const admittedSources = new Map<string, ReturnType<NonNullable<RegistryHostDepsV1['admitSource']>>>();
   const admitSourceOnce: NonNullable<RegistryHostDepsV1['admitSource']> = async source => {
     if ('packageContent' in source) return baseContext;
     const value = await resolveToken(source);
-    if (value === null && source.token) throw new RegistryFetchErrorV1({state:'auth_failed'});
+    if (value === null && source.token) {
+      const { RegistryFetchErrorV1 } = await loadRegistriesModule();
+      throw new RegistryFetchErrorV1({state:'auth_failed'});
+    }
     return createFetchContext(async selected => selected.url === source.url
       && selected.token?.secretRef === source.token?.secretRef ? value : null);
   };
@@ -194,13 +254,43 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
       }
     : admitSourceOnce;
   const fetchContext = { ...baseContext, admitSource };
-  const host=createRegistryHostV1({host:'node',...fetchContext,
-    readPluginBotTemplates: createCliRegistryBotTemplateReaderV1({ actionContext: input.actionContext }),
-    readSources, updates: input.updates,
-    ...(input.port||credentials?{mutateSources:async(mutation:Parameters<typeof updatePromptLibraryRegistrySourcesV1>[1])=>{
-      const current=await resolvePort();if(!current)return {status:'unavailable' as const,reason:'account_credentials_unavailable'};
-      return updatePromptLibraryRegistrySourcesV1(current,mutation,input.signal);
-    }}:{}),
-  });
-  return {...host,readSources,fetchContext};
+  type RegistryHost = ReturnType<typeof createRegistryHostV1>;
+  let hostPromise: Promise<RegistryHost> | undefined;
+  const ensureHost = (): Promise<RegistryHost> => {
+    hostPromise ??= Promise.all([
+      loadRegistriesModule(),
+      import('./botTemplates'),
+    ]).then(([{ createRegistryHostV1 }, { createCliRegistryBotTemplateReaderV1 }]) => createRegistryHostV1({
+      host: 'node',
+      ...fetchContext,
+      readPluginBotTemplates: createCliRegistryBotTemplateReaderV1({ actionContext: input.actionContext }),
+      readSources,
+      updates: input.updates,
+      ...(input.port || credentials ? {
+        mutateSources: async (mutation: Parameters<typeof updatePromptLibraryRegistrySourcesV1>[1]) => {
+          const current = await resolvePort();
+          if (!current) return { status: 'unavailable' as const, reason: 'account_credentials_unavailable' };
+          return updatePromptLibraryRegistrySourcesV1(current, mutation, input.signal);
+        },
+      } : {}),
+    }));
+    return hostPromise;
+  };
+  const host: RegistryHost = {
+    execute: async (...args) => (await ensureHost()).execute(...args),
+    fetchRequest: async (...args) => (await ensureHost()).fetchRequest(...args),
+    readRegistryItem: async (...args) => (await ensureHost()).readRegistryItem(...args),
+    readRegistryTheme: async (...args) => (await ensureHost()).readRegistryTheme(...args),
+    readRegistrySource: async (...args) => (await ensureHost()).readRegistrySource(...args),
+    readRegistryPet: async (...args) => (await ensureHost()).readRegistryPet(...args),
+    readBotTemplateContributions: async (...args) => (await ensureHost()).readBotTemplateContributions(...args),
+    readBotTemplate: async (...args) => (await ensureHost()).readBotTemplate(...args),
+    readBotTemplateUpdate: async (...args) => (await ensureHost()).readBotTemplateUpdate(...args),
+    withSource: async (...args) => (await ensureHost()).withSource(...args),
+    fetchRegistrySkillFiles: async (...args) => (await ensureHost()).fetchRegistrySkillFiles(...args),
+    filesForPointer: async (...args) => (await ensureHost()).filesForPointer(...args),
+    readLinkSkills: async (...args) => (await ensureHost()).readLinkSkills(...args),
+    fetchLinkSkillFiles: async (...args) => (await ensureHost()).fetchLinkSkillFiles(...args),
+  };
+  return { ...host, readSources, fetchContext };
 }

@@ -15,17 +15,16 @@ function compareArtifactRecency(left, right) {
 export async function resolveLatestComponentArtifact({ stackBaseDir, component, target = { platform: process.platform, arch: process.arch } }) {
   const componentDir = join(resolveStackArtifactsDir({ stackBaseDir }), String(component ?? '').trim());
   const entries = await readdir(componentDir, { withFileTypes: true }).catch(() => []);
-  const candidates = [];
-
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const artifactDir = join(componentDir, entry.name);
-    const manifest = await readReusableArtifactManifest({ artifactDir, artifactFingerprint: entry.name, stackBaseDir });
-    if (!manifest || manifest.component !== component) continue;
-    if (!validateRuntimeTarget(manifest, target).ok) continue;
-    if (component === 'web' && manifest.entrypoint !== 'index.html') continue;
-    candidates.push({ artifactDir, manifest });
-  }
+  const candidates = (await Promise.all(
+    entries.filter(entry => entry.isDirectory()).map(async entry => {
+      const artifactDir = join(componentDir, entry.name);
+      const manifest = await readReusableArtifactManifest({ artifactDir, artifactFingerprint: entry.name, stackBaseDir });
+      if (!manifest || manifest.component !== component) return null;
+      if (!validateRuntimeTarget(manifest, target).ok) return null;
+      if (component === 'web' && manifest.entrypoint !== 'index.html') return null;
+      return { artifactDir, manifest };
+    }),
+  )).filter(Boolean);
 
   candidates.sort(compareArtifactRecency);
   return candidates[0] ?? null;

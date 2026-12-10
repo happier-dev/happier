@@ -172,11 +172,16 @@ function layRevisionInstallLink({ staging, workspaceDirs, workspaceLinks, from, 
 }
 
 async function visitRevisionInstallLinks(dir, visit) {
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const symlinks = [];
+  const subdirs = [];
+  for (const entry of entries) {
     const path = join(dir, entry.name);
-    if (entry.isSymbolicLink()) await visit(path);
-    else if (entry.isDirectory()) await visitRevisionInstallLinks(path, visit);
+    if (entry.isSymbolicLink()) symlinks.push(path);
+    else if (entry.isDirectory()) subdirs.push(path);
   }
+  if (symlinks.length) await Promise.all(symlinks.map(path => visit(path)));
+  for (const subdir of subdirs) await visitRevisionInstallLinks(subdir, visit);
 }
 
 async function verifyRevisionInstallLinks(staging) {
@@ -252,7 +257,7 @@ export async function readRevisionInstallWorkspaceLinks(dir) {
 
 /** Mount the revision's links at the base's actual depth before lending installed tools. */
 export async function mountRevisionWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs, workspaceLinks, modulesViewDir = captureDir, capturedOnly = false, unbuiltOutputs = new Set() }) {
-  for (const [link, path] of Object.entries(workspaceLinks)) {
+  const resolvedLinks = await Promise.all(Object.entries(workspaceLinks).map(async ([link, path]) => {
     const target = resolve(captureDir, path);
     const destination = resolve(modulesViewDir, link);
     const info = await stat(target).catch(cause => {
@@ -264,9 +269,11 @@ export async function mountRevisionWorkspaceDependencies({ sourceDir, captureDir
         && (capturedOnly || unbuiltOutputs.has(path.replaceAll('\\', '/')))) return null;
       throw new Error(`[source-tree] revision workspace link target is unresolved: ${link} -> ${target}`, { cause });
     });
-    await mkdir(dirname(destination), { recursive: true });
-    await symlink(target, destination, info?.isDirectory() ? (process.platform === 'win32' ? 'junction' : 'dir') : 'file');
-  }
+    return { target, destination, linkType: info?.isDirectory() ? (process.platform === 'win32' ? 'junction' : 'dir') : 'file' };
+  }));
+  const parentDirs = [...new Set(resolvedLinks.map(({ destination }) => dirname(destination)))];
+  await Promise.all(parentDirs.map(dir => mkdir(dir, { recursive: true })));
+  await Promise.all(resolvedLinks.map(({ target, destination, linkType }) => symlink(target, destination, linkType)));
   await mountCapturedWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs, modulesViewDir, capturedOnly });
 }
 
@@ -299,10 +306,10 @@ async function hasInstallReader(dir) {
 
 /** Release finite readers without replacing an operation's result or failure. */
 export async function releaseRevisionInstallPins(pins) {
-  for (const release of pins) {
+  await Promise.all(pins.map(async release => {
     try { await release(); }
     catch (error) { console.error(`[source-revision] reader cleanup failed: ${error.code ?? error.message}`); }
-  }
+  }));
 }
 
 /** Allocated bytes that removal can release, excluding externally hardlinked files. */
@@ -432,29 +439,41 @@ export function withBaseLock(baseDir, signal, run, { wait = true } = {}) {
 
 /** Hardlink files and recreate links in the clone's own directories. */
 export async function cloneTree(from, to, roots = { base: from, clone: to }) {
-  await mkdir(to, { recursive: true });
-  for (const entry of await readdir(from, { withFileTypes: true })) {
+  const [, entries] = await Promise.all([
+    mkdir(to, { recursive: true }),
+    readdir(from, { withFileTypes: true }),
+  ]);
+  const subdirs = [];
+  const fileOps = [];
+  for (const entry of entries) {
     if (roots.skip?.includes(entry.name) && from === roots.base) continue;
-    let source = join(from, entry.name);
-    const target = join(to, entry.name);
-    let info = entry;
-    if (from === roots.base && roots.projectedRoot && entry.isSymbolicLink()) {
-      // A checkout projects the generation's root entries while retaining its
-      // own readiness files. Read a projected link at its original depth.
-      const projected = resolve(from, await readlink(source));
-      if (isInsideDir(roots.projectedRoot, projected)) {
-        source = projected;
-        info = await lstat(source);
+    fileOps.push(async () => {
+      let source = join(from, entry.name);
+      const target = join(to, entry.name);
+      let info = entry;
+      if (from === roots.base && roots.projectedRoot && entry.isSymbolicLink()) {
+        // A checkout projects the generation's root entries while retaining its
+        // own readiness files. Read a projected link at its original depth.
+        const projected = resolve(from, await readlink(source));
+        if (isInsideDir(roots.projectedRoot, projected)) {
+          source = projected;
+          info = await lstat(source);
+        }
       }
-    }
-    if (info.isSymbolicLink()) {
-      let value = await readlink(source);
-      if (roots.rewriteLink) value = roots.rewriteLink(source, target, value);
-      else if (isAbsolute(value) && value.startsWith(roots.base + sep)) value = join(roots.clone, relative(roots.base, value));
-      if (value !== null) await symlink(value, target);
-    } else if (info.isDirectory()) await cloneTree(source, target, roots);
-    else await link(source, target);
+      if (info.isSymbolicLink()) {
+        let value = await readlink(source);
+        if (roots.rewriteLink) value = roots.rewriteLink(source, target, value);
+        else if (isAbsolute(value) && value.startsWith(roots.base + sep)) value = join(roots.clone, relative(roots.base, value));
+        if (value !== null) await symlink(value, target);
+      } else if (info.isDirectory()) {
+        subdirs.push([source, target]);
+      } else {
+        await link(source, target);
+      }
+    });
   }
+  await Promise.all(fileOps.map(op => op()));
+  for (const [source, target] of subdirs) await cloneTree(source, target, roots);
 }
 
 async function writeRevisionDependencyInputs({ descriptor, outputDir }) {

@@ -102,31 +102,33 @@ export async function linkDaemonSupportPayload({
   symlinkImpl = symlink,
 } = {}) {
   await mkdirImpl(codePayloadDir, { recursive: true });
-  for (const name of DAEMON_SUPPORT_DIRECTORIES) {
-    if (name === 'node_modules') continue;
-    const linkPath = join(codePayloadDir, name);
-    await rmImpl(linkPath, { recursive: true, force: true });
-    await symlinkImpl(
-      platform === 'win32' ? join(supportPayloadDir, name) : relative(dirname(linkPath), join(supportPayloadDir, name)),
-      linkPath,
-      platform === 'win32' ? 'junction' : 'dir',
-    );
-  }
   const supportModules = join(supportPayloadDir, 'node_modules');
   const codeModules = join(codePayloadDir, 'node_modules');
-  const entries = await readdir(supportModules, { withFileTypes: true }).catch(error => {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  });
+  const [, entries] = await Promise.all([
+    Promise.all(
+      DAEMON_SUPPORT_DIRECTORIES.filter(name => name !== 'node_modules').map(async name => {
+        const linkPath = join(codePayloadDir, name);
+        await rmImpl(linkPath, { recursive: true, force: true });
+        await symlinkImpl(
+          platform === 'win32' ? join(supportPayloadDir, name) : relative(dirname(linkPath), join(supportPayloadDir, name)),
+          linkPath,
+          platform === 'win32' ? 'junction' : 'dir',
+        );
+      }),
+    ),
+    readdir(supportModules, { withFileTypes: true }).catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }),
+  ]);
   const linkDependency = async (source, destination) => {
     const existing = await lstat(destination).catch(error => {
       if (error.code === 'ENOENT') return null;
       throw error;
     });
     if (existing?.isDirectory()) {
-      for (const child of await readdir(source)) {
-        await linkDependency(join(source, child), join(destination, child));
-      }
+      const children = await readdir(source);
+      await Promise.all(children.map(child => linkDependency(join(source, child), join(destination, child))));
       return;
     }
     if (existing) throw new Error('[build] daemon support conflicts with a code-owned dependency: ' + destination);
@@ -134,14 +136,17 @@ export async function linkDaemonSupportPayload({
     await symlinkImpl(platform === 'win32' ? source : relative(dirname(destination), source), destination,
       platform === 'win32' ? 'junction' : 'dir');
   };
-  for (const entry of entries) {
+  await Promise.all(entries.map(async entry => {
     const source = join(supportModules, entry.name);
     if (entry.name.startsWith('@') && entry.isDirectory()) {
-      for (const dependency of await readdir(source)) {
-        await linkDependency(join(source, dependency), join(codeModules, entry.name, dependency));
-      }
-    } else await linkDependency(source, join(codeModules, entry.name));
-  }
+      const dependencies = await readdir(source);
+      await Promise.all(dependencies.map(dependency =>
+        linkDependency(join(source, dependency), join(codeModules, entry.name, dependency)),
+      ));
+    } else {
+      await linkDependency(source, join(codeModules, entry.name));
+    }
+  }));
 }
 
 async function buildDaemonSupportArtifact({

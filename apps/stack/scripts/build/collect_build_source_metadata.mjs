@@ -36,30 +36,37 @@ async function readGitHead(repoDir, runCaptureImpl) {
 
 async function readGitDirtyHash(repoDir, runCaptureImpl) {
   try {
-    const trackedDiff = await runBuildMetadataGit(
-      repoDir,
-      ['diff', '--no-ext-diff', '--binary', 'HEAD', '--'],
-      runCaptureImpl,
-    );
-    const untrackedRaw = await runBuildMetadataGit(
-      repoDir,
-      ['ls-files', '--others', '--exclude-standard', '-z'],
-      runCaptureImpl,
-    );
+    const [trackedDiff, untrackedRaw] = await Promise.all([
+      runBuildMetadataGit(
+        repoDir,
+        ['diff', '--no-ext-diff', '--binary', 'HEAD', '--'],
+        runCaptureImpl,
+      ),
+      runBuildMetadataGit(
+        repoDir,
+        ['ls-files', '--others', '--exclude-standard', '-z'],
+        runCaptureImpl,
+      ),
+    ]);
     const untrackedPaths = untrackedRaw.split('\0').map((value) => value.trim()).filter(Boolean);
     if (!trackedDiff.trim() && untrackedPaths.length === 0) return 'clean';
 
-    const hash = createHash('sha256');
-    hash.update(trackedDiff);
-    for (const relativePath of untrackedPaths.sort()) {
+    const sortedPaths = untrackedPaths.sort();
+    const untrackedEntries = await Promise.all(sortedPaths.map(async (relativePath) => {
       const absolutePath = join(repoDir, relativePath);
       const info = await stat(absolutePath).catch(() => null);
+      if (!info?.isFile()) return { relativePath, bytes: null };
+      return { relativePath, bytes: await readFile(absolutePath) };
+    }));
+    const hash = createHash('sha256');
+    hash.update(trackedDiff);
+    for (const { relativePath, bytes } of untrackedEntries) {
       hash.update(`untracked:${relativePath}\n`);
-      if (!info?.isFile()) {
+      if (bytes === null) {
         hash.update('missing-or-non-file\n');
         continue;
       }
-      hash.update(await readFile(absolutePath));
+      hash.update(bytes);
       hash.update('\n');
     }
     return hash.digest('hex').slice(0, 12);
@@ -72,8 +79,10 @@ export async function collectBuildSourceMetadata({ rootDir, env = process.env, r
   const repoDir = getRepoDir(rootDir, env);
   const serverComponent = parseServerComponentFromEnv(env);
   const dbProvider = resolveDbProvider(env, serverComponent);
-  const commitSha = await readGitHead(repoDir, runCaptureImpl);
-  const dirtyHash = await readGitDirtyHash(repoDir, runCaptureImpl);
+  const [commitSha, dirtyHash] = await Promise.all([
+    readGitHead(repoDir, runCaptureImpl),
+    readGitDirtyHash(repoDir, runCaptureImpl),
+  ]);
   const sourceFingerprint = createRuntimeFingerprint({
     repoDir,
     commitSha,

@@ -11,7 +11,8 @@ import { AcpCatalogUnavailableError } from '@/agent/acp/catalog/configured/resol
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import type { AcpProbeBackend } from '@/agent/acp/runtime/acpRuntimeBackendContract';
 import type { CatalogAgentLookupId } from '@/agent/catalog/ids';
-import { getAgentSessionModesKind, legacyCustomAcpCompat } from '@happier-dev/agents';
+import { getAgentSessionModesKind } from '@happier-dev/agents/sessionModes';
+import { isLegacyCustomAcpAgentId } from '@happier-dev/agents/compat/customAcp';
 import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
@@ -80,7 +81,7 @@ function shouldFailClosedForMissingCli(params: {
 
 function resolveAgentSessionModesKindForLookupId(agentId: CatalogAgentLookupId) {
   return getAgentSessionModesKind(agentId)
-    ?? (legacyCustomAcpCompat.isLegacyCustomAcpAgentId(agentId)
+    ?? (isLegacyCustomAcpAgentId(agentId)
       ? 'acpAgentModes' as const
       : null);
 }

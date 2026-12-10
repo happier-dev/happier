@@ -138,6 +138,12 @@
       "import": "./dist/machines/managed/presetAcquire.js",
       "default": "./dist/machines/managed/presetAcquire.js"
     },
+    "./machines/managed/presetOrigination": {
+      "happier-source": "./src/machines/managed/presetOrigination.ts",
+      "types": "./dist/machines/managed/presetOrigination.d.ts",
+      "import": "./dist/machines/managed/presetOrigination.js",
+      "default": "./dist/machines/managed/presetOrigination.js"
+    },
     "./plugins/registration/cleanupTimeout": {
       "happier-source": "./src/plugins/registration/cleanupTimeout.ts",
       "types": "./dist/plugins/registration/cleanupTimeout.d.ts",
@@ -257,6 +263,18 @@
       "types": "./dist/relayAccess/providers/tailscale/membership.d.ts",
       "import": "./dist/relayAccess/providers/tailscale/membership.js",
       "default": "./dist/relayAccess/providers/tailscale/membership.js"
+    },
+    "./machineSetup/agentIsolationBootstrap": {
+      "happier-source": "./src/machineSetup/agentIsolationBootstrap.ts",
+      "types": "./dist/machineSetup/agentIsolationBootstrap.d.ts",
+      "import": "./dist/machineSetup/agentIsolationBootstrap.js",
+      "default": "./dist/machineSetup/agentIsolationBootstrap.js"
+    },
+    "./machineSetup/stateRoot": {
+      "happier-source": "./src/machineSetup/stateRoot.ts",
+      "types": "./dist/machineSetup/stateRoot.d.ts",
+      "import": "./dist/machineSetup/stateRoot.js",
+      "default": "./dist/machineSetup/stateRoot.js"
     },
     "./machineSetup/caddyDeclarations": {
       "happier-source": "./src/machineSetup/caddyDeclarations.ts",

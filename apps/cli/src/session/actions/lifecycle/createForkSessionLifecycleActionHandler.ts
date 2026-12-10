@@ -15,7 +15,7 @@ import { isSessionReplayEnabled, SessionForkRpcParamsSchema } from '@happier-dev
 import { ACCOUNT_SETTING_ARTIFACTS } from '@happier-dev/protocol/account/settings/accountSettings';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { evaluateNativeForkEligibility } from '@happier-dev/agents';
+import { evaluateNativeForkEligibility } from '@happier-dev/agents/session/controls/nativeForkEligibility';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 

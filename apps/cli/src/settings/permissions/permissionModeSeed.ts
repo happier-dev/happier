@@ -1,7 +1,9 @@
 import { readAccountSettingValueForBackendTarget } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol';
 import type { BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { AGENT_IDS, getAgentSessionModeDescriptor, normalizePermissionModeForSessionDescriptor, parsePermissionIntentAlias, type AgentId, type AgentSessionModeDescriptor, type PermissionMode } from '@happier-dev/agents';
+import { AGENT_IDS, type AgentId } from '@happier-dev/agents/agent-ids';
+import { getAgentSessionModeDescriptor, type AgentSessionModeDescriptor } from '@happier-dev/agents/sessionModes';
+import { normalizePermissionModeForSessionDescriptor, parsePermissionIntentAlias, type PermissionMode } from '@happier-dev/agents/permissions';
 
 export type PermissionModeSeedSource = 'explicit' | 'inferred' | 'account_default' | 'fallback';
 

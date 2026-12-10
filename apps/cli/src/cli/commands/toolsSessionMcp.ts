@@ -1,8 +1,8 @@
-import { CallToolResultSchema, McpError, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod/mini';
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import { SESSION_TOOLS_CALL_ACTION_ID_V1, SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, SESSION_TOOLS_SEARCH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { SessionToolsCallOutputV1Schema, SessionToolsSearchOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -49,8 +49,16 @@ export function executeSessionMcpAction(
   });
 }
 
-function transportFailure(error: unknown): ToolFailure {
-  if (error instanceof McpError && error.data && typeof error.data === 'object'
+type McpSdkTypesModule = typeof import('@modelcontextprotocol/sdk/types.js');
+
+let mcpSdkTypesPromise: Promise<McpSdkTypesModule> | undefined;
+function loadMcpSdkTypes(): Promise<McpSdkTypesModule> {
+  mcpSdkTypesPromise ??= import('@modelcontextprotocol/sdk/types.js');
+  return mcpSdkTypesPromise;
+}
+
+function transportFailure(error: unknown, McpErrorClass?: McpSdkTypesModule['McpError']): ToolFailure {
+  if (McpErrorClass && error instanceof McpErrorClass && error.data && typeof error.data === 'object'
     && 'errorCode' in error.data && error.data.errorCode === 'mcp_catalog_unavailable') {
     return { ok: false, errorCode: 'mcp_catalog_unavailable', error: 'MCP server catalog is unavailable.' };
   }
@@ -71,7 +79,10 @@ function transportFailure(error: unknown): ToolFailure {
 }
 
 async function withSessionMcp<Result>(operation: (connection: Awaited<ReturnType<typeof connectSessionMcpClient>>) => Promise<Result>, signal?: AbortSignal, sessionContext?: SessionMcpAgentContext): Promise<Result | ToolFailure> {
-  const { connectSessionMcpClient, readSessionMcpContextFromEnvironment } = await import('@/mcp/runtime/sessionMcpLocalClient');
+  const [{ connectSessionMcpClient, readSessionMcpContextFromEnvironment }, mcpTypes] = await Promise.all([
+    import('@/mcp/runtime/sessionMcpLocalClient'),
+    loadMcpSdkTypes(),
+  ]);
   let context = sessionContext;
   try { context ??= await readSessionMcpContextFromEnvironment(); }
   catch { return sessionActionTransportUnavailable(); }
@@ -79,14 +90,15 @@ async function withSessionMcp<Result>(operation: (connection: Awaited<ReturnType
   try {
     connection = await connectSessionMcpClient(context, signal);
     return await operation(connection);
-  } catch (error) { return transportFailure(error); }
+  } catch (error) { return transportFailure(error, mcpTypes.McpError); }
   finally {
     try { await connection?.close(); }
     catch { logger.debug('[tools] Session connection cleanup failed'); }
   }
 }
 
-function readToolPayload(value: unknown): unknown {
+async function readToolPayload(value: unknown): Promise<unknown> {
+  const { CallToolResultSchema } = await loadMcpSdkTypes();
   const result = CallToolResultSchema.parse(value);
   if (result.structuredContent !== undefined) return result.structuredContent;
   const text = result.content.find(entry => entry.type === 'text');
@@ -111,15 +123,19 @@ async function callConnectedTool(client: SessionMcpConnection['client'], input: 
       ...(Object.keys(metadata).length ? { requestMetadata: metadata } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     });
-    const payload = readToolPayload(called);
+    const payload = await readToolPayload(called);
     if (input.source !== 'happier') return z.parse(customResultSchema, payload);
     if (!called.isError) return { ok: true as const, result: payload };
     const failure = failureSchema.safeParse(payload && typeof payload === 'object' ? { ...payload, ok: false } : null);
     return failure.success ? failure.data : { ok: false as const, errorCode: 'tool_failed', error: 'Session tool failed.' };
 }
 
-function sessionToolOperationInput(operation: ScriptToolOperation, args: Record<string, unknown>, signal?: AbortSignal, toolCallId?: string) {
-  return { source: 'happier', toolName: getActionSpec(SESSION_TOOL_OPERATION_IDS[operation]).bindings!.mcpToolName!,
+async function sessionToolOperationInput(operation: ScriptToolOperation, args: Record<string, unknown>, signal?: AbortSignal, toolCallId?: string) {
+  const spec = await loadActionSpecAsync(SESSION_TOOL_OPERATION_IDS[operation]);
+  if (!spec?.bindings?.mcpToolName) {
+    throw new Error(`Missing MCP tool binding for action: ${SESSION_TOOL_OPERATION_IDS[operation]}`);
+  }
+  return { source: 'happier', toolName: spec.bindings.mcpToolName,
     args, signal, toolCallId };
 }
 
@@ -129,18 +145,21 @@ export function callSessionMcpToolByTarget(input: Parameters<typeof callSessionM
     if (!codeMode || !useQualifiedTarget) return callConnectedTool(client, input);
     const args = { source: input.source, tool: input.toolName, args: input.args };
     return unwrapSessionToolCall(await callConnectedTool(client,
-      sessionToolOperationInput('call', args, input.signal, input.toolCallId)));
+      await sessionToolOperationInput('call', args, input.signal, input.toolCallId)));
   }, input.signal, input.sessionContext);
 }
 
 export async function callSessionToolOperation(operation: ScriptToolOperation, args: Record<string, unknown>,
   signal?: AbortSignal, toolCallId?: string): Promise<ToolResult> {
-  const outcome = await callSessionMcpTool(sessionToolOperationInput(operation, args, signal, toolCallId));
+  const outcome = await callSessionMcpTool(await sessionToolOperationInput(operation, args, signal, toolCallId));
   return operation === 'call' ? unwrapSessionToolCall(outcome) : outcome;
 }
 
 export async function connectSessionToolScript(signal: AbortSignal) {
-  const { connectSessionMcpClient, readSessionMcpContextFromEnvironment } = await import('@/mcp/runtime/sessionMcpLocalClient');
+  const [{ connectSessionMcpClient, readSessionMcpContextFromEnvironment }, mcpTypes] = await Promise.all([
+    import('@/mcp/runtime/sessionMcpLocalClient'),
+    loadMcpSdkTypes(),
+  ]);
   let context: SessionMcpAgentContext;
   try { context = await readSessionMcpContextFromEnvironment(); }
   catch { return sessionActionTransportUnavailable(); }
@@ -148,17 +167,17 @@ export async function connectSessionToolScript(signal: AbortSignal) {
   try { connection = await connectSessionMcpClient(context, signal); }
   catch (error) {
     signal.throwIfAborted();
-    return transportFailure(error);
+    return transportFailure(error, mcpTypes.McpError);
   }
   const supported = connection.client.getServerCapabilities()?.experimental?.[SESSION_MCP_CODE_MODE_CAPABILITY]?.scriptRunner === true;
   return { ok: true as const, supported, close: connection.close,
     execute: async (operation: ScriptToolOperation, args: Record<string, unknown>, signal: AbortSignal) => {
       try {
-        const outcome = await callConnectedTool(connection.client, sessionToolOperationInput(operation, args, signal));
+        const outcome = await callConnectedTool(connection.client, await sessionToolOperationInput(operation, args, signal));
         return operation === 'call' ? unwrapSessionToolCall(outcome) : outcome;
       } catch (error) {
         signal.throwIfAborted();
-        return transportFailure(error);
+        return transportFailure(error, mcpTypes.McpError);
       }
     },
   };
@@ -171,7 +190,7 @@ export async function listSessionMcpTools(signal?: AbortSignal): Promise<ToolFai
     const sources: Record<string, Tool[]> = { happier: [] };
     const warnings: z.infer<typeof warningsSchema> = [];
     if (client.getServerCapabilities()?.experimental?.[SESSION_MCP_CODE_MODE_CAPABILITY]) {
-      const outcome = await callConnectedTool(client, sessionToolOperationInput('search', {}, signal));
+      const outcome = await callConnectedTool(client, await sessionToolOperationInput('search', {}, signal));
       if (!outcome.ok) return outcome;
       const parsed = SessionToolsSearchOutputV1Schema.parse(outcome.result);
       for (const { source, tool, description } of parsed.tools) {

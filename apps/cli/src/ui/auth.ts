@@ -4,7 +4,6 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { configuration, reloadConfiguration } from "@/configuration";
 import { createHash, randomBytes } from "node:crypto";
 import tweetnacl from 'tweetnacl';
-import { displayQRCode } from "./qrcode";
 import { delay, delayUnrefAbortable } from "@/utils/time";
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import {
@@ -467,7 +466,7 @@ async function doBothAuth(params: InteractiveTerminalAuthContext): Promise<Termi
 
     console.log('Mobile (recommended)');
     console.log('Scan this QR code with your Happier mobile app:\n');
-    displayQRCode(terminalLinks.mobileUrl);
+    (await import('./qrcode')).displayQRCode(terminalLinks.mobileUrl);
     console.log('\nOr manually open this URL:');
     console.log(terminalLinks.mobileUrl);
     console.log('');
@@ -572,7 +571,7 @@ async function doMobileAuth(params: InteractiveTerminalAuthContext): Promise<Ter
     }
 
     console.log('Scan this QR code with your Happier mobile app:\n');
-    displayQRCode(terminalLinks.mobileUrl);
+    (await import('./qrcode')).displayQRCode(terminalLinks.mobileUrl);
 
     console.log('\nCopy this link if you cannot scan the code:');
     console.log(terminalLinks.mobileUrl);

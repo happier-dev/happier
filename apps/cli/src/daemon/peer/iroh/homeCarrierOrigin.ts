@@ -1,6 +1,5 @@
 import { createServer, type ClientRequest } from 'node:http';
 import type { Socket } from 'node:net';
-import httpProxy from 'http-proxy';
 
 type HomeCarrierOrigin = Readonly<{
   origin: string;
@@ -13,6 +12,7 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
   let target = upstream;
   const sockets = new Set<Socket>();
   const requests = new Set<ClientRequest>();
+  const { default: httpProxy } = await import('http-proxy');
   const proxy = httpProxy.createProxyServer({ changeOrigin: true, secure: true });
   const trackSocket = (socket: Socket) => {
     sockets.add(socket);

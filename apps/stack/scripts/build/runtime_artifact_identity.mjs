@@ -198,20 +198,23 @@ export async function collectRuntimeComponentSourceFingerprints({
   inputEntries,
   readRuntimeComponentSourceFingerprintImpl = readRuntimeComponentSourceFingerprint,
 }) {
-  const fingerprints = {};
-  for (const component of RUNTIME_COMPONENTS) {
-    if (!selection?.components?.[component]) continue;
-    const componentEntries = inputEntries ? (inputEntries[component] = {}) : undefined;
-    fingerprints[component] = await readRuntimeComponentSourceFingerprintImpl({
+  const selected = RUNTIME_COMPONENTS.filter(component => Boolean(selection?.components?.[component]));
+  const entriesByComponent = selected.map(component => ({
+    component,
+    componentEntries: inputEntries ? (inputEntries[component] = {}) : undefined,
+  }));
+  const resolved = await Promise.all(entriesByComponent.map(async ({ component, componentEntries }) => ([
+    component,
+    await readRuntimeComponentSourceFingerprintImpl({
       component,
       sourceMetadata,
       identityRepoDir,
       includeRuntimeSupportInputs,
       excludeGeneratedPluginArtifacts,
       inputEntries: componentEntries,
-    });
-  }
-  return fingerprints;
+    }),
+  ])));
+  return Object.fromEntries(resolved);
 }
 
 export function assertSelectedBuildPrerequisites({
@@ -249,29 +252,29 @@ export async function collectRuntimeBuildToolchainInputs({
   nodeVersion = process.version,
 }) {
   const nodeInput = `node=${String(nodeVersion ?? '').trim()}`;
-  let bunInput = null;
-  let pnpmInput = null;
-  if (selection?.components?.server || selection?.components?.daemon) {
-    const bunCommand = resolveBunCommandImpl({ commandProbe, processEnv: env });
-    if (!bunCommand) {
-      throw new Error('[build] bun is required before collecting runtime build toolchain identity.');
-    }
-    const bunVersion = String(await runCaptureImpl(bunCommand, ['--version'], {
-      env,
-      timeoutMs: 10_000,
-    })).trim();
-    if (!bunVersion) throw new Error('[build] bun returned an empty version while collecting runtime build identity.');
-    bunInput = `bun=${bunVersion}`;
+  const needsBun = Boolean(selection?.components?.server || selection?.components?.daemon);
+  const needsPnpm = Boolean(selection?.components?.daemon);
+  const bunCommand = needsBun ? resolveBunCommandImpl({ commandProbe, processEnv: env }) : null;
+  if (needsBun && !bunCommand) {
+    throw new Error('[build] bun is required before collecting runtime build toolchain identity.');
   }
-  if (selection?.components?.daemon) {
-    const pnpm = resolvePnpmCommandImpl({ commandProbe });
-    const pnpmVersion = String(await runCaptureImpl(pnpm.cmd, [...pnpm.args, '--version'], {
-      env,
-      timeoutMs: 10_000,
-    })).trim();
-    if (!pnpmVersion) throw new Error('[build] pnpm returned an empty version while collecting runtime build identity.');
-    pnpmInput = `pnpm=${pnpmVersion}`;
-  }
+  const pnpm = needsPnpm ? resolvePnpmCommandImpl({ commandProbe }) : null;
+  const [bunInput, pnpmInput] = await Promise.all([
+    needsBun
+      ? Promise.resolve(runCaptureImpl(bunCommand, ['--version'], { env, timeoutMs: 10_000 })).then(raw => {
+          const bunVersion = String(raw).trim();
+          if (!bunVersion) throw new Error('[build] bun returned an empty version while collecting runtime build identity.');
+          return `bun=${bunVersion}`;
+        })
+      : Promise.resolve(null),
+    needsPnpm
+      ? Promise.resolve(runCaptureImpl(pnpm.cmd, [...pnpm.args, '--version'], { env, timeoutMs: 10_000 })).then(raw => {
+          const pnpmVersion = String(raw).trim();
+          if (!pnpmVersion) throw new Error('[build] pnpm returned an empty version while collecting runtime build identity.');
+          return `pnpm=${pnpmVersion}`;
+        })
+      : Promise.resolve(null),
+  ]);
   return {
     web: selection?.components?.web ? [nodeInput] : [],
     server: selection?.components?.server ? [nodeInput, bunInput] : [],

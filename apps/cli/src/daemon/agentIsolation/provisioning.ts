@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
-import { assertAgentIsolationLaunchPrincipal as assertLaunchPrincipal, buildAgentIsolationBootstrapSteps, buildAgentIsolationToolsRootStep } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
+import { assertAgentIsolationLaunchPrincipal as assertLaunchPrincipal, buildAgentIsolationBootstrapSteps, buildAgentIsolationToolsRootStep } from '@happier-dev/cli-common/machineSetup/agentIsolationBootstrap';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { MachineRecipeStepV1Schema, type MachineRecipeStepV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { MachineAdminAccessObservationV1 } from '@happier-dev/protocol';
 import { MACHINE_MEMBER_HOMES_ROOT_V1, MACHINE_MEMBER_WORKSPACES_ROOT_V1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { resolveSeparateUserToolsLayout } from '@happier-dev/cli-common/firstPartyRuntime';
-import { machineStateRootStep } from '@happier-dev/cli-common/machineSetup';
+import { machineStateRootStep } from '@happier-dev/cli-common/machineSetup/stateRoot';
 import type { HostRequesterExecutionIdentity } from './agentIsolationLaunchPolicy';
 
 export type AgentIsolationMemberRequester = Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>

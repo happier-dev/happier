@@ -169,7 +169,7 @@ export async function linkServerRuntimeSupportPayload({
   symlinkImpl = symlink,
 } = {}) {
   await mkdirImpl(codePayloadDir, { recursive: true });
-  for (const name of resolveServerRuntimeSupportDirectories(serverComponent)) {
+  await Promise.all(resolveServerRuntimeSupportDirectories(serverComponent).map(async name => {
     const linkPath = join(codePayloadDir, name);
     await rmImpl(linkPath, { recursive: true, force: true });
     await symlinkImpl(
@@ -177,7 +177,7 @@ export async function linkServerRuntimeSupportPayload({
       linkPath,
       platform === 'win32' ? 'junction' : 'dir',
     );
-  }
+  }));
 }
 
 async function publishServerRuntimeSupportArtifact({

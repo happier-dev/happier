@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { readManagedMachineRead } from '@/machines/managed/readManagedMachine';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
-import { bindManagedPresetAcquireOriginV1, prepareManagedWorkflowPlacementV1 } from '@happier-dev/cli-common/machines/managed';
+import { bindManagedPresetAcquireOriginV1, prepareManagedWorkflowPlacementV1 } from '@happier-dev/cli-common/machines/managed/presetOrigination';
 import { ManagedAcquireInputV1Schema, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1, ManagedMachinePresetGetResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
