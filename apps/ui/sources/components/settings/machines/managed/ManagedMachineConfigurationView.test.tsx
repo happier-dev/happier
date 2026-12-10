@@ -924,6 +924,33 @@ describe('mounted managed configurator', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('lets a Coder preset author configure placement before attaching a deployment account', async () => {
+    const { PLUGIN } = await import('../../../../../../../packages/plugins/machine-coder/src/manifest');
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN.manifest);
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://coder-preset-author.example.test',
+      serverIdentityId: 'srv_coder_preset_author', accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+    await publishPresetEditorDeclaration(serverId, manifest);
+    const { ACCOUNT_SERVICE, CONTRIBUTION } = await import('../../../../../../../packages/plugins/machine-coder/src/machine/schemas');
+    harness.answer(serverId, '/v4/connect/qualified/accounts', { body: { service: ACCOUNT_SERVICE, accounts: [] } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(CONTRIBUTION)} presetOnly />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.field:workspaceHost'),
+        screen.getTextContent()).not.toBeNull());
+      for (const [path, value] of Object.entries({
+        organizationId: 'organization', templateId: 'template', templateVersionId: 'version', agentName: 'agent',
+        parameterValues: '[]',
+      })) {
+        await act(async () => screen.changeTextByTestId(`managed-config.field:${path}`, value));
+      }
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled,
+        screen.getTextContent()).toBe(false));
+      expect(harness.requestsFor('/v1/actions/machines.provisioners.options')).toHaveLength(0);
+    } finally { await screen.unmount(); }
+  });
+
   it.each(['launch', 'credential', 'metadata-only'] as const)('authors a complete Agent37 preset launch without executable or native discovery (%s)', async mode => {
     const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-agent37/src/manifest');
     const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);

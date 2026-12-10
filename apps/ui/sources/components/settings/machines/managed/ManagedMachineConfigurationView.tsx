@@ -1433,7 +1433,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const readFailed = error?.during === 'read';
     // A conditional purpose needs its launch selectors before an account: choosing a native variant can waive it.
     // Mandatory-account providers still lead with Connect; native reads keep using the shared requiredness decision.
-    const awaitsAccount = !draft?.preset && !!credentialPurposes?.length && !credentialsReady
+    const awaitsAccount = !props.presetOnly && !draft?.preset && !!credentialPurposes?.length && !credentialsReady
         && !credentialPurposes.some(({ purpose }) => readMachineProvisionerCredentialPurposeSelectorPathsV1(
             provisioner.descriptor, purpose.purpose).length > 0);
     // A preset's launch is fixed here (only its editor changes it): its choices read as the chosen rows, not as locked fields.
