@@ -317,7 +317,7 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
             expect(run.state).toBe("queued");
             expect(run.causeKind).toBe("trigger");
             expect(run.causeTriggerKind).toBe("pluginEvent");
-            expect(run.admittedPresetPlacement).toEqual({ kind: "hosted", homeId: HOME_ID, presetId });
+            expect(run.admittedPresetPlacement).toEqual({ kind: "hosted", homeId: HOME_ID, presetId, templateVersion: 2 });
 
             // Duplicate delivery replay via ingress must be idempotent (no second run, no second debit).
             const replay = await ingestPluginWebhookV1({
