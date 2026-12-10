@@ -9,6 +9,7 @@ import type { MemoryIndexerConnection, MemoryIndexerHost, MemoryIndexerSnapshot 
 import type { SessionListPageV1 } from '@/session/transport/http/sessionsHttp';
 import type { MemorySettingsV1 } from '@/settings/memorySettings';
 import type { StoredCredentials } from '@/persistence';
+import type { SessionLaunchActivity } from '@/daemon/spawn/spawnRequestCoalescer';
 
 // Transform the source host graph outside the operation's deadline.
 await import('./memoryWorker');
@@ -53,7 +54,7 @@ describe('Memory daemon/indexer boundary', () => {
     await removeTempDir(home);
   });
 
-  async function setup(overrides: Partial<MemoryIndexerConnection> = {}, beforeConnect?: () => Promise<void>, credentials: StoredCredentials = { token: 'fixture', encryption: null }) {
+  async function setup(overrides: Partial<MemoryIndexerConnection> = {}, beforeConnect?: () => Promise<void>, credentials: StoredCredentials = { token: 'fixture', encryption: null }, sessionLaunchActivity?: SessionLaunchActivity) {
     const { DEFAULT_MEMORY_SETTINGS, writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
     let saved = await writeMemorySettingsToDisk({ ...DEFAULT_MEMORY_SETTINGS, enabled: false, deleteOnDisable: false });
     let host!: MemoryIndexerHost;
@@ -76,7 +77,7 @@ describe('Memory daemon/indexer boundary', () => {
       host = boundHost; requests.push('connect'); await beforeConnect?.(); publish(); return connection;
     };
     const { startMemoryWorker } = await import('./memoryWorker');
-    const worker = await startMemoryWorker({ credentials, machineId: 'machine_1',
+    const worker = await startMemoryWorker({ credentials, machineId: 'machine_1', sessionLaunchActivity,
       deps: { fetchDecryptedTranscriptPageAfterSeq: async () => [], connectIndexer } });
     workers.push(worker);
     return { worker, requests, publish, readExternalSources: (signal: AbortSignal) => host.readExternalSources(false, signal),
@@ -285,6 +286,66 @@ describe('Memory daemon/indexer boundary', () => {
       expect(admitted.at(-1)).toEqual([{ sessionId: 'event-only', eligibility: expect.objectContaining({ sessionId: 'event-only', observedSeq: 2 }) }]);
       expect(probes.filter(probe => probe.startsWith('event-only'))).toEqual(['event-only:user,agent', 'event-only:user,agent']);
     } finally { await worker.stop(); Object.assign(configuration, { isDaemonProcess: previous }); }
+  });
+
+  it.each([
+    { homeSeq: 5, checkedSuffix: 4 },
+    { homeSeq: 6, checkedSuffix: undefined },
+  ])('carries a queued transcript suffix proof only for the matching Home sequence ($homeSeq)', async ({ homeSeq, checkedSuffix }) => {
+    const { createSpawnRequestCoalescer } = await import('@/daemon/spawn/spawnRequestCoalescer');
+    const { createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { buildSessionMetadataEnvelopeFields } = await import('@/session/metadata/buildSessionMetadataEnvelopeCreateFields');
+    const credentials: StoredCredentials = { token: 'fixture', encryption: null };
+    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+      encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy', metadata: { machineId: 'machine_1', path: '/workspace' }, agentState: null });
+    const launchActivity = createSpawnRequestCoalescer();
+    const launch = deferred();
+    const configuration = (await import('@/configuration')).configuration;
+    const wasDaemon = configuration.isDaemonProcess;
+    Object.assign(configuration, { isDaemonProcess: true });
+
+    const axios = (await import('axios')).default;
+    const read = vi.mocked(axios.get).getMockImplementation()!;
+    const detailReads: number[] = [];
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      if (new URL(String(url)).pathname !== '/v2/sessions/proven-tail') return await read(url, config);
+      detailReads.push(homeSeq);
+      return { status: 200, data: { session: createSessionRecordFixture({
+        id: 'proven-tail', seq: homeSeq, encryptionMode: 'plain', metadataLayoutVersion: fields.metadataLayoutVersion,
+        metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, share: null,
+      }) } };
+    });
+    const admitted: unknown[] = [];
+    try {
+      const { worker, enable, publish } = await setup({
+        inventory: async (_signal, observations) => { admitted.push(...observations); },
+      }, undefined, credentials, launchActivity);
+      await enable({ backfillPolicy: 'all_history' });
+      publish('idle', true, [], { candidateSessionIds: ['proven-tail'], observedSeqBySessionId: [['proven-tail', 1]] });
+
+      const inFlight = launchActivity.run({ kind: 'new', key: 'main' }, async () => {
+        await launch.promise;
+        return { type: 'success', sessionId: 'other' };
+      });
+      const wake = (transcriptSeq: number, proof?: true) => worker.noteSessionChanged?.({
+        sessionId: 'proven-tail',
+        pushed: { transcriptSeq, localityUnchanged: true, indexableAppendUnchanged: proof },
+      });
+      await wake(4);
+      await wake(5, true);
+      expect(detailReads).toEqual([]);
+      launch.resolve();
+      await inFlight;
+      await vi.waitFor(() => expect(admitted).toContainEqual(expect.objectContaining({
+        sessionId: 'proven-tail',
+        eligibility: expect.objectContaining({ observedSeq: homeSeq }),
+        indexableAppendUnchangedAfterSeq: checkedSuffix,
+      })));
+      expect(detailReads).toEqual([homeSeq]);
+    } finally {
+      launch.resolve();
+      Object.assign(configuration, { isDaemonProcess: wasDaemon });
+    }
   });
 
   it('makes no child demands during settled minutes, unchanged settings, or unused Account settings changes', async () => {

@@ -47,6 +47,9 @@ import { applyMemoryIndexerPublication } from './memoryIndexerBoundary';
 import { isMemorySessionOnMachine, resolveMemoryInventorySessionEligibility } from './inventory/refreshMemoryInventory';
 
 type MemorySessionChange = Pick<SessionChangeNotification, 'sessionId' | 'memoryInputsChanged' | 'pushed'>;
+type DeferredMemorySessionChange = MemorySessionChange & Readonly<{
+  transcriptSuffix?: Readonly<{ observedSeq: number; unchangedAfterSeq?: number }>;
+}>;
 
 export type MemoryWorkerHandle = Readonly<{
   /** Joins the incumbent settings admission, including initial process policy. */
@@ -131,7 +134,7 @@ export async function prepareMemoryWorker(params: Readonly<{
   let searchSummaryReader: SummaryShardIndexReader | null = null;
   let searchDeepReader: DeepIndexReader | null = null;
   let workLoop: SingleFlightIntervalLoopHandle | null = null;
-  const pendingSessionChanges = new Map<string, MemorySessionChange>();
+  const pendingSessionChanges = new Map<string, DeferredMemorySessionChange>();
   const launchActivity = params.sessionLaunchActivity;
   let activeChangeRead: AbortController | null = null;
   let launchDeferral: { startedAtMs: number; reported: boolean } | null = null;
@@ -653,13 +656,13 @@ export async function prepareMemoryWorker(params: Readonly<{
   };
 
   const reconcileSessionChanges = async (
-    relevant: readonly MemorySessionChange[],
+    relevant: readonly DeferredMemorySessionChange[],
     lifetime: AbortSignal,
     signal: AbortSignal,
   ) => {
     const basis = desired;
     signal.throwIfAborted();
-    const requests: { change: MemorySessionChange; request: { sessionId: string; removed: boolean } }[] = [];
+    const requests: { change: DeferredMemorySessionChange; request: { sessionId: string; removed: boolean } }[] = [];
     const probes = new Set<{ sessionId: string; removed: boolean }>();
     try {
       for (const change of relevant) {
@@ -728,7 +731,8 @@ export async function prepareMemoryWorker(params: Readonly<{
         if (observed === eligibility.observedSeq) continue;
         pendingRevisions.set(change.sessionId, { ...pending, sessionId: change.sessionId,
           seq: Math.max(pending?.seq ?? 0, eligibility.observedSeq), eligibility,
-          indexableAppendUnchangedAfterSeq: undefined,
+          indexableAppendUnchangedAfterSeq: change.transcriptSuffix?.observedSeq === eligibility.observedSeq
+            ? change.transcriptSuffix.unchangedAfterSeq : undefined,
           cryptoInputs: { encryptionMode: session.encryptionMode, dataEncryptionKey: session.dataEncryptionKey,
             effectiveAccess: session.effectiveAccess, share: session.share,
             metadataLayoutVersion: session.metadataLayoutVersion, metadata: session.metadata },
@@ -742,7 +746,7 @@ export async function prepareMemoryWorker(params: Readonly<{
   };
 
   async function runPendingSessionChanges(lifetime: AbortSignal, signal: AbortSignal): Promise<void> {
-    const changes: MemorySessionChange[] = [];
+    const changes: DeferredMemorySessionChange[] = [];
     for (const change of pendingSessionChanges.values()) {
       changes.push(change);
       if (changes.length === ACCOUNT_CHANGES_PAGE_LIMIT_V1) break;
@@ -776,8 +780,23 @@ export async function prepareMemoryWorker(params: Readonly<{
 
     for (const change of relevant) {
       const { sessionId } = change;
-      // A newer change's locality proof alone cannot cover an earlier queued change.
-      pendingSessionChanges.set(sessionId, pendingSessionChanges.has(sessionId) ? { sessionId } : change);
+      const queued = pendingSessionChanges.get(sessionId);
+      if (!queued) {
+        pendingSessionChanges.set(sessionId, change);
+        continue;
+      }
+      // Coalescing still requires an exact locality read. A consecutive append proof
+      // can cover the suffix after the previous observation, never its unchecked prefix.
+      const priorSeq = queued.transcriptSuffix?.observedSeq ?? queued.pushed?.transcriptSeq;
+      const observedSeq = change.pushed?.transcriptSeq;
+      if (observedSeq === undefined) {
+        pendingSessionChanges.set(sessionId, { sessionId });
+        continue;
+      }
+      const unchangedAfterSeq = change.pushed?.indexableAppendUnchanged && priorSeq !== undefined
+        && (observedSeq === priorSeq || observedSeq === priorSeq + 1)
+        ? queued.transcriptSuffix?.unchangedAfterSeq ?? priorSeq : undefined;
+      pendingSessionChanges.set(sessionId, { sessionId, transcriptSuffix: { observedSeq, unchangedAfterSeq } });
     }
     await persistUnappliedRevisions();
     lifetime.throwIfAborted();
