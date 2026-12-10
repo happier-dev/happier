@@ -16,6 +16,7 @@ export const DatabaseDemandSnapshotV1Schema = defineProtocolObject({
     descriptor: DatabaseDescriptorV1Schema,
     ownWriteRevision: revision,
     relationRevisions: defineProtocolArray(defineProtocolObject({ relation: DatabaseRelationV1Schema, revision }, { policy: 'closed' })),
+    statisticsRevision: revision.optional(),
 }, { policy: 'closed' });
 export type DatabaseDemandSnapshotV1 = ProtocolSchemaOutput<typeof DatabaseDemandSnapshotV1Schema>;
 export { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/plugin-sdk/database';

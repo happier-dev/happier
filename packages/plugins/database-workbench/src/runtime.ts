@@ -15,7 +15,7 @@ import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/e
 import { databaseActionOperationClass } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseActionProducers } from './actions.js';
 import type { DatabaseWorkbenchConnection } from './connection.js';
-import { DATABASE_CONNECTION_RESOURCE_ID_V1, type DatabaseOperationExecution } from './resources.js';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1, type DatabaseOperationExecution, type DatabaseStatisticsEnabled } from './resources.js';
 import { projectDatabaseFinding } from './insights/findings.js';
 import { emitDatabaseFindingObservation } from './insights/events.js';
 import { projectCommittedDatabaseWrite } from './writeAudit.js';
@@ -119,9 +119,13 @@ export function createDatabaseRuntime(options: Readonly<{
                 ...(context.requesterAccount ? { requesterAccountId: context.requesterAccount.accountId } : {}),
                 ...(context.agentCaller && context.session ? { sessionId: context.session.id } : {}),
             });
+        }
+        const statisticsEnabled = result.ok && result.operation === 'stats.enable' && result.status === 'enabled';
+        if (writeAudit || statisticsEnabled) {
             try {
                 await context.services.resources.notifyDemands({ resourceId: DATABASE_CONNECTION_RESOURCE_ID_V1,
-                    input: { target: input.target, ...(input.operation === 'edits.apply' ? { relation: input.relation } : {}) } });
+                    input: statisticsEnabled ? { target: input.target, statisticsEnabled: true } satisfies DatabaseStatisticsEnabled
+                        : { target: input.target, ...(input.operation === 'edits.apply' ? { relation: input.relation } : {}) } });
             } catch (error) {
                 // The engine has settled: delivery loss must never turn a committed write into a failed write.
                 context.services.logger.warn('Database change notification was not delivered', {

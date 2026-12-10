@@ -33,6 +33,8 @@ export type DatabaseOperationExecution = Readonly<{
     cleanupFailureCode?: string;
 }>;
 
+export type DatabaseStatisticsEnabled = Readonly<{ target: DatabaseOperationInputV1['target']; statisticsEnabled: true }>;
+
 function unavailable(): never {
     throw new PluginError({ code: 'plugin_resource_producer_placement_unavailable' });
 }
@@ -78,6 +80,7 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
             // Publish the producer before opening so notifications can match its target immediately.
             void opening.catch(() => {});
             let ownWriteRevision = 0;
+            let statisticsRevision: number | undefined;
             // A level-triggered observer may skip snapshots. A consecutive revision
             // identifies one relation. A gap asks the reader to refresh the target.
             let lastRelationWrite: { relation: DatabaseRelationV1; revision: number } | undefined;
@@ -86,7 +89,8 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                 async read() {
                     const { descriptor } = await opening;
                     const snapshot: DatabaseDemandSnapshotV1 = { descriptor, ownWriteRevision,
-                        relationRevisions: lastRelationWrite ? [lastRelationWrite] : [] };
+                        relationRevisions: lastRelationWrite ? [lastRelationWrite] : [],
+                        ...(statisticsRevision === undefined ? {} : { statisticsRevision }) };
                     return JSON.stringify(snapshot);
                 },
                 async observe(callback: () => void) {
@@ -142,9 +146,11 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                 },
                 notify(operand: JsonValue) {
                     // Same-plugin notifyDemands carries the target/relation already admitted by the write Action.
-                    const change = operand as DatabaseOwnWriteV1;
+                    const change = operand as DatabaseOwnWriteV1 | DatabaseStatisticsEnabled;
                     if (workbenchTargetKey(change.target) !== targetKey) return;
-                    if (change.relation) {
+                    if ('statisticsEnabled' in change) {
+                        statisticsRevision = (statisticsRevision ?? 0) + 1;
+                    } else if (change.relation) {
                         lastRelationWrite = { relation: change.relation, revision: (lastRelationWrite?.revision ?? 0) + 1 };
                     } else {
                         ownWriteRevision++;

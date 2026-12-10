@@ -8,6 +8,7 @@ import {
     DATABASE_CAPTURE_RESOURCE_REF_V1,
     DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
     DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1,
+    DATABASE_CONNECTION_RESOURCE_ID_V1,
     DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1,
     DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
     DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
@@ -1369,7 +1370,7 @@ describe('Database Insights surfaces', () => {
     }
   });
 
-  it.each(['deployment_service', 'managed_deployment', 'connection'] as const)('enables statistics on the reviewed %s and rereads once', async kind => {
+  it.each(['deployment_service', 'managed_deployment', 'connection'] as const)('refreshes the mounted %s once after statistics are enabled', async kind => {
     const environment = { serverId: 'home', environmentId: 'prod', projectSourceId: 'billing' };
     const selected: DatabaseDescriptorV1 = {
       ...descriptor,
@@ -1384,13 +1385,19 @@ describe('Database Insights surfaces', () => {
     };
     let installed = false;
     const executeAction = daemon(() => installed ? statements() : extensionMissing);
-    const enable = vi.fn(async () => {
+    const enable = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => {
       installed = true;
       return { ok: true as const, result: { ok: true, operation: 'stats.enable', status: 'enabled' } };
     });
     const actionControl = createPluginUiActionControlTestHost(enable);
     const resource = resourceHandlers(selected);
-    const watchResource = vi.fn(resource.watchResource);
+    const content = async () => {
+      if (!installed) return resource.readResource();
+      const text = JSON.stringify({ descriptor: selected, ownWriteRevision: 0, relationRevisions: [], statisticsRevision: 1 });
+      return { contentType: 'application/json', digest: `sha256:${computeSha256HexDigest(text)}`,
+        bytes: new TextEncoder().encode(text) };
+    };
+    const watchResource = vi.fn(async () => ({ digest: (await content()).digest }));
     const renderActionControl = vi.fn<NonNullable<PluginUiPresentationHost['renderActionControl']>>(() => null);
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'enable', mountNonce: 'enable' },
@@ -1416,7 +1423,7 @@ describe('Database Insights surfaces', () => {
       subPath: 'insights',
       surfaceContext: pageContext(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...resource, watchResource, executeAction, actionControl: actionControl.handler },
+      handlers: { ...resource, readResource: content, watchResource, executeAction, actionControl: actionControl.handler },
     });
     const statementsReads = () => executeAction.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1));
     try {
@@ -1428,13 +1435,16 @@ describe('Database Insights surfaces', () => {
         presentation: expect.objectContaining({ title: 'Enable statistics' }),
         reviewedInput: undefined,
       }));
-      await act(async () => actionControl.press('Enable statistics'));
+      const enableInput = { action: databaseActionLocalIdV1(DATABASE_STATS_ENABLE_ACTION_ID_V1),
+        input: { operation: 'stats.enable', target: selected.target } };
+      await act(async () => {
+        if (kind === 'connection') await enable({ ...enableInput, input: projectNativeJsonValueForTransport(enableInput.input), signal: new AbortController().signal });
+        else await actionControl.press('Enable statistics');
+        page.invalidateResource(DATABASE_CONNECTION_RESOURCE_ID_V1, (await content()).digest);
+      });
       await settle();
       expect(enable).toHaveBeenCalledOnce();
-      expect(enable).toHaveBeenCalledWith(expect.objectContaining({
-        action: databaseActionLocalIdV1(DATABASE_STATS_ENABLE_ACTION_ID_V1),
-        input: { operation: 'stats.enable', target: selected.target },
-      }));
+      expect(enable).toHaveBeenCalledWith(expect.objectContaining(enableInput));
       expect(await page.getByText(SLOW)).toBeTruthy();
       expect(statementsReads()).toHaveLength(2);
       expect(watchResource).toHaveBeenCalledTimes(2);

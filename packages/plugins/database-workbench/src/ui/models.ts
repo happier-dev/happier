@@ -98,7 +98,8 @@ export interface WorkbenchClient {
     releaseReadDemand?(target: DatabaseTargetV1): void;
     access(target: DatabaseTargetV1, signal: AbortSignal): Promise<WorkbenchAccess>;
     /** Existing R4 demand subscription. No second own-write channel. */
-    subscribeOwnWrites(listener: (change: Readonly<{ target: DatabaseTargetV1; relation?: DatabaseRelationV1 }>) => void): () => void;
+    subscribeOwnWrites(listener: (change: Readonly<{ target: DatabaseTargetV1; relation?: DatabaseRelationV1 }>
+        | import('../resources.js').DatabaseStatisticsEnabled) => void): () => void;
     /** Uses the existing page navigation owner; never rediscover an Environment target. */
     observePageLocation?(subPath: string | undefined): void;
     navigate(location: WorkbenchLocation, signal?: AbortSignal): Promise<void>;

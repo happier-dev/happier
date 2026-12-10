@@ -109,7 +109,19 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         }
     }
     // Only edits.apply publishes an exact relation. SQL writes and lost revisions still refresh the target.
-    const unsubscribe = client.subscribeOwnWrites(change => invalidate(workbenchTargetKey(change.target), change.relation, true));
+    const unsubscribe = client.subscribeOwnWrites(
+        change => {
+            const targetKey = workbenchTargetKey(change.target);
+            if ('statisticsEnabled' in change) {
+                const statistics = [...resources.values()].filter(held => held.targetKey === targetKey
+                    && held.scope?.kind === 'stats' && (held.scope.group === 'statements' || held.scope.group === 'indexAdvice'));
+                if (statistics.length === 0) return;
+                // PostgreSQL discovers the statistics extension when the read demand opens.
+                client.releaseReadDemand?.(change.target);
+                for (const held of statistics) held.resource.invalidate();
+            } else invalidate(targetKey, change.relation, true);
+        },
+    );
     const draftOff = drafts.subscribeDirty(dirty => { void client.setUnsavedChanges(dirty); });
     function structure(targetKey: string, relation: DatabaseRelationV1) {
         return resource(key(['structure', targetKey, relation]), async () => success(await client.operation({ operation: 'relation.structure', target: target(targetKey).target, relation }, reads.signal), 'relation.structure').structure, targetKey, { relation, kind: 'structure' });

@@ -96,7 +96,7 @@ function composePreloadGuidance(translate: PluginTranslate): string {
     'Add pg_stat_statements to shared_preload_libraries in the PostgreSQL command in Compose, then redeploy this Environment.');
 }
 
-function EnableStatistics({ target, onRetry }: Readonly<{ target: DatabaseTargetV1; onRetry?: (() => void) | undefined }>) {
+function EnableStatistics({ target }: Readonly<{ target: DatabaseTargetV1 }>) {
   const t = usePluginTranslation();
   const input = projectNativeJsonValueForTransport({ target, operation: 'stats.enable' });
   const [notice, setNotice] = React.useState<Readonly<{ text: string; pending?: boolean; execution?: never }>
@@ -119,7 +119,6 @@ function EnableStatistics({ target, onRetry }: Readonly<{ target: DatabaseTarget
           } else if (settled.status === 'success' && settled.result.ok && settled.result.operation === 'stats.enable') {
             if (settled.result.status === 'enabled') {
               setNotice(null);
-              onRetry?.();
             } else {
               setNotice({ text: describeReason(t, 'preload_restart_required', target.kind) });
             }
@@ -266,7 +265,7 @@ function InsightsSetupContent(props: InsightsSetupProps & { canWrite: boolean })
             body: (
                 /* One row: the way to turn it on, then the setting itself, then a recheck (lab dbInsights/notEnabled). */
                 <Row gap="small" wrap justify="center">
-                  {canEnable ? <EnableStatistics target={descriptor.target} onRetry={onRetry} /> : null}
+                  {canEnable ? <EnableStatistics target={descriptor.target} /> : null}
                   {askForStatistics && sourceScope ? <SetupTaskControl
                     task={{ kind: 'enable_pg_stat_statements', engineId: 'postgresql', target, sourceScope,
                       stats: { request: STATEMENTS_BY_TOTAL_TIME, reason: props.observation.reason } }}

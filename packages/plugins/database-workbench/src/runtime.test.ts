@@ -25,6 +25,7 @@ import {
     DATABASE_RELATIONS_LIST_ACTION_ID_V1,
     DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1,
     DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+    DATABASE_STATS_ENABLE_ACTION_ID_V1,
     DATABASE_STATS_READ_ACTION_ID_V1,
     DATABASE_TARGETS_CONNECT_ACTION_ID_V1,
     DATABASE_TARGETS_FORGET_ACTION_ID_V1,
@@ -141,6 +142,44 @@ describe('semantic database Action runtime', () => {
             expect(observed).toHaveLength(5); // The last read refused before connection admission.
         } finally { await kit.dispose(); await native.dispose(); }
     });
+    it('publishes the selected statistics demand only after standalone enablement commits', async () => {
+        const postgres = { ...descriptor, engine: 'postgresql' as const };
+        const context = createTestResourceInvocationContext({
+            context: { kind: 'surface', mountInstanceKey: 'mounted-statistics', launchInput: { operation: 'describe', target } },
+            requesterAccount: { accountId: 'alice' }, secrets: { async readSavedSecret() { return 'unused'; } },
+        });
+        let enableStatus: 'restart_required' | 'enabled' = 'restart_required';
+        const connection = { async execute() {
+            return { ok: true as const, operation: 'stats.enable' as const, status: enableStatus };
+        }, async close() {} };
+        const resolve = async () => ({ descriptor: postgres, connection });
+        const demand = await createDatabaseConnectionResourceRuntime({ resolve }).createProducer!(context);
+        const invalidated = vi.fn();
+        const observation = await demand.observe(invalidated, context);
+        const resources: ResourcesService = { ...context.resources,
+            async notifyDemands(input) { await demand.notify!(input.input); },
+        };
+        const runtime = createDatabaseRuntime({ async admit() { throw new Error('No held demand'); }, resolve });
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { resources } });
+        const enable = databaseActionLocalIdV1(DATABASE_STATS_ENABLE_ACTION_ID_V1);
+        const input = { operation: 'stats.enable', target } satisfies JsonValue;
+        try {
+            await expect(kit.invokeAction(enable, input)).resolves.toMatchObject({ ok: true, status: 'restart_required' });
+            expect(invalidated).not.toHaveBeenCalled();
+            enableStatus = 'enabled';
+            await expect(kit.invokeAction(enable, input)).resolves.toMatchObject({ ok: true, status: 'enabled' });
+            expect(invalidated).toHaveBeenCalledOnce();
+            expect(JSON.parse(String(await demand.read(context)))).toMatchObject({
+                ownWriteRevision: 0, relationRevisions: [], statisticsRevision: 1,
+            });
+        } finally {
+            await observation.dispose();
+            await demand.dispose();
+            await kit.dispose();
+        }
+    });
+
     it('settles finding delivery within the Action lifetime and preserves stats when delivery fails', async () => {
         const native = await createNativeFindingFixture();
         const entered = createDeferred<void>();

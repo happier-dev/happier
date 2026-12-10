@@ -150,6 +150,9 @@ export function createHostWorkbenchClient(
         const change = lastWrite.revision === beforeRevision + 1 ? { target, relation: lastWrite.relation } : { target };
         for (const listener of listeners) listener(change);
       }
+      if (before.statisticsRevision !== next.statisticsRevision) {
+        for (const listener of listeners) listener({ target, statisticsEnabled: true });
+      }
     }
     const unsubscribe = selected.subscribe(changed, true);
     const value = { ready, subscriptionId: () => subscriptionId, dispose() {
