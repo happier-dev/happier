@@ -1380,7 +1380,7 @@ describe('Artifact composed view reads', () => {
             body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
                 reviewerIds: ['reviewer'], runs: [] }] }), ownerAccountId: 'owner', access: 'owner', storageMode: 'plain',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-        const { served } = await setup('document', undefined, false, request => {
+        const { served, artifacts } = await setup('document', undefined, false, request => {
             if (request.path.endsWith('/pending') && request.method === 'POST') throw new TypeError('Network unavailable');
             const sessionResponse = sessionHttp.handle(request.url, { method: request.method,
                 ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
@@ -1424,6 +1424,7 @@ describe('Artifact composed view reads', () => {
                 return Response.json({ v: 1, comments: [stored], replayed: false, failed: [] });
             }
         });
+        artifacts.replaceStoredRow(createPlainArtifactHttpFixture(record, 'owner'));
         const scope = captureActiveServerAccountScopeLifetime()?.scope;
         if (!scope) throw new Error('The test Home must be applied');
         await prepareSessionDraftPersistenceStorage();
@@ -1446,26 +1447,33 @@ describe('Artifact composed view reads', () => {
             expect(transitions[0]).toMatchObject({ reviewId, expectedServerRevision: 1, reviewTriageStatus: 'accept' });
             expect(served.requests.filter(request => request.path.includes('/execution-runs'))).toHaveLength(0);
             // Implement fixes is the page's one primary (header), not a second button inside the tab.
-            const implement = () => screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.primaryAction;
+            const implement = () => screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction;
             await waitForHomeGovernance(() => expect(implement()).toMatchObject({ testID: 'review-detail:implement-primary', disabled: false }));
             vi.mocked(Modal.show).mockReturnValue('native-fix-destination');
-            await act(async () => { await implement().onPress(); });
+            let implementing: Promise<void> | undefined;
+            await act(async () => { implementing = implement().onPress(); });
             const chooser = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
             const chooserProps = chooser?.props;
             if (!chooserProps || !('onResolve' in chooserProps) || typeof chooserProps.onResolve !== 'function') throw new Error('Missing Session chooser');
             const resolveDestination = chooserProps.onResolve;
-            await act(async () => resolveDestination({ kind: 'existingSession', serverId: scope.serverId, sessionId: 'native-fix-session' }));
+            await act(async () => {
+                resolveDestination({ kind: 'existingSession', serverId: scope.serverId, sessionId: 'native-fix-session' });
+                await implementing;
+            });
             await waitForHomeGovernance(async () => expect(await loadPendingOutboxForSession('native-fix-session', scope),
                 `${screen.getTextContent()}\n${JSON.stringify(served.requests.map(request => ({ path: request.path, method: request.method })))}`).toEqual([
                     expect.objectContaining({ text: expect.stringContaining('native-first'), operation: 'enqueue' }),
                 ]));
             expect(await loadPendingOutboxForSession('run-native', scope)).toEqual([]);
             reviewDestinationNavigation.push.mockClear();
-            await act(async () => { await implement().onPress(); });
+            await act(async () => { implementing = implement().onPress(); });
             const newChooserProps = vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.props;
             if (!newChooserProps || !('onResolve' in newChooserProps) || typeof newChooserProps.onResolve !== 'function') throw new Error('Missing New Session chooser');
             const resolveNewDestination = newChooserProps.onResolve;
-            await act(async () => resolveNewDestination({ kind: 'newSession' }));
+            await act(async () => {
+                resolveNewDestination({ kind: 'newSession' });
+                await implementing;
+            });
             await waitForHomeGovernance(() => expect(reviewDestinationNavigation.push).toHaveBeenCalledWith(
                 expect.objectContaining({ pathname: '/new', params: expect.objectContaining({ draftId: expect.any(String) }) })));
             // Navigation is the OS boundary; the draft and the accepted-findings prompt stay real.
@@ -1576,10 +1584,11 @@ describe('Artifact composed view reads', () => {
             body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
                 reviewerIds: ['reviewer'], runs: [] }] }), ownerAccountId: 'owner', access: 'owner', storageMode: 'plain',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-        await setup('document', undefined, false, request => {
+        const { artifacts } = await setup('document', undefined, false, request => {
             if (request.path === `/v1/artifacts/${reviewId}`) return Response.json(createPlainArtifactHttpFixture(record, 'owner'));
             if (request.path === '/v1/reviews/comments' && request.method === 'GET') return Response.json({ items: [storePlainReviewCommentFixture(root)], cursor: null });
         });
+        artifacts.replaceStoredRow(createPlainArtifactHttpFixture(record, 'owner'));
         const scope = captureActiveServerAccountScopeLifetime()!.scope;
         const screen = await renderScreen(<ArtifactView artifactId={reviewId} artifact={{ ...record, sourceServerId: scope.serverId }} presentation="page" />);
         try {
@@ -1602,7 +1611,7 @@ describe('Artifact composed view reads', () => {
             header: { kind: 'review.v1', v: 1, reviewId, title: 'Native history' },
             body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
             ownerAccountId: 'owner', access: 'view', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-        const { served } = await setup('document', undefined, false, request => {
+        const { served, artifacts } = await setup('document', undefined, false, request => {
             if (request.path === `/v1/artifacts/${reviewId}`) return Response.json(createPlainArtifactHttpFixture(artifact, 'owner'));
             if (request.path === '/v1/reviews/get') return Response.json({ review: { reviewId, projectSourceId: null, workflowId: null,
                 subjectKind: 'repository', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1,
@@ -1616,6 +1625,7 @@ describe('Artifact composed view reads', () => {
                 return retry ? Response.json({ matches: earlierMatches }) : held.promise;
             }
         });
+        artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'owner'));
         const scope = captureActiveServerAccountScopeLifetime()!.scope;
         const screen = await renderScreen(<ArtifactView artifactId={reviewId} artifact={{ ...artifact, sourceServerId: scope.serverId }} presentation="page" />);
         try {
