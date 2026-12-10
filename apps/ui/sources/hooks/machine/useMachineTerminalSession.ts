@@ -31,6 +31,7 @@ import {
 } from '@/components/terminal/interaction/title';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import {
     createMachineRpcTerminalStreamCarrier,
     readTerminalStreamInputErrorCode,
@@ -98,6 +99,7 @@ export function useMachineTerminalSession(params: Readonly<{
     onAttachedOutput?: (terminalId: string, preview: string) => void;
 }>) {
     const rendererInstanceId = React.useId();
+    const layoutPresentation = useLayoutPresentationSignal();
     const admission = useMachineTerminalActionAdmission({ terminalKey: params.terminalKey, workspace: params.workspace,
         machineId: params.machineId, serverId: params.serverId, scopeId: params.scopeId, memberId: params.memberId });
     const { workspace } = admission;
@@ -483,8 +485,31 @@ export function useMachineTerminalSession(params: Readonly<{
         let streaming = false;
         const interest = new AbortController();
         let attachmentLifetime = admissionRef.current.lifetime;
+        let wakeOnPresentation: (() => void) | null = null;
+        const releasePresentationWait = () => {
+            const wake = wakeOnPresentation;
+            wakeOnPresentation = null;
+            wake?.();
+        };
+        const unsubscribePresentation = layoutPresentation.subscribe(() => {
+            if (layoutPresentation.get()) {
+                releasePresentationWait();
+            }
+        });
+        const waitUntilPresented = (): Promise<void> => {
+            if (canceled || layoutPresentation.get()) return Promise.resolve();
+            return new Promise<void>((resolve) => {
+                const finish = () => {
+                    if (wakeOnPresentation === finish) wakeOnPresentation = null;
+                    resolve();
+                };
+                wakeOnPresentation = finish;
+                if (canceled || layoutPresentation.get()) finish();
+            });
+        };
         const retire = () => {
             canceled = true;
+            releasePresentationWait();
             interest.abort();
             clearWithdrawnTerminal('terminal_forbidden');
         };
@@ -796,6 +821,10 @@ export function useMachineTerminalSession(params: Readonly<{
                     await new Promise<void>((resolve) => { rendererWriteResumeRef.current = resolve; });
                     continue;
                 }
+                if (!layoutPresentation.get()) {
+                    await waitUntilPresented();
+                    continue;
+                }
                 const readClearNonce = clearNonceRef.current;
 
                 const heldRead = new AbortController();
@@ -957,6 +986,8 @@ export function useMachineTerminalSession(params: Readonly<{
 
         return () => {
             canceled = true;
+            unsubscribePresentation();
+            releasePresentationWait();
             // Parser settlement may retain the old reader, never its input route.
             terminalStreamCarrierRef.current = null;
             interest.abort();
@@ -991,6 +1022,7 @@ export function useMachineTerminalSession(params: Readonly<{
         flushPendingInput,
         hydrateTerminalRendererIfNeeded,
         initialTerminalSize,
+        layoutPresentation,
         latestTerminalSizeRef,
         params.cwd,
         params.launch,
