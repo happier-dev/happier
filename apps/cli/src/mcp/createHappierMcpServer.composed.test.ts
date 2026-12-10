@@ -418,7 +418,7 @@ describe('createHappierMcpServer real host admission', () => {
 
   it('executes a Happier Action during an ordinary native Codex turn without Realtime admission', async () => {
     const sessionId = 'actual-happier-session';
-    await withCodexNativeAttachFixture(async ({ openConfiguredSession, requests, emitNotification, nativeLaunches }) => {
+    await withCodexNativeAttachFixture(async ({ openConfiguredSession, requests, emitNotification }) => {
       const provider = await openConfiguredSession(undefined, { happier: { command: 'happier-mcp', args: ['serve'] } });
       const lifetime = new AbortController();
       const native = createNativeAgentSessionOperations(provider, sessionId, undefined, undefined, undefined, undefined, undefined, {
@@ -434,8 +434,9 @@ describe('createHappierMcpServer real host admission', () => {
           causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
         });
         expect(requests.filter(request => request.method === 'turn/start')).toHaveLength(1);
-        expect(nativeLaunches[0]).toContain('mcp_servers.happier.enabled=true');
-        expect(nativeLaunches[0]?.some(value => value.startsWith('mcp_servers.happier.enabled_tools='))).toBe(false);
+        const threadConfig = requests.find(request => request.method === 'thread/start')?.params.config;
+        expect(threadConfig).toMatchObject({ 'mcp_servers.happier.enabled': true });
+        expect(threadConfig).not.toHaveProperty(['mcp_servers.happier.enabled_tools']);
         expect(native.readActiveTurnAdmissionWitness?.()).toMatchObject({ inputId: 'ordinary-input', turnId: 'ordinary-turn' });
         expect(native.readActiveTurnAdmissionWitness?.()).not.toHaveProperty('nativeRealtimeAdmission');
         await withTitleHost(sessionId, () => accountSettingsParse({}), async fixture => withMcpClient(fixture.runtime, async client => {
