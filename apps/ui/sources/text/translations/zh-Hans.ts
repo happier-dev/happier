@@ -6773,7 +6773,7 @@ export const zhHans: TranslationStructure = {
         includeThinkingTitle: "包含思考中会话",
         remoteUpdates: {
           title: "远程更新",
-          footer: "用于在应用不再位于前台后更新 Live Activities 的所选服务器诊断。",
+          footer: "显示 Happier 关闭时此设备上的 Live Activities 如何更新。此设备退出登录后，更新将停止。",
           effectiveModeTitle: "实际送达方式",
           effectiveMode: {
             hosted_happier_relay: "托管中继",
@@ -15928,8 +15928,8 @@ settingsSession: {
         signedInAt: ({date}: { date: string }) => `登录时间：${date}`,
         neverSeen: "尚未在线",
         confirmTitle: ({name}: { name: string }) => `要让 ${name} 退出登录吗？`,
-        consequence: "设备下次连接时将无法访问你的账户。已下载的内容会保留，恢复密钥保持不变。此设备在他人的机器上启动的会话、工作流和唤醒将停止。",
-        logoutConsequence: "此设备将退出你的账户。它在他人的机器上启动的会话、工作流和唤醒将停止。已下载的内容会保留，恢复密钥保持不变。",
+        consequence: "设备下次连接时将无法访问你的账户。已下载的内容会保留，恢复密钥保持不变。此设备在他人的机器上启动的会话、工作流和唤醒将停止。此设备的通知和 Live Activities 会立即停止。",
+        logoutConsequence: "此设备将退出你的账户。它在他人的机器上启动的会话、工作流和唤醒将停止。已下载的内容会保留，恢复密钥保持不变。此设备的通知和 Live Activities 会立即停止。",
         loadFailed: "无法加载已登录的设备。",
         legacyTitle: "更新前的登录",
         legacyDescription: "无法逐一列出。退出它们后，此设备仍保持登录。",

@@ -1983,6 +1983,9 @@ model AccountLiveActivityTarget {
     expoPushToken       String?
     clientServerUrl     String?
     previewCeiling      String?
+    /// The sign-in that last registered this target; null for a legacy credential or a pre-binding row.
+    /// Retiring that sign-in deletes the target (`retireSignInBoundStateInTx`).
+    signInId            String?
     createdAt           DateTime @default(now())
     updatedAt           DateTime @updatedAt
     endedAt             DateTime?
@@ -1995,6 +1998,7 @@ model AccountLiveActivityTarget {
     @@unique([accountId, targetIdentityHash])
     @@index([accountId, serverId, sessionId, activityName, endedAt], map: "AccountLiveActivityTarget_lookup_active_idx")
     @@index([accountId, transportMode, endedAt])
+    @@index([accountId, signInId])
 }
 
 //

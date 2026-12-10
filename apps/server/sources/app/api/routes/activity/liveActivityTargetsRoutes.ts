@@ -258,6 +258,8 @@ export function liveActivityTargetsRoutes(app: Fastify) {
         }
 
         const targetIdentityHash = buildLiveActivityTargetIdentityHash(accountId, input);
+        // Bound to the registering sign-in; revoking it deletes the target (retireSignInBoundStateInTx).
+        const signInId = request.authSignInId ?? null;
         const target = await db.accountLiveActivityTarget.upsert({
             where: {
                 accountId_targetIdentityHash: {
@@ -280,6 +282,7 @@ export function liveActivityTargetsRoutes(app: Fastify) {
                 expoPushToken: transportData.data.expoPushToken,
                 clientServerUrl: input.clientServerUrl ?? null,
                 previewCeiling: input.previewCeiling ?? null,
+                signInId,
                 endedAt: null,
                 lastFailureCode: null,
             },
@@ -300,6 +303,7 @@ export function liveActivityTargetsRoutes(app: Fastify) {
                 expoPushToken: transportData.data.expoPushToken,
                 clientServerUrl: input.clientServerUrl ?? null,
                 previewCeiling: input.previewCeiling ?? null,
+                signInId,
             },
             select: LIVE_ACTIVITY_TARGET_REDACT_SELECT,
         });

@@ -8,6 +8,8 @@ import { enableAuthentication } from "../../utils/enableAuthentication";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountSignIns";
+import { registerAccountSignInRoutes } from "../auth/registerAccountSignInRoutes";
 
 async function loadRoutesModule() {
     return import("./liveActivityTargetsRoutes").catch(() => null);
@@ -100,6 +102,7 @@ describe("liveActivityTargetsRoutes (integration)", () => {
         await getLiveActivityTargetDelegate()?.deleteMany();
         await db.accountPushToken.deleteMany();
         await db.session.deleteMany();
+        await db.accountSignIn.deleteMany();
         await db.account.deleteMany();
     });
 
@@ -352,5 +355,53 @@ describe("liveActivityTargetsRoutes (integration)", () => {
 
         expect(post.statusCode).toBe(400);
         expect(responseJson<RouteErrorResponse>(post).code).toBe("live_activity_target_invalid");
+    });
+
+    it("retires a phone's Live Activity targets when its sign-in is revoked remotely or it signs itself out", async () => {
+        harness.resetEnv({
+            HAPPIER_LIVE_ACTIVITY_REMOTE_UPDATES_ENABLED: "1",
+            HAPPIER_LIVE_ACTIVITY_REMOTE_UPDATE_MODE: "direct_apns",
+            HAPPIER_LIVE_ACTIVITY_APNS_TEAM_ID: "TEAMID1234",
+            HAPPIER_LIVE_ACTIVITY_APNS_KEY_ID: "KEYID1234",
+            HAPPIER_LIVE_ACTIVITY_APNS_PRIVATE_KEY: createP8PrivateKey(),
+            HAPPIER_LIVE_ACTIVITY_APNS_BUNDLE_IDS: "dev.happier.custom",
+            HAPPIER_LIVE_ACTIVITY_APNS_ENVIRONMENT: "sandbox",
+        });
+        const app = await createTestApp();
+        registerAccountSignInRoutes(app as unknown as Parameters<typeof registerAccountSignInRoutes>[0]);
+        const { account, session } = await createAccountToken("pk_live_activity_sign_out");
+        const signedIn = async () => {
+            const before = new Set((await db.accountSignIn.findMany({ where: { accountId: account.id }, select: { id: true } })).map(row => row.id));
+            const credential = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+            const created = (await db.accountSignIn.findMany({ where: { accountId: account.id }, select: { id: true } }))
+                .find(row => !before.has(row.id));
+            return { headers: { authorization: `Bearer ${credential}` }, signInId: created!.id };
+        };
+        const register = async (phone: Readonly<{ headers: Record<string, string> }>, deviceId: string) => expect((await app.inject({
+            method: "POST", url: "/v1/live-activity-targets", headers: phone.headers,
+            payload: {
+                deviceId, serverId: "server-1", sessionId: session.id,
+                activityInstanceKey: `server-1:HappierFocusLiveActivity:${session.id}`, activityId: `activity-${deviceId}`,
+                activityName: "HappierFocusLiveActivity", transportMode: "direct_apns", bundleId: "dev.happier.custom",
+                environment: "sandbox", tokenKind: "activitykit_update_token", rawToken: `token-${deviceId}`,
+            },
+        })).statusCode).toBe(200);
+        const devices = async () => (await db.accountLiveActivityTarget.findMany({
+            where: { accountId: account.id }, select: { deviceId: true }, orderBy: { deviceId: "asc" },
+        })).map(row => row.deviceId);
+
+        const stolen = await signedIn();
+        const owner = await signedIn();
+        await register(stolen, "stolen-phone");
+        await register(owner, "owner-phone");
+        expect(await devices()).toEqual(["owner-phone", "stolen-phone"]);
+
+        expect((await app.inject({ method: "POST", url: ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1,
+            headers: owner.headers, payload: { signInId: stolen.signInId } })).statusCode).toBe(200);
+        expect(await devices()).toEqual(["owner-phone"]);
+
+        expect((await app.inject({ method: "POST", url: ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1,
+            headers: owner.headers, payload: {} })).statusCode).toBe(200);
+        expect(await devices()).toEqual([]);
     });
 });

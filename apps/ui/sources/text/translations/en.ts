@@ -6644,7 +6644,7 @@ const enSettingsNotifications = {
       remoteUpdates: {
         title: 'Remote updates',
         footer:
-          'Shows which remote update path Live Activities can use on this device.',
+          'Shows how Live Activities update on this device while Happier is closed. Updates stop when this device is signed out.',
         effectiveModeTitle: 'Effective mode',
         effectiveMode: {
           hosted_happier_relay: 'Hosted relay',
@@ -18775,8 +18775,8 @@ const enSettingsAccount = {
       signedInAt: ({date}: { date: string }) => `Signed in ${date}`,
       neverSeen: "Not seen yet",
       confirmTitle: ({name}: { name: string }) => `Sign out ${name}?`,
-      consequence: "This device loses access to your account the next time it connects. It keeps anything it already downloaded, and your recovery key stays the same. Sessions, Workflows and wakes it started on other people’s Machines will stop.",
-      logoutConsequence: "This device will be signed out of your account. Sessions, Workflows and wakes it started on other people’s Machines will stop. It keeps anything it already downloaded, and your recovery key stays the same.",
+      consequence: "This device loses access to your account the next time it connects. It keeps anything it already downloaded, and your recovery key stays the same. Sessions, Workflows and wakes it started on other people’s Machines will stop. Its notifications and Live Activities stop now.",
+      logoutConsequence: "This device will be signed out of your account. Sessions, Workflows and wakes it started on other people’s Machines will stop. It keeps anything it already downloaded, and your recovery key stays the same. Its notifications and Live Activities stop now.",
       loadFailed: "Couldn’t load signed-in devices.",
       legacyTitle: "Signed in before this update",
       legacyDescription: "They can’t be listed one by one. Signing them out keeps this device signed in.",

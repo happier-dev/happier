@@ -149,6 +149,8 @@ The duplicate cache is process-local. If you run multiple relay replicas, use st
 
 When the ActivityKit token rotates or the mode changes, Happier marks the old target ended and registers the new one.
 
+Each target belongs to the sign-in that registered it. Signing a phone out, or signing it out from another device, deletes its targets together with its push token, so the phone gets no further Live Activity updates.
+
 ## Diagnostics
 
 The server exposes mode diagnostics through its feature payload. Common reasons include:

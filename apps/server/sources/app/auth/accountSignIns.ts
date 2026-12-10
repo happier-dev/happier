@@ -58,8 +58,10 @@ export type SignInBoundStateScope = Readonly<{ signInId: string }> | "legacy" | 
 
 /**
  * The one revocation rule for state bound to a sign-in. Retiring a sign-in scope clears its
- * Machines' pending content-root upgrade and deletes the push tokens it registered, publishing
- * the push-registration change only when a token was removed. Callers own the retirement itself.
+ * Machines' pending content-root upgrade and deletes the push tokens and Live Activity targets it
+ * registered, so a signed-out or revoked phone gets no further notifications or Live Activity
+ * updates. The push-registration change is published only when a token was removed. Callers own
+ * the retirement itself.
  */
 export async function retireSignInBoundStateInTx(tx: Tx, accountId: string, scope: SignInBoundStateScope): Promise<void> {
     const signIn = scope === "all" ? {} : { signInId: scope === "legacy" ? null : scope.signInId };
@@ -69,6 +71,7 @@ export async function retireSignInBoundStateInTx(tx: Tx, accountId: string, scop
         data: { contentRootUpgradeV1: DbNull },
     });
     const removed = await tx.accountPushToken.deleteMany({ where: { accountId, ...signIn } });
+    await tx.accountLiveActivityTarget.deleteMany({ where: { accountId, ...signIn } });
     if (removed.count > 0) await markAccountPushRegistrationsChanged(tx, [accountId]);
 }
 

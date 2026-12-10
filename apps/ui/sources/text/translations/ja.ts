@@ -7373,7 +7373,7 @@ localTailscale: {
         includeThinkingTitle: "思考中セッションを含める",
         remoteUpdates: {
           title: "リモート更新",
-          footer: "アプリが前面でなくなった後に Live Activities を更新するための選択中サーバー診断です。",
+          footer: "Happier を閉じている間、この端末で Live Activities がどのように更新されるかを示します。この端末をサインアウトすると更新は停止します。",
           effectiveModeTitle: "有効な配信",
           effectiveMode: {
             hosted_happier_relay: "ホスト型リレー",
@@ -16699,8 +16699,8 @@ settingsSession: {
         signedInAt: ({date}: { date: string }) => `サインイン ${date}`,
         neverSeen: "まだ接続なし",
         confirmTitle: ({name}: { name: string }) => `${name} をサインアウトしますか？`,
-        consequence: "この端末は次回の接続時にアカウントにアクセスできなくなります。ダウンロード済みのデータは残り、復旧キーは変わりません。他の人のマシンでこの端末が開始したセッション、ワークフロー、ウェイクは停止します。",
-        logoutConsequence: "この端末はアカウントからサインアウトします。他の人のマシンでこの端末が開始したセッション、ワークフロー、ウェイクは停止します。ダウンロード済みのデータは残り、復旧キーは変わりません。",
+        consequence: "この端末は次回の接続時にアカウントにアクセスできなくなります。ダウンロード済みのデータは残り、復旧キーは変わりません。他の人のマシンでこの端末が開始したセッション、ワークフロー、ウェイクは停止します。この端末の通知と Live Activities はすぐに停止します。",
+        logoutConsequence: "この端末はアカウントからサインアウトします。他の人のマシンでこの端末が開始したセッション、ワークフロー、ウェイクは停止します。ダウンロード済みのデータは残り、復旧キーは変わりません。この端末の通知と Live Activities はすぐに停止します。",
         loadFailed: "サインイン中の端末を読み込めませんでした。",
         legacyTitle: "更新前のサインイン",
         legacyDescription: "1 台ずつは表示できません。サインアウトしても、この端末はサインインしたままです。",
