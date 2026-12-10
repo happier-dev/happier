@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { AccountApiTokenSummaryV1Schema, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { readProjectSourceTeamApiTokens, type ProjectSourceTeamTokenAccount } from './projectSourceTeamAuthority';
 
 const scope = { serverId: 'home-a', accountId: 'account-a' };
 function token(index: number, grant: ApiTokenGrantV1) {
     return AccountApiTokenSummaryV1Schema.parse({
-        tokenId: `00000000-0000-4000-8000-00000000000${index}`, label: `Deploy ${index}`,
+        tokenId: `00000000-0000-4000-8000-00000000000${index}`,
+        label: projectPrivateLabelForRecipientV1({
+            stored: { content: { t: 'plain', v: `Deploy ${index}` }, recipients: [] },
+            recipientAccountId: scope.accountId,
+        }),
         displayPrefix: 'hap_v1_00000000', createdAt: '2026-10-28T00:00:00.000Z', lastUsedAt: null,
         expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
         grant, parentTokenId: null, activeChildCount: 2, embedConfig: null,
