@@ -33,10 +33,12 @@ const maximumCredentialId = '00000000-0000-4000-8000-000000000000';
 const maximumRequestPayloadDigest = 'x'.repeat(43);
 const jsonNullBytes = 4;
 
+const EXTERNAL_ACTION_LIMITS_UTF8_ENCODER = new TextEncoder();
+
 function measureJsonUtf8Bytes(value: unknown): number {
   const serialized = JSON.stringify(value);
   if (serialized === undefined) throw new TypeError('External Action framing must serialize to JSON');
-  return new TextEncoder().encode(serialized).byteLength;
+  return EXTERNAL_ACTION_LIMITS_UTF8_ENCODER.encode(serialized).byteLength;
 }
 
 const maximumV1RequestSkeletonBytes = measureJsonUtf8Bytes({

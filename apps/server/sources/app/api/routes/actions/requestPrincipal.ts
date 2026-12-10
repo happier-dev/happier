@@ -1,7 +1,7 @@
 import type { FastifyRequest } from 'fastify';
 import type { ExternalActionServerPrincipalV1, ExternalActionExecutionAuthorizationBindingV1, ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import { PublicActionIdSchema, SignedRootActionIdSchema, getActionSpec, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
+import { findActionSpec, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
+import { isSignedRootActionSpec } from '@happier-dev/protocol/actions/actionSpecNormalization';
 import { resolveCredentialActionAdmissionV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { isOriginalAccountExecutionAction, isOriginalTerminalExecutionAction, readExternalActionSessionProposalSurface } from '@/app/auth/externalActionExecutionAuthorization';
 
@@ -23,39 +23,35 @@ export function readExternalActionRequestPrincipal(
     // proof below; they never acquire original headless execution authority.
     const credentialProvenanceAvailable = request.authTokenLegacy === false
         || request.authTokenLegacy === true && readExternalActionSessionProposalSurface(origin) !== undefined;
-    const signedRootAction = SignedRootActionIdSchema.safeParse(actionId);
     if ((request.authTokenKind === 'terminal' || request.authTokenKind === 'account') && credentialProvenanceAvailable
-        && request.authTokenEpoch !== undefined && signedRootAction.success
+        && request.authTokenEpoch !== undefined
         && (request.authAuthority === 'account_automation' || request.authAuthority === 'present_user')) {
-        const admission = resolveCredentialActionAdmissionV1({ spec: getActionSpec(signedRootAction.data),
-            authority: request.authTokenKind === 'terminal' || request.authTokenLegacy === true
-                ? 'account_automation' : request.authAuthority,
-            grant: null, surface: readExternalActionSessionProposalSurface(origin) });
-        // Authentication succeeded; preserve the policy owner's refusal before
-        // placement eligibility combines it with other provenance requirements.
-        if (!admission.ok) return admission.errorCode;
-    }
-    if (request.authTokenKind === 'terminal' && (request.authAuthority === 'account_automation' || request.authAuthority === 'present_user')
-        && credentialProvenanceAvailable && request.authTokenEpoch !== undefined && signedRootAction.success
-        && isOriginalTerminalExecutionAction(actionId, origin)) {
-        // Managed FIN issuance still requires its installed source proof below;
-        // this is credential authentication, not a native Action admission.
-        // Current terminal policy may allow human local operations, but this
-        // unattended signed continuation retains the token's automation floor.
-        return { accountId: request.userId, authority: 'account_automation', authentication: {
-            kind: 'terminal', tokenEpoch: request.authTokenEpoch,
-            ...(request.authTokenAuthenticationEvidence ? { evidence: [...request.authTokenAuthenticationEvidence] } : {}),
-        } };
-    }
-    if (request.authTokenKind === 'account'
-        && (request.authAuthority === 'present_user' || request.authAuthority === 'account_automation')
-        && credentialProvenanceAvailable && request.authTokenEpoch !== undefined
-        && signedRootAction.success
-        && isOriginalAccountExecutionAction(actionId, origin)) {
-        return { accountId: request.userId, authority: request.authTokenLegacy === true ? 'account_automation' : request.authAuthority, authentication: {
-            kind: 'account', tokenEpoch: request.authTokenEpoch,
-            ...(request.authTokenAuthenticationEvidence ? { evidence: [...request.authTokenAuthenticationEvidence] } : {}),
-        } };
+        const spec = findActionSpec(actionId);
+        if (spec && isSignedRootActionSpec(spec)) {
+            const admission = resolveCredentialActionAdmissionV1({ spec,
+                authority: request.authTokenKind === 'terminal' || request.authTokenLegacy === true
+                    ? 'account_automation' : request.authAuthority,
+                grant: null, surface: readExternalActionSessionProposalSurface(origin) });
+            // Authentication succeeded; preserve the policy owner's refusal before
+            // placement eligibility combines it with other provenance requirements.
+            if (!admission.ok) return admission.errorCode;
+            if (request.authTokenKind === 'terminal' && isOriginalTerminalExecutionAction(actionId, origin)) {
+                // Managed FIN issuance still requires its installed source proof below;
+                // this is credential authentication, not a native Action admission.
+                // Current terminal policy may allow human local operations, but this
+                // unattended signed continuation retains the token's automation floor.
+                return { accountId: request.userId, authority: 'account_automation', authentication: {
+                    kind: 'terminal', tokenEpoch: request.authTokenEpoch,
+                    ...(request.authTokenAuthenticationEvidence ? { evidence: [...request.authTokenAuthenticationEvidence] } : {}),
+                } };
+            }
+            if (request.authTokenKind === 'account' && isOriginalAccountExecutionAction(actionId, origin)) {
+                return { accountId: request.userId, authority: request.authTokenLegacy === true ? 'account_automation' : request.authAuthority, authentication: {
+                    kind: 'account', tokenEpoch: request.authTokenEpoch,
+                    ...(request.authTokenAuthenticationEvidence ? { evidence: [...request.authTokenAuthenticationEvidence] } : {}),
+                } };
+            }
+        }
     }
     const verified = request.apiTokenPrincipal;
     if (
@@ -70,8 +66,8 @@ export function readExternalActionRequestPrincipal(
     // Known API-token Actions consume the stricter public catalog. Unknown IDs
     // retain the opaque relay for a newer daemon to classify; signed Account
     // roots above intentionally retain their separate signed-root admission.
-    const knownAction = ActionIdSchema.safeParse(actionId);
-    if (knownAction.success && !PublicActionIdSchema.safeParse(knownAction.data).success) return null;
+    const knownSpec = findActionSpec(actionId);
+    if (knownSpec !== undefined && (!isSignedRootActionSpec(knownSpec) || knownSpec.surfaces.api !== true)) return null;
     return {
         accountId: verified.accountId,
         principalId: verified.principalId,

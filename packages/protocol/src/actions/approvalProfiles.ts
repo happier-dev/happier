@@ -323,6 +323,10 @@ export function resolveProfiledActionsSettingsV1(settings: ActionsSettingsV1, ap
   // Ask and the retained invitation below. An inherited Team or Group profile (and the built-in
   // External / Restricted preset) tightens last.
   const sessionConsents = options.context?.sessionApprovalConsents;
+  if (!selected && !sessionConsents?.rows.length && !options.targetApproval
+    && !(options.context?.actionCaller?.kind === 'workflowRun' && options.context.actionCaller.discussionModelReservation !== undefined)) {
+    return { settings };
+  }
   const isExternalRestricted = selected?.profile?.id === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID;
   const effectiveProfile = isExternalRestricted && selected.profile && options.actionId && options.restrictActionBySpec === true
     && !selected.profile.actions?.[options.actionId]

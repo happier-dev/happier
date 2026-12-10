@@ -1,5 +1,7 @@
 import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
-import { ActionIdSchema, SECRET_REQUEST_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_IDS, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '../actions/actionIds.js';
+
+const ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
 import { getActionSpec } from '../actions/actionSpecs.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import { readPluginInstallApprovalPendingReview } from '../actions/actionApprovalPresentation.js';
@@ -78,10 +80,10 @@ function isSettled(status: ApprovalRequestStatus): boolean {
  */
 export function settleApprovalRequestActionArgs(request: ApprovalRequest): unknown {
   if (isSettled(request.status)) return request.actionArgs;
-  const actionId = ActionIdSchema.safeParse(request.actionId);
-  if (!actionId.success) return null;
-  const spec = getActionSpec(actionId.data);
-  if (actionId.data === SECRET_REQUEST_ACTION_ID_V1) return null;
+  if (typeof request.actionId !== 'string' || !ACTION_ID_SET.has(request.actionId)) return null;
+  const actionId = request.actionId as ActionId;
+  const spec = getActionSpec(actionId);
+  if (actionId === SECRET_REQUEST_ACTION_ID_V1) return null;
   if (spec.approvalInputCustody === 'live_only') return request.actionArgs;
   if (spec.approvalPresentation?.retainInputOnSettlement && spec.approvalPresentation.projectInput
     && spec.inputSchema.safeParse(request.actionArgs).success) {
@@ -184,8 +186,8 @@ export function resolveApprovalRequestExecutionInput(request: ApprovalRequest):
   | Readonly<{ ok: true; input: unknown }>
   | Readonly<{ ok: false; errorCode: 'invalid_parameters'; error: 'invalid_parameters' }> {
   if (request.v !== 2 || request.decision?.narrowedInput === undefined) return { ok: true, input: request.actionArgs };
-  const actionId = ActionIdSchema.safeParse(request.actionId);
-  const spec = actionId.success ? getActionSpec(actionId.data) : null;
+  const spec = typeof request.actionId === 'string' && ACTION_ID_SET.has(request.actionId)
+    ? getActionSpec(request.actionId as ActionId) : null;
   if (request.decision.kind === 'approve' && request.decision.authority === 'present_user' && spec?.approvalNarrowing) {
     const narrowed = spec.approvalNarrowing.narrow(request.actionArgs, request.decision.narrowedInput);
     const admitted = narrowed === null ? null : spec.inputSchema.safeParse(narrowed);
@@ -433,10 +435,12 @@ export function decideApprovalRequestTransition(
   if (existing.status === next.status && existing.updatedAtMs === next.updatedAtMs && durablyEqual(existing, next)) {
     return existing.status === 'executing' ? INVALID_TRANSITION : { ok: true, changed: false };
   }
+  let nextUpdateValidCache: boolean | undefined;
+  const isNextUpdateValid = (): boolean => (nextUpdateValidCache ??= ApprovalRequestUpdateSchema.safeParse(next).success);
   // A decision outside the stored-request reader's update schema is refused here, never committed unreadable.
   const isOpenDecision = existing.status === 'open'
     && (next.status === 'approved' || next.status === 'rejected' || next.status === 'canceled')
-    && (next.v !== 2 || ApprovalRequestUpdateSchema.safeParse(next).success);
+    && (next.v !== 2 || isNextUpdateValid());
   const isAutomaticPendingDecision = existing.v === 2 && next.v === 2
     && existing.status === 'open' && next.status === 'open'
     && existing.automaticChecks !== undefined && next.automaticChecks !== undefined
@@ -450,14 +454,15 @@ export function decideApprovalRequestTransition(
   // Only current V2 carries the executing claim. Released ApprovalRequestV1
   // has terminal execution results, but no intermediate `executing` state.
   const isOpenExecutionClaim = existing.v === 2 && next.v === 2
+    && next.status === 'executing'
     && options?.expectedStatus === 'open' && existing.status === 'open'
     && existing.approval?.flow === 'deferred' && !existing.requesterConfirmation && !existing.automaticChecks
     && next.decision?.authority === 'present_user' && next.decision.narrowedInput === undefined
-    && ApprovalRequestUpdateSchema.safeParse(next).success;
+    && isNextUpdateValid();
   const isApprovedExecution = existing.v === 2
-    && (existing.status === 'approved' || isOpenExecutionClaim)
     && next.v === 2
     && next.status === 'executing'
+    && (existing.status === 'approved' || isOpenExecutionClaim)
     && isApprovalRequestExecutionApproved(next)
     && next.execution === undefined;
   // A definitive replay-currentness/context failure happens before an Action

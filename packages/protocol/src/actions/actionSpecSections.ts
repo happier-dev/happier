@@ -1,8 +1,31 @@
 import type { ActionDiscoveryDefinitionV1 } from './actionDefinitionV1.js';
-import { forEachJsonSchemaChild, type JsonSchemaObject } from './actionInputJsonSchema.js';
+import type { JsonSchemaObject } from './actionInputJsonSchema.js';
 import { ACTION_IDS } from './actionIds.js';
 
 const ACTION_ID_SET = new Set<string>(ACTION_IDS);
+const LOCAL_DEF_REF_RE = /^#\/(?:definitions|\$defs)\//;
+const SECTIONED_SCHEMA_GUIDANCE = 'Read the full Action schema and its named sections with action_spec_get (getActionSpec in Voice).';
+const ADVERTISEMENT_MAP_KEYWORDS = ['properties', 'patternProperties', 'dependentSchemas'] as const;
+const ADVERTISEMENT_ARRAY_KEYWORDS = ['anyOf', 'oneOf', 'allOf', 'prefixItems'] as const;
+const ADVERTISEMENT_SINGLE_KEYWORDS = [
+  'not', 'if', 'then', 'else', 'items', 'contains', 'additionalItems',
+  'additionalProperties', 'unevaluatedProperties', 'unevaluatedItems', 'propertyNames',
+] as const;
+
+function clonePlainJsonValue<T>(value: T): T {
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    const out = new Array<unknown>(value.length);
+    for (let i = 0; i < value.length; i += 1) out[i] = clonePlainJsonValue(value[i]);
+    return out as T;
+  }
+  const src = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key in src) {
+    if (Object.prototype.hasOwnProperty.call(src, key)) out[key] = clonePlainJsonValue(src[key]);
+  }
+  return out as T;
+}
 
 /**
  * Named grammar belongs to sectioned discovery, not every tool advertisement.
@@ -10,45 +33,129 @@ const ACTION_ID_SET = new Set<string>(ACTION_IDS);
  * their value type. The executable parser and section reader remain unchanged.
  */
 export function projectActionSchemaForToolAdvertisement(schema: JsonSchemaObject): JsonSchemaObject {
-  const document = JSON.parse(JSON.stringify(schema)) as JsonSchemaObject;
-  const guidance = 'Read the full Action schema and its named sections with action_spec_get (getActionSpec in Voice).';
   let sectioned = false;
-  const visit = (value: unknown): void => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-    const node = value as Record<string, unknown>;
-    const ref = node.$ref;
-    if (typeof ref === 'string' && /^#\/(?:definitions|\$defs)\//.test(ref)) {
+
+  const transform = (value: unknown): unknown => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const orig = value as Record<string, unknown>;
+    let node: Record<string, unknown> | null = null;
+    const ensureCopy = (): Record<string, unknown> => {
+      if (node === null) node = { ...orig };
+      return node;
+    };
+
+    const ref = orig.$ref;
+    if (typeof ref === 'string' && LOCAL_DEF_REF_RE.test(ref)) {
       let target: unknown = schema;
-      for (const part of ref.slice(2).split('/')) {
-        const key = part.replace(/~1/g, '/').replace(/~0/g, '~');
+      const parts = ref.slice(2).split('/');
+      for (let i = 0; i < parts.length; i += 1) {
+        const key = parts[i]!.replace(/~1/g, '/').replace(/~0/g, '~');
         target = target && typeof target === 'object' && Object.hasOwn(target, key)
           ? Reflect.get(target, key) : undefined;
       }
       if (target && typeof target === 'object' && !Array.isArray(target)) {
         const type = Reflect.get(target, 'type');
-        delete node.$ref;
+        let merged = ensureCopy();
+        delete merged.$ref;
         // Scalar constraints are useful inline choices, rather than nested grammar.
         if (typeof type === 'string' && type !== 'object' && type !== 'array') {
-          Object.assign(node, { ...target, ...node });
+          const clonedTarget = clonePlainJsonValue(target as Record<string, unknown>);
+          merged = { ...clonedTarget, ...merged };
+          node = merged;
         }
-        if (type !== undefined && node.type === undefined) node.type = type;
-        if (type === 'array' && node.items === undefined) node.items = {};
+        if (type !== undefined && merged.type === undefined) merged.type = type;
+        if (type === 'array' && merged.items === undefined) merged.items = {};
         sectioned = true;
       }
     }
+
+    const current = node ?? orig;
     // A catalog identifier is discovered, rather than enumerated on every turn.
-    if (Array.isArray(node.enum) && node.enum.length === ACTION_ID_SET.size
-        && node.enum.every(id => typeof id === 'string' && ACTION_ID_SET.has(id))) {
-      delete node.enum;
-      node.type = 'string';
+    if (Array.isArray(current.enum) && current.enum.length === ACTION_ID_SET.size
+        && current.enum.every(id => typeof id === 'string' && ACTION_ID_SET.has(id))) {
+      const copy = ensureCopy();
+      delete copy.enum;
+      copy.type = 'string';
       sectioned = true;
     }
-    delete node.definitions;
-    delete node.$defs;
-    forEachJsonSchemaChild(node, visit);
+
+    if (Object.hasOwn(current, 'definitions') || Object.hasOwn(current, '$defs')) {
+      const copy = ensureCopy();
+      delete copy.definitions;
+      delete copy.$defs;
+    }
+
+    const active = node ?? orig;
+    for (let i = 0; i < ADVERTISEMENT_MAP_KEYWORDS.length; i += 1) {
+      const kw = ADVERTISEMENT_MAP_KEYWORDS[i]!;
+      const mapVal = active[kw];
+      if (!mapVal || typeof mapVal !== 'object' || Array.isArray(mapVal)) continue;
+      const mapObj = mapVal as Record<string, unknown>;
+      let nextMap: Record<string, unknown> | null = null;
+      for (const propKey in mapObj) {
+        if (!Object.prototype.hasOwnProperty.call(mapObj, propKey)) continue;
+        const child = mapObj[propKey];
+        const nextChild = transform(child);
+        if (nextChild !== child) {
+          if (nextMap === null) nextMap = { ...mapObj };
+          nextMap[propKey] = nextChild;
+        }
+      }
+      if (nextMap !== null) {
+        ensureCopy()[kw] = nextMap;
+      }
+    }
+
+    for (let i = 0; i < ADVERTISEMENT_ARRAY_KEYWORDS.length; i += 1) {
+      const kw = ADVERTISEMENT_ARRAY_KEYWORDS[i]!;
+      const arrVal = active[kw];
+      if (!Array.isArray(arrVal)) continue;
+      let nextArr: unknown[] | null = null;
+      for (let j = 0; j < arrVal.length; j += 1) {
+        const child = arrVal[j];
+        const nextChild = transform(child);
+        if (nextChild !== child) {
+          if (nextArr === null) nextArr = arrVal.slice();
+          nextArr[j] = nextChild;
+        }
+      }
+      if (nextArr !== null) {
+        ensureCopy()[kw] = nextArr;
+      }
+    }
+
+    for (let i = 0; i < ADVERTISEMENT_SINGLE_KEYWORDS.length; i += 1) {
+      const kw = ADVERTISEMENT_SINGLE_KEYWORDS[i]!;
+      const child = active[kw];
+      if (child === undefined) continue;
+      if (kw === 'items' && Array.isArray(child)) {
+        let nextArr: unknown[] | null = null;
+        for (let j = 0; j < child.length; j += 1) {
+          const item = child[j];
+          const nextItem = transform(item);
+          if (nextItem !== item) {
+            if (nextArr === null) nextArr = child.slice();
+            nextArr[j] = nextItem;
+          }
+        }
+        if (nextArr !== null) {
+          ensureCopy()[kw] = nextArr;
+        }
+      } else {
+        const nextChild = transform(child);
+        if (nextChild !== child) {
+          ensureCopy()[kw] = nextChild;
+        }
+      }
+    }
+
+    return node ?? orig;
   };
-  visit(document);
-  return sectioned ? { ...document, description: [document.description, guidance].filter(Boolean).join(' ') } : document;
+
+  const document = transform(schema) as JsonSchemaObject;
+  return sectioned
+    ? { ...document, description: [document.description, SECTIONED_SCHEMA_GUIDANCE].filter(Boolean).join(' ') }
+    : document;
 }
 
 function escapePointer(value: string): string {

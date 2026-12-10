@@ -8,14 +8,8 @@ export type ActionSchemaParser = Readonly<{
       }> }>;
 }>;
 
-let asyncLoaderModulePromise: Promise<typeof import('@happier-dev/protocol/actions/actionSpecsAsync')> | undefined;
 const resolvedActionSpecs = new Map<string, ActionSpec | null>();
 const pendingActionSpecs = new Map<string, Promise<ActionSpec | undefined>>();
-
-function loadAsyncSpecLoaderModule() {
-  asyncLoaderModulePromise ??= import('@happier-dev/protocol/actions/actionSpecsAsync');
-  return asyncLoaderModulePromise;
-}
 
 /**
  * Loads one canonical ActionSpec lazily by dynamically importing only its
@@ -30,7 +24,7 @@ export async function loadSdkActionSpec(actionId: string): Promise<ActionSpec | 
 
   const loadPromise = (async (): Promise<ActionSpec | undefined> => {
     try {
-      const { loadActionSpecAsync } = await loadAsyncSpecLoaderModule();
+      const { loadActionSpecAsync } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
       const spec = await loadActionSpecAsync(actionId);
       if (spec) {
         resolvedActionSpecs.set(actionId, spec);

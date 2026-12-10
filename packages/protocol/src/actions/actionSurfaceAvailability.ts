@@ -1,5 +1,7 @@
 import type { FeatureDecision } from '../features/decision.js';
-import { ActionIdSchema, type ActionId } from './actionIds.js';
+import { ACTION_IDS, type ActionId } from './actionIds.js';
+
+const ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
 import { isActionEnabledByActionsSettings, normalizeActionSettingsActionId, type ActionSettingsActionId, type ActionsSettingsV1 } from './actionSettings.js';
 import type { ActionCallerSurfaceV1 } from './actionSettings.js';
 import type { ActionUiPlacement } from './actionUiPlacements.js';
@@ -140,9 +142,14 @@ export function resolveActionToolExposureModeForSurface(
 }
 
 function getAvailableSurfaces(spec: Readonly<{ surfaces: ActionSurfaces }>): readonly (keyof ActionSurfaces)[] {
-  return Object.entries(spec.surfaces)
-    .filter((entry): entry is [keyof ActionSurfaces, true] => entry[1] === true)
-    .map(([surface]) => surface);
+  const surfaces = spec.surfaces;
+  const out: (keyof ActionSurfaces)[] = [];
+  for (const key in surfaces) {
+    if (Object.prototype.hasOwnProperty.call(surfaces, key) && surfaces[key as keyof ActionSurfaces] === true) {
+      out.push(key as keyof ActionSurfaces);
+    }
+  }
+  return out;
 }
 
 function getSettingsState(
@@ -181,13 +188,13 @@ export function resolveActionSurfaceAvailability(params: Readonly<{
   surface: keyof ActionSurfaces;
 }> & ActionSurfaceAvailabilityContext): ActionSurfaceAvailability {
   const actionId = String(params.actionId);
-  const parsedActionId = ActionIdSchema.safeParse(actionId);
-  const settingsActionId = parsedActionId.success ? parsedActionId.data : normalizeActionSettingsActionId(actionId);
+  const builtInActionId = ACTION_ID_SET.has(actionId) ? (actionId as ActionId) : null;
+  const settingsActionId = builtInActionId ?? normalizeActionSettingsActionId(actionId);
   if (!settingsActionId) return unknownAvailability(actionId, params.surface);
 
   let spec = params.definition;
   try {
-    spec ??= parsedActionId.success ? getActionSpec(parsedActionId.data) : undefined;
+    spec ??= builtInActionId !== null ? getActionSpec(builtInActionId) : undefined;
   } catch {
     return unknownAvailability(actionId, params.surface);
   }
@@ -214,12 +221,13 @@ export function resolveActionSurfaceAvailability(params: Readonly<{
   }
 
   const settingsState = getSettingsState(settingsActionId, params.surface, params.settings, params.callerSurface);
-  if (
-    (params.settings || params.callerSurface)
-    && !isActionEnabledByActionsSettings(settingsActionId, params.settings ?? { v: 1, actions: {} }, {
-      surface: params.surface, placement: params.placement, callerSurface: params.callerSurface,
-    })
-  ) {
+  const disabledBySettings = settingsState === 'disabled'
+    || (params.placement != null
+      && Boolean(params.settings || params.callerSurface)
+      && !isActionEnabledByActionsSettings(settingsActionId, params.settings ?? { v: 1, actions: {} }, {
+        surface: params.surface, placement: params.placement, callerSurface: params.callerSurface,
+      }));
+  if (disabledBySettings) {
     return {
       available: false,
       reason: 'disabled_by_settings',
@@ -232,9 +240,9 @@ export function resolveActionSurfaceAvailability(params: Readonly<{
   }
 
   const memoryAllowed = isActionEnabledWithSessionMemory(actionId, params.sessionMemoryEnabled);
-  const enablement = memoryAllowed && parsedActionId.success && params.isActionEnabled
-    ? params.isActionEnabled.readDecision?.(parsedActionId.data)
-      ?? { enabled: params.isActionEnabled(parsedActionId.data) }
+  const enablement = memoryAllowed && builtInActionId !== null && params.isActionEnabled
+    ? params.isActionEnabled.readDecision?.(builtInActionId)
+      ?? { enabled: params.isActionEnabled(builtInActionId) }
     : undefined;
   if (
     !memoryAllowed

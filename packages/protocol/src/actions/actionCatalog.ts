@@ -477,7 +477,7 @@ export function projectActionDefinitionForExternalDiscovery(
   definition: ActionDefinitionV1,
 ): ActionDiscoveryDefinitionV1 {
   return ActionDiscoveryDefinitionV1Schema.parse({
-    ...projectActionDefinitionSummaryForExternalDiscovery({
+    ...projectActionDefinitionSummaryMetadata({
       ...definition, automation: projectActionAutomationChoices(definition),
     }),
     kindVersion: definition.kindVersion,
@@ -569,11 +569,18 @@ type HostActionSearchSummary = Readonly<{
 
 /** Copy the JSON metadata so nested loose schema values cannot mutate a shared discovery row. */
 function freezeDiscoveryMetadata<T>(value: T): T {
-  if (Array.isArray(value)) return Object.freeze(value.map(freezeDiscoveryMetadata)) as T;
+  if (Array.isArray(value)) {
+    const out = new Array<unknown>(value.length);
+    for (let i = 0; i < value.length; i += 1) out[i] = freezeDiscoveryMetadata(value[i]);
+    return Object.freeze(out) as T;
+  }
   if (value === null || typeof value !== 'object') return value;
-  return Object.freeze(Object.fromEntries(
-    Object.entries(value).map(([key, child]) => [key, freezeDiscoveryMetadata(child)]),
-  )) as T;
+  const src = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key in src) {
+    if (Object.prototype.hasOwnProperty.call(src, key)) out[key] = freezeDiscoveryMetadata(src[key]);
+  }
+  return Object.freeze(out) as T;
 }
 
 const hostActionDiscoveryDefinitions = new WeakMap<ActionSpec, Map<string, ActionDiscoveryDefinitionV1>>();

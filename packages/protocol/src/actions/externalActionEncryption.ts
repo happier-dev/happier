@@ -15,6 +15,7 @@ import {
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { measurePluginJsonUtf8Bytes, measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '../plugins/contributions/strictJsonValue.js';
 import type { ActionExecuteResult } from './actionExecutionResult.js';
 import { projectDeploymentReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
 import { projectDeploymentPreparationAdmissionV1 } from '../deployments/deploymentPreparationAdmissionV1.js';
@@ -31,7 +32,6 @@ import {
   EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
   prepareExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1, isExternalActionRequestWithinLimit,
   externalActionTargetsEqualV1,
-  measureExternalActionResponseEnvelopeUtf8BytesV1,
   projectExternalActionPendingResetStartAdmissionV1,
   projectExternalActionPendingResetStartSessionDigestV1,
   projectExternalActionRunNowIdempotencyKeyV1,
@@ -391,7 +391,7 @@ export function prepareExternalActionResponseV2(params: ResponseSealOptions & Re
     payload: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ material: params.material, randomBytes: params.randomBytes,
       writeRule: frameOf(params.request.payload.c), kind, payload }) } };
   const body = JSON.stringify(response);
-  return { response, body, byteLength: new TextEncoder().encode(body).byteLength };
+  return { response, body, byteLength: measurePluginJsonUtf8Bytes(body, 'externalActionResponse') };
 }
 
 export function openExternalActionResponseV2(params: Readonly<{
@@ -411,8 +411,9 @@ export function openExternalActionResponseV2(params: Readonly<{
       || !StrictJsonValueSchema.safeParse(decoded.data).success
       || decoded.data.requestPayloadDigest !== computeCanonicalDomainSeparatedDigest('happier:external_action_request:v2', [params.request.payload.c])
       || (params.binding.target.kind === 'machine' && decoded.data.executedMachineId !== params.binding.target.machineId)) return null;
-    if (measureExternalActionResponseEnvelopeUtf8BytesV1({ v: 1, actionId: decoded.data.actionId,
-      requestId: decoded.data.requestId, execution: decoded.data.execution }) > EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) return null;
+    if (measureSerializedValidatedStrictPluginJsonUtf8Bytes({ v: 1, actionId: decoded.data.actionId,
+      requestId: decoded.data.requestId, execution: decoded.data.execution }, 'externalActionResponse',
+      EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) > EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) return null;
     return readExternalActionResponseExecutionV1(decoded.data);
   } catch { return null; }
 }

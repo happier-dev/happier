@@ -3,7 +3,13 @@ import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { evaluateApprovalProfileSessionAttentionAutoDecisionV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
 import { isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
-import { ActionIdSchema, isCurrentUiContextActionId, type ActionId } from './actionIds.js';
+import { isCurrentUiContextActionId, type ActionId } from './actionIds.js';
+
+const ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
+
+function asBuiltInActionId(actionId: ActionSettingsActionId): ActionId | null {
+  return typeof actionId === 'string' && ACTION_ID_SET.has(actionId) ? (actionId as ActionId) : null;
+}
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { resolveUnattendedPresetPreparationPolicyV1, type UnattendedPresetPreparationEvidenceV1, type UnattendedPresetPreparationPolicyV1 } from './managedPresetPreparationApproval.js';
 import type { ActionExecutorContext } from './actionExecutor.js';
@@ -89,8 +95,8 @@ function usesMountedHostedUiDirectDefault(spec: ActionSpec, ctx?: ApprovalInvoca
 function isOwnUiInvocation(actionId: ActionSettingsActionId, ctx?: ApprovalInvocationContext | null): boolean {
   if (ctx?.surface !== 'ui' || ctx.callerSurface === 'foreign_session_html') return false;
   if (isPresentUserHostInvocation(ctx)) return true;
-  const builtIn = ActionIdSchema.safeParse(actionId);
-  return builtIn.success && isHomeAdmittedPresentUserHostInvocation(ctx, builtIn.data);
+  const builtIn = asBuiltInActionId(actionId);
+  return builtIn !== null && isHomeAdmittedPresentUserHostInvocation(ctx, builtIn);
 }
 
 /** A signed CLI Machine share carries the person's direct grant review. */
@@ -171,10 +177,6 @@ function isNonConsequentialSettingDeclaration(anchor: unknown): boolean {
   return declaration !== null && declaration.sensitive === false && declaration.agentSafety !== 'danger';
 }
 
-function isApprovalAction(actionId: ActionId): boolean {
-  return getActionSpec(actionId).approvalPolicy?.control === true;
-}
-
 /**
  * Published projections of the declaration-owned confirmation defaults. They are derived on
  * first read: importing approval policy must not resolve every Action spec (module top level
@@ -222,9 +224,10 @@ function requiresDefaultApprovalFloor(
   ctx?: ApprovalInvocationContext | null,
   defaultSafety?: ActionSpec['safety'],
   input?: unknown,
+  resolvedSpec?: ActionSpec | null,
 ): boolean {
   const surface = resolveApprovalSurface(ctx);
-  const spec = getActionSpec(actionId);
+  const spec = resolvedSpec ?? getActionSpec(actionId);
   const policy = spec.approvalPolicy;
   const safety = defaultSafety ?? spec.safetyForInput?.(input) ?? spec.safety;
   // The person's own UI press answers the automation approval floor. Product
@@ -288,8 +291,8 @@ export function hasInputDependentAgentApprovalDefaultV1(
   actionId: ActionSettingsActionId,
   ctx?: Readonly<{ surface?: ActionExecutorContext['surface'] | null }> | null,
 ): boolean {
-  const builtIn = ActionIdSchema.safeParse(actionId);
-  return builtIn.success && getActionSpec(builtIn.data).approvalPolicy?.agentDefaultForInput !== undefined
+  const builtIn = asBuiltInActionId(actionId);
+  return builtIn !== null && getActionSpec(builtIn).approvalPolicy?.agentDefaultForInput !== undefined
     && sharesAgentApprovalDefault(resolveApprovalSurface(ctx));
 }
 
@@ -318,16 +321,18 @@ export function isApprovalRequiredByActionsSettings(
   // The parent owner admitted this exact role at its natural
   // preparation boundary. It is not a new independently approvable operation.
   if (isHostAdmittedReviewedChildPolicyV1(approvedOperation, actionId, input)) return false;
-  const requestActionId = ActionIdSchema.safeParse(actionId);
-  if (ctx?.mountedHostedUiEffect && requestActionId.success && usesMountedHostedUiDirectDefault(getActionSpec(requestActionId.data), ctx)
-    && readExplicitActionApprovalPreferenceV1(actionId, settings, { ...ctx, surface: 'ui' }, approvalScope) === true) return true;
-  const explicit = readExplicitActionApprovalPreferenceV1(actionId, settings, ctx, approvalScope);
+  const builtInActionId = asBuiltInActionId(actionId);
+  const builtInSpec = builtInActionId !== null ? getActionSpec(builtInActionId) : null;
+  const ignoreGlobalWaiver = builtInSpec?.approvalPolicy?.pluginCaptureWaiver === true;
+  if (ctx?.mountedHostedUiEffect && builtInSpec !== null && usesMountedHostedUiDirectDefault(builtInSpec, ctx)
+    && readExplicitActionApprovalPreferenceFromSettingsV1(actionId, settings, { ...ctx, surface: 'ui' }, approvalScope, ignoreGlobalWaiver) === true) return true;
+  const explicit = readExplicitActionApprovalPreferenceFromSettingsV1(actionId, settings, ctx, approvalScope, ignoreGlobalWaiver);
   if (explicit !== undefined) return explicit;
-  if (requestActionId.success && getActionSpec(requestActionId.data).approvalPolicy?.pluginCaptureWaiver === true) {
+  if (ignoreGlobalWaiver) {
     return ctx?.surface !== 'plugin' || ctx.actionCaller?.kind !== 'plugin'
       || settings.pluginHostCaptureApprovalWaived?.includes(ctx.actionCaller.pluginId) !== true;
   }
-  if (requestActionId.success && defaultsPersonClassActionToAsk(ctx, getActionSpec(requestActionId.data), input)) return true;
+  if (builtInSpec !== null && defaultsPersonClassActionToAsk(ctx, builtInSpec, input)) return true;
 
   // The receiving host has opened the current Run/step through its admitted
   // storage boundary. Only this exact effect receives the parent's consent;
@@ -343,9 +348,8 @@ export function isApprovalRequiredByActionsSettings(
     && isApiTokenDeploymentGrantV1(grant)
     && grant.targets?.environments?.[0] === readRecord(input).environmentId) return false;
 
-  const builtInActionId = ActionIdSchema.safeParse(actionId);
-  return builtInActionId.success
-    ? defaultConfirmation === true || requiresDefaultApprovalFloor(builtInActionId.data, ctx, defaultSafety, input)
+  return builtInActionId !== null
+    ? defaultConfirmation === true || requiresDefaultApprovalFloor(builtInActionId, ctx, defaultSafety, input, builtInSpec)
     : contributedApprovalDefault === true;
 }
 
@@ -356,8 +360,8 @@ export function readExplicitActionApprovalPreferenceV1(
   ctx?: ApprovalInvocationContext | null,
   approvalScope?: ActionApprovalPolicyScopeV1,
 ): boolean | undefined {
-  const builtIn = ActionIdSchema.safeParse(actionId);
-  const ignoreGlobalWaiver = builtIn.success && getActionSpec(builtIn.data).approvalPolicy?.pluginCaptureWaiver === true;
+  const builtIn = asBuiltInActionId(actionId);
+  const ignoreGlobalWaiver = builtIn !== null && getActionSpec(builtIn).approvalPolicy?.pluginCaptureWaiver === true;
   return readExplicitActionApprovalPreferenceFromSettingsV1(actionId, settings, ctx, approvalScope, ignoreGlobalWaiver);
 }
 
@@ -468,7 +472,7 @@ function requiresPermissionChangePersonDecision(args: ResolveActionApprovalRouti
 
 export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingArgs): ActionApprovalRoutingDecision {
   const policy = args.spec.approvalPolicy;
-  const approvalControl = isApprovalAction(args.actionId);
+  const approvalControl = policy?.control === true;
   const deciderRequirement = args.approvalReplay || args.approvalOwner === 'receiver' || approvalControl
     ? undefined : args.requiresPreparedPersonDecision ? 'person'
     : !args.explicitApprovalRequest && args.context?.authority === 'present_user' ? undefined
@@ -484,7 +488,15 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     || args.spec.sideEffectClass === 'write'
     || args.spec.sideEffectClass === 'danger'
     || args.spec.approvalPolicy?.agentDefault === 'egress';
-  const profiled = args.settings || args.context?.approvalProfile?.profile || isExternalRestricted || args.context?.sessionApprovalConsents?.rows.length
+  const hasProfiledSettingsModifier = Boolean(
+    args.context?.approvalProfileId
+    || args.context?.approvalProfile
+    || isExternalRestricted
+    || args.context?.sessionApprovalConsents?.rows.length
+    || args.targetApproval
+    || (args.context?.actionCaller?.kind === 'workflowRun' && args.context.actionCaller.discussionModelReservation !== undefined),
+  );
+  const profiled = hasProfiledSettingsModifier && (args.settings || args.context?.approvalProfile?.profile || isExternalRestricted || args.context?.sessionApprovalConsents?.rows.length)
     ? resolveProfiledActionsSettingsV1(args.settings ?? { v: 1, actions: {} }, args.context?.approvalProfileId, {
     actionId: policyActionId,
     boundProfile: args.context?.approvalProfile,

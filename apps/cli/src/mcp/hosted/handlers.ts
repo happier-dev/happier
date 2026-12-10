@@ -73,6 +73,21 @@ function isSdkToolSchema(value: unknown): value is SdkToolSchema {
     return isZodSchemaLike(value) || isZodRawShapeLike(value);
 }
 
+function clonePlainJsonValue<T>(value: T): T {
+    if (!value || typeof value !== 'object') return value;
+    if (Array.isArray(value)) {
+        const out = new Array<unknown>(value.length);
+        for (let i = 0; i < value.length; i += 1) out[i] = clonePlainJsonValue(value[i]);
+        return out as T;
+    }
+    const src = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key in src) {
+        if (Object.prototype.hasOwnProperty.call(src, key)) out[key] = clonePlainJsonValue(src[key]);
+    }
+    return out as T;
+}
+
 function createSdkCompatibleObjectSchema(jsonSchema?: Record<string, unknown>, input = false): SdkToolSchema {
     const adapter = z.looseObject({});
     if (jsonSchema) {
@@ -82,7 +97,7 @@ function createSdkCompatibleObjectSchema(jsonSchema?: Record<string, unknown>, i
         adapter._zod.processJSONSchema = (_ctx, json) => {
             if (input) {
                 cachedProjected ??= projectMcpToolInputJsonSchema(jsonSchema);
-                Object.assign(json, structuredClone(cachedProjected));
+                Object.assign(json, clonePlainJsonValue(cachedProjected));
             } else {
                 Object.assign(json, jsonSchema);
             }

@@ -1,4 +1,4 @@
-import { ActionIdSchema, type ActionId } from './actionIds.js';
+import type { ActionId } from './actionIds.js';
 import {
   ACTION_SPEC_FAMILY_ASYNC_IDS,
   ACTION_SPEC_FAMILY_LOADERS,
@@ -67,6 +67,7 @@ export async function loadActionSpecAsync(actionId: string): Promise<ActionSpec 
 export async function loadSignedRootActionSpecAsync(actionId: string) {
   const spec = await loadActionSpecAsync(actionId);
   if (spec) return isSignedRootActionSpec(spec) ? spec : undefined;
+  const { ActionIdSchema } = await import('./actionIds.js');
   if (!ActionIdSchema.safeParse(actionId).success) return undefined;
   // Preserve the registered Action during a source update that has yet to
   // regenerate the async index. Use the same admission as the sync caller.

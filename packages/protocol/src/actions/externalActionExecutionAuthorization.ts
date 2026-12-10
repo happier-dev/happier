@@ -50,6 +50,7 @@ import { ExternalActionRequestEnvelopeSchema, ExternalActionRequestIdV1Schema, E
   projectExternalActionTerminalSessionEnvelopeIdV1,
   projectExternalActionContributedActionEnvelopeV1,
   ExternalActionExecutionAuthorizationV1Schema,
+  externalActionTargetsEqualV1,
   type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1,
   type ExternalActionTargetV1, type ExternalActionRequestEnvelope } from './externalActionApi.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -59,6 +60,14 @@ export type { ExternalActionBindingAuthorityProjectionV1 } from './externalActio
 export { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1,
   EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1, encodeExternalActionHttpBodyV1, decodeExternalActionHttpBodyV1,
   type ExternalActionHttpBodyV1 } from './externalActionHttpTransportV1.js';
+
+const EXTERNAL_ACTION_AUTH_UTF8_ENCODER = new TextEncoder();
+const EXTERNAL_ACTION_AUTH_FATAL_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+const ManagedCredentialInstallAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
+  actionId: z.literal('machines.managed.credentials.install'),
+  input: ManagedCredentialInstallInputV1Schema,
+}));
+const Base64UrlSha256DigestV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)));
 
 export function computeExternalActionRequestEnvelopeDigestV1(envelope: ExternalActionRequestEnvelope): string {
   return computeCanonicalDomainSeparatedDigest('happier-external-action-envelope-v1', [
@@ -100,7 +109,8 @@ export function isExternalActionAuthorizationBoundToEnvelope(binding: ExternalAc
       && (input.envelope.v !== 2 || binding.machineRuntimeDemand === input.envelope.machineRuntimeDemand)
       && (input.envelope.target?.kind === 'session'
         || input.envelope.target?.kind === 'machine' && input.envelope.target.machineId === input.machineId)
-      && encodeExternalActionResolvedTargetV1(binding.target) === encodeExternalActionResolvedTargetV1(input.envelope.target)
+      && input.envelope.target !== undefined
+      && externalActionTargetsEqualV1(ExternalActionTargetV1Schema.parse(binding.target), ExternalActionTargetV1Schema.parse(input.envelope.target))
       && (terminalSession !== undefined || binding.requestEnvelopeDigest === computeExternalActionRequestEnvelopeDigestV1(input.envelope))
       && binding.teamCredentialResourceId === projectExternalActionTeamQuotaEnvelopeResourceIdV1(input)
       && binding.discussionId === discussion.discussionId && sameStrictJsonValue(binding.discussionTask, discussion.discussionTask)
@@ -145,12 +155,12 @@ export function computeExternalActionSocketRpcRequestDigestV1(request: Readonly<
 }
 
 export function encodeExternalActionResolvedTargetV1(target: ExternalActionTargetV1): string {
-  return encodeBase64(new TextEncoder().encode(createCanonicalJsonSigningInput(ExternalActionTargetV1Schema.parse(target))), 'base64url');
+  return encodeBase64(EXTERNAL_ACTION_AUTH_UTF8_ENCODER.encode(createCanonicalJsonSigningInput(ExternalActionTargetV1Schema.parse(target))), 'base64url');
 }
 
 export function decodeExternalActionResolvedTargetV1(value: string): ExternalActionTargetV1 | null {
   try {
-    const target = ExternalActionTargetV1Schema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decodeBase64(value, 'base64url'))));
+    const target = ExternalActionTargetV1Schema.parse(JSON.parse(EXTERNAL_ACTION_AUTH_FATAL_UTF8_DECODER.decode(decodeBase64(value, 'base64url'))));
     return encodeExternalActionResolvedTargetV1(target) === value ? target : null;
   } catch { return null; }
 }
@@ -182,7 +192,7 @@ export function createDeploymentChildExecutionProofV1(value: WorkspaceSyncSource
 }
 
 function encodeDeploymentChildExecutionProofV1(proof: DeploymentChildExecutionProofV1): string {
-  return encodeBase64(new TextEncoder().encode(createCanonicalJsonSigningInput(DeploymentChildExecutionProofV1Schema.parse(proof))), 'base64url');
+  return encodeBase64(EXTERNAL_ACTION_AUTH_UTF8_ENCODER.encode(createCanonicalJsonSigningInput(DeploymentChildExecutionProofV1Schema.parse(proof))), 'base64url');
 }
 
 // HTTP already carries this token once. Keep the binding and all private optional
@@ -200,7 +210,7 @@ const DeploymentChildHttpProofV1Schema = lazyZodSchema(() => z.strictObject({
 
 function encodeDeploymentChildHttpProofV1(proof: DeploymentChildExecutionProofV1): string {
   const execution = proof.externalActionExecution;
-  return encodeBase64(new TextEncoder().encode(createCanonicalJsonSigningInput(DeploymentChildHttpProofV1Schema.parse({
+  return encodeBase64(EXTERNAL_ACTION_AUTH_UTF8_ENCODER.encode(createCanonicalJsonSigningInput(DeploymentChildHttpProofV1Schema.parse({
     ...proof, externalActionExecution: { ...execution,
       authorization: { ...execution.authorization, token: { ref: 'http-authorization' } } },
   }))), 'base64url');
@@ -215,7 +225,7 @@ export function encodeDeploymentChildExecutionV1(value: WorkspaceSyncSourceExecu
 
 export function decodeDeploymentChildExecutionV1(value: string, authorizationToken?: string): DeploymentChildExecutionProofV1 | null {
   try {
-    const decoded: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decodeBase64(value, 'base64url')));
+    const decoded: unknown = JSON.parse(EXTERNAL_ACTION_AUTH_FATAL_UTF8_DECODER.decode(decodeBase64(value, 'base64url')));
     const reference = DeploymentChildHttpProofV1Schema.safeParse(decoded);
     if (reference.success) {
       if (!authorizationToken) return null;
@@ -230,13 +240,13 @@ export function decodeDeploymentChildExecutionV1(value: string, authorizationTok
 }
 
 export function encodeReviewedActionChildHttpProofV1(value: ReviewedActionChildHttpProofV1): string {
-  return encodeBase64(new TextEncoder().encode(createCanonicalJsonSigningInput(
+  return encodeBase64(EXTERNAL_ACTION_AUTH_UTF8_ENCODER.encode(createCanonicalJsonSigningInput(
     ReviewedActionChildHttpProofV1Schema.parse(value))), 'base64url');
 }
 
 export function decodeReviewedActionChildHttpProofV1(value: string): ReviewedActionChildHttpProofV1 | null {
   try {
-    const proof = ReviewedActionChildHttpProofV1Schema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true })
+    const proof = ReviewedActionChildHttpProofV1Schema.parse(JSON.parse(EXTERNAL_ACTION_AUTH_FATAL_UTF8_DECODER
       .decode(decodeBase64(value, 'base64url'))));
     return encodeReviewedActionChildHttpProofV1(proof) === value ? proof : null;
   } catch { return null; }
@@ -319,8 +329,7 @@ export function readSessionSpawnNativeCredentialChildV1(input: Readonly<{
 }>) {
   if (input.rootActionId !== 'session.spawn_new' || input.effectActionId !== 'machines.managed.credentials.install'
     || input.method !== 'machines.managed.credentials.install') return null;
-  const admission = z.strictObject({ actionId: z.literal('machines.managed.credentials.install'),
-    input: ManagedCredentialInstallInputV1Schema }).safeParse(input.managedAdmission);
+  const admission = ManagedCredentialInstallAdmissionV1Schema.safeParse(input.managedAdmission);
   if (!admission.success || admission.data.input.operation === 'release' || admission.data.input.executionRunId) return null;
   if (input.params !== undefined && typeof input.params !== 'string'
     && !sameStrictJsonValue(input.params, admission.data.input)) return null;
@@ -368,7 +377,7 @@ function machineRpcRequestBytes(request: MachineRpcRequest, payloadProof?: Reado
     if (event !== SOCKET_RPC_EVENTS.CALL || !routing || (!archivePhase && !referenceInventory)
       || request.installationId !== routing.installationId
       || request.authorizationToken !== controllerProof.externalActionExecution.authorization.token
-      || encodeExternalActionResolvedTargetV1(request.target) !== encodeExternalActionResolvedTargetV1(controllerProof.externalActionExecution.target)
+      || !externalActionTargetsEqualV1(ExternalActionTargetV1Schema.parse(request.target), ExternalActionTargetV1Schema.parse(controllerProof.externalActionExecution.target))
       || request.deploymentChildRouting !== undefined) throw new TypeError('Deployment RPC effects require their exact admitted receiver proof');
   }
   return encodeCanonicalLengthDelimited([
@@ -378,7 +387,7 @@ function machineRpcRequestBytes(request: MachineRpcRequest, payloadProof?: Reado
     createCanonicalJsonSigningInput(ExternalActionTargetV1Schema.parse(request.target)),
     request.method, request.requestId,
     payloadProof ? payloadProof.paramsPresent ? 'json' : 'absent' : request.params === undefined ? 'absent' : 'json',
-    payloadProof ? z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)).parse(payloadProof.paramsDigest)
+    payloadProof ? Base64UrlSha256DigestV1Schema.parse(payloadProof.paramsDigest)
       : computeExternalActionMachineRpcParamsDigestV1(request.params),
     ...(request.requesterAccountContext !== undefined ? [
       'requester-account-context-v1',
@@ -403,8 +412,7 @@ function machineRpcRequestBytes(request: MachineRpcRequest, payloadProof?: Reado
     ...(request.reviewedChild === undefined ? [] : ['reviewed-action-child-rpc-v1',
       encodeReviewedActionChildHttpProofV1(request.reviewedChild)]),
     ...(request.managedAdmission !== undefined ? ['managed-native-credential-child-v1',
-      createCanonicalJsonSigningInput(z.strictObject({ actionId: z.literal('machines.managed.credentials.install'),
-        input: ManagedCredentialInstallInputV1Schema }).parse(request.managedAdmission))] : []),
+      createCanonicalJsonSigningInput(ManagedCredentialInstallAdmissionV1Schema.parse(request.managedAdmission))] : []),
     ...(controllerProof === undefined ? [] : ['deployment-child-execution-v1', encodeDeploymentChildExecutionProofV1(controllerProof)]),
   ]);
 }

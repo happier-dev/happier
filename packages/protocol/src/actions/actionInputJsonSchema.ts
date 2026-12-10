@@ -25,33 +25,79 @@ function isJsonSchemaObject(value: unknown): value is JsonSchemaObject {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+const SCHEMA_MAP_KEYWORDS = ['properties', 'patternProperties', 'dependentSchemas', '$defs', 'definitions'] as const;
+const SCHEMA_ARRAY_KEYWORDS = ['anyOf', 'oneOf', 'allOf', 'prefixItems'] as const;
+const SCHEMA_SINGLE_KEYWORDS = [
+  'not', 'if', 'then', 'else', 'items', 'contains', 'additionalItems',
+  'additionalProperties', 'unevaluatedProperties', 'unevaluatedItems', 'propertyNames',
+] as const;
+
 /** @internal Visit subschemas without interpreting defaults, examples or other literal JSON as schemas. */
 export function forEachJsonSchemaChild(node: JsonSchemaObject, visit: (child: unknown) => void): void {
-  for (const keyword of ['properties', 'patternProperties', 'dependentSchemas', '$defs', 'definitions']) {
-    const children = node[keyword];
-    if (isJsonSchemaObject(children)) Object.values(children).forEach(visit);
+  for (let i = 0; i < SCHEMA_MAP_KEYWORDS.length; i += 1) {
+    const children = node[SCHEMA_MAP_KEYWORDS[i]!];
+    if (isJsonSchemaObject(children)) {
+      for (const key in children) {
+        if (Object.prototype.hasOwnProperty.call(children, key)) visit(children[key]);
+      }
+    }
   }
-  for (const keyword of ['anyOf', 'oneOf', 'allOf', 'prefixItems']) {
-    const children = node[keyword];
-    if (Array.isArray(children)) children.forEach(visit);
+  for (let i = 0; i < SCHEMA_ARRAY_KEYWORDS.length; i += 1) {
+    const children = node[SCHEMA_ARRAY_KEYWORDS[i]!];
+    if (Array.isArray(children)) {
+      for (let j = 0; j < children.length; j += 1) visit(children[j]);
+    }
   }
-  for (const keyword of ['not', 'if', 'then', 'else', 'items', 'contains', 'additionalItems', 'additionalProperties', 'unevaluatedProperties', 'unevaluatedItems', 'propertyNames']) {
+  for (let i = 0; i < SCHEMA_SINGLE_KEYWORDS.length; i += 1) {
+    const keyword = SCHEMA_SINGLE_KEYWORDS[i]!;
     const child = node[keyword];
     if (child === undefined) continue;
     // Draft-07 tuple items are an array of schemas; later drafts use prefixItems.
-    if (keyword === 'items' && Array.isArray(child)) child.forEach(visit);
-    else visit(child);
+    if (keyword === 'items' && Array.isArray(child)) {
+      for (let j = 0; j < child.length; j += 1) visit(child[j]);
+    } else {
+      visit(child);
+    }
   }
 }
 
 /** @internal Whether a schema or any subschema holds a `$ref` pointer. */
 export function jsonSchemaContainsReference(node: JsonSchemaObject): boolean {
   if (node.$ref !== undefined) return true;
-  let found = false;
-  forEachJsonSchemaChild(node, (child) => {
-    if (!found && isJsonSchemaObject(child)) found = jsonSchemaContainsReference(child);
-  });
-  return found;
+  for (let i = 0; i < SCHEMA_MAP_KEYWORDS.length; i += 1) {
+    const children = node[SCHEMA_MAP_KEYWORDS[i]!];
+    if (isJsonSchemaObject(children)) {
+      for (const key in children) {
+        if (Object.prototype.hasOwnProperty.call(children, key)) {
+          const child = children[key];
+          if (isJsonSchemaObject(child) && jsonSchemaContainsReference(child)) return true;
+        }
+      }
+    }
+  }
+  for (let i = 0; i < SCHEMA_ARRAY_KEYWORDS.length; i += 1) {
+    const children = node[SCHEMA_ARRAY_KEYWORDS[i]!];
+    if (Array.isArray(children)) {
+      for (let j = 0; j < children.length; j += 1) {
+        const child = children[j];
+        if (isJsonSchemaObject(child) && jsonSchemaContainsReference(child)) return true;
+      }
+    }
+  }
+  for (let i = 0; i < SCHEMA_SINGLE_KEYWORDS.length; i += 1) {
+    const keyword = SCHEMA_SINGLE_KEYWORDS[i]!;
+    const child = node[keyword];
+    if (child === undefined) continue;
+    if (keyword === 'items' && Array.isArray(child)) {
+      for (let j = 0; j < child.length; j += 1) {
+        const item = child[j];
+        if (isJsonSchemaObject(item) && jsonSchemaContainsReference(item)) return true;
+      }
+    } else if (isJsonSchemaObject(child) && jsonSchemaContainsReference(child)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function projectPortableSchemaKeywords(value: unknown): void {
@@ -80,7 +126,14 @@ const projectedJsonSchemaCache = new WeakMap<z.core.$ZodType, Map<string, JsonSc
 function deepFreezeJsonValue<T>(value: T): T {
   if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
   Object.freeze(value);
-  for (const child of Object.values(value as Record<string, unknown>)) deepFreezeJsonValue(child);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) deepFreezeJsonValue(value[i]);
+    return value;
+  }
+  const record = value as Record<string, unknown>;
+  for (const key in record) {
+    if (Object.prototype.hasOwnProperty.call(record, key)) deepFreezeJsonValue(record[key]);
+  }
   return value;
 }
 

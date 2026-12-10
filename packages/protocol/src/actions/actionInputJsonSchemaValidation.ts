@@ -8,6 +8,12 @@ import { cloneStrictPluginJsonValue } from '../plugins/contributions/strictJsonV
 export { readCompleteActionSpecV1 } from './actionSpecSections.js';
 
 const ACTION_JSON_SCHEMA_DIALECT = 'https://json-schema.org/draft/2020-12/schema';
+const DOCUMENT_LOCAL_REF_RE = /^#(?:\/.*)?$/u;
+const UNSUPPORTED_ACTION_SCHEMA_KEYWORDS = ['$id', '$anchor', '$dynamicRef', '$dynamicAnchor', '$async'] as const;
+const SESSION_MESSAGE_STRUCTURED_INPUT_FIELDS = new Set([
+  'reviewComments', 'sessionAttachments', 'composerAttachments', 'browserContext', 'imageInputs',
+  'mentions', 'vendorPluginMentions', 'skillMentions', 'discussionSelectionSourceV1',
+]);
 
 function assertDocumentLocalActionSchema(schema: unknown): void {
   if (typeof schema === 'boolean') return;
@@ -18,11 +24,13 @@ function assertDocumentLocalActionSchema(schema: unknown): void {
   if (node.$schema !== undefined && node.$schema !== ACTION_JSON_SCHEMA_DIALECT) {
     throw new Error('Invalid Action JSON Schema: unsupported nested dialect');
   }
-  if (node.$ref !== undefined && (typeof node.$ref !== 'string' || !/^#(?:\/.*)?$/u.test(node.$ref))) {
+  if (node.$ref !== undefined && (typeof node.$ref !== 'string' || !DOCUMENT_LOCAL_REF_RE.test(node.$ref))) {
     throw new Error('Invalid Action JSON Schema: references must be document-local JSON Pointers');
   }
-  for (const keyword of ['$id', '$anchor', '$dynamicRef', '$dynamicAnchor', '$async']) {
-    if (node[keyword] !== undefined) throw new Error('Invalid Action JSON Schema: only synchronous document-local schemas are supported');
+  for (let i = 0; i < UNSUPPORTED_ACTION_SCHEMA_KEYWORDS.length; i += 1) {
+    if (node[UNSUPPORTED_ACTION_SCHEMA_KEYWORDS[i]!] !== undefined) {
+      throw new Error('Invalid Action JSON Schema: only synchronous document-local schemas are supported');
+    }
   }
   // Visit schema positions only: a literal/default JSON value can itself contain
   // keys such as "$ref" without acquiring schema or reference authority.
@@ -71,8 +79,7 @@ export function supportsSessionMessageInputJsonSchema(
       && (input.structuredInput === undefined || !validate({ ...input, structuredInput: null }))
       && (structuredInput === null || typeof structuredInput !== 'object' || Array.isArray(structuredInput)
         || Object.entries(structuredInput).every(([field, value]) => value === undefined
-          || !['reviewComments', 'sessionAttachments', 'composerAttachments', 'browserContext', 'imageInputs', 'mentions',
-            'vendorPluginMentions', 'skillMentions', 'discussionSelectionSourceV1'].includes(field)
+          || !SESSION_MESSAGE_STRUCTURED_INPUT_FIELDS.has(field)
           || !validate({ ...input, structuredInput: { ...structuredInput, [field]: null } })))
       && (input.modelOverride === undefined || !validate({ ...input, modelOverride: 42 }))
       && (input.providerConnectionId === undefined || !validate({ ...input, providerConnectionId: 42 }))
