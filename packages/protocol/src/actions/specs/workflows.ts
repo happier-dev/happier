@@ -4,6 +4,7 @@ import type { ActionExecutorContext } from '../executor/types.js';
 import type { ApprovalActionReference } from '../actionApprovalPresentation.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { readRecord } from '../../inputs/inputRecords.js';
+import { projectWorkflowTriggerArmingObservation } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, workflowActionAddressesRepositoryV1, type WorkflowActionIdV1 } from '../../workflows/actionsV1.js';
 import type { WorkflowStepSelectionV1 } from '../../workflows/workflowV1.js';
@@ -11,6 +12,7 @@ import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_D
   WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1 } from '../actionIds.js';
 import { getWorkflowInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING } from './workflowInputHints.js';
+import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
 
 /** Spec guidance names authored step-selection fields through the schema's own keys. */
 type WorkflowStepSelectionFieldV1 = keyof WorkflowStepSelectionV1;
@@ -177,11 +179,19 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     },
     ...(deletesRetainedContent || actionId === 'workflow.trigger.remove'
       ? { irreversible: true as const, confirmVerb: { key: 'common.delete', fallback: 'Delete' } } : {}),
+    ...((actionId === 'workflow.trigger.add' || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID) ? {
+      projectObservationInput: (input: unknown) => projectWorkflowTriggerArmingObservation(readRecord(input)),
+    } : {}),
     approvalPresentation: {
       referenceForField: workflowApprovalReferenceForField(actionId),
       // A start preallocates its new Run's id: nothing exists to name yet, so it waits in Technical details.
       // Its saved revision only pins what was reviewed; the Workflow's name is the reading.
       ...(actionId === 'workflow.run.start' ? { technicalInputPaths: ['runId', 'source.revision'] } : {}),
+      ...((actionId === 'workflow.trigger.add' || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID) ? {
+        summary: (input: unknown) => readRecord(input).termsAcceptance === undefined ? null
+          : 'Approving accepts the Happier Cloud Terms (https://docs.happier.dev/legal/terms) and allows this Automation to start machines on infrastructure Happier operates. Happier can run commands on those machines.',
+        technicalInputPaths: ['termsAcceptance'],
+      } : {}),
       ...(actionId === 'workflow.definition.delete' || actionId === 'workflow.trigger.remove' ? {
         summary: (input: unknown) => actionId === 'workflow.trigger.remove'
           && !removesWholeTriggerSet(input) ? null : WORKFLOW_AUTOMATION_REMOVAL_WARNING,

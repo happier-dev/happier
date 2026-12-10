@@ -12,6 +12,7 @@ import { endCollectionSharingInTx, readCollectionSharingAudienceInTx } from './c
 
 import { acquireAccountChangePublicationLocksInTx, enqueueAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
 import { withdrawPublicProfileInTx } from '@/app/account/profile/publicProfileWithdrawal';
+import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArmingGrant';
 import { eraseCommunityIndexAccountInTx } from '@/app/communityIndex/erase';
 import { eraseAccountSupporterProfileInTx } from '@/app/supporter/supporterPerks';
 import { releaseErasedAccountCloudGrowthUsageInTx } from '@/app/automations/automationCloudGrowthUsage';
@@ -949,6 +950,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 ? { status: "rejected" as const, code: "home_owner_transfer_required" as const }
                 : { status: "already-deleted" as const };
         }
+        await withdrawHostedEscrowArmsInTx(tx, input.accountId, input.now ?? new Date());
         for (const team of precondition.soleOwnerTeams) {
             await enqueueEndingTeamBillingInTx(tx, team, process.env);
         }

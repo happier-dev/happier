@@ -59,7 +59,9 @@ import {
 import { listDaemonAssignments } from "@/app/automations/automationAssignmentService";
 import { resolveAutomationRecipeFeaturePolicy } from '@/app/automations/automationRecipeFeaturePolicy';
 import {
+    getAutomationHostedEscrowSetting,
     getAutomationSettings,
+    optOutOfAutomationHostedEscrow,
     updateAutomationSettings,
 } from "@/app/automations/automationSettingsService";
 import {
@@ -336,6 +338,17 @@ export function registerAutomationV3Routes(
         });
         if (!settings) return reply.code(404).send({ error: "automation_settings_not_found" });
         return settings;
+    });
+
+    app.get("/v3/automations/settings/hosted-escrow", {
+        preHandler: [app.authenticate, requirePresentUser],
+    }, async request => getAutomationHostedEscrowSetting(request.userId));
+
+    app.delete("/v3/automations/settings/hosted-escrow", {
+        preHandler: [app.authenticate, requirePresentUser],
+    }, async (request, reply) => {
+        await optOutOfAutomationHostedEscrow(request.userId);
+        return reply.code(204).send();
     });
 
     app.post("/v3/automations/:id/runs/clear-history", {

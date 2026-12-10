@@ -249,17 +249,6 @@ const restrictedDelegationFields = () => ({
         z.strictObject({ ...teamControllerSelectorFields(), mlDsa65Pk: restrictedDelegatePublicKey }),
     ]),
 });
-const scheduledChannelsArmingDelegationFields = () => ({
-    ...armingDelegationFields(),
-    capability: z.literal('scheduledChannelsDelivery'),
-    delegate: homeArmingDelegate(),
-    dataViewId: id,
-    dataViewRevision: AutomationEventPositiveSafeIntegerV1Schema,
-    connectionId: id,
-    connectionRevision: AutomationEventPositiveSafeIntegerV1Schema,
-    destinationDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
-    sealedContentDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
-});
 const restrictedDelegatePublicKey = z.string().check(z.refine(
     value => decodeCanonicalBase64UrlFixedLength(value, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) !== null,
 ));
@@ -271,23 +260,6 @@ export const RestrictedArmingDelegationV1Schema = lazyZodSchema(() => z.strictOb
     accountSignature: MachineInstallationBindingV1Schema.shape.accountSignature,
 }));
 export type RestrictedArmingDelegationV1 = z.infer<typeof RestrictedArmingDelegationV1Schema>;
-
-const ScheduledChannelsArmingDelegationScopeV1Schema = lazyZodSchema(() => z.strictObject(scheduledChannelsArmingDelegationFields()));
-const ScheduledChannelsArmingDelegationV1Schema = lazyZodSchema(() => z.strictObject({
-    ...ScheduledChannelsArmingDelegationScopeV1Schema.shape,
-    accountSignature: MachineInstallationBindingV1Schema.shape.accountSignature,
-}));
-
-const AutomationArmingDelegationScopeV1Schema = lazyZodSchema(() => z.discriminatedUnion('capability', [
-    RestrictedArmingDelegationScopeV1Schema,
-    ScheduledChannelsArmingDelegationScopeV1Schema,
-]));
-type AutomationArmingDelegationScopeV1 = z.infer<typeof AutomationArmingDelegationScopeV1Schema>;
-export const AutomationArmingDelegationV1Schema = lazyZodSchema(() => z.discriminatedUnion('capability', [
-    RestrictedArmingDelegationV1Schema,
-    ScheduledChannelsArmingDelegationV1Schema,
-]));
-type AutomationArmingDelegationV1 = z.infer<typeof AutomationArmingDelegationV1Schema>;
 
 export const HostedRestrictedRunGrantOriginV2Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(2),
@@ -310,7 +282,7 @@ export type RestrictedArmingDelegationContextV1 = Readonly<{
     nowMs: number;
 }>;
 
-function restrictedArmingDelegationSigningInput(scope: AutomationArmingDelegationScopeV1): Uint8Array {
+function restrictedArmingDelegationSigningInput(scope: RestrictedArmingDelegationScopeV1): Uint8Array {
     return utf8.encode(createCanonicalJsonSigningInput({ domain: 'happier:restricted-arming-delegation:v1', scope }));
 }
 
@@ -338,7 +310,7 @@ export const TeamControllerArmingKeyAttestationV1Schema = lazyZodSchema(() => z.
         decodeCanonicalBase64UrlFixedLength(value, ED25519_SIGNATURE_BYTES) !== null)),
 }));
 
-type TeamControllerArmingKeyProof = Readonly<{
+export type TeamControllerArmingKeyProof = Readonly<{
     installation: Readonly<{
         homeId: string;
         accountId: string;
@@ -399,8 +371,8 @@ export async function readTeamControllerArmingSigningSeedV1(input: Readonly<{
     }
 }
 
-type SignArmingDelegationInput<TScope> = Readonly<{
-    scope: TScope;
+type SignArmingDelegationInput = Readonly<{
+    scope: RestrictedArmingDelegationScopeV1;
     accountMlDsa65Pk: string;
     recoverySecret: Uint8Array;
     randomBytes: (length: number) => Uint8Array;
@@ -408,29 +380,26 @@ type SignArmingDelegationInput<TScope> = Readonly<{
     teamControllerProof?: TeamControllerArmingKeyProof;
 }>;
 
+export function verifyControllerArmingKeyProofV1(
+    scope: RestrictedArmingDelegationScopeV1, proof: TeamControllerArmingKeyProof | undefined,
+): boolean {
+    if (scope.delegate.kind !== 'teamController' || !proof || proof.installation.homeId !== scope.homeId
+        || proof.installation.accountId !== scope.delegate.accountId
+        || proof.installation.machineId !== scope.delegate.machineId
+        || proof.installation.installationId !== scope.delegate.installationId) return false;
+    const publicKey = decodeCanonicalBase64UrlFixedLength(proof.installation.installationEd25519Pk, ED25519_PUBLIC_KEY_BYTES);
+    const signature = decodeCanonicalBase64UrlFixedLength(proof.signature, ED25519_SIGNATURE_BYTES);
+    return !!publicKey && !!signature && verifyEd25519Signature(teamControllerArmingKeySigningInput(scope), signature, publicKey);
+}
+
 /** Sign only after the Account device authenticates the selected delegate's key. */
-export function signRestrictedArmingDelegationV1(
-    input: SignArmingDelegationInput<RestrictedArmingDelegationScopeV1>,
-): Promise<RestrictedArmingDelegationV1 | null>;
-export function signRestrictedArmingDelegationV1(
-    input: SignArmingDelegationInput<Extract<AutomationArmingDelegationScopeV1, { capability: 'scheduledChannelsDelivery' }>>,
-): Promise<Extract<AutomationArmingDelegationV1, { capability: 'scheduledChannelsDelivery' }> | null>;
 export async function signRestrictedArmingDelegationV1(
-    input: SignArmingDelegationInput<AutomationArmingDelegationScopeV1>,
-): Promise<AutomationArmingDelegationV1 | null> {
-    const scope = AutomationArmingDelegationScopeV1Schema.parse(input.scope);
+    input: SignArmingDelegationInput,
+): Promise<RestrictedArmingDelegationV1 | null> {
+    const scope = RestrictedArmingDelegationScopeV1Schema.parse(input.scope);
     const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
     if (!accountKey || input.recoverySecret.length !== 32) return null;
-    if (scope.capability === 'restrictedEnrollmentAndFirstRun' && scope.delegate.kind === 'teamController') {
-        const proof = input.teamControllerProof;
-        if (!proof || proof.installation.homeId !== scope.homeId
-            || proof.installation.accountId !== scope.delegate.accountId
-            || proof.installation.machineId !== scope.delegate.machineId
-            || proof.installation.installationId !== scope.delegate.installationId) return null;
-        const publicKey = decodeCanonicalBase64UrlFixedLength(proof.installation.installationEd25519Pk, ED25519_PUBLIC_KEY_BYTES);
-        const signature = decodeCanonicalBase64UrlFixedLength(proof.signature, ED25519_SIGNATURE_BYTES);
-        if (!publicKey || !signature || !verifyEd25519Signature(teamControllerArmingKeySigningInput(scope), signature, publicKey)) return null;
-    }
+    if (scope.delegate.kind === 'teamController' && !verifyControllerArmingKeyProofV1(scope, input.teamControllerProof)) return null;
     const message = restrictedArmingDelegationSigningInput(scope);
     const signature = await signInitialAccountMlDsa65Proof(message, input.recoverySecret, input.randomBytes);
     if (!await verifyAccountMlDsa65(message, signature, accountKey)) return null;
@@ -442,7 +411,7 @@ export async function verifyRestrictedArmingDelegationV1(input: Readonly<{
     delegation: unknown;
     accountMlDsa65Pk: string;
 }>): Promise<boolean> {
-    const parsed = AutomationArmingDelegationV1Schema.safeParse(input.delegation);
+    const parsed = RestrictedArmingDelegationV1Schema.safeParse(input.delegation);
     if (!parsed.success) return false;
     const { accountSignature, ...scope } = parsed.data;
     const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
@@ -468,7 +437,7 @@ export async function readTeamControllerArmingDelegationV1(input: Readonly<{
         || delegation.expiresAtMs <= nowMs || delegation.homeId !== grant.homeId || delegation.accountId !== grant.accountId
         || delegation.automationId !== grant.automationId || delegation.templateVersion !== grant.templateVersion
         || delegation.armingGrantId !== grant.armingGrantId || delegation.presetId !== input.presetId
-        || delegation.delegate.accountId === grant.accountId || delegation.delegate.machineId !== input.machineId
+        || delegation.delegate.machineId !== input.machineId
         || (input.installationId !== undefined && delegation.delegate.installationId !== input.installationId)
         || delegation.sealedContentDigest !== computeSha256HexDigest(grant.sealedContent)
         || createCanonicalJsonSigningInput(delegation.resources) !== createCanonicalJsonSigningInput(grant.resources)

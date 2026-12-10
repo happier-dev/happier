@@ -18,7 +18,9 @@ import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto
 import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
 import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { MachineInstallationPublicFactsV1Schema, type MachineInstallationBindingV1, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MachineInstallationPublicFactsV1Schema, type MachineInstallationBindingPayloadV1, type MachineInstallationBindingV1, type MachineInstallationBindingV2, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import type { RestrictedArmingDelegationContextV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
@@ -31,19 +33,22 @@ import {
     bindMachineRegistrationCredentialInTx,
     requireCurrentMachineInstallationSignInInTx,
 } from '@/app/machines/machineMutations';
-import { ManagedMachinePresetStoredContentV1Schema, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedMachinePresetStoredContentV1Schema, openManagedMachinePresetRecipientProjectionWithDataKeyV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { readAccountPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
 import { assertHostedPoolFundingAdmitted, SandboxCreditError, type SandboxCredentialSource } from '@/app/sandboxes/sandboxLedger';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { admitManagedAcquire } from './managedAcquire';
+import { issueHostedRestrictedInstallationBindingInTx, openHostedArmedWorkflowPresetCopyInTx, readCurrentHostedArmedWorkflowGrantInTx } from '@/app/automations/automationArmingGrant';
 import { resolveMachinePresetForAcquireInTx } from './machinePresetService';
 import {
     ManagedMachineError,
     invalidateManagedMachineInTx,
     projectManagedAcquisitionComputeInput,
+    readManagedAcquisitionDigest,
     readManagedAdmissionState,
+    readManagedJsonEqualityOperand,
     readManagedOpaquePresetContent,
     sameManagedInput,
 } from './managedRows';
@@ -101,6 +106,7 @@ export type HostedPresetControllerJobCapability = Readonly<{
     requesterAccountId: string;
     requestId: string;
     presetId: string;
+    hostedEscrowArmingGrantId?: string;
 }>;
 
 export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input: Readonly<{
@@ -108,6 +114,7 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
     requesterAccountId: string;
     requestId: string;
     presetId: string;
+    issuerMode?: 'hosted_escrow';
 }>): Promise<HostedPresetControllerJobCapability> {
     if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) {
         throw new ManagedMachineError('admission_unavailable');
@@ -119,12 +126,21 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
     if (!account || account.status !== 'active') {
         throw new ManagedMachineError('permission_denied');
     }
+    let hostedEscrowArmingGrantId: string | undefined;
+    if (input.issuerMode === 'hosted_escrow') {
+        const grant = await readCurrentHostedArmedWorkflowGrantInTx(tx, {
+            accountId: input.requesterAccountId, runId: input.requestId, homeId: input.homeId, presetId: input.presetId,
+        });
+        if (!grant) throw new ManagedMachineError('automation_rearm_required');
+        hostedEscrowArmingGrantId = grant.armingGrantId;
+    }
     return Object.freeze({
         kind: 'hosted_runtime_controller_job',
         homeId: input.homeId,
         requesterAccountId: input.requesterAccountId,
         requestId: input.requestId,
         presetId: input.presetId,
+        ...(hostedEscrowArmingGrantId ? { hostedEscrowArmingGrantId } : {}),
     });
 }
 
@@ -189,10 +205,12 @@ function computeHostedPresetAcquireRequestEnvelopeDigest(input: Readonly<{
     requesterAccountId: string;
     requestId: string;
     presetId: string;
+    hostedEscrowArmingGrantId?: string;
 }>): string {
-    return createHash('sha256')
-        .update(`hosted_preset_acquire_v1:${input.homeId}:${input.requesterAccountId}:${input.requestId}:${input.presetId}`)
-        .digest('hex');
+    const hash = createHash('sha256')
+        .update(`hosted_preset_acquire_v1:${input.homeId}:${input.requesterAccountId}:${input.requestId}:${input.presetId}`);
+    if (input.hostedEscrowArmingGrantId) hash.update(`:hosted_escrow:${input.hostedEscrowArmingGrantId}`);
+    return hash.digest('hex');
 }
 
 /**
@@ -207,6 +225,7 @@ export async function admitHostedPresetSandbox(input: Readonly<{
     const requestEnvelopeDigest = computeHostedPresetAcquireRequestEnvelopeDigest(job);
     return await admitManagedAcquire({
         hostedPreset: true,
+        ...(job.hostedEscrowArmingGrantId ? { hostedEscrowArmingGrantId: job.hostedEscrowArmingGrantId } : {}),
         custodianAccountId: job.requesterAccountId,
         requesterAccountId: job.requesterAccountId,
         requestEnvelopeDigest,
@@ -238,6 +257,8 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     metadata?: Readonly<Record<string, unknown>>;
     encryptedMetadata?: string;
     dataEncryptionKey?: Uint8Array | null;
+    /** Exact public facts returned by the Home worker over the pinned native connection. */
+    hostedInstallation?: MachineInstallationPublicFactsV1;
     /** The native bootstrap's pinned installation and the trusted Account holder's response. */
     restrictedInstallation?: Readonly<{
         machineId: string;
@@ -263,6 +284,10 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     if (await readCurrentServerIdentityId(process.env, tx) !== job.homeId) {
         throw new ManagedMachineError('admission_unavailable');
     }
+    const hostedArmId = job.hostedEscrowArmingGrantId;
+    if (hostedArmId || input.restrictedInstallation) {
+        await acquireAccountSessionOwnerMetadataFenceInTx(tx, job.requesterAccountId, 'content');
+    }
     const row = await tx.managedMachine.findUnique({ where: { id: input.managedId } });
     if (
         !row
@@ -278,41 +303,65 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         throw new ManagedMachineError('admission_unavailable');
     }
     const retained = ManagedMachinePresetStoredContentV1Schema.safeParse(readManagedOpaquePresetContent(row).content);
-    const nativeResult = retained.data?.t === 'plain' ? retained.data.v.nativeResult : undefined;
-    const resource = nativeResult?.kind === 'bound' ? nativeResult.resource : undefined;
     const restricted = input.restrictedInstallation;
-    if ((restricted && !resource) || (resource && !sameManagedInput(resource.value, input.nativeResource))) {
+    if (hostedArmId && (restricted || !input.hostedInstallation)
+        || !hostedArmId && (input.hostedInstallation || retained.data?.t === 'encrypted')) {
+        throw new ManagedMachineError('admission_unavailable');
+    }
+    const hostedPlacement = hostedArmId ? await readHostedPresetPlacementPinInTx(tx, {
+        homeId: job.homeId, managedId: row.id, runId: job.requestId, escrowJob: job,
+    }) : null;
+    if (hostedArmId && !hostedPlacement) throw new ManagedMachineError('automation_rearm_required');
+    const nativeResult = retained.data?.t === 'plain' ? retained.data.v.nativeResult : undefined;
+    const resource = hostedPlacement?.nativeResource ?? (nativeResult?.kind === 'bound' ? nativeResult.resource.value : undefined);
+    if ((restricted && resource === undefined) || (resource !== undefined && !sameManagedInput(resource, input.nativeResource))) {
         throw new ManagedMachineError('resource_mismatch');
     }
 
     let verifiedRestricted: Readonly<{
-        expected: Omit<MachineInstallationBindingV1, 'accountSignature'>;
-        binding: MachineInstallationBindingV1;
+        expected: MachineInstallationBindingPayloadV1;
+        binding: MachineInstallationBindingV1 | MachineInstallationBindingV2;
         accountMlDsa65Pk: string;
+        delegated?: RestrictedArmingDelegationContextV1;
     }> | undefined;
-    if (restricted) {
-        const installation = MachineInstallationPublicFactsV1Schema.safeParse(restricted.installation);
+    if (hostedPlacement || restricted) {
+        const installation = MachineInstallationPublicFactsV1Schema.safeParse(input.hostedInstallation ?? restricted?.installation);
         if (!pqcWriterActivationEnabled || input.encryptedMetadata !== undefined || input.dataEncryptionKey != null
             || !installation.success
             || Buffer.from(input.installationPublicKey).toString('base64url') !== installation.data.installationEd25519Pk) {
             throw new ManagedMachineError('admission_unavailable');
         }
-        await acquireAccountSessionOwnerMetadataFenceInTx(tx, job.requesterAccountId, 'content');
         const account = await readCurrentAccountPqBindingInTx(tx, job.requesterAccountId);
         if (!account) throw new ManagedMachineError('admission_unavailable');
+        const machineId = restricted?.machineId ?? deriveManagedRestrictedMachineIdV1({
+            homeId: job.homeId, accountId: job.requesterAccountId, managedId: row.id, installationId: installation.data.installationId,
+        });
         const expected = { v: 1 as const, homeId: job.homeId, accountId: job.requesterAccountId,
-            machineId: restricted.machineId, ...installation.data };
+            machineId, ...installation.data };
         const accountMlDsa65Pk = account.binding.mlDsa65Pk;
-        const binding = await verifyRestrictedMachineProof({ binding: restricted.binding, expected, accountMlDsa65Pk });
-        if (!binding) throw new ManagedMachineError('admission_unavailable');
-        if (restricted.signIn) {
-            await requireCurrentMachineInstallationSignInInTx(tx, job.requesterAccountId, {
-                tokenEpoch: restricted.signIn.tokenEpoch,
-                currentSignInId: restricted.signIn.signInId,
-                signInId: restricted.signIn.signInId,
+        if (hostedPlacement) {
+            if (row.enrolledMachineId !== null && row.enrolledMachineId !== machineId) {
+                throw new ManagedMachineError('enrollment_retired');
+            }
+            const issued = await issueHostedRestrictedInstallationBindingInTx(tx, {
+                job, placement: hostedPlacement, verifiedInstallation: expected,
             });
+            if (!issued) throw new ManagedMachineError('automation_rearm_required');
+            const binding = await verifyRestrictedMachineProof({ ...issued, expected, accountMlDsa65Pk });
+            if (!binding) throw new ManagedMachineError('automation_rearm_required');
+            verifiedRestricted = { expected, binding, accountMlDsa65Pk, delegated: issued.delegated };
+        } else {
+            const binding = await verifyRestrictedMachineProof({ binding: restricted?.binding, expected, accountMlDsa65Pk });
+            if (!binding) throw new ManagedMachineError('admission_unavailable');
+            if (restricted?.signIn) {
+                await requireCurrentMachineInstallationSignInInTx(tx, job.requesterAccountId, {
+                    tokenEpoch: restricted.signIn.tokenEpoch,
+                    currentSignInId: restricted.signIn.signInId,
+                    signInId: restricted.signIn.signInId,
+                });
+            }
+            verifiedRestricted = { expected, binding, accountMlDsa65Pk };
         }
-        verifiedRestricted = { expected, binding, accountMlDsa65Pk };
     }
 
     if (row.enrolledMachineId !== null) {
@@ -338,7 +387,9 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             || (restricted?.signIn && existingGuest.signInId !== restricted.signIn.signInId)
             || !existingGuest.installationXWingPublicKey || !existingGuest.installationDataEncryptionKey
             || Buffer.from(existingGuest.installationXWingPublicKey).toString('base64url') !== verifiedRestricted.expected.installationXWingPk
-            || !await verifyRestrictedMachineProof({ ...verifiedRestricted, binding: existingGuest.installationBinding }))) {
+            || !await (verifiedRestricted.delegated
+                ? verifyRestrictedMachineProof({ ...verifiedRestricted, delegated: verifiedRestricted.delegated, binding: existingGuest.installationBinding })
+                : verifyRestrictedMachineProof({ ...verifiedRestricted, binding: existingGuest.installationBinding })))) {
             throw new ManagedMachineError('enrollment_retired');
         }
         return {
@@ -454,6 +505,11 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             creationState: 'active',
             archivedAt: null,
             intentRevision: row.intentRevision,
+            ...(hostedArmId ? {
+                allocation: 'bound',
+                launch: { equals: readManagedJsonEqualityOperand(row.launch) },
+                admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) },
+            } : {}),
         },
         data: {
             enrolledMachineId: machineId,
@@ -518,6 +574,7 @@ export async function readHostedPresetPlacementPinInTx(tx: Tx, input: Readonly<{
     homeId: string;
     managedId: string;
     runId: string;
+    escrowJob?: HostedPresetControllerJobCapability;
 }>): Promise<HostedPlacementPinV1 | null> {
     if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return null;
     const [managed, run] = await Promise.all([
@@ -555,10 +612,34 @@ export async function readHostedPresetPlacementPinInTx(tx: Tx, input: Readonly<{
     ) {
         return null;
     }
-    const retained = ManagedMachinePresetStoredContentV1Schema.safeParse(readManagedOpaquePresetContent(managed).content);
-    const nativeResource = retained.data?.t === 'plain' && retained.data.v.nativeResult?.kind === 'bound'
-        ? retained.data.v.nativeResult.resource.value
-        : managed.resource;
+    const { content, recipients } = readManagedOpaquePresetContent(managed);
+    const retained = ManagedMachinePresetStoredContentV1Schema.safeParse(content);
+    let nativeResource: unknown;
+    if (input.escrowJob) {
+        const job = input.escrowJob;
+        const armingGrantId = job.hostedEscrowArmingGrantId;
+        if (!armingGrantId || job.homeId !== managed.homeId || job.requesterAccountId !== managed.custodianAccountId
+            || job.requestId !== run.id || job.presetId !== placement.presetId || retained.data?.t !== 'encrypted'
+            || readManagedAcquisitionDigest(readManagedAdmissionState(managed.admittedInput))
+                !== computeHostedPresetAcquireRequestEnvelopeDigest(job)) return null;
+        const recipientEnvelope = recipients[0]?.envelope;
+        if (!recipientEnvelope) return null;
+        const copy = await openHostedArmedWorkflowPresetCopyInTx(tx, {
+            accountId: job.requesterAccountId, runId: job.requestId, homeId: job.homeId, presetId: job.presetId, armingGrantId,
+        });
+        if (!copy) return null;
+        const opened = await openManagedMachinePresetRecipientProjectionWithDataKeyV1({
+            presetId: job.presetId,
+            projection: { content: retained.data, recipientEnvelope },
+            openDataKey: async () => decodeBase64(copy.copyDataKey),
+        });
+        if (opened?.nativeResult?.kind !== 'bound') return null;
+        nativeResource = opened.nativeResult.resource.value;
+    } else {
+        nativeResource = retained.data?.t === 'plain' && retained.data.v.nativeResult?.kind === 'bound'
+            ? retained.data.v.nativeResult.resource.value
+            : managed.resource;
+    }
     if (nativeResource == null) return null;
     return Object.freeze({
         homeId: managed.homeId,

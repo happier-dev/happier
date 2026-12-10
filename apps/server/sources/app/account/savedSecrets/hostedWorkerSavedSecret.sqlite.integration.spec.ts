@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { auth } from '@/app/auth/auth';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
@@ -24,7 +26,7 @@ import {
     mintDataViewSecretUseInTx,
     type AdmittedSecretUse,
 } from "./admittedSecretUse";
-import { createSavedSecretResourceInTx, listHostedCredentialResourcesInTx, readHostedWorkerSavedSecretInTx, readHostedWorkerMaterialInTx, readOwnedHostedCredentialPinInTx } from "./savedSecretResourceService";
+import { allowHostedArmedWorkflowResourcesInTx, createSavedSecretResourceInTx, listHostedCredentialResourcesInTx, readHostedWorkerSavedSecretInTx, readHostedWorkerMaterialInTx, readOwnedHostedCredentialPinInTx } from "./savedSecretResourceService";
 import { acquireHostedSocialCredential } from '@/app/growth/hostedSocialCredential';
 import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -123,6 +125,24 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             expect.soft(refusedTerms.json()).toEqual({ error: 'present_user_required' });
         } finally {
             await app.close();
+        }
+    });
+
+    it('refuses Account API credentials in hosted Automation arm resources', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const secret = encodeBase64(new Uint8Array(32).fill(7), 'base64url');
+        const bearer = `hap_v1_${randomUUID()}_${secret}`;
+        const wrapped = formatAccountApiTokenCredentialV1({ bearer, wrappingSecret: secret,
+            serverIdentityId: 'srv_home', accountId: owner.id, contentPublicKey: encodeBase64(new Uint8Array(32).fill(9)) });
+        for (const [value, allowed] of [['provider-token-fixture', true], [bearer, false], [wrapped, false]] as const) {
+            const id = randomUUID();
+            await db.savedSecretResource.create({ data: { id, ownerAccountId: owner.id, displayName: 'Arm token',
+                kind: 'token', encryptionMode: 'plain', storedContent: encodePlainV1(id, 'Arm token', value, {
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }],
+                }) } });
+            expect.soft(await inReadSnapshot(tx => allowHostedArmedWorkflowResourcesInTx(tx, [{
+                kind: 'savedSecret', ownerAccountId: owner.id, resourceId: id, resourceRevision: 1,
+            }]))).toBe(allowed);
         }
     });
 

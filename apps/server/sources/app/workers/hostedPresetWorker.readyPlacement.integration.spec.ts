@@ -13,18 +13,22 @@ import { openPluginCollectionPrivatePayloadV1, PluginCollectionContentEnvelopeV1
 import { randomBytes, randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
-import { automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1, type AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
-import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
-import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
+import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
@@ -39,10 +43,11 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { readCurrentArmedWorkflowGrantForRunInTx } from '@/app/automations/automationArmingGrant';
-import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { issueHostedRestrictedInstallationBindingInTx, readArmedWorkflowStartForRunInTx, readCurrentArmedWorkflowGrantForRunInTx } from '@/app/automations/automationArmingGrant';
+import { fetchAutomationAccountCurrentnessWitnessTx } from '@/app/automations/automationAccountCurrentness';
 import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedAccountSourceIdentityInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { setTeamCredentialAudienceInTx } from '@/app/teams/credentials/resourceAudience';
+import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { claimNextCloudAutomationRun, readHostedDataViewAlertForClaim, settleCloudAutomationRun, startCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
 import { acquireHostedChannelsDelivery } from '@/app/account/savedSecrets/admittedSecretUse';
 import { runArmedHostedDataViewAlert, runHostedDataViewAlertDelivery } from './hostedWorkerExecution';
@@ -53,6 +58,7 @@ import { resolveAutomationWorkflowAcceptedSnapshot } from '@/app/workflows/workf
 import { WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { bindPresetAcquiredMachineToAutomationRunInTx } from '@/app/machines/managed/managedWake';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
+import { initEncrypt, readSealedKeyId } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
@@ -69,11 +75,18 @@ import {
 } from '@/app/machines/managed/hostedPresetController';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
+import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
+import { openHostedPresetSnapshotForTeardown } from '@/app/machines/managed/hostedMachineCleanup';
+import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { signMachineInstallationBindingV1, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { auth } from '@/app/auth/auth';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
-import { reportManagedStoppedObservationInTx } from '@/app/machines/managed/managedMutations';
+import { reportManagedAcquire, reportManagedStoppedObservationInTx, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
+import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { startHostedPresetWorker } from './hostedPresetWorker';
 import { reconcileHostedManagedMachine } from './hostedMachineReconciliation';
 
@@ -187,6 +200,7 @@ function buildWorkflowRecipe(presetId: string, templateVersion: number, controll
 
 describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Machine reuse, and shared reconciliation', () => {
     it.each(['e2ee', 'plain'] as const)('binds a scheduled Channels arm and active lease to the exact consented destination (%s)', async mode => {
+        process.env.HAPPIER_CANONICAL_SERVER_URL = 'https://self-hosted.example.test';
         writerSelection.enabled = true;
         await initEncrypt('test-only-legacy-key', {
             active: { id: 'channels-arm-fixture', secret: 'test-only-home-escrow-key' }, previous: [],
@@ -279,43 +293,18 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             contractDigest: contract.contractDigest, contentEnvelope: { t: 'encrypted', c: 'fixture' },
         } });
         const automationId = randomUUID();
-        const buildArm = async (templateVersion: number) => {
+        const buildArm = (templateVersion: number) => {
             if (!binding) throw new Error('Expected the current Account binding');
-            const scope = { homeId, accountId, automationId, templateVersion, armingGrantId: randomUUID() };
-            const delegateSigningSeed = randomBytes(32);
-            const recipientSeed = randomBytes(32);
-            const recipient = await createXWingDraft11Recipient(recipientSeed);
-            recipient.secretKey.fill(0);
-            const sealedContent = await sealMachineSecretGrantBoxV1({
-                plaintext: new TextEncoder().encode(JSON.stringify({
-                    connection, destination, condition, custody: { routingIdentityKey },
-                })), recipientXWingPublicKey: recipient.publicKey,
-                context: automationArmingGrantXWingContextV1(scope), randomBytes,
-            });
-            const resources = [{ kind: 'savedSecret' as const, ownerAccountId: accountId, resourceId, resourceRevision: resource.value.revision }];
-            const armingDelegation = await signRestrictedArmingDelegationV1({
-                scope: { v: 1, ...scope, resources, expiresAtMs: Date.now() + 60 * 60 * 1000,
-                    capability: 'scheduledChannelsDelivery',
-                    dataViewId: view.id, dataViewRevision: view.revision, connectionId, connectionRevision: connectionRow.revision,
-                    destinationDigest, sealedContentDigest: computeSha256HexDigest(sealedContent),
-                    delegate: { kind: 'home', keyId: scope.armingGrantId,
-                        mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(delegateSigningSeed), 'base64url') } },
-                accountMlDsa65Pk: binding.binding.mlDsa65Pk, recoverySecret: new Uint8Array(32).fill(accountSeed + 12), randomBytes,
-            });
-            if (!armingDelegation) throw new Error('Expected the signed Channels arm');
-            const { accountId: _accountId, ...armScope } = scope;
-            const grant = {
-                v: 1 as const, ...armScope, issuerMode: 'hosted_escrow' as const, resources, sealedContent,
-                armingDelegation,
-                hostedEscrowKeys: { delegateSigningSeed: encodeBase64(delegateSigningSeed, 'base64url'),
-                    recipientSeed: encodeBase64(recipientSeed, 'base64url') },
-                recipientBindingDigest: computeAccountPqBindingDigestV1(binding.proof),
+            return {
+                v: 1 as const, homeId, automationId, templateVersion, armingGrantId: randomUUID(),
+                issuerMode: 'hosted_escrow' as const,
+                resources: [{ kind: 'savedSecret' as const, ownerAccountId: accountId, resourceId, resourceRevision: resource.value.revision }],
+                hostedDelivery: { dataViewId: view.id, dataViewRevision: view.revision, connectionId,
+                    connectionRevision: connectionRow.revision, destinationDigest, expiresAtMs: Date.now() + 60 * 60_000 },
+                hostedMaterial: { connection, destination, condition, custody: { routingIdentityKey } },
             };
-            delegateSigningSeed.fill(0);
-            recipientSeed.fill(0);
-            return grant;
         };
-        const restrictedArmingGrant = rotated ? await buildArm(1) : undefined;
+        const restrictedArmingGrant = rotated ? buildArm(1) : undefined;
         await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
             const triggerId = randomUUID();
             const arm = (dataViewId = view.id) => app.inject({ method: 'POST', url: '/v3/automations',
@@ -348,13 +337,26 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const armed = await arm();
             expect(armed.statusCode, armed.body).toBe(200);
             const retainedDefinition = await db.automation.findUniqueOrThrow({ where: { id: automationId },
-                select: { templateCiphertext: true },
+                select: { templateCiphertext: true, armedWorkflowGrant: true },
             });
             const observationOnly = JSON.parse(retainedDefinition.templateCiphertext);
-            if (rotated) expect(observationOnly).not.toHaveProperty('hostedDataViewAlert');
-            else expect(observationOnly).toMatchObject({ hostedDataViewAlert: { condition, destination } });
+            if (rotated) {
+                expect(observationOnly).not.toHaveProperty('hostedDataViewAlert');
+                const arm = retainedDefinition.armedWorkflowGrant;
+                expect(arm).toMatchObject({ issuerMode: 'hosted_escrow', sealedContent: expect.any(String) });
+                expect(typeof arm === 'object' && arm && 'sealedContent' in arm && typeof arm.sealedContent === 'string'
+                    ? readSealedKeyId(decodeBase64(arm.sealedContent)) : undefined).toBe('channels-arm-fixture');
+                expect(JSON.stringify(arm)).not.toContain(routingIdentityKey);
+                expect(armed.body).not.toContain(routingIdentityKey);
+                expect(await db.accountLegalAcceptance.count({ where: { accountId, context: 'hosted_secret_delegation' } })).toBe(0);
+            } else {
+                expect(observationOnly).toMatchObject({ hostedDataViewAlert: { condition, destination } });
+            }
             const rejoined = await arm();
             expect(rejoined.statusCode, rejoined.body).toBe(200);
+            expect((await db.automation.findUniqueOrThrow({ where: { id: automationId },
+                select: { armedWorkflowGrant: true },
+            })).armedWorkflowGrant).toEqual(retainedDefinition.armedWorkflowGrant);
             const sourceOnlyId = randomUUID();
             const sourceOnlyTriggerId = randomUUID();
             const sourceOnly = await app.inject({ method: 'POST', url: '/v3/automations',
@@ -505,7 +507,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         observationOnly: { kind: 'observationOnly', templateVersion: 2 },
                         cloudDataView: { dataViewId: view.id, revision: view.revision },
                         assignments: [], triggers: [{ kind: 'existing', triggerId, expectedRevision: trigger.revision }],
-                        removedTriggers: [], restrictedArmingGrant: await buildArm(2) },
+                        removedTriggers: [], restrictedArmingGrant: buildArm(2) },
                 });
                 expect(rearm.statusCode, rearm.body).toBe(200);
                 expect(await acquireHostedChannelsDelivery({ claim, workerId }, request)).toEqual(custodyRequired);
@@ -539,6 +541,350 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(await runHostedDataViewAlertDelivery({ ...input, claim: current.claim }, fetchTelegram)).toEqual(custodyRequired);
             expect(providerRequests).toHaveLength(3);
         });
+    });
+
+    it('arms Home escrow through the existing definition write without a Full controller', async () => {
+        writerSelection.enabled = true;
+        await initEncrypt('test-only-legacy-key', {
+            active: { id: 'home-escrow-fixture', secret: 'test-only-home-escrow-key' }, previous: [],
+        }, {});
+        const plainAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createHostedPreset(plainAccount.id, presetId);
+        const connectFixtureLogin = async (accountId: string) => {
+            const ref = { service: { pluginId: 'example.connected-accounts', localId: 'hosted-fixture' }, accountId };
+            const connected = await mutateQualifiedConnectedServiceCredential({
+                accountId: plainAccount.id, ref, expectedCredentialRevision: null, authenticationModeId: 'api-key',
+                content: { t: 'plain', v: { token: 'test-only-provider-login' } }, metadata: { scopes: [] },
+            });
+            if (connected.status !== 'written') throw new Error('Expected connected login fixture');
+            return { kind: 'connectedService' as const, ownerAccountId: plainAccount.id, ref,
+                credentialRevision: connected.credentialRevision };
+        };
+        const namedLogin = await connectFixtureLogin('named-fixture-login');
+        const siblingLogin = await connectFixtureLogin('sibling-fixture-login');
+        const accountSeed = 41;
+        const account = await createRotatedE2eeAccount({ existingAccountId: plainAccount.id, seed: accountSeed });
+        await db.account.update({ where: { id: account.accountId },
+            data: { accountScopedWriteV2At: new Date(), cloudMachineDefaultAccess: 'restricted' } });
+        const legalEnv = { HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev' };
+        const termsAcceptance = { version: HAPPIER_CLOUD_TERMS_VERSION } as const;
+        const consentId = randomUUID();
+        const writeConsent = (acceptance?: typeof termsAcceptance) => inTx(tx => createSavedSecretResourceInTx(tx, {
+            env: legalEnv, accountId: account.accountId, resourceId: consentId, termsAcceptance: acceptance,
+            displayName: 'Named fixture login', kind: 'token', encryptionMode: 'plain',
+            storedContent: { t: 'plain', v: { v: 3, kind: 'token', name: 'Named fixture login',
+                source: { kind: 'qualified-connected-account', ref: namedLogin.ref },
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }],
+            } },
+        }));
+        expect(await writeConsent()).toEqual({ ok: false, error: 'terms_acceptance_required' });
+        const consent = await writeConsent(termsAcceptance);
+        if (!consent.ok) throw new Error(`Expected named login assent, got ${consent.error}`);
+        await inTx(async tx => {
+            for (const context of ['cloud_machine', 'provider_key_attachment'] as const) {
+                await acceptHostedTermsOptInInTx(tx, {
+                    accountId: account.accountId, context, acceptance: termsAcceptance, env: legalEnv,
+                });
+            }
+        });
+        const pin = { kind: 'savedSecret' as const, resourceId: consentId, resourceRevision: consent.value.revision,
+            ownerAccountId: account.accountId };
+        const resources: AutomationArmingGrantV1['resources'] = [pin, namedLogin];
+        const uncoveredResources: AutomationArmingGrantV1['resources'] = [pin, siblingLogin];
+        process.env.HAPPIER_CANONICAL_SERVER_URL = legalEnv.HAPPIER_CANONICAL_SERVER_URL;
+        const accountBinding = await inTx(tx => readCurrentAccountPqBindingInTx(tx, account.accountId));
+        if (!accountBinding) throw new Error('Expected current Account signing binding');
+        const automationId = randomUUID();
+        const scope = { homeId, accountId: account.accountId, automationId, templateVersion: 1, armingGrantId: randomUUID() };
+        const scopedPresetContent = {
+            v: 1 as const, name: 'Private armed preset copy',
+            launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                schemaVersion: 1, name: 'Private armed preset copy', choices: {} },
+            hostedProviderSecretRef: { resourceId: pin.resourceId, resourceRevision: pin.resourceRevision },
+        };
+        const recipientCensus = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
+            ownerAccountId: account.accountId, accountIds: [], teamIds: [], groupIds: [], envelopes: [],
+        }));
+        const original = await sealManagedMachinePresetContentV1({
+            homeId, presetId, mode: 'e2ee', content: scopedPresetContent, recipientCensus: recipientCensus.recipients, randomBytes,
+            actor: { accountId: account.accountId, readXWingPublicKey: async () => account.currentRecipient.publicKey },
+        });
+        await db.managedMachinePreset.update({ where: { id: presetId },
+            data: { launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', ...original }) } });
+        const accountRecipient = projectVerifiedOtherResourceRecipientV1(accountBinding.binding);
+        const accountCurrentness = await inTx(tx => fetchAutomationAccountCurrentnessWitnessTx(tx, account.accountId));
+        if (accountCurrentness?.mode !== 'e2ee') throw new Error('Expected the current E2EE Account');
+        const makeArm = async (target: typeof scope, selected: AutomationArmingGrantV1['resources']) => {
+            const delegateSigningSeed = randomBytes(32);
+            const copyDataKey = encodeBase64(randomBytes(32));
+            try {
+                const armingDelegation = await signRestrictedArmingDelegationV1({
+                    scope: { v: 1, ...target, presetId, resources: selected, expiresAtMs: Date.now() + 60 * 60 * 1000,
+                        capability: 'restrictedEnrollmentAndFirstRun',
+                        delegate: { kind: 'home', keyId: target.armingGrantId,
+                            mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(delegateSigningSeed), 'base64url') } },
+                    accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk,
+                    recoverySecret: new Uint8Array(32).fill(accountSeed + 12), randomBytes,
+                });
+                if (!armingDelegation) throw new Error('Expected a signed fixture arm');
+                const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(buildWorkflowRecipe(presetId, target.templateVersion));
+                if (recipe.kind !== 'available' || recipe.recipe.workflow.t !== 'plain') throw new Error('Expected open fixture Workflow');
+                const hostedMaterial = {
+                    v: 1 as const, scope: { ...target, presetId }, definition: recipe.recipe.workflow.v,
+                    launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+                    runKeyCensus: {
+                        ownerAccountId: account.accountId,
+                        ownerAccountCurrentness: accountCurrentness,
+                        ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(accountRecipient.publicKey),
+                            bindingFingerprint: accountRecipient.bindingFingerprint },
+                    },
+                    scopedPreset: { homeId, id: presetId, revision: 0, setupRevision: 0, copyDataKey, content: scopedPresetContent },
+                };
+                return { copyDataKey, envelope: {
+                    v: 1, homeId, automationId, templateVersion: target.templateVersion, armingGrantId: target.armingGrantId,
+                    issuerMode: 'hosted_escrow', armingDelegation, resources: selected, hostedMaterial,
+                    delegateSigningSeed: encodeBase64(delegateSigningSeed, 'base64url'),
+                } };
+            } finally {
+                delegateSigningSeed.fill(0);
+            }
+        };
+        const { copyDataKey, envelope: initialArm } = await makeArm(scope, resources);
+        const { envelope: uncoveredArm } = await makeArm(scope, uncoveredResources);
+        const app = createAuthenticatedTestApp();
+        registerAutomationV3Routes(app);
+        await app.ready();
+        try {
+            const payload = {
+                automationId, name: 'Home escrow Workflow', enabled: true, triggers: [], termsAcceptance,
+                executionRecipe: { ...JSON.parse(buildWorkflowRecipe(presetId, 1)),
+                    workflow: { t: 'encrypted', c: 'retained-workflow-context' } },
+                restrictedArmingGrant: initialArm,
+            };
+            const request = () => app.inject({ method: 'POST', url: '/v3/automations',
+                headers: { 'x-test-user-id': account.accountId }, payload });
+            writerSelection.enabled = false;
+            const held = await request();
+            expect(held.statusCode, held.body).toBe(400);
+            expect(held.json()).toEqual({ error: 'automation_rearm_required' });
+            expect(await db.automation.findUnique({ where: { id: automationId } })).toBeNull();
+
+            writerSelection.enabled = true;
+            const uncovered = await app.inject({ method: 'POST', url: '/v3/automations',
+                headers: { 'x-test-user-id': account.accountId }, payload: { ...payload, restrictedArmingGrant: uncoveredArm } });
+            expect(uncovered.statusCode, uncovered.body).toBe(400);
+            expect(uncovered.json()).toEqual({ error: 'automation_resource_consent_required' });
+            const saved = await request();
+            expect(saved.statusCode, saved.body).toBe(200);
+            const readArm = async () => (await db.automation.findUniqueOrThrow({ where: { id: automationId },
+                select: { armedWorkflowGrant: true } })).armedWorkflowGrant;
+            const arm = await readArm();
+            expect(arm).toMatchObject({ issuerMode: 'hosted_escrow', armingDelegation: initialArm.armingDelegation, sealedContent: expect.any(String) });
+            expect(typeof arm === 'object' && arm && 'sealedContent' in arm && typeof arm.sealedContent === 'string'
+                ? readSealedKeyId(decodeBase64(arm.sealedContent)) : undefined).toBe('home-escrow-fixture');
+            for (const secret of [initialArm.delegateSigningSeed, copyDataKey]) {
+                expect(saved.body).not.toContain(secret);
+                expect(JSON.stringify(arm)).not.toContain(secret);
+            }
+            expect((await request()).statusCode).toBe(200);
+            expect(await readArm()).toEqual(arm);
+            expect(await db.accountLegalAcceptance.count({ where: { accountId: account.accountId,
+                context: 'hosted_secret_delegation', termsVersion: termsAcceptance.version } })).toBe(1);
+
+            const queueRun = () => inTx(tx => {
+                const now = new Date();
+                return admitAutomationRunTx({
+                    tx, accountId: account.accountId, automationId,
+                    cause: { kind: 'manual', invokedAt: now.getTime() }, triggerEvidenceEnvelope: null,
+                    manualIdempotencyKey: randomUUID(), now, recipeFeaturePolicy: { workflowsEnabled: true },
+                });
+            });
+            const queued = await queueRun();
+            if (queued.kind !== 'admitted') throw new Error(`Expected admitted Run, got ${queued.kind}`);
+            const start = (runId: string) => inTx(tx => readArmedWorkflowStartForRunInTx(tx, {
+                accountId: account.accountId, runId,
+                placedTarget: { homeId, presetId, controllerMachineId: null, controllerInstallationId: null },
+            }));
+            expect(await start(queued.run.id)).toMatchObject({
+                status: 'available', grant: { issuerMode: 'hosted_escrow', armingGrantId: scope.armingGrantId },
+            });
+            const issue = (requestId: string, issuerMode?: 'hosted_escrow') => inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+                homeId, requesterAccountId: account.accountId, requestId, presetId, issuerMode,
+            }));
+            const ordinaryJob = await issue(queued.run.id);
+            await expect(admitHostedPresetSandbox({ job: ordinaryJob })).rejects
+                .toMatchObject({ code: 'hosted_launch_requires_plain_preset' });
+            const job = await issue(queued.run.id, 'hosted_escrow');
+            expect(job.hostedEscrowArmingGrantId).toBe(scope.armingGrantId);
+            const admission = await admitHostedPresetSandbox({ job });
+            const allocated = await db.managedMachine.findUniqueOrThrow({ where: { id: admission.machine.id } });
+            expect(admission).toMatchObject({ replayed: false,
+                presetContentOverride: { content: { t: 'encrypted' } } });
+            expect(allocated.admittedInput).toMatchObject({ hostedTeardownCopyDataKeySealed: expect.any(String) });
+            expect(JSON.stringify(allocated)).not.toContain(copyDataKey);
+            expect(JSON.stringify(allocated)).not.toContain(scopedPresetContent.name);
+            expect(allocated.launch).not.toMatchObject({ content: original.content });
+            await expect(openHostedPresetSnapshotForTeardown(allocated)).resolves.toMatchObject({
+                opened: scopedPresetContent,
+            });
+            expect(await admitHostedPresetSandbox({ job })).toMatchObject({
+                replayed: true, machine: { id: allocated.id },
+            });
+            const replacementJob = { ...job, hostedEscrowArmingGrantId: randomUUID() };
+            await expect(admitHostedPresetSandbox({ job: replacementJob })).rejects.toMatchObject({ code: 'request_conflict' });
+
+            const installation = await createXWingDraft11Recipient(randomBytes(32));
+            const installationId = randomUUID();
+            const verifiedInstallation = {
+                machineId: deriveManagedRestrictedMachineIdV1({ homeId, accountId: account.accountId, managedId: allocated.id, installationId }),
+                installationId,
+                installationEd25519Pk: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'),
+                installationXWingPk: encodeBase64(installation.publicKey, 'base64url'),
+            };
+            if (!('presetContent' in admission)) throw new Error('Expected the opaque hosted launch');
+            const { machine, presetContent } = admission;
+            if (!isManagedOpaquePresetMachineV1(machine)) throw new Error('Expected the opaque hosted Machine');
+            const launch = scopedPresetContent.launch;
+            const nativeResource = { id: 'opaque-fixture-resource' };
+            const nativeResult = { kind: 'bound' as const, resource: {
+                contributionRef: launch.provider, schemaVersion: 1, value: nativeResource, origin: 'created' as const,
+            } };
+            const openedCopyKey = decodeBase64(copyDataKey);
+            const report = prepareManagedOpaquePresetReportV1({
+                machine, content: presetContent.content, recipients: presetContent.recipients,
+                opened: { ...scopedPresetContent, launch }, dataKey: openedCopyKey,
+                accountId: account.accountId, randomBytes, nativeResult,
+            });
+            openedCopyKey.fill(0);
+            if (!report) throw new Error('Expected an encrypted native report');
+            const correlation = { homeId, requestId: queued.run.id, managedId: machine.id, expectedIntentRevision: machine.intentRevision };
+            expect(await submitManagedAcquire(correlation)).toMatchObject({ submitted: true });
+            await reportManagedAcquire({ ...correlation, presetContent: report.content,
+                result: projectManagedOpaquePresetAcquireResultV1(nativeResult),
+            }, { expectedPresetContentDigest: digestManagedControllerPresetContentV1(presetContent.content) });
+            expect(await db.managedMachine.findUnique({ where: { id: machine.id } })).toMatchObject({
+                allocation: 'bound', resource: null,
+            });
+            const { machineId, ...guestInstallation } = verifiedInstallation;
+            const enroll = (pinnedJob = job, guest = guestInstallation, resource = nativeResource) => {
+                const enrollment = {
+                    job: pinnedJob, managedId: machine.id, nativeResource: resource,
+                    installationPublicKey: decodeBase64(guest.installationEd25519Pk, 'base64url'),
+                    hostedInstallation: guest,
+                };
+                return inTx(tx => enrollHostedPresetSandboxInTx(tx, enrollment));
+            };
+            await expect(enroll(replacementJob)).rejects.toMatchObject({ code: 'automation_rearm_required' });
+            await expect(enroll(job, guestInstallation, { id: 'foreign-native-resource' }))
+                .rejects.toMatchObject({ code: 'resource_mismatch' });
+            expect(await db.machine.count({ where: { accountId: account.accountId } })).toBe(0);
+            await expect(enroll()).resolves.toMatchObject({ enrolledMachineId: machineId, installationId });
+            await expect(enroll()).resolves.toMatchObject({ enrolledMachineId: machineId, alreadyEnrolled: true });
+            await expect(enroll(job, { ...guestInstallation, installationId: randomUUID() }))
+                .rejects.toMatchObject({ code: 'enrollment_retired' });
+            const enrolled = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+            expect(enrolled).toMatchObject({
+                accountId: account.accountId, accessClass: 'restricted', installationId,
+                installationBinding: { v: 2, installationId },
+            });
+            if (!enrolled.dataEncryptionKey || !enrolled.installationDataEncryptionKey) throw new Error('Expected both Machine DEK envelopes');
+            const accountKey = await openEncryptedDataKeyEnvelopeV1({
+                envelope: enrolled.dataEncryptionKey, recipient: account.currentRecipient, purpose: 'machine', kem: await loadXWingDraft11(),
+            });
+            const guestKey = await openMachineInstallationDataKeyEnvelopeV1({
+                envelope: enrolled.installationDataEncryptionKey, recipient: { homeId, accountId: account.accountId, machineId, installationId },
+                installationXWing: installation, scope: { purpose: 'machine' },
+            });
+            installation.secretKey.fill(0);
+            expect(guestKey).toHaveLength(32);
+            expect(guestKey).toEqual(accountKey);
+            accountKey?.fill(0);
+            guestKey?.fill(0);
+
+            const placement = {
+                homeId, accountId: account.accountId, presetId, managedId: allocated.id, automationId,
+                runId: queued.run.id, automationRunId: queued.run.id, templateVersion: scope.templateVersion,
+            };
+            const issueBinding = (pinnedJob = job) => inTx(async tx => issueHostedRestrictedInstallationBindingInTx(tx, {
+                job: pinnedJob, placement, verifiedInstallation,
+            }));
+            const issuedBinding = (await issueBinding())?.binding;
+            const current = await start(queued.run.id);
+            if (current.status !== 'available') throw new Error('Expected the current arm for verification');
+            const delegated = {
+                currentArm: current.grant,
+                scope: { ...scope, managedId: allocated.id, runId: queued.run.id, automationRunId: queued.run.id, ...verifiedInstallation },
+                presetId,
+                delegate: { kind: 'home' as const, keyId: scope.armingGrantId },
+                nowMs: Date.now(),
+            };
+            const expected = { v: 1 as const, homeId, accountId: account.accountId, ...verifiedInstallation };
+            const verifyBinding = (expectedInstallation: typeof expected) => verifyMachineInstallationBindingV1({
+                binding: issuedBinding, expected: expectedInstallation, delegated, accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk,
+            });
+            await expect(verifyBinding(expected)).resolves.toMatchObject({ v: 2, installationId: verifiedInstallation.installationId });
+            await expect(verifyBinding({ ...expected, installationId: randomUUID() })).resolves.toBeNull();
+            await expect(issueBinding(replacementJob)).resolves.toBeNull();
+
+            const settingsRequest = (method: 'GET' | 'DELETE') => app.inject({ method,
+                url: '/v3/automations/settings/hosted-escrow', headers: { 'x-test-user-id': account.accountId } });
+            const enabled = await settingsRequest('GET');
+            expect(enabled.statusCode, enabled.body).toBe(200);
+            expect(enabled.json()).toEqual({ enabled: true });
+
+            const revoked = await settingsRequest('DELETE');
+            expect(revoked.statusCode, revoked.body).toBe(204);
+            expect(await readArm()).toBeNull();
+            await expect(enroll()).rejects.toMatchObject({ code: 'automation_rearm_required' });
+            await expect(issueBinding()).resolves.toBeNull();
+            await expect(admitHostedPresetSandbox({ job })).rejects
+                .toMatchObject({ code: 'automation_rearm_required' });
+            const withdrawing = await db.managedMachine.findUniqueOrThrow({ where: { id: allocated.id } });
+            await expect(openHostedPresetSnapshotForTeardown(withdrawing)).resolves.toMatchObject({
+                opened: scopedPresetContent,
+            });
+            expect(await db.automationRun.findUnique({ where: { id: queued.run.id } })).toMatchObject({
+                state: 'failed', errorCode: 'automation_rearm_required',
+            });
+            const disabled = await settingsRequest('GET');
+            expect(disabled.json()).toEqual({ enabled: false });
+            expect((await settingsRequest('DELETE')).statusCode).toBe(204);
+            const staleCreateRetry = await request();
+            expect(staleCreateRetry.statusCode, staleCreateRetry.body).toBe(409);
+            expect(staleCreateRetry.json()).toEqual({ error: 'automation_create_conflict' });
+            expect(await readArm()).toBeNull();
+            expect(await start(queued.run.id)).toEqual({ status: 'automation_rearm_required' });
+            const unarmed = await queueRun();
+            if (unarmed.kind !== 'admitted') throw new Error(`Expected fresh admitted Run, got ${unarmed.kind}`);
+            expect(await start(unarmed.run.id)).toEqual({ status: 'unarmed' });
+            await expect(issue(unarmed.run.id, 'hosted_escrow')).rejects
+                .toMatchObject({ code: 'automation_rearm_required' });
+            expect(await db.managedMachine.findUnique({
+                where: { homeId_admittedActionRequestId: { homeId, admittedActionRequestId: unarmed.run.id } },
+            })).toBeNull();
+
+            const renewedScope = { ...scope, templateVersion: 2, armingGrantId: randomUUID() };
+            const { envelope: renewedArm } = await makeArm(renewedScope, resources);
+            const renewed = await app.inject({ method: 'PATCH', url: `/v3/automations/${automationId}`,
+                headers: { 'x-test-user-id': account.accountId }, payload: {
+                    expectedTemplateVersion: scope.templateVersion,
+                    executionRecipe: { ...JSON.parse(buildWorkflowRecipe(presetId, renewedScope.templateVersion)),
+                        workflow: { t: 'encrypted', c: 'retained-workflow-context-renewed' } },
+                    restrictedArmingGrant: renewedArm,
+                },
+            });
+            expect(renewed.statusCode, renewed.body).toBe(200);
+            const renewedRun = await queueRun();
+            if (renewedRun.kind !== 'admitted') throw new Error(`Expected the replacement arm Run, got ${renewedRun.kind}`);
+            await expect(issue(renewedRun.run.id, 'hosted_escrow')).resolves.toMatchObject({
+                hostedEscrowArmingGrantId: renewedScope.armingGrantId,
+            });
+            await expect(enroll()).rejects.toMatchObject({ code: 'automation_rearm_required' });
+            expect(await db.machine.count({ where: { accountId: account.accountId } })).toBe(1);
+        } finally {
+            await app.close();
+        }
     });
 
     it('selects Restricted enrollment for a daemon-acquired guest without a Workflow Run', async () => {

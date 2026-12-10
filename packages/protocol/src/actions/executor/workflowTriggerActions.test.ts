@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { SessionInputAdmissionResultV1Schema } from '../../sessions/messages/sessionInputAdmission.js';
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '../../auth/hostedTermsAcceptance.js';
 import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema } from '../../automations/automationApiV3.js';
 import type { AutomationDefinitionDetail, AutomationDefinitionReconcileRequest, AutomationTriggerDetail, AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
@@ -84,6 +85,35 @@ it('accepts authored dispatch settings on trigger creation and clears the cap on
   expect(WorkflowTriggerUpdateRequestV1Schema.parse({
     automationId: 'automation-one', expectedRevision: 1, patch: { priority: 'normal', maxActiveRuns: null },
   }).patch).toEqual({ priority: 'normal', maxActiveRuns: null });
+});
+
+it('writes an arm with the trigger only after the Action admits a present user', async () => {
+  const f = fixture();
+  const create = vi.fn(f.deps.automations.create);
+  const reconcile = vi.fn(f.deps.automations.reconcile);
+  const actions = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations, create, reconcile } });
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const unattended = { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' } } as const;
+  const initialArm = { v: 1 as const, homeId: 'srv_home', automationId: 'automation-arm', templateVersion: 1,
+    armingGrantId: '39a83d13-855f-48ae-be88-d67404f2f47d', recipientBindingDigest: 'A'.repeat(43),
+    sealedContent: 'installation-sealed-content', resources: [] };
+  const add = { workflow, project, trigger, restrictedArmingGrant: initialArm };
+  await expect(actions.add(add, unattended)).rejects.toMatchObject({ code: 'present_user_required' });
+  expect(create).not.toHaveBeenCalled();
+  const saved = await actions.add(add, caller);
+  expect(saved.set.automationId).toBe(initialArm.automationId);
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ automationId: initialArm.automationId,
+    restrictedArmingGrant: initialArm }), undefined, undefined);
+
+  const refreshed = { ...initialArm, armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae', templateVersion: 2 };
+  const update = { automationId: saved.set.automationId, expectedRevision: saved.set.revision,
+    patch: { priority: 'high' as const }, restrictedArmingGrant: refreshed };
+  await expect(actions.update(update, unattended)).rejects.toMatchObject({ code: 'present_user_required' });
+  expect(reconcile).not.toHaveBeenCalled();
+  await actions.update(update, caller);
+  expect(reconcile).toHaveBeenCalledWith(saved.set.automationId, expect.objectContaining({
+    expectedTemplateVersion: saved.set.revision, restrictedArmingGrant: refreshed,
+  }), expect.anything(), undefined, undefined);
 });
 
 it('keeps Cloud Social placement on the Automation while authoring from a Machine project', async () => {
@@ -820,6 +850,21 @@ describe('trigger source display provenance', () => {
     expect(f.rows.get(opening.set.automationId)?.triggers).toHaveLength(0);
     expect(f.rows.get(sibling.set.automationId)?.triggers).toHaveLength(1);
     expect(f.rows.get(otherHabit.set.automationId)?.triggers).toHaveLength(1);
+  });
+
+  it('refuses Cloud terms asserted by an unattended Workflow caller', async () => {
+    const f = fixture();
+    const saved = await f.actions.add({ target: { kind: 'workflow', ref: workflow }, project,
+      trigger: { ...trigger, enabled: false } });
+    const before = f.rows.get(saved.set.automationId)!;
+    const update = { automationId: before.id, expectedRevision: before.templateVersion,
+      patch: { enabled: true }, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+    };
+    await expect(f.actions.update(update, { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' } }))
+      .rejects.toMatchObject({ code: 'present_user_required' });
+    expect(f.rows.get(before.id)?.templateVersion).toBe(before.templateVersion);
+    await expect(f.actions.update(update, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }))
+      .resolves.toMatchObject({ set: { automationId: before.id } });
   });
   it('reports a refused Keep going detach after clearing the Goal and permits an explicit retry', async () => {
     const f = fixture();

@@ -7,13 +7,12 @@ import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, v
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { MachineReplacementReasonSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
-import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1, type MachineInstallationBindingPayloadV1, type MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1, type MachineInstallationBindingPayloadV1, type MachineInstallationBindingV1, type MachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { MachineAutomationRunSecretGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
-import { verifyHostedRestrictedRunGrantOriginV1, type HostedRestrictedRunGrantOriginScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { verifyHostedRestrictedRunGrantOriginV1, type HostedRestrictedRunGrantOriginScopeV1, type RestrictedArmingDelegationContextV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
-/** Verify the exact Restricted installation and, when supplied, its first Run delivery. */
-export async function verifyRestrictedMachineProof(input: Readonly<{
+type RestrictedMachineProofInput = Readonly<{
     binding: unknown;
     expected: MachineInstallationBindingPayloadV1;
     accountMlDsa65Pk: string;
@@ -21,8 +20,23 @@ export async function verifyRestrictedMachineProof(input: Readonly<{
         scope: Pick<HostedRestrictedRunGrantOriginScopeV1, 'automationId' | 'templateVersion' | 'armingGrantId' | 'runId' | 'managedId'>;
         grant: MachineAutomationRunSecretGrantV1 & { originProof: unknown };
     }>;
-}>): Promise<MachineInstallationBindingV1 | null> {
-    const { binding, expected, accountMlDsa65Pk, run } = input;
+}>;
+
+/** Verify the exact Restricted installation and, when supplied, its first Run delivery. */
+export function verifyRestrictedMachineProof(
+    input: RestrictedMachineProofInput,
+): Promise<MachineInstallationBindingV1 | null>;
+export function verifyRestrictedMachineProof(
+    input: Omit<RestrictedMachineProofInput, 'run'> & Readonly<{ delegated: RestrictedArmingDelegationContextV1; run?: never }>,
+): Promise<MachineInstallationBindingV2 | null>;
+export async function verifyRestrictedMachineProof(
+    input: RestrictedMachineProofInput & Readonly<{ delegated?: RestrictedArmingDelegationContextV1 }>,
+): Promise<MachineInstallationBindingV1 | MachineInstallationBindingV2 | null> {
+    const { binding, expected, accountMlDsa65Pk, run, delegated } = input;
+    if (delegated) {
+        const verified = await verifyMachineInstallationBindingV1({ binding, expected, accountMlDsa65Pk, delegated });
+        return verified?.v === 2 ? verified : null;
+    }
     if (!run) return await verifyMachineInstallationBindingV1({ binding, expected, accountMlDsa65Pk });
 
     const { homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk } = expected;

@@ -278,6 +278,7 @@ import { MachineReferenceCensusV1Schema, type MachineReferenceCensusV1 } from '.
 import { ManagedRefusalCodeV1Schema } from '../machines/managed/providerFactsV1.js';
 import { ManagedControllerRequestFailureDetailsV1Schema, ManagedNativeFailureDetailsV1Schema } from './operations/v1.js';
 import type { PrivateSecretContinuationV1, PrivateActionInputContinuationV1 } from '../approvals/privateSecretContinuationV1.js';
+import { hasWorkflowTriggerArmingInputV1 } from './presentUserApprovalAuthority.js';
 import { isNativeSecretFillAction, readConfidentialActionInputAdmission, readConfidentialActionInputPaths, requiresConfidentialActionChoice } from './executor/confidentialInputs.js';
 import { isMissingActionSecretInputError, readMissingActionSecretInputPaths } from './actionInputHintsRuntime.js';
 import { writeInputPath } from '../inputs/inputFieldRuntime.js';
@@ -1036,6 +1037,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     onEffectDispatch?: () => void;
   }>): Promise<Readonly<{ ok: true; request: StoredApprovalRequestV2; artifactId: string }> | ActionExecuteFailure> {
     const { actionId, input, context } = args;
+    // Arming material accompanies a live save and cannot become a retained approval's operands.
+    if (hasWorkflowTriggerArmingInputV1(actionId, input)) {
+      return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+    }
     // The parent view Action must receive this write's revision to report the executable change.
     if (args.approval.flow === 'deferred' && actionId === ARTIFACT_UPDATE_ACTION_ID_V1
       && readRecord(readRecord(input).header).kind === ANALYTICS_VIEW_ARTIFACT_KIND_V1) {

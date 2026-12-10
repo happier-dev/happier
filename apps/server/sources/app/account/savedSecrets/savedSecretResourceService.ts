@@ -1,10 +1,11 @@
 import { isAutomationArmingSecretAllowedV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
-import { isAdmittedSecretUse, type AdmittedSecretUse, type AdmittedDeploymentTargetCheckSecretUse } from "./admittedSecretUse";
-import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
+import type { AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
+import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
+import { isAdmittedSecretUse, type AdmittedSecretUse, type AdmittedDeploymentTargetCheckSecretUse } from './admittedSecretUse';
 import { formatSharedSavedSecretRefV1, SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { isSessionEncryptionModeAllowedByStoragePolicy } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { isTeamPrincipalRoleV1, TeamRoleV1Schema } from '@happier-dev/protocol/teams';
@@ -18,7 +19,7 @@ import { type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import type { SavedSecretBackupRekeyRequiredV1, SavedSecretGrantAutomationScopeInputV1, SharedSavedSecretListInputV1, SharedHostedCredentialListInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { deleteObsoleteSavedSecretInstallationGrantsInTx } from '@/app/deployments/environmentSecretGrantRepository';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { SavedSecretReferenceCensusV1Schema, SavedSecretPromoteReferenceCensusV1Schema, SavedSecretCatalogMutationsV1Schema, SavedSecretOpaquePresetRewritesV1Schema, SavedSecretPersonalPromotionsV1Schema,
@@ -1423,11 +1424,35 @@ export async function admitHostedDeploymentCredentialPinInTx(tx: Tx, requesterAc
     }).ok;
 }
 
+const hostedArmedWorkflowSecretUses = [
+    { service: 'always_on', purpose: 'cloud_machine_wake' },
+    { service: 'hosted_home', purpose: 'hosted_home_provision' },
+] as const satisfies readonly Pick<AdmittedSecretUse, 'service' | 'purpose'>[];
+
+/** Confirm the hosted consent on each exact resource revision and qualified login. */
+export async function allowHostedArmedWorkflowResourcesInTx(tx: Tx, resources: Readonly<AutomationArmingGrantV1['resources']>): Promise<boolean> {
+    const saved = resources.filter(resource => resource.kind === 'savedSecret');
+    const connected = resources.filter(resource => resource.kind === 'connectedService');
+    const links: Array<{ ownerAccountId: string; ref: QualifiedConnectedAccountRef }> = [];
+    for (const resource of saved) {
+        const row = await tx.savedSecretResource.findUnique({
+            where: { id: resource.resourceId, ownerAccountId: resource.ownerAccountId, revision: resource.resourceRevision },
+            select: { id: true, encryptionMode: true, storedContent: true },
+        });
+        if (!row) return false;
+        const admitted = readHostedWorkerConsentedContent(row, hostedArmedWorkflowSecretUses);
+        if (!admitted.ok || (admitted.value.v === 1 && !isAutomationArmingSecretAllowedV1(admitted.value.value))) return false;
+        if (admitted.value.v === 3) links.push({ ownerAccountId: resource.ownerAccountId, ref: admitted.value.source.ref });
+    }
+    return connected.every(resource => links.some(link => link.ownerAccountId === resource.ownerAccountId
+        && sameQualifiedConnectedAccountRef(link.ref, resource.ref)));
+}
+
 function readHostedWorkerConsentedValue(
     row: Readonly<{ id: string; encryptionMode: string; storedContent: string }>,
     use: Pick<AdmittedSecretUse, 'service' | 'purpose'>,
 ) {
-    const result = readHostedWorkerConsentedContent(row, use);
+    const result = readHostedWorkerConsentedContent(row, [use]);
     if (!result.ok) return result;
     return result.value.v === 1 ? { ok: true as const, value: result.value.value }
         : { ok: false as const, error: 'external_secret_unsupported' as const };
@@ -1435,17 +1460,18 @@ function readHostedWorkerConsentedValue(
 
 function readHostedWorkerConsentedContent(
     row: Readonly<{ id: string; encryptionMode: string; storedContent: string }>,
-    use: Pick<AdmittedSecretUse, 'service' | 'purpose'>,
+    uses: readonly Pick<AdmittedSecretUse, 'service' | 'purpose'>[],
 ) {
     const stored = row.encryptionMode === 'plain' ? readStoredContent(row.id, row.storedContent) : null;
     if (!stored || stored.t !== 'plain') {
         return { ok: false as const, error: 'secret_requires_home_managed_storage' as const };
     }
     if (stored.v.v !== 1 && stored.v.v !== 3) return { ok: false as const, error: 'external_secret_unsupported' as const };
-    if (use.purpose === 'data_view_query' && stored.v.v !== 1) {
+    const allowedUses = stored.v.v === 1 ? uses : uses.filter(use => use.purpose !== 'data_view_query');
+    if (allowedUses.length === 0) {
         return { ok: false as const, error: 'external_secret_unsupported' as const };
     }
-    if (!stored.v.hostedWorkerConsents?.some(grant => grant.service === use.service && grant.purpose === use.purpose)) {
+    if (!stored.v.hostedWorkerConsents?.some(grant => allowedUses.some(use => grant.service === use.service && grant.purpose === use.purpose))) {
         return { ok: false as const, error: 'hosted_worker_use_not_allowed' as const };
     }
     return { ok: true as const, value: stored.v };
@@ -1529,7 +1555,7 @@ async function readConsentedHostedWorkerSavedSecretInTx(
         emitHostedWorkerSecretAudit(use, { outcome: 'resource_changed', ownerAccountId: row.ownerAccountId, revision: row.revision });
         return { ok: false, error: 'resource_changed' };
     }
-    const admitted = readHostedWorkerConsentedContent(row, use);
+    const admitted = readHostedWorkerConsentedContent(row, [use]);
     if (!admitted.ok) {
         emitHostedWorkerSecretAudit(use, { outcome: admitted.error, ownerAccountId: row.ownerAccountId, revision: row.revision });
         return admitted;
@@ -1799,11 +1825,13 @@ async function writeSavedSecretResourceInTx(
     }
     if (input.encryptionMode === "plain" && owner.encryptionMode === "e2ee") {
         // Explicit owner-only disclosure for consented hosted credential readers.
-        const consents = input.storedContent.t === 'plain' && (input.storedContent.v.v === 1 || input.storedContent.v.v === 3)
-            ? input.storedContent.v.hostedWorkerConsents : undefined;
-        if (!consents?.length || consents.some(grant => grant.service !== 'always_on'
-            || (grant.purpose !== 'api_deploy' && grant.purpose !== 'data_view_query'
-                && grant.purpose !== 'telegram_automation_result' && !grant.purpose.startsWith('growth_')))
+        const linkedLogin = pqcWriterActivationEnabled && input.storedContent.t === 'plain' && input.storedContent.v.v === 3;
+        const consents = hostedWorkerConsents(input.storedContent);
+        if (consents.length === 0 || consents.some(grant => {
+            if (linkedLogin && hostedArmedWorkflowSecretUses.some(use => use.service === grant.service && use.purpose === grant.purpose)) return false;
+            return grant.service !== 'always_on' || (grant.purpose !== 'api_deploy' && grant.purpose !== 'data_view_query'
+                && grant.purpose !== 'telegram_automation_result' && !grant.purpose.startsWith('growth_'));
+        })
             || recipients.length || teams.length || groups.length) return { ok: false, error: "account_mode_mismatch" };
     }
     if (!await acceptNewHostedWorkerConsentsInTx(tx, input)) return { ok: false, error: 'terms_acceptance_required' };

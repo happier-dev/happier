@@ -455,6 +455,18 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       }),
     });
   };
+  function bindArmedPresetController<T extends AutomationDefinitionCreateRequest | AutomationDefinitionReconcileRequest>(input: T,
+    retained?: AutomationDefinitionDetail): T {
+    const grant = input.restrictedArmingGrant;
+    if (grant === undefined || grant.issuerMode === 'hosted_escrow' || grant.armingDelegation === undefined) return input;
+    const delegation = grant.armingDelegation;
+    const recipe = input.executionRecipe ?? retained?.executionRecipe;
+    const preset = recipe?.v === 2 ? recipe.presetTarget : undefined;
+    if (delegation.delegate.kind !== 'teamController' || recipe?.v !== 2 || !preset
+      || preset.homeId !== grant.homeId || preset.presetId !== delegation.presetId) unavailable('automation_rearm_required');
+    return { ...input, executionRecipe: { ...recipe, templateVersion: grant.templateVersion,
+      presetTarget: { ...preset, controllerMachineId: delegation.delegate.machineId } } };
+  }
   const sealedWorkflowRecipes = new WeakMap<AutomationStoredWorkflowDefinitionRecipeV2, Readonly<{
     context: AutomationStoredWorkflowDefinitionV2;
     current: AvailableAutomationAccountEncryptionV1;
@@ -964,7 +976,7 @@ if (trigger.kind === 'sessionLifecycle') {
           const sealed = await sealCreatePrivateDisplay({ ...input, triggers: privateTriggers });
           let committed: AutomationDefinitionDetail;
           try {
-            committed = await params.automations.create(sealed, beforeWrite, signal);
+            committed = await params.automations.create(bindArmedPresetController(sealed), beforeWrite, signal);
           } catch (error) {
             // An invalid response after sending the request is already classified by the transport.
             if (error instanceof z.core.$ZodError) throw actionInputValidationFailure(error);
@@ -1109,7 +1121,7 @@ if (trigger.kind === 'sessionLifecycle') {
         const reconciled: AutomationDefinitionReconcileRequest = { ...input, triggers };
         return commitRequesterScopes(requesterScopes(row), nextScopes, async () => materializePrivateDetail(
           await params.automations.reconcile(automationId,
-            await sealReconcilePrivateDisplay(reconciled, row, observationDisplayStored), row),
+            bindArmedPresetController(await sealReconcilePrivateDisplay(reconciled, row, observationDisplayStored), row), row),
         ), beforeWrite, signal);
       },
       delete: async (automationId, current, signal) => {

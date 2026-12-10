@@ -4540,13 +4540,28 @@ in this alpha handoff. For a selected resource shared by another Account, arming
 requires automation consent on the applicable Saved Secret share or the pinned
 brokered Team Credential share. Home rechecks that consent before the next start.
 
-For the planned scheduled Telegram delivery, the existing hosted View publication
-records consent for the exact View revision, destination and owned Saved Secret
-revision. For E2EE Accounts, the existing Automation write verifies a signed
-Channels subject for that consent. Its Home-keyring-protected escrow holds the
-selected connection, destination and minimum custody inputs. Home rechecks the
+The planned personal controller path uses the per-arm delegation and the paired
+installation's encryption key. The arming device signs once. A paired computer
+can run the armed Workflow without holding the Account recovery key. The Home
+stores the device arm as ciphertext.
+
+The planned **Held by Happier** option sends scoped arm material to the Home,
+protected by TLS in transit. The server can read this material and seals it with
+its keyring at rest. The Home opens it for the current arm's exact preset, named
+resource revisions and first Run. Restricted installation and Run proofs still
+bind the exact guest keys for verification by the guest and other clients.
+Happier Cloud uses `hosted_secret_delegation` Terms acceptance. A self-hosted
+Home skips that legal confirmation. Both check the selected resources'
+`hostedWorkerConsents`. Account opt-out and retirement withdraw the arm through
+the queued-start owner. Hosted teardown may use its own key for the encrypted
+preset copy. The cleanup owner erases that key with the terminal record.
+
+For planned scheduled Telegram delivery, the hosted View publication records
+consent for the exact View revision, destination and owned Saved Secret revision.
+The Home validates the delivery material against that consent and seals it under
+its keyring with a server-generated seed for the custody row. Home rechecks the
 active Cloud Run lease, the View consent, the arm and the current connection
-revision before using custody or opening the credential. Withdrawal stops further
+revision before opening custody or using the credential. Withdrawal stops further
 acquisitions, and a new View revision requires fresh consent.
 
 The delivery uses the Channels supervisor's ordinary Account Collection. For

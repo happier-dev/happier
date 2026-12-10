@@ -1,10 +1,11 @@
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
-import { AutomationArmingDelegationV1Schema, AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
+import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
 import { HomeMonitorDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1 } from '../deployments/healthCheckV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { AutomationTriggerReferenceV1Schema } from './automationTriggerIdentity.js';
 import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema } from './automationEventSetupResultV1.js';
 import { AutomationTriggerActionIdV1Schema, AutomationActionPhaseV1Schema } from './automationActionIdentityV1.js';
@@ -264,19 +265,31 @@ const automationArmingGrantFields = () => ({
   automationId: asProtocolZod(AutomationIdV1Schema),
   templateVersion: AutomationEventPositiveSafeIntegerV1Schema,
   armingGrantId: z.uuid(),
-  recipientBindingDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)),
   resources: z.array(AutomationArmingResourceV1Schema),
-  sealedContent: IDENTIFIER_SCHEMA,
 });
 
-const hostedEscrowArmingFields = () => ({
+const automationRecipientBindingDigest = () => z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/));
+
+const hostedChannelsDeliveryPin = lazyZodSchema(() => z.strictObject({
+  dataViewId: IDENTIFIER_SCHEMA,
+  dataViewRevision: AutomationEventPositiveSafeIntegerV1Schema,
+  connectionId: IDENTIFIER_SCHEMA,
+  connectionRevision: AutomationEventPositiveSafeIntegerV1Schema,
+  destinationDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
+  expiresAtMs: z.number().check(z.int(), z.positive()),
+}));
+
+const hostedEscrowRequestFields = () => ({
+  ...automationArmingGrantFields(),
   issuerMode: z.literal('hosted_escrow'),
-  armingDelegation: AutomationArmingDelegationV1Schema,
+  hostedMaterial: StrictJsonValueSchema,
 });
 
 export const AutomationArmingGrantV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     ...automationArmingGrantFields(),
+    recipientBindingDigest: automationRecipientBindingDigest(),
+    sealedContent: IDENTIFIER_SCHEMA,
     issuerMode: z.optional(z.never()),
     armingDelegation: z.optional(RestrictedArmingDelegationV1Schema),
   }).check(z.refine(({ armingDelegation, sealedContent }) => !armingDelegation || (
@@ -284,12 +297,16 @@ export const AutomationArmingGrantV1Schema = lazyZodSchema(() => z.union([
     && armingDelegation.sealedContentDigest === computeSha256HexDigest(sealedContent)
   ))),
   z.strictObject({
-    ...automationArmingGrantFields(),
-    ...hostedEscrowArmingFields(),
-    hostedEscrowKeys: z.strictObject({
-      delegateSigningSeed: z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)),
-      recipientSeed: z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)),
-    }),
+    ...hostedEscrowRequestFields(),
+    hostedDelivery: hostedChannelsDeliveryPin,
+    armingDelegation: z.optional(z.never()),
+    delegateSigningSeed: z.optional(z.never()),
+  }),
+  z.strictObject({
+    ...hostedEscrowRequestFields(),
+    hostedDelivery: z.optional(z.never()),
+    armingDelegation: RestrictedArmingDelegationV1Schema,
+    delegateSigningSeed: z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)),
   }),
 ]));
 export type AutomationArmingGrantV1 = z.infer<typeof AutomationArmingGrantV1Schema>;
@@ -298,6 +315,8 @@ const accountArmedWorkflowGrantFields = () => ({
   ...automationArmingGrantFields(),
   accountId: IDENTIFIER_SCHEMA,
   tokenEpoch: z.number().check(z.int(), z.nonnegative()),
+  recipientBindingDigest: automationRecipientBindingDigest(),
+  sealedContent: IDENTIFIER_SCHEMA,
 });
 
 export const AccountArmedWorkflowGrantV1Schema = lazyZodSchema(() => z.union([
@@ -308,9 +327,15 @@ export const AccountArmedWorkflowGrantV1Schema = lazyZodSchema(() => z.union([
   }),
   z.strictObject({
     ...accountArmedWorkflowGrantFields(),
-    ...hostedEscrowArmingFields(),
-    hostedEscrowSealedKeys: IDENTIFIER_SCHEMA,
-    hostedEscrowRecipientDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
+    issuerMode: z.literal('hosted_escrow'),
+    hostedDelivery: hostedChannelsDeliveryPin,
+    armingDelegation: z.optional(z.never()),
+  }),
+  z.strictObject({
+    ...accountArmedWorkflowGrantFields(),
+    issuerMode: z.literal('hosted_escrow'),
+    hostedDelivery: z.optional(z.never()),
+    armingDelegation: RestrictedArmingDelegationV1Schema,
   }),
 ]));
 export type AccountArmedWorkflowGrantV1 = z.infer<typeof AccountArmedWorkflowGrantV1Schema>;

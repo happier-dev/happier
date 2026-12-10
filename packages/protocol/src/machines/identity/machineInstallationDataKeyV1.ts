@@ -1,6 +1,7 @@
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import type { RestrictedArmingDelegationContextV1 } from '../../deployments/machineSecretGrantV1.js';
 import type { XWingDraft11Recipient } from '../../crypto/xWingBoxV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../peer/mediation/strictBase64Url.js';
 import { verifyMachineInstallationBindingV1, type MachineInstallationBindingPayloadV1 } from './machineInstallationBindingV1.js';
@@ -48,13 +49,15 @@ export async function sealMachineInstallationDataKeyEnvelopeV1(input: Readonly<{
     binding: unknown;
     expected: MachineInstallationBindingPayloadV1;
     accountMlDsa65Pk: string;
+    delegated?: RestrictedArmingDelegationContextV1;
     scope: MachineInstallationDataKeyScopeV1;
     randomBytes: (length: number) => Uint8Array;
 }>): Promise<Uint8Array<ArrayBuffer> | null> {
     const verified = await verifyMachineInstallationBindingV1({
         binding: input.binding, expected: input.expected, accountMlDsa65Pk: input.accountMlDsa65Pk,
+        delegated: input.delegated,
     });
-    if (!verified) return null;
+    if (!verified || (input.delegated && verified.v !== 2)) return null;
     const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(verified.installationXWingPk, XWING_DRAFT11_PUBLIC_KEY_BYTES);
     if (!recipientPublicKey) return null;
     const { loadXWingDraft11 } = await import('../../crypto/xWingDraft11.js');

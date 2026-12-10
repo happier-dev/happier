@@ -3,7 +3,7 @@ import type { Socket } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
-import { openTeamControllerArmedWorkflowGrantV1, projectWorkflowMaterializationLaunchFacts, sealTeamControllerArmedWorkflowGrantV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { openTeamControllerArmedWorkflowGrantV1, projectWorkflowMaterializationLaunchFacts, prepareAutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { parseCapabilitiesInvokeResponse } from '@happier-dev/protocol/capabilities/invokeResponse';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -125,7 +125,7 @@ describe('Team Workflow controller arming key request', () => {
             presetTarget: { homeId, presetId: scope.presetId, controllerMachineId: machine.id },
             workflow: { t: 'plain', v: definition }, triggerEvidence: null });
         if (recipe.kind !== 'available') throw new Error('Expected the Team Workflow recipe fixture');
-        const grant = await sealTeamControllerArmedWorkflowGrantV1({ material: { v: 1, definition,
+        const grant = await prepareAutomationArmingGrantV1({ kind: 'team-device', material: { v: 1, definition,
             scope: { homeId, accountId: actor.accountId, automationId: scope.automationId, templateVersion: scope.templateVersion,
                 armingGrantId: scope.armingGrantId, presetId: scope.presetId },
             launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
@@ -135,7 +135,11 @@ describe('Team Workflow controller arming key request', () => {
                     bindingFingerprint: actorRecipient.recipient.bindingFingerprint } } },
             resources, expiresAtMs: scope.expiresAtMs, nowMs: Date.now(), installation: installationPayload,
             requesterBinding: actorRecipient.signedXWingRecipient, controllerAccountMlDsa65Pk: ownerRecipient.signedXWingRecipient.binding.mlDsa65Pk,
-            recoverySecret: new Uint8Array(32).fill(81), randomBytes,
+            requesterXWingPublicKey: actorRecipient.recipient.publicKey, randomBytes,
+            signDelegation: (delegationScope, teamControllerProof) => signRestrictedArmingDelegationV1({ scope: delegationScope,
+                accountMlDsa65Pk: actorRecipient.signedXWingRecipient.binding.mlDsa65Pk,
+                recoverySecret: new Uint8Array(32).fill(81), randomBytes,
+                ...(teamControllerProof ? { teamControllerProof } : {}) }),
             requestAttestation: async requested => {
                 receiver.mockResolvedValueOnce({ ok: true, result: await attestTeamControllerArmingKeyV1({
                     scope: requested, installationSecretKey: signer.secretKey,

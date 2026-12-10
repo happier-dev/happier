@@ -87,6 +87,18 @@ function hasPresetControllerTarget(preset: Pick<ManagedMachinePresetV1, 'control
     return preset.controller !== undefined || preset.controllerPoolId !== undefined;
 }
 
+/** Whether this Home can acquire the preset on behalf of its Account owner. */
+export async function isHostedMachinePresetTargetInTx(tx: Tx, input: Readonly<{
+    accountId: string; homeId: string; presetId: string;
+}>): Promise<boolean> {
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return false;
+    const row = await tx.managedMachinePreset.findFirst({
+        where: { id: input.presetId, homeId: input.homeId, custodianAccountId: input.accountId,
+            teamId: null, archivedAt: null },
+    });
+    return row !== null && !hasPresetControllerTarget(projectPreset(row));
+}
+
 /** Storage keeps the canonical Saved Secret envelope wire; the census owner consumes its bytes. */
 function readPresetRecipientEnvelopeRows(recipients: ManagedMachinePresetV1['recipients']): readonly ResourceRecipientEnvelopeRow[] | null {
     try {

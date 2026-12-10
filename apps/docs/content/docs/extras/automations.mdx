@@ -100,6 +100,19 @@ cannot bypass this confirmation. A denied request leaves the Workflow
 unchanged. If the reviewed revision has changed, review it again before
 requesting conversion. Automatic recovery does not confirm conversion for you.
 
+### Unattended encrypted Workflows
+
+The planned unattended feature lets your paired computer run an armed Workflow
+while your phone is offline. Your computer uses the permission and encrypted
+material you provided when you armed the Workflow. It can run without your
+Account recovery key.
+
+Choose **Held by Happier** if you want Happier Cloud to run the armed Workflow
+while your computers are offline. The material for that Workflow is protected
+by TLS in transit. Happier can read it to run the Workflow, and encrypts the
+stored copy with its server keyring. Happier Cloud asks you to accept its Terms
+when you first use this option. Self-hosted servers skip the Terms step.
+
 ### Run a workflow once from a session
 
 In unreleased 0.3 development, ask an Agent with Happier Workflow Actions to

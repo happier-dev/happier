@@ -9,15 +9,16 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import type { AccountPqCurrentBindingProof } from '../crypto/accountPqCurrentBinding.js';
 import { deriveEd25519KeyPair, ED25519_SECRET_KEY_BYTES } from '../crypto/ed25519.js';
-import { deriveAccountContentRootV2 } from '../crypto/keyDerivation.js';
-import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
+import { deriveAccountMlDsa65PublicKey } from '../crypto/accountMlDsa65.js';
 import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema,
   openMachineSecretGrantBoxV1, readTeamControllerArmingDelegationV1, readTeamControllerArmingSigningSeedV1,
-  sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1, TeamControllerArmingKeyAttestationV1Schema,
-  TeamControllerArmingScopeV1Schema, type TeamControllerArmingScopeV1 } from '../deployments/machineSecretGrantV1.js';
+  sealMachineSecretGrantBoxV1, verifyControllerArmingKeyProofV1, verifyRestrictedArmingDelegationV1,
+  TeamControllerArmingKeyAttestationV1Schema, TeamControllerArmingScopeV1Schema,
+  type RestrictedArmingDelegationV1, type RestrictedArmingDelegationScopeV1,
+  type TeamControllerArmingKeyProof, type TeamControllerArmingScopeV1 } from '../deployments/machineSecretGrantV1.js';
 import { parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '../auth/accountApiTokenCredentialV1.js';
 import { MachineSessionSecretGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
-import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { projectNativeJsonValueForTransport, StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1,
   type MachineInstallationBindingPayloadV1 } from '../machines/identity/machineInstallationBindingV1.js';
 import { ManagedMachinePresetContentV1Schema } from '../machines/managed/managedMachinePresetContentSchemaV1.js';
@@ -27,7 +28,7 @@ import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipient
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
 import { AutomationAccountCurrentnessWitnessV1Schema } from './automationAccountCurrentnessV1.js';
 import { AutomationArmingGrantV1Schema, automationArmingGrantXWingContextV1,
-  type AccountArmedWorkflowGrantV1, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
+  type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from './automationWorkflowRecipeSchemaV2.js';
 
 type LaunchSettings = Pick<AccountSettings,
@@ -99,32 +100,110 @@ const teamControllerArmingReply = lazyZodSchema(() => z.extend(TeamControllerArm
   installation: MachineInstallationBindingV1Schema,
 }));
 
-/** Prepare the existing Account arm for an authenticated present device's definition write. */
-export async function sealTeamControllerArmedWorkflowGrantV1(input: Readonly<{
+type ArmAuthoring = Readonly<{
   material: ArmedWorkflowRunMaterialV1;
   resources: TeamControllerArmingScopeV1['resources'];
   expiresAtMs: number;
   nowMs: number;
-  /** Current keys from the independently admitted controller recipient. */
-  installation: MachineInstallationBindingPayloadV1;
-  controllerAccountMlDsa65Pk: string;
-  /** Current requesting Account proof from the Account authoring fence. */
   requesterBinding: AccountPqCurrentBindingProof;
-  recoverySecret: Uint8Array;
-  requestAttestation: (scope: TeamControllerArmingScopeV1) => Promise<unknown>;
+  requesterXWingPublicKey: Uint8Array;
+  signDelegation: (scope: RestrictedArmingDelegationScopeV1, installationProof?: TeamControllerArmingKeyProof)
+    => Promise<RestrictedArmingDelegationV1 | null>;
   randomBytes: (length: number) => Uint8Array;
-}>) {
-  const { material, resources, installation, requesterBinding } = input;
+}>;
+
+type DeviceArmKind = 'personal-device' | 'team-device';
+type HostedArmKind = 'hosted-workflow' | 'hosted-channels';
+
+export type AutomationArmingPlacementV1 =
+  | Readonly<{ kind: 'preset'; accountId: string; presetOwnerAccountId: string; controllerAccountId?: string }>
+  | Readonly<{ kind: 'scheduled-data-view' }>
+  | Readonly<{ kind: 'controller-pool' | 'direct-machine' }>;
+
+export function readAutomationArmingKindV1(placement: AutomationArmingPlacementV1): DeviceArmKind | HostedArmKind | null {
+  switch (placement.kind) {
+    case 'preset':
+      if (placement.controllerAccountId) return placement.controllerAccountId === placement.accountId
+        ? 'personal-device' : 'team-device';
+      return placement.presetOwnerAccountId === placement.accountId ? 'hosted-workflow' : null;
+    case 'scheduled-data-view':
+      return 'hosted-channels';
+    case 'controller-pool':
+    case 'direct-machine':
+      return null;
+  }
+}
+
+type HostedChannelsArmRequest = Extract<AutomationArmingGrantV1, { hostedDelivery: unknown }>;
+
+export type PrepareAutomationArmingGrantV1Input =
+  | (ArmAuthoring & Readonly<{
+    kind: DeviceArmKind;
+    installation: MachineInstallationBindingPayloadV1;
+    controllerAccountMlDsa65Pk: string;
+    requestAttestation: (scope: TeamControllerArmingScopeV1) => Promise<unknown>;
+  }>)
+  | (ArmAuthoring & Readonly<{ kind: 'hosted-workflow' }>)
+  | Readonly<{
+    kind: 'hosted-channels';
+    scope: Pick<HostedChannelsArmRequest, 'homeId' | 'automationId' | 'templateVersion' | 'armingGrantId'>;
+    resources: HostedChannelsArmRequest['resources'];
+    delivery: HostedChannelsArmRequest['hostedDelivery'];
+    material: JsonValue;
+  }>;
+
+function readPreparedArm(value: unknown): AutomationArmingGrantV1 | null {
+  const parsed = AutomationArmingGrantV1Schema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+async function signArmDelegation(input: ArmAuthoring, scope: RestrictedArmingDelegationScopeV1,
+  proof?: TeamControllerArmingKeyProof): Promise<RestrictedArmingDelegationV1 | null> {
+  const requested = await input.signDelegation(scope, proof);
+  const signed = RestrictedArmingDelegationV1Schema.safeParse(requested);
+  if (!signed.success) return null;
+  const { accountSignature: _signature, ...signedScope } = signed.data;
+  return createCanonicalJsonSigningInput(signedScope) === createCanonicalJsonSigningInput(scope)
+    && await verifyRestrictedArmingDelegationV1({ delegation: signed.data, accountMlDsa65Pk: input.requesterBinding.binding.mlDsa65Pk })
+    ? signed.data : null;
+}
+
+/** Prepare the exact arm for the authenticated Workflow trigger Action. */
+export async function prepareAutomationArmingGrantV1(input: PrepareAutomationArmingGrantV1Input): Promise<AutomationArmingGrantV1 | null> {
+  if (input.kind === 'hosted-channels') {
+    return readPreparedArm({ v: 1, ...input.scope, resources: input.resources, issuerMode: 'hosted_escrow',
+      hostedMaterial: input.material, hostedDelivery: input.delivery });
+  }
+  const parsed = ArmedWorkflowRunMaterialV1Schema.safeParse(input.material);
+  if (!parsed.success || !Number.isSafeInteger(input.nowMs) || !Number.isSafeInteger(input.expiresAtMs)
+    || input.nowMs < 0 || input.expiresAtMs <= input.nowMs) return null;
+  const material = parsed.data;
   const { homeId, accountId, automationId, templateVersion, armingGrantId } = material.scope;
-  if (installation.homeId !== homeId || installation.accountId === accountId
-    || requesterBinding.binding.accountId !== accountId || requesterBinding.binding.homeId !== homeId
-    || material.scopedPreset !== undefined || input.expiresAtMs <= input.nowMs) return null;
-  if (input.recoverySecret.length !== 32) return null;
-  const root = deriveAccountContentRootV2(input.recoverySecret);
-  const xWingPublicKey = await deriveAccountXWingDraft11PublicKey(root).finally(() => root.fill(0));
+  const { requesterBinding, resources } = input;
+  if (requesterBinding.binding.accountId !== accountId || requesterBinding.binding.homeId !== homeId) return null;
   const { recipient } = await requireOwnAccountSealRecipientV1({ homeId, signedXWingRecipient: requesterBinding,
-    own: { accountId, xWingPublicKey } });
+    own: { accountId, xWingPublicKey: input.requesterXWingPublicKey } });
   if (!matchesArmedWorkflowRunMaterial(material, material.scope, recipient)) return null;
+  const fields = { v: 1 as const, homeId, automationId, templateVersion, armingGrantId, resources };
+  const commonScope = { v: 1 as const, ...material.scope, resources, expiresAtMs: input.expiresAtMs,
+    capability: 'restrictedEnrollmentAndFirstRun' as const };
+  if (input.kind === 'hosted-workflow') {
+    if (!material.scopedPreset?.copyDataKey) return null;
+    const seed = input.randomBytes(32);
+    try {
+      if (seed.length !== 32) return null;
+      const armingDelegation = await signArmDelegation(input, { ...commonScope, delegate: { kind: 'home', keyId: armingGrantId,
+        mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url') } });
+      return armingDelegation && readPreparedArm({ ...fields, issuerMode: 'hosted_escrow', armingDelegation,
+        delegateSigningSeed: encodeBase64(seed, 'base64url'), hostedMaterial: projectNativeJsonValueForTransport(material) });
+    } finally {
+      seed.fill(0);
+    }
+  }
+  const { installation } = input;
+  if (installation.homeId !== homeId || material.scopedPreset !== undefined
+    || input.kind !== readAutomationArmingKindV1({ kind: 'preset', accountId,
+      presetOwnerAccountId: accountId, controllerAccountId: installation.accountId })) return null;
   const plaintext = serializeArmedWorkflowRunMaterialV1(material);
   let sealedContent: string;
   try {
@@ -134,8 +213,7 @@ export async function sealTeamControllerArmedWorkflowGrantV1(input: Readonly<{
   } finally {
     plaintext.fill(0);
   }
-  const scope = TeamControllerArmingScopeV1Schema.parse({ v: 1, ...material.scope, resources,
-    expiresAtMs: input.expiresAtMs, capability: 'restrictedEnrollmentAndFirstRun',
+  const scope = TeamControllerArmingScopeV1Schema.parse({ ...commonScope,
     sealedContentDigest: computeSha256HexDigest(sealedContent),
     delegate: { kind: 'teamController', accountId: installation.accountId,
       machineId: installation.machineId, installationId: installation.installationId },
@@ -147,12 +225,11 @@ export async function sealTeamControllerArmedWorkflowGrantV1(input: Readonly<{
   const verified = await verifyMachineInstallationBindingV1({ binding: reply.data.installation, expected: installation,
     accountMlDsa65Pk: input.controllerAccountMlDsa65Pk });
   if (!verified) return null;
-  const armingDelegation = await signRestrictedArmingDelegationV1({ scope: reply.data.scope,
-    accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk, recoverySecret: input.recoverySecret, randomBytes: input.randomBytes,
-    teamControllerProof: { installation: verified, signature: reply.data.installationSignature } });
-  if (!armingDelegation) return null;
-  return AutomationArmingGrantV1Schema.parse({ v: 1, homeId, automationId, templateVersion, armingGrantId,
-    recipientBindingDigest: computeAccountPqBindingDigestV1(requesterBinding), resources, sealedContent, armingDelegation });
+  const proof = { installation: verified, signature: reply.data.installationSignature };
+  if (!verifyControllerArmingKeyProofV1(reply.data.scope, proof)) return null;
+  const armingDelegation = await signArmDelegation(input, reply.data.scope, proof);
+  return armingDelegation && readPreparedArm({ ...fields,
+    recipientBindingDigest: computeAccountPqBindingDigestV1(requesterBinding), sealedContent, armingDelegation });
 }
 
 /** Open on the exact Full installation, with the current keys supplied by verified placement admission. */

@@ -8,6 +8,8 @@ import type { Prisma } from "@prisma/client";
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { emitAutomationAssignmentUpdated } from "@/app/automations/automationChangePublisher";
+import { hostedEscrowArmsWhere, withdrawHostedEscrowArmsInTx } from "@/app/automations/automationArmingGrant";
+import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { workflowRunSqlIdentifier } from "@/app/workflows/workflowRunAttention";
 import { afterTx, inTx } from "@/storage/inTx";
 import { db } from "@/storage/db";
@@ -47,6 +49,23 @@ export async function getAutomationSettings(params: Readonly<{
         select: automationSettingsSelect,
     });
     return row ? toAutomationSettings(row) : null;
+}
+
+export async function getAutomationHostedEscrowSetting(accountId: string): Promise<{ enabled: boolean }> {
+    const arm = await db.automation.findFirst({ where: hostedEscrowArmsWhere(accountId), select: { id: true } });
+    return { enabled: arm !== null };
+}
+
+export async function optOutOfAutomationHostedEscrow(accountId: string): Promise<void> {
+    await inTx(async tx => {
+        try {
+            await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
+        } catch (error) {
+            if (error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError) return;
+            throw error;
+        }
+        await withdrawHostedEscrowArmsInTx(tx, accountId, new Date());
+    }, { transactionClass: "automation-hosted-escrow-opt-out" });
 }
 
 /**

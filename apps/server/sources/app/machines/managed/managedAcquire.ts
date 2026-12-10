@@ -1,9 +1,13 @@
+import { randomBytes } from 'node:crypto';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
+import { openHostedArmedWorkflowPresetCopyInTx } from '@/app/automations/automationArmingGrant';
+import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ExternalActionSessionPresetAcquisitionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
 import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedMachinePresetStoredContentV1Schema, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { assertHostedPoolFundingAdmitted } from '@/app/sandboxes/sandboxLedger';
 import { ManagedMachineFullV1Schema, type ManagedControllerV1, type ManagedMachineV1, type ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
@@ -30,6 +34,7 @@ import {
     readManagedProjectionFactsInTx,
 } from "./managedRows";
 import { hasMachinePresetAcquireCapacityInTx, resolveMachinePresetForAcquireInTx, validateManagedLaunchInTx } from "./machinePresetService";
+import { sealHostedTeardownCopyDataKey } from './hostedMachineCleanup';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Prisma } from '@prisma/client';
@@ -148,7 +153,7 @@ export async function admitManagedAcquire(params: Readonly<{
     /** Original transport, derived by the route from its verified Workflow root. */
     workflowRoot?: ExternalActionRetainedWorkflowRootV1;
 }> & (Readonly<{ input: ManagedAdmissionInputV1; hostedPreset?: false }>
-    | Readonly<{ input: Omit<ManagedAdmissionInputV1, 'input'> & { input: HostedPresetAcquireInput }; hostedPreset: true }>)):
+    | Readonly<{ input: Omit<ManagedAdmissionInputV1, 'input'> & { input: HostedPresetAcquireInput }; hostedPreset: true; hostedEscrowArmingGrantId?: string }>)):
 Promise<ManagedAcquireAdmissionResult> {
     let transactionStarted = false;
     try {
@@ -178,6 +183,16 @@ Promise<ManagedAcquireAdmissionResult> {
                 ...(params.workflowRoot ? { workflowRoot: params.workflowRoot } : {}) } : null,
             ...(request.acquisitionMode ? { acquisitionMode: request.acquisitionMode } : {}),
             ...(request.reuseIdle ? { reuseIdle: true } : {}) });
+        const hostedEscrowArmingGrantId = params.hostedPreset ? params.hostedEscrowArmingGrantId : undefined;
+        const openHostedEscrowCopy = async (tx: Tx) => {
+            if (!params.hostedPreset || !hostedEscrowArmingGrantId) return null;
+            const copy = await openHostedArmedWorkflowPresetCopyInTx(tx, {
+                accountId: params.requesterAccountId, runId: request.requestId,
+                homeId: review.homeId, presetId: params.input.input.selection.id, armingGrantId: hostedEscrowArmingGrantId,
+            });
+            if (!copy) throw new ManagedMachineError('automation_rearm_required');
+            return copy;
+        };
         const existingAdmission = async (tx: Tx) => {
             const existing = await tx.managedMachine.findUnique({ where: { homeId_admittedActionRequestId: { homeId: review.homeId, admittedActionRequestId: request.requestId } } });
             if (!existing) return null;
@@ -188,7 +203,10 @@ Promise<ManagedAcquireAdmissionResult> {
             if (!sameManagedInput(acquisition, admittedInputIdentity(existing.presetRevision))) throw new ManagedMachineError("request_conflict");
             const retainedAdmission = readManagedAdmissionState(existing.admittedInput);
             const retainedDigest = readManagedAcquisitionDigest(retainedAdmission);
-            if (retainedDigest && retainedDigest !== params.requestEnvelopeDigest) throw new ManagedMachineError("request_conflict");
+            if ((retainedDigest || hostedEscrowArmingGrantId) && retainedDigest !== params.requestEnvelopeDigest) {
+                throw new ManagedMachineError("request_conflict");
+            }
+            await openHostedEscrowCopy(tx);
             if (isStoredOpaquePresetMachine(existing)) {
                 const presetContent = readManagedOpaquePresetContent(existing);
                 const machine = projectManagedMachineOpaque(existing);
@@ -228,16 +246,17 @@ Promise<ManagedAcquireAdmissionResult> {
             // requester descriptor. Retained admissions return above unchanged.
             const guestCli = attaching || request.acquisitionMode === 'resource-bound' ? undefined : readServerGuestCliIdentity();
             if (isPresetAcquire(request.input)) {
+                const escrowCopy = await openHostedEscrowCopy(tx);
                 const snapshot = admittedSessionPreset ? params.sessionPresetAcquisition?.admission : undefined;
                 const selected = snapshot ? { kind: 'ready' as const,
                     preset: ManagedMachinePresetV1Schema.parse({ ...snapshot.preset, ...snapshot.presetContent }),
                     presetContent: snapshot.presetContent, custodianAccountId: params.custodianAccountId,
                     delegated: snapshot.delegated,
                 } : await resolveMachinePresetForAcquireInTx(tx, {
-                    ...(custodianPolicyPreset ? { accountId: params.custodianAccountId, accountOwned: true }
+                    ...(custodianPolicyPreset || escrowCopy ? { accountId: params.custodianAccountId, accountOwned: true }
                         : { accountId: params.requesterAccountId, authentication: params.authentication }),
                     ...request.input.selection, boundController: review.controller,
-                    ...(params.hostedPreset ? { hosted: true } : {}),
+                    ...(params.hostedPreset && !escrowCopy ? { hosted: true } : {}),
                     ...(request.reuseIdle ? { checkCapacity: false } : {}) });
                 if (selected.kind === "conflict") throw new ManagedMachineError("request_conflict");
                 if (selected.kind === "refused") throw new ManagedMachineError(selected.code);
@@ -251,16 +270,34 @@ Promise<ManagedAcquireAdmissionResult> {
                 const preset = { id: selected.preset.id, revision: selected.preset.revision,
                     setupRevision: selected.preset.setupRevision ?? 0,
                     configurationRevision: selected.preset.configurationRevision ?? 0 } as const;
-                const presetContent = ManagedAdmissionPresetContentV1Schema.parse(selected.presetContent);
+                let presetContent = ManagedAdmissionPresetContentV1Schema.parse(selected.presetContent);
+                if (escrowCopy) {
+                    if (selected.preset.contentEncryptionMode !== 'e2ee' || escrowCopy.revision !== preset.revision
+                        || escrowCopy.setupRevision !== preset.setupRevision) {
+                        throw new ManagedMachineError('automation_rearm_required');
+                    }
+                    const census = await readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
+                        ownerAccountId: selected.custodianAccountId,
+                    });
+                    const copyDataKey = decodeBase64(escrowCopy.copyDataKey);
+                    try {
+                        presetContent = ManagedAdmissionPresetContentV1Schema.parse(await sealManagedMachinePresetContentV1({
+                            homeId: review.homeId, presetId: preset.id, mode: 'e2ee', content: escrowCopy.content,
+                            recipientCensus: census.recipients, copyDataKey, randomBytes, actor: null,
+                        }));
+                    } finally {
+                        copyDataKey.fill(0);
+                    }
+                }
                 const hostedContent = params.hostedPreset && presetContent.content.t === 'plain'
                     ? ManagedMachinePresetStoredContentV1Schema.parse(presetContent.content) : undefined;
-                const hostedPresetFacts = hostedContent?.t === 'plain' ? hostedContent.v : undefined;
+                const hostedPresetFacts = escrowCopy?.content ?? (hostedContent?.t === 'plain' ? hostedContent.v : undefined);
                 assertHostedPoolFundingAdmitted(hostedPresetFacts?.funding, params.authentication?.env ?? process.env);
                 const hostedProviderSecretRef = hostedPresetFacts?.hostedProviderSecretRef;
                 if (hostedProviderSecretRef) await acceptHostedTermsOptInInTx(tx, {
                     accountId: params.requesterAccountId, context: 'provider_key_attachment', env: params.authentication?.env ?? process.env,
                 });
-                const presetContentOverride = request.input.presetContentOverride;
+                const presetContentOverride = escrowCopy ? { content: presetContent.content } : request.input.presetContentOverride;
                 if (presetContentOverride && presetContentOverride.content.t !== presetContent.content.t) {
                     throw new ManagedMachineError('account_mode_mismatch');
                 }
@@ -326,7 +363,7 @@ Promise<ManagedAcquireAdmissionResult> {
                     requestEnvelopeDigest: params.requestEnvelopeDigest,
                     ...(presetContentOverride ? { presetContentOverride } : {}),
                 };
-                const row = await tx.managedMachine.create({ data: {
+                let row = await tx.managedMachine.create({ data: {
                     homeId: review.homeId, custodianAccountId: selected.custodianAccountId,
                     controllerMachineId: controller?.machineId ?? null, controllerInstallationId: controller?.installationId ?? null,
                     admittedActionRequestId: request.requestId, admittedInput,
@@ -342,6 +379,16 @@ Promise<ManagedAcquireAdmissionResult> {
                     ...(hostedProviderSecretRef ? { bootstrapCredentialRef: { kind: 'shared_resource', ...hostedProviderSecretRef } } : {}),
                     retention, wakeOnAcceptedMessage,
                 } });
+                if (escrowCopy) {
+                    const copyDataKey = decodeBase64(escrowCopy.copyDataKey);
+                    try {
+                        row = await tx.managedMachine.update({ where: { id: row.id }, data: {
+                            admittedInput: { ...admittedInput, hostedTeardownCopyDataKeySealed: sealHostedTeardownCopyDataKey(row, copyDataKey) },
+                        } });
+                    } finally {
+                        copyDataKey.fill(0);
+                    }
+                }
                 await invalidateManagedMachineInTx(tx, row);
                 const machine = projectManagedMachineOpaque(row);
                 return { machine, presetContent,

@@ -13,10 +13,11 @@ import { WorkflowDestinationsV1Schema } from '../workflowDestinationsV1.js';
 import { AutomationAuthoredPullRequestTriggerSchema, AutomationTriggerDefinitionInputSchema, AutomationTriggerDefinitionSchema, AutomationPluginEventDefinitionTriggerSchema, AutomationSessionLifecycleTriggerSchema, AutomationSessionLifecycleAuthoredTriggerInputSchema } from '../../automations/automationTriggerDefinition.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../../automations/automationTriggerIdentity.js';
 import { OPAQUE_CURSOR_SCHEMA } from '../../automations/automationActionSpecsV1.js';
+import { HostedTermsAcceptanceSchema } from '../../auth/hostedTermsAcceptance.js';
 import { AutomationEventSourceStatusV1Schema } from '../../automations/automationEventSourceStatusV1.js';
 import { AutomationHealthCheckSubjectV1Schema } from '../../automations/automationSubjectV1.js';
 import { AutomationTriggerReferenceV1Schema } from '../../automations/automationTriggerIdentity.js';
-import { AutomationCloudDataViewTargetSchema, AutomationCloudGrowthTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListRequestSchema, AutomationEnvironmentHealthCheckSelectionV1Schema, AutomationScheduleHoldV1Schema, AutomationV3RulePrioritySchema, AutomationV3RuleMaxConcurrentRunsSchema } from '../../automations/automationApiV3.js';
+import { AutomationArmingGrantV1Schema, AutomationCloudDataViewTargetSchema, AutomationCloudGrowthTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListRequestSchema, AutomationEnvironmentHealthCheckSelectionV1Schema, AutomationScheduleHoldV1Schema, AutomationV3RulePrioritySchema, AutomationV3RuleMaxConcurrentRunsSchema } from '../../automations/automationApiV3.js';
 import { AutomationRunStateV3Schema } from '../../automations/automationRunStateV3.js';
 import { WorkflowRunLastStartedSummaryV1Schema } from '../workflowProgressV1.js';
 import { AutomationSubjectV1Schema, type AutomationSubjectV1 } from '../../automations/automationSubjectV1.js';
@@ -288,6 +289,16 @@ const workflowTriggerDispatchFields = () => ({
   maxActiveRuns: z.optional(z.nullable(AutomationV3RuleMaxConcurrentRunsSchema)),
 });
 
+export function projectWorkflowTriggerArmingObservation(input: Readonly<Record<string, unknown>>) {
+  const { restrictedArmingGrant: _privateArm, ...rest } = input;
+  return rest;
+}
+
+const triggerArmingFields = () => ({
+  restrictedArmingGrant: z.optional(AutomationArmingGrantV1Schema),
+  termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
+});
+
 const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   {
     trigger: typeof SessionTriggerDefinitionInputV1Schema;
@@ -302,6 +313,8 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
     cloudGrowth: z.ZodMiniOptional<typeof AutomationCloudGrowthTargetSchema>;
     lifetimeSession: z.ZodMiniOptional<typeof WorkflowTriggerLifetimeSessionV1Schema>;
     observationOnly: z.ZodMiniOptional<z.ZodMiniNever>;
+    restrictedArmingGrant: z.ZodMiniOptional<typeof AutomationArmingGrantV1Schema>;
+    termsAcceptance: z.ZodMiniOptional<typeof HostedTermsAcceptanceSchema>;
     priority: z.ZodMiniOptional<typeof AutomationV3RulePrioritySchema>;
     maxActiveRuns: z.ZodMiniOptional<z.ZodMiniNullable<typeof AutomationV3RuleMaxConcurrentRunsSchema>>;
   },
@@ -314,6 +327,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
   lifetimeSession: z.optional(WorkflowTriggerLifetimeSessionV1Schema),
   observationOnly: z.optional(z.never()),
+  ...triggerArmingFields(),
   ...zMini.partial(ContextFields).shape,
   trigger: SessionTriggerDefinitionInputV1Schema,
   managedGithubRepositoryId: z.optional(ManagedGithubRepositoryIdV1Schema),
@@ -356,6 +370,8 @@ export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
         includeEventDefinition: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
         name: z.ZodMiniOptional<z.ZodMiniString<string>>;
         trigger: typeof AutomationTriggerDefinitionInputSchema;
+        restrictedArmingGrant: z.ZodMiniOptional<typeof AutomationArmingGrantV1Schema>;
+        termsAcceptance: z.ZodMiniOptional<typeof HostedTermsAcceptanceSchema>;
         workflow: z.ZodMiniOptional<z.ZodMiniNever>;
         target: z.ZodMiniOptional<z.ZodMiniNever>;
         project: z.ZodMiniOptional<z.ZodMiniNever>;
@@ -364,6 +380,7 @@ export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
   WorkflowTriggerExecutableAddRequestV1Schema,
   z.strictObject({
     observationOnly: z.omit(AutomationObservationOnlyDefinitionV1Schema, { templateVersion: true }),
+    ...triggerArmingFields(),
     cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
     /** Return the retained private Event definition, including when enrollment rejoins an existing source. */
     includeEventDefinition: z.optional(z.literal(true)),
@@ -378,6 +395,7 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
   triggerId: zMini.optional(AutomationTriggerIdSchema),
   expectedRevision: Revision,
   confirmLegacyConversion: z.optional(z.literal(true)),
+  ...triggerArmingFields(),
   patch: z.strictObject({
     ...workflowTriggerDispatchFields(),
     project: zMini.optional(WorkflowProjectTargetV1Schema),
@@ -391,8 +409,11 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
     deployment: z.optional(z.nullable(AutomationDeploymentTriggerFilterV1Schema)),
     actionApproval: z.optional(z.enum(['automatic', 'ask'])),
     onComplete: z.optional(AutomationStoredWorkflowDefinitionV2Schema.shape.onComplete),
-  }).check(z.refine((patch) => Object.keys(patch).length > 0, 'A trigger update needs a change')),
+  }),
 }).check(z.superRefine((value, ctx) => {
+  if (value.restrictedArmingGrant === undefined && Object.keys(value.patch).length === 0) {
+    ctx.addIssue({ code: 'custom', path: ['patch'], message: 'A trigger update needs a change' });
+  }
   if (value.patch.trigger !== undefined && value.triggerId === undefined) {
     ctx.addIssue({ code: 'custom', path: ['triggerId'], message: 'A trigger definition update needs its trigger id' });
   }

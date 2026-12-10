@@ -8,15 +8,15 @@ import { deriveEd25519KeyPair } from '../crypto/ed25519.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
-import { attestTeamControllerArmingKeyV1, openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1 } from '../deployments/machineSecretGrantV1.js';
+import { attestTeamControllerArmingKeyV1, openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1 } from '../deployments/machineSecretGrantV1.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { signMachineInstallationBindingV1 } from '../machines/identity/machineInstallationBindingV1.js';
 import { resolveVerifiedResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import {
   openTeamControllerArmedWorkflowGrantV1,
+  prepareAutomationArmingGrantV1,
   projectWorkflowMaterializationLaunchFacts,
   readArmedWorkflowRunMaterialV1,
-  sealTeamControllerArmedWorkflowGrantV1,
   serializeArmedWorkflowRunMaterialV1,
 } from './automationArmedWorkflowMaterialV1.js';
 
@@ -130,17 +130,23 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       installationXWingPk: encodeBase64(opener.publicKey, 'base64url') };
     const installationBinding = await signMachineInstallationBindingV1({ payload: installation, recoverySecret: controllerSecret,
       accountMlDsa65Pk: controllerAccountMlDsa65Pk, randomBytes });
+    if (!installationBinding) throw new Error('Expected the signed Team installation binding');
     const { scopedPreset: _scopedPreset, ...teamMaterial } = material;
-    const seal = { material: teamMaterial, resources: [], expiresAtMs: 2000, nowMs: 1000, installation,
-      requesterBinding: { binding, possessionSignature }, controllerAccountMlDsa65Pk, recoverySecret, randomBytes,
+    const signDelegation = (delegationScope: Parameters<typeof signRestrictedArmingDelegationV1>[0]['scope'],
+      teamControllerProof?: Parameters<typeof signRestrictedArmingDelegationV1>[0]['teamControllerProof']) =>
+      signRestrictedArmingDelegationV1({ scope: delegationScope, accountMlDsa65Pk: binding.mlDsa65Pk,
+        recoverySecret, randomBytes, ...(teamControllerProof ? { teamControllerProof } : {}) });
+    const seal = { kind: 'team-device' as const, material: teamMaterial, resources: [], expiresAtMs: 2000, nowMs: 1000, installation,
+      requesterBinding: { binding, possessionSignature }, requesterXWingPublicKey: recipient.publicKey,
+      controllerAccountMlDsa65Pk, signDelegation, randomBytes,
       requestAttestation: async (requested: Parameters<typeof attestTeamControllerArmingKeyV1>[0]['scope']) => ({
         ...await attestTeamControllerArmingKeyV1({ scope: requested, installationSecretKey: installationSigner.secretKey }),
         installation: installationBinding,
       }),
     };
-    const grant = await sealTeamControllerArmedWorkflowGrantV1(seal);
+    const grant = await prepareAutomationArmingGrantV1(seal);
     expect(grant?.armingDelegation?.delegate).toMatchObject({ kind: 'teamController', installationId: installation.installationId });
-    if (!grant) throw new Error('Expected the Team grant');
+    if (!grant || grant.issuerMode === 'hosted_escrow') throw new Error('Expected the Team grant');
     expect(grant.armingDelegation).toMatchObject({ sealedContentDigest: computeSha256HexDigest(grant.sealedContent) });
     const box = { sealedContent: grant.sealedContent, context: automationArmingGrantXWingContextV1(scope) };
     const opened = await openMachineSecretGrantBoxV1({ ...box, recipientXWingSeed: installationSeed });
@@ -161,6 +167,22 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     } satisfies Parameters<typeof openTeamControllerArmedWorkflowGrantV1>[0];
     await expect(openTeamControllerArmedWorkflowGrantV1(read)).resolves.toEqual(teamMaterial);
     expect(usedSeed).toEqual(new Uint8Array(32));
+    const ownInstallation = { ...installation, accountId: scope.accountId };
+    const ownInstallationBinding = await signMachineInstallationBindingV1({ payload: ownInstallation, recoverySecret,
+      accountMlDsa65Pk: binding.mlDsa65Pk, randomBytes });
+    const personal = await prepareAutomationArmingGrantV1({ kind: 'personal-device', material: teamMaterial,
+      resources: [], expiresAtMs: 2000, nowMs: 1000, installation: ownInstallation,
+      controllerAccountMlDsa65Pk: binding.mlDsa65Pk, requesterBinding: seal.requesterBinding,
+      requesterXWingPublicKey: recipient.publicKey, randomBytes, signDelegation,
+      requestAttestation: async requested => ({
+        ...await attestTeamControllerArmingKeyV1({ scope: requested, installationSecretKey: installationSigner.secretKey }),
+        installation: ownInstallationBinding,
+      }),
+    });
+    if (!personal || personal.issuerMode === 'hosted_escrow') throw new Error('Expected the personal arm to be sealed to the paired installation');
+    await expect(openTeamControllerArmedWorkflowGrantV1({ ...read,
+      grant: { ...personal, accountId: scope.accountId, tokenEpoch: 0 }, installation: ownInstallation,
+    })).resolves.toEqual(teamMaterial);
     const substitute = await sealMachineSecretGrantBoxV1({ context: box.context, recipientXWingPublicKey: opener.publicKey,
       randomBytes, plaintext: serializeArmedWorkflowRunMaterialV1({ ...teamMaterial,
         runKeyCensus: { ...material.runKeyCensus, ownerAccountCurrentness: { ...material.runKeyCensus.ownerAccountCurrentness, version: 3 } } }),
@@ -174,7 +196,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     await expect(openTeamControllerArmedWorkflowGrantV1({ ...read,
       installation: { ...installation, installationXWingPk: binding.xWingDraft11Pk },
     })).resolves.toBeNull();
-    await expect(sealTeamControllerArmedWorkflowGrantV1({ ...seal,
+    await expect(prepareAutomationArmingGrantV1({ ...seal,
       installation: { ...installation, installationEd25519Pk: encodeBase64(locator.publicKey, 'base64url') },
     })).resolves.toBeNull();
     expect(readArmedWorkflowRunMaterialV1(bytes, { ...scope, templateVersion: 5 }, recipient)).toBeNull();
