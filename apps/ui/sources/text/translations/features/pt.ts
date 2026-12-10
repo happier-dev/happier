@@ -9035,7 +9035,7 @@ const pt: typeof en = {
         revenueSub: 'Após reembolsos, antes de taxas',
         paymentFees: 'Taxas de pagamento',
         costOfService: 'Custo do serviço',
-        costOfServiceSub: 'O que custa manter as funcionalidades do Home',
+        costOfServiceSub: 'Voz e armazenamento. Os outros serviços ainda não são medidos.',
         grossProfit: 'Lucro bruto',
         fixedCosts: 'Custos fixos',
         fixedCostsSub: ({ count }: { count: number }) => count === 1 ? '1 entrada' : `${count} entradas`,

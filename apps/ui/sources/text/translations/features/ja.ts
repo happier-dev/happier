@@ -8997,7 +8997,7 @@ const ja: typeof en = {
         revenueSub: '返金後・手数料前',
         paymentFees: '決済手数料',
         costOfService: 'サービス原価',
-        costOfServiceSub: 'ホームの機能の運用にかかる費用',
+        costOfServiceSub: '音声とストレージ。その他のサービスはまだ計測されていません。',
         grossProfit: '粗利益',
         fixedCosts: '固定費',
         fixedCostsSub: ({ count }: { count: number }) => `${count} 件`,

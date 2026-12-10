@@ -9041,7 +9041,7 @@ const ca: typeof en = {
         revenueSub: 'Després de reemborsaments, abans de comissions',
         paymentFees: 'Comissions de pagament',
         costOfService: 'Cost del servei',
-        costOfServiceSub: 'El que costen de funcionar les funcions del Home',
+        costOfServiceSub: 'Veu i emmagatzematge. Els altres serveis encara no es mesuren.',
         grossProfit: 'Benefici brut',
         fixedCosts: 'Costos fixos',
         fixedCostsSub: ({ count }: { count: number }) => count === 1 ? '1 entrada' : `${count} entrades`,

@@ -9068,7 +9068,7 @@ const pl: typeof en = {
         revenueSub: 'Po zwrotach, przed opłatami',
         paymentFees: 'Opłaty za płatności',
         costOfService: 'Koszt usługi',
-        costOfServiceSub: 'Ile kosztuje działanie funkcji Home',
+        costOfServiceSub: 'Głos i przechowywanie. Inne usługi nie są jeszcze mierzone.',
         grossProfit: 'Zysk brutto',
         fixedCosts: 'Koszty stałe',
         fixedCostsSub: ({ count }: { count: number }) => count === 1 ? '1 pozycja' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} pozycje` : `${count} pozycji`,

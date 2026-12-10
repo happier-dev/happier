@@ -9048,7 +9048,7 @@ const it: typeof en = {
         revenueSub: 'Dopo i rimborsi, prima delle commissioni',
         paymentFees: 'Commissioni di pagamento',
         costOfService: 'Costo del servizio',
-        costOfServiceSub: 'Quanto costano le funzioni del Home per funzionare',
+        costOfServiceSub: 'Voce e archiviazione. Gli altri servizi non sono ancora misurati.',
         grossProfit: 'Utile lordo',
         fixedCosts: 'Costi fissi',
         fixedCostsSub: ({ count }: { count: number }) => count === 1 ? '1 voce' : `${count} voci`,

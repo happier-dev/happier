@@ -9076,7 +9076,7 @@ const fr: typeof en = {
         revenueSub: 'Après remboursements, avant frais',
         paymentFees: 'Frais de paiement',
         costOfService: 'Coût du service',
-        costOfServiceSub: 'Ce que coûtent les fonctions du Home pour fonctionner',
+        costOfServiceSub: 'Voix et stockage. Les autres services ne sont pas encore mesurés.',
         grossProfit: 'Bénéfice brut',
         fixedCosts: 'Coûts fixes',
         fixedCostsSub: ({ count }: { count: number }) => count === 1 ? '1 entrée' : `${count} entrées`,

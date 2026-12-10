@@ -8937,7 +8937,7 @@ const zhHans: typeof en = {
         revenueSub: '退款后、手续费前',
         paymentFees: '支付手续费',
         costOfService: '服务成本',
-        costOfServiceSub: 'Home 各项功能的运行成本',
+        costOfServiceSub: '语音和存储。其他服务尚未计量。',
         grossProfit: '毛利润',
         fixedCosts: '固定成本',
         fixedCostsSub: ({ count }: { count: number }) => `${count} 条`,

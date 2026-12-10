@@ -9077,7 +9077,7 @@ const ru: typeof en = {
         revenueSub: 'После возвратов, до комиссий',
         paymentFees: 'Платёжные комиссии',
         costOfService: 'Себестоимость',
-        costOfServiceSub: 'Сколько стоит работа функций Home',
+        costOfServiceSub: 'Голос и хранилище. Другие сервисы пока не учитываются.',
         grossProfit: 'Валовая прибыль',
         fixedCosts: 'Постоянные расходы',
         fixedCostsSub: ({ count }: { count: number }) => count % 10 === 1 && count % 100 !== 11 ? `${count} запись` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} записи` : `${count} записей`,

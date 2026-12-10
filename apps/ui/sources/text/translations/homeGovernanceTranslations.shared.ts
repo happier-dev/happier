@@ -1064,7 +1064,7 @@ export const en = {
         revenueSub: 'After refunds, before fees',
         paymentFees: 'Payment fees',
         costOfService: 'Cost of service',
-        costOfServiceSub: 'What the Home’s features cost to run',
+        costOfServiceSub: 'Voice and storage. Other services aren’t metered yet.',
         grossProfit: 'Gross profit',
         fixedCosts: 'Fixed costs',
         fixedCostsSub: ({ count }: { count: number }) => count === 1 ? '1 entry' : `${count} entries`,

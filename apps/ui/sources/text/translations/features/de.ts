@@ -9052,7 +9052,7 @@ const de: typeof en = {
         revenueSub: 'Nach Erstattungen, vor Gebühren',
         paymentFees: 'Zahlungsgebühren',
         costOfService: 'Betriebskosten',
-        costOfServiceSub: 'Was die Funktionen des Homes im Betrieb kosten',
+        costOfServiceSub: 'Sprache und Speicher. Andere Dienste werden noch nicht erfasst.',
         grossProfit: 'Bruttogewinn',
         fixedCosts: 'Fixkosten',
         fixedCostsSub: ({ count }: { count: number }) => count === 1 ? '1 Eintrag' : `${count} Einträge`,

@@ -190,6 +190,27 @@ describe('Economics statement', () => {
     });
   });
 
+  it('does not read a month with revenue and no cost snapshot as complete profit (E05-02)', () => {
+    const statement = buildHomeEconomicsStatement(
+      {
+        revenue: [{ currency: 'usd', grossCents: 2_000, feeCents: 100, netCents: 1_900, feeEstimated: false }],
+        costs: null,
+        fixedCosts: [],
+      },
+      'en-US',
+    );
+
+    expect(statement.incomplete).toBe(true);
+    expect(line(statement, 'cost-of-service')).toMatchObject({ estimated: true });
+    expect(line(statement, 'operating-profit')).toMatchObject({ estimated: true });
+  });
+
+  it('keeps a month with no money and no costs as an empty month, not an incomplete one', () => {
+    const statement = buildHomeEconomicsStatement({ revenue: [], costs: null, fixedCosts: [] }, 'en-US');
+
+    expect(statement).toMatchObject({ empty: true, incomplete: false });
+  });
+
   it('gives no profit when the money is in more than one currency, rather than adding them up', () => {
     const statement = buildHomeEconomicsStatement(
       {

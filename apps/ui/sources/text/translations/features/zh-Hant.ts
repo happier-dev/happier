@@ -8930,7 +8930,7 @@ const zhHant: typeof en = {
         revenueSub: '退款後、手續費前',
         paymentFees: '支付手續費',
         costOfService: '服務成本',
-        costOfServiceSub: 'Home 各項功能的運作成本',
+        costOfServiceSub: '語音和儲存空間。其他服務尚未計量。',
         grossProfit: '毛利潤',
         fixedCosts: '固定成本',
         fixedCostsSub: ({ count }: { count: number }) => `${count} 筆`,
