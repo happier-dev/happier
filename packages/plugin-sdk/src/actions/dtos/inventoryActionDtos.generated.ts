@@ -98,6 +98,7 @@ export type InventoryActionInputById = {
             profileSourceCustody?: ActionDtoShape_fde7701004131297;
         }[];
         includeExecutionRunProfiles?: boolean | undefined;
+        requireNativeStartReadiness?: boolean | undefined;
     };
     readonly "projects.setup.set": {
         projectRef: ActionDtoShape_b50766f23eaac09d;

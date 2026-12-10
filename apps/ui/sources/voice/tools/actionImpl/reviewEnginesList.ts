@@ -16,6 +16,7 @@ export async function listReviewEnginesForVoiceTool(params: Readonly<{
   engineIds?: readonly string[];
   profileSelections?: readonly ReviewEngineProfileSelection[];
   includeExecutionRunProfiles?: boolean;
+  requireNativeStartReadiness?: boolean;
 }>, capturedAccount?: LazyActionAccountContext): Promise<unknown> {
   const detached = params.sessionId === null;
   const sessionId = normalizeId(params.sessionId) || null;
@@ -40,7 +41,8 @@ export async function listReviewEnginesForVoiceTool(params: Readonly<{
         ...(params.engineIds ? { engineIds: params.engineIds } : {}),
         ...(params.scope ? { scope: params.scope } : {}),
         ...(params.profileSelections ? { profileSelections: params.profileSelections } : {}),
-        ...(params.includeExecutionRunProfiles ? { includeExecutionRunProfiles: true } : {}) },
+        ...(params.includeExecutionRunProfiles ? { includeExecutionRunProfiles: true } : {}),
+        ...(params.requireNativeStartReadiness === false ? { requireNativeStartReadiness: false } : {}) },
       ...(account.invocationSignal ? { signal: account.invocationSignal } : {}),
     });
     account.assertCurrent();

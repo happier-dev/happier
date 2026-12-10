@@ -4274,7 +4274,8 @@ function deferActionPort<T>(create: () => T): () => T {
             && error.cause !== undefined ? { details: error.cause } : {}) };
       }
     },
-    reviewEnginesList: async ({ sessionId, machineId, includeDisabled, engineIds, scope, profileSelections, includeExecutionRunProfiles }, context) => {
+    reviewEnginesList: async ({ sessionId, machineId, includeDisabled, engineIds, scope, profileSelections,
+      includeExecutionRunProfiles, requireNativeStartReadiness }, context) => {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', errorMessage: 'not_authenticated' };
       let targetMachineId = machineId;
       if (sessionId) {
@@ -4288,8 +4289,8 @@ function deferActionPort<T>(create: () => T): () => T {
           throw error;
         }
       }
-      const result = await listReviewEnginesForVoiceTool({ sessionId, machineId: targetMachineId ?? '', includeDisabled, engineIds, scope, profileSelections, includeExecutionRunProfiles,
-        serverId: accountContext.serverId }, accountContext);
+      const result = await listReviewEnginesForVoiceTool({ sessionId, machineId: targetMachineId ?? '', includeDisabled, engineIds,
+        scope, profileSelections, includeExecutionRunProfiles, requireNativeStartReadiness, serverId: accountContext.serverId }, accountContext);
       accountContext.assertCurrent();
       return result;
     },

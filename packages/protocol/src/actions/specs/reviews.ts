@@ -414,6 +414,7 @@ export const ReviewEnginesListInputSchema = lazyZodSchema(() => z.looseObject({
   scope: z.optional(ReviewEngineScopeSchema),
   profileSelections: z.optional(z.array(ReviewEngineProfileSelectionSchema)),
   includeExecutionRunProfiles: z.optional(z.boolean()),
+  requireNativeStartReadiness: z.optional(z.boolean()),
 }));
 
 function createReviewEngineDiscoveryActionSpecs() {
@@ -449,6 +450,8 @@ function createReviewEngineDiscoveryActionSpecs() {
         { path: 'includeDisabled', title: 'Include disabled', widget: 'boolean' },
         { path: 'includeExecutionRunProfiles', title: 'Include execution-run profile options', widget: 'boolean' },
         { path: 'scope', title: 'Scope', widget: 'text' },
+        { path: 'requireNativeStartReadiness', title: 'Check native Review readiness', widget: 'boolean',
+          description: 'Omit to check readiness. Set false when discovering saved Review decoders.' },
       ],
     },
     outputSchema: StrictJsonValueSchema,

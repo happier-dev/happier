@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { createMachineFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture, createSessionFixture, standardCleanup } from '@/dev/testkit';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { REVIEW_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
@@ -29,11 +31,29 @@ describe('daemon-owned Review engine inventory', () => {
         const profileSelections = [{ engineId: 'claude', profileId: 'review:focused' }];
         const selectionItems = [{ ...items[0], profileId: 'review:focused', enabled: false, available: false,
             readiness: 'needsSignIn', unavailableCode: 'needsSignIn' }];
+        const nativeReadiness = { enabled: false, readiness: 'notInstalled', unavailableCode: 'notInstalled' };
+        const decoderItems = (nativeStart: boolean) => [
+            { engineId: 'deepsec', value: 'deepsec', label: 'DeepSec', backendId: 'deepsec',
+                capabilities: { structuredNarration: false, savedReviewImport: true },
+                ...(nativeStart ? nativeReadiness : { enabled: true }) },
+            { engineId: 'roborev', value: 'roborev', label: 'RoboRev', backendId: 'roborev', enabled: false,
+                unavailableCode: 'account_disabled', capabilities: { structuredNarration: false, savedReviewImport: true } },
+        ];
+        const machineExecutor = createActionExecutor({
+            reviewEnginesList: async ({ requireNativeStartReadiness }) => ({ items: decoderItems(requireNativeStartReadiness !== false) }),
+        });
         const inventoryBoundary = await createExternalActionAccountHttpBoundary({
             serverUrl: 'https://session-file-views.test', serverIdentityId: 'srv_review_inventory', accountId: 'alice',
             machineId: 'm1', tokenEpoch: 0, actionId: 'review.engines.list', requesterInvocation: 'none',
-            execute: (input: unknown, { target }) => {
+            execute: async (input: unknown, { target }) => {
                 requests.push({ input, target });
+                if (input && typeof input === 'object' && 'includeDisabled' in input) {
+                    const envelope = await machineExecutor.execute('review.engines.list', input, {
+                        surface: 'ui', authority: 'present_user', externalActionTarget: target,
+                    });
+                    if (!envelope.ok) throw new Error(envelope.errorCode);
+                    return envelope.result;
+                }
                 return { sessionId: detached ? null : 's1', items,
                     ...(input && typeof input === 'object' && 'profileSelections' in input ? { selectionItems } : {}) };
             },
@@ -97,6 +117,29 @@ describe('daemon-owned Review engine inventory', () => {
             expect.objectContaining({ engineId: 'codex' }),
         ]);
         expect(sessionReads).toBe(cold ? 3 : 0);
+        if (detached) {
+            const machine = { machineId: 'm1', serverId: fixture.home.id };
+            const context = { surface: 'ui', authority: 'present_user', serverId: fixture.home.id } as const;
+            const saved = await executor.execute('action.options.resolve', {
+                actionId: REVIEW_IMPORT_ACTION_ID_V1, fieldPath: 'engineId', machine, includeDisabled: true,
+            }, context);
+            expect(requests.at(-1)).toMatchObject({
+                target: { kind: 'machine', machineId: 'm1' },
+                input: { sessionId: null, machineId: 'm1', includeDisabled: true, requireNativeStartReadiness: false },
+            });
+            if (!saved.ok) throw new Error(saved.errorCode);
+            expect(saved.result).toHaveProperty('options', [
+                { value: 'deepsec', label: 'DeepSec' },
+                { value: 'roborev', label: 'RoboRev', disabled: true },
+            ]);
+            const native = await executor.execute('review.engines.list',
+                { sessionId: null, machineId: 'm1', includeDisabled: true }, context);
+            expect(native).toMatchObject({ ok: true, result: { items: decoderItems(true) } });
+            expect(requests.at(-1)).toMatchObject({
+                input: { sessionId: null, machineId: 'm1', includeDisabled: true },
+            });
+            expect(requests.at(-1)).not.toHaveProperty('input.requireNativeStartReadiness');
+        }
         if (cold) {
             for (const [status, errorCode] of [[404, 'not_found'], [403, 'forbidden']] as const) {
                 sessionStatus = status;

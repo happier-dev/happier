@@ -7999,6 +7999,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ...(args.scope ? { scope: args.scope } : {}),
             ...(args.profileSelections ? { profileSelections: args.profileSelections } : {}),
             ...(args.includeExecutionRunProfiles === true ? { includeExecutionRunProfiles: true } : {}),
+            ...(args.requireNativeStartReadiness === false ? { requireNativeStartReadiness: false } : {}),
           }, ctx);
           return completeActionResult(res);
         }

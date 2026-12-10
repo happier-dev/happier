@@ -800,23 +800,17 @@ export async function resolveInputOptions(params: Readonly<{
     const result = await deps.reviewEnginesList({
       ...target.target,
       ...(typeof input.includeDisabled === 'boolean' ? { includeDisabled: input.includeDisabled } : {}),
-      ...(importing ? {} : { scope: params.reviewScope(input) }),
+      ...(importing ? { requireNativeStartReadiness: false } : { scope: params.reviewScope(input) }),
     });
     const failure = params.readFailure(result);
     if (failure) return failure;
     const options = normalizeResolvedOptions(result);
     if (importing) {
-      const decoders = new Map(readReviewNarratorOptions(result)
+      const decoders = new Set(readReviewNarratorOptions(result)
         .filter(engine => engine.capabilities.savedReviewImport === true)
-        .map(engine => [engine.value, engine] as const));
-      return { ok: true, result: options.flatMap(option => {
-        const decoder = decoders.get(tryNormalizeExecutionBackendOptionValue(option.value) ?? option.value);
-        if (!decoder) return [];
-        // The inventory reports native launch readiness. Saved import only needs the decoder.
-        if (!decoder.readiness || decoder.unavailableCode !== decoder.readiness) return [option];
-        const { disabled: _nativeStartDisabled, ...available } = option;
-        return [available];
-      }) };
+        .map(engine => engine.value));
+      return { ok: true, result: options.filter(option =>
+        decoders.has(tryNormalizeExecutionBackendOptionValue(option.value) ?? option.value)) };
     }
     if (input.fieldPath === 'narrator.engineId') {
       const engines = readReviewNarratorOptions(result);
