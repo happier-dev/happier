@@ -1,22 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { REMOVE_INDEX_LOCK_CONFIRMATION_TOKEN, SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 
-import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storage';
 import { projectManager } from '@/sync/runtime/orchestration/projectManager';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createWritableScmSnapshot, installScmOperationsCommonModuleMocks } from './scmOperationsTestHelpers';
 
 const sessionScmChangeInclude = vi.hoisted(() => vi.fn());
 const sessionScmChangeExclude = vi.hoisted(() => vi.fn());
 const sessionScmRepositoryRemoveIndexLock = vi.hoisted(() => vi.fn());
 const machineRpc = vi.hoisted(() => vi.fn());
-
-vi.mock('@/modal', async () => {
-    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock().module;
-});
+const modalConfirm = vi.hoisted(() => vi.fn());
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
 
 // The SCM write facade and the Machine RPC transport (the post-write status read) are the system boundaries;
 // the operation lock, preflight policy, repository refresh and operation log run for real.
@@ -30,23 +30,38 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
     return createServerScopedMachineRpcBoundaryMock(machineRpc);
 });
 
-installScmOperationsCommonModuleMocks();
+installScmOperationsCommonModuleMocks({
+    async modal() {
+        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+        return createModalModuleMock({ spies: { confirm: modalConfirm } }).module;
+    },
+});
 
 /** A writable `/repo` Session whose status read answers with a refreshed head, so a completed write is observable. */
-function seedWritableSession() {
+async function seedWritableSession() {
+    const accountId = 'scm-owner';
+    const serverId = await homes.addHome({
+        name: 'Repository Home', serverUrl: 'https://scm-stage.test',
+        accountId, currentAccount: true,
+    });
     const machine = createMachineFixture({ id: 'machine-1' });
+    await publishMachineInventoryForTest({ serverId, accountId }, [machine]);
     const base = createSessionFixture();
     storage.setState({
-        machines: { [machine.id]: machine },
-        sessions: { s1: createSessionFixture({ id: 's1', metadata: { ...base.metadata!, machineId: machine.id, path: '/repo' } }) },
+        sessions: { s1: createSessionFixture({ id: 's1', serverId, active: true,
+            metadata: { ...base.metadata!, machineId: machine.id, path: '/repo' } }) },
     });
     machineRpc.mockImplementation(async (params: { method: string }) => params.method === RPC_METHODS.SCM_STATUS_SNAPSHOT
         ? { success: true, snapshot: createWritableScmSnapshot({ branch: { head: 'refreshed', upstream: 'origin/refreshed', ahead: 0, behind: 0, detached: false } }) }
         : { success: false, errorCode: 'BACKEND_UNAVAILABLE', error: `unexpected ${params.method}` });
+    const { scmStatusSync } = await import('@/scm/scmStatusSync');
+    scmStatusSync.getSync('s1');
+    return scmStatusSync.retainEntriesDemand('s1');
 }
 
 describe('applyBulkFileStageAction', () => {
     const initialStorageState = storage.getState();
+    let releaseEntries: (() => void) | undefined;
 
     function createSession(sessionId: string, workspacePath: string) {
         const now = Date.now();
@@ -73,16 +88,21 @@ describe('applyBulkFileStageAction', () => {
         };
     }
 
-    beforeEach(() => {
+    beforeEach(async () => {
+        await homes.reset();
         storage.setState(initialStorageState, true);
         projectManager.clear();
         sessionScmChangeInclude.mockReset();
         sessionScmChangeExclude.mockReset();
         sessionScmRepositoryRemoveIndexLock.mockReset();
         machineRpc.mockReset();
+        modalConfirm.mockReset();
     });
     afterEach(async () => {
+        releaseEntries?.();
+        releaseEntries = undefined;
         (await import('@/scm/scmStatusSync')).scmStatusSync.stop('s1');
+        await homes.reset();
     });
 
     it('marks atomic commit selection paths without invoking SCM RPC operations', async () => {
@@ -131,7 +151,7 @@ describe('applyBulkFileStageAction', () => {
     });
 
     it('stages deduplicated paths with one include RPC, then records it and refreshes the repository', async () => {
-        seedWritableSession();
+        releaseEntries = await seedWritableSession();
         sessionScmChangeInclude.mockResolvedValueOnce({ success: true });
 
         const { applyBulkFileStageAction } = await import('./applyBulkFileStageAction');
@@ -154,14 +174,12 @@ describe('applyBulkFileStageAction', () => {
     });
 
     it('confirms stale index-lock recovery and retries a bulk stage operation once', async () => {
-        seedWritableSession();
-        const modalConfirm = vi.mocked(Modal.confirm);
+        releaseEntries = await seedWritableSession();
         modalConfirm.mockResolvedValueOnce(true);
         sessionScmChangeInclude
             .mockResolvedValueOnce({
                 success: false,
-                errorCode: 'COMMAND_FAILED',
-                error: "fatal: Unable to create '/repo/.git/index.lock': File exists.",
+                errorCode: SCM_OPERATION_ERROR_CODES.INDEX_LOCKED,
             })
             .mockResolvedValueOnce({ success: true });
         sessionScmRepositoryRemoveIndexLock.mockResolvedValueOnce({
@@ -183,11 +201,12 @@ describe('applyBulkFileStageAction', () => {
             surface: 'files',
         });
 
+        expect(sessionScmChangeInclude).toHaveBeenCalled();
         expect(modalConfirm).toHaveBeenCalledTimes(1);
         expect(sessionScmRepositoryRemoveIndexLock).toHaveBeenCalledWith('s1', {
             cwd: '/repo',
             confirmed: true,
-            confirmationToken: expect.any(String),
+            confirmationToken: REMOVE_INDEX_LOCK_CONFIRMATION_TOKEN,
         });
         expect(sessionScmChangeInclude).toHaveBeenCalledTimes(2);
         expect(storage.getState().getSessionProjectScmOperationLog('s1')[0]).toMatchObject({ operation: 'stage', status: 'success' });
