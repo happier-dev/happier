@@ -203,11 +203,16 @@ it.each(['speech opt-out', 'cumulative prompt budget'] as const)('uses the signe
   }
 });
 
-it('sends a distinct stock Cartesia voice UUID for each signed persona', async () => {
-  const upstream = createServer((request, response) => {
+it('uses distinct Cartesia voices and streams Nora PCM following a client tool result', async () => {
+  const upstream = createServer(async (request, response) => {
     if (request.url === '/v1/chat/completions') {
+      const body = await Array.fromAsync(request);
+      const { messages, tools } = JSON.parse(Buffer.concat(body).toString());
+      const delta = tools?.length && !messages.some((message: { role: string }) => message.role === 'tool')
+        ? { tool_calls: [{ index: 0, id: 'run-call', type: 'function', function: { name: 'getExecutionRun', arguments: '{"runId":"run-1"}' } }] }
+        : { content: 'Hello.' };
       response.writeHead(200, { 'content-type': 'text/event-stream' }).end(
-        'data: {"choices":[{"delta":{"content":"Hello."}}]}\n\ndata: {"usage":{"prompt_tokens":2,"completion_tokens":1}}\n\ndata: [DONE]\n\n',
+        `data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: {"usage":{"prompt_tokens":2,"completion_tokens":1}}\n\ndata: [DONE]\n\n`,
       );
       return;
     }
@@ -218,6 +223,11 @@ it('sends a distinct stock Cartesia voice UUID for each signed persona', async (
   cartesia.on('connection', (socket) => socket.once('message', (message) => {
     const { context_id, voice } = JSON.parse(String(message));
     requestedVoices.push(voice.id);
+    if (voice.id === '6665c84e-f686-4169-bc82-9f24ddeffed3') {
+      socket.send(JSON.stringify({ type: 'error', status_code: 404, context_id }));
+      return;
+    }
+    socket.send(JSON.stringify({ type: 'chunk', context_id, data: 'AQACAA==' }));
     socket.send(JSON.stringify({ type: 'done', context_id }));
   }));
   upstream.listen(0, '127.0.0.1');
@@ -239,14 +249,34 @@ it('sends a distinct stock Cartesia voice UUID for each signed persona', async (
       const token = mint.mintLease(personaId, new Date(Date.now() + 30_000), { personaId, purpose: 'conversation' });
       const socket = new WebSocket(endpointUrl, { headers: { authorization: `Bearer ${token}` } });
       try {
-        const events: string[] = [];
-        socket.on('message', data => events.push(JSON.parse(String(data)).type));
+        const audio: string[] = [];
+        const terminal = new Promise<string>(resolve => {
+          socket.once('close', (_code, reason) => resolve(reason.toString()));
+          socket.on('message', data => {
+            const event = JSON.parse(String(data));
+            if (event.type === 'response.function_call_arguments.done') {
+              expect(event).toMatchObject({ name: 'getExecutionRun', call_id: 'run-call' });
+              socket.send(JSON.stringify({ type: 'conversation.item.create', item: {
+                type: 'function_call_output', call_id: event.call_id, output: '{"ok":true}',
+              } }));
+              socket.send(JSON.stringify({ type: 'response.create' }));
+            }
+            if (event.type === 'response.output_audio.delta') audio.push(event.delta);
+            if (event.type === 'response.done' && audio.length) resolve(event.response.status);
+          });
+        });
         await once(socket, 'open');
+        if (personaId === 'nora') {
+          socket.send(JSON.stringify({ type: 'session.update', session: {
+            tools: [{ type: 'function', name: 'getExecutionRun', parameters: { type: 'object' } }],
+          } }));
+        }
         socket.send(JSON.stringify({
-          type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Hi' }] },
+          type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Please read the summary aloud.' }] },
         }));
         socket.send(JSON.stringify({ type: 'response.create' }));
-        await vi.waitFor(() => expect(events).toContain('response.done'), { interval: 5 });
+        expect(await terminal, personaId).toBe('completed');
+        expect(audio).toEqual(['AQACAA==']);
         expect(requestedVoices).toHaveLength(1);
         const voiceId = requestedVoices.pop()!;
         expect(voiceId, personaId).toMatch(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i);
@@ -256,7 +286,6 @@ it('sends a distinct stock Cartesia voice UUID for each signed persona', async (
       }
     }
     expect(new Set(voicesByPersona.values()).size).toBe(5);
-    expect(voicesByPersona.get('nora')).toBe('6665c84e-f686-4169-bc82-9f24ddeffed3');
   } finally {
     bridge.close();
     for (const socket of cartesia.clients) socket.terminate();

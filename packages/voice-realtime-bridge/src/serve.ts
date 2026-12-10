@@ -89,7 +89,7 @@ export function createVoiceLeaseHttpCallbacks(internalUrl: string, internalSecre
 
 const cartesiaVoiceIds = {
   clara: '6ccbfb76-1fc6-48f7-b71d-91ac6298247b',
-  nora: '6665c84e-f686-4169-bc82-9f24ddeffed3',
+  nora: 'f786b574-daa5-4673-aa0c-cbe3e8534c02',
   milo: '69267136-1bdc-412f-ad78-0caad210fb40',
   lina: '4f8651b0-bbbd-46ac-8b37-5168c5923303',
   hugo: 'a0e99841-438c-4a64-b679-ae501e7d6091',
