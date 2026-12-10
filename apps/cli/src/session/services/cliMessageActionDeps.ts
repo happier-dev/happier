@@ -326,11 +326,14 @@ export function createCliMessageActionDeps(
         });
       };
 
-      if (pluginLocalId && authoredInput && !params.machineAdmissionTransport && canRouteOriginalAccountInput) {
-        // The selected daemon prepares attachments and admits the original
-        // input. The relay keeps the plugin's idempotency key and authority.
+      const needsMcpInputRelay = callerSurface === 'mcp' && actionCaller?.kind === 'host'
+        && messageMeta !== undefined;
+      if ((pluginLocalId || needsMcpInputRelay) && authoredInput && !params.machineAdmissionTransport && canRouteOriginalAccountInput) {
+        // The selected daemon admits the original Action input and prepares its
+        // metadata. The MCP schema accepts authored context, not prepared metadata.
         const execution = await dispatchOriginalInput(authoredInput);
         if (execution.ok) return execution.result;
+        if (!pluginLocalId) return execution;
         if (execution.effectAttempted === false) {
           const rejection = SessionInputAdmissionRejectionCodeV1Schema.safeParse(execution.errorCode);
           if (rejection.success && rejection.data !== 'session_input_target_unavailable') {

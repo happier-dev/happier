@@ -41,6 +41,85 @@ const workspace = { ok: true, tabs: [], groups: [], splits: [], rootNodeId: 'mai
 describe('standalone MCP client Action admission', () => {
   afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
+  it('carries uploaded Session image handles through the signed standalone Send relay', async () => {
+    const accountId = 'image-relay-account';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
+    const sessionId = 'cmcpimagesignedrelay12345';
+    const machine = { id: 'image-machine', kind: 'persistent', active: true, installationId: 'image-installation',
+      installationPublicKey: Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(19))).toString('base64'),
+      revokedAt: null, replacedByMachineId: null, storageMode: 'plain',
+      access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
+    const actionId = 'session.message.send';
+    const actionPath = `/v1/actions/${actionId}`;
+    const input = { sessionId, localId: 'staged-image', reply: 'wait', timeoutSeconds: 100, message: 'Describe the image.',
+      structuredInput: { v: 1, sessionAttachments: [{ v: 1, sessionId, id: 'uploaded-image' }] } };
+    const reply = getActionSpec(actionId).outputSchema.parse({ status: 'replied', localId: input.localId,
+      outcome: { kind: 'answer', text: 'Image received.', messageRef: {
+        kind: 'session', session: { serverId: 'srv_relay', sessionId }, messageId: 'image-answer',
+      } } });
+    const deliveries: unknown[] = [];
+    const home = createServer(async (request, response) => {
+      const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+      response.setHeader('content-type', 'application/json');
+      const send = (body: unknown) => response.end(JSON.stringify(body));
+      if (path === '/v1/account/encryption/currentness') send({ mode: 'plain', version: 1, updatedAt: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null });
+      else if (path === '/v1/account/encryption') send({ mode: 'plain', updatedAt: 1 });
+      else if (path === `/v2/sessions/${sessionId}`) send(V2SessionByIdResponseSchema.parse({ session: {
+        id: sessionId, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, encryptionMode: 'plain',
+        metadataVersion: 1, metadata: JSON.stringify({ machineId: machine.id, path: '/owned/image-worktree' }),
+        dataEncryptionKey: null, agentState: null, agentStateVersion: 1,
+      } }));
+      else if (path === `/v2/sessions/${sessionId}/messages/reply-capability`) send({ v: 1, protocolVersions: [1] });
+      else if (path === `/v1/machines/${machine.id}`) send({ machine });
+      else if (path === `${actionPath}/execution-authorization` || path === actionPath) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        const requestId = carrier.envelope.requestId!;
+        if (path.endsWith('/execution-authorization')) {
+          send(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'image-home-proof', binding: {
+            accountId, authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+            serverIdentityId: 'srv_relay', custodianAccountId: accountId, machineId: machine.id, installationId: machine.installationId,
+            actionId, requestId, target: carrier.envelope.target,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(carrier.envelope),
+          } }));
+          return;
+        }
+        const received = carrier.envelope.v === 1
+          ? getActionSpec(actionId).surfaceBindings?.mcp?.inputSchema?.safeParse(carrier.envelope.input)
+          : undefined;
+        if (received?.success) deliveries.push(received.data);
+        send({ v: 1, actionId, requestId, execution: received?.success
+          ? { ok: true, result: reply }
+          : { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' } });
+      } else {
+        request.resume(); response.statusCode = 404; send({ error: 'unexpected_route' });
+      }
+    });
+    home.listen(0, '127.0.0.1'); await once(home, 'listening');
+    const address = home.address(); if (!address || typeof address === 'string') throw new Error('Missing Home address');
+    const { mcp } = runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => createExternalMcpServer({ credentials,
+      defaultSessionId: sessionId, daemonControlTarget: null,
+      serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_relay' } } }) } }));
+    const client = new Client({ name: 'standalone-image-relay', version: '1' });
+    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.connect(serverTransport); await client.connect(clientTransport);
+      const result = CallToolResultSchema.parse(await client.callTool({ name: 'session_message_send', arguments: input }));
+      expect(result.isError, JSON.stringify(result)).not.toBe(true);
+      const content = result.content.find(entry => entry.type === 'text');
+      expect(content?.type === 'text' ? JSON.parse(content.text) : null).toEqual(reply);
+      expect(deliveries).toEqual([input]);
+    } finally {
+      await client.close(); await mcp.close(); home.closeAllConnections();
+      await new Promise<void>(resolve => home.close(() => resolve()));
+    }
+  });
+
   it('binds a standalone MCP command to the workspace of its Session before requesting approval', async () => {
     const sessionId = 'cmcpcommandbound1234567890';
     const machineId = 'command-machine';
