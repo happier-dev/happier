@@ -8,7 +8,8 @@ import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
 import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { notifyExecutionRunActivityFromUpdate, notifyExecutionRunActivityReconnect } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { useMachineExecutionRuns, type MachineExecutionRunsInput } from './useMachineExecutionRuns';
 import { MachineWorkingCountsProvider } from '@/components/machines/work/machineWorkingCounts';
@@ -23,6 +24,8 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
 await loadSyncSingletonForTests();
+const { sync } = await import('@/sync/sync');
+await import('@/sync/ops/actions/defaultActionExecutor');
 const servedHomes: Awaited<ReturnType<typeof serveActionHomes>>[] = [];
 
 const rpc = vi.hoisted(() => vi.fn());
@@ -38,15 +41,19 @@ function run(status: DaemonExecutionRunEntry['status'] = 'running'): DaemonExecu
 }
 
 async function home() {
-    const machine = createPlainMachineRowFixture({ id: 'machine-one', accountId: 'alice' });
+    const machine = createHydratedPlainMachineFixture({ id: 'machine-one', accountId: 'alice', machine: { activeAt: Date.now() } });
     const served = await serveActionHomes({ homes: [{ key: 'main', serverUrl: 'https://machine-run-hook.test', accountId: 'alice', currentAccount: true }],
         route: request => {
-            const currentMachine = createPlainMachineRowFixture({ id: machine.id, accountId: request.accountId ?? 'alice' });
+            const currentMachine = createPlainMachineRowFixture({ id: machine.id, accountId: request.accountId ?? 'alice',
+                machine: { ...machine, access: undefined } });
             if (request.path === '/v1/machines') return Response.json([currentMachine]);
             if (request.path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(request.body, id => id === machine.id ? currentMachine : null);
+            if (request.path === `/v1/machines/${machine.id}`) return Response.json({ machine: currentMachine });
             return undefined;
         } });
     servedHomes.push(served);
+    await sync.awaitBootstrapForegroundAcquisition();
+    await publishMachineInventoryForTest({ serverId: served.homes.main!.id, accountId: 'alice' }, [machine]);
     return served;
 }
 
