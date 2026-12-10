@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudAutomationRun,
     readNextCloudAutomationRunDeadline, settleCloudAutomationRun, startCloudAutomationRun,
     type CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
-import { recordCloudSeoCrawlPageProgress, reserveCloudGrowthOccurrenceUsage, type CloudGrowthAttempt } from '@/app/automations/automationCloudGrowthUsage';
+import { reconcileStoppedCloudSeoCrawlPages, recordCloudSeoCrawlPageProgress, reserveCloudGrowthOccurrenceUsage,
+    type CloudGrowthAttempt } from '@/app/automations/automationCloudGrowthUsage';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { exchangeGscOAuthGrant, readGscOAuthWebClient } from '@/app/growth/gscOAuth';
 import { mintDataViewSecretUseInTx, mintGrowthWorkerSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
@@ -166,11 +167,23 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         return growthFailure(error, attemptSignal);
                     }
                 });
-                if (signal.aborted) return;
+                if (signal.aborted) {
+                    const progress = crawlProgress.current;
+                    if (progress && progress.usedPages > progress.persistedPages) {
+                        await reconcileStoppedCloudSeoCrawlPages(attempt, progress.usedPages);
+                    }
+                    return;
+                }
                 const progress = crawlProgress.current;
                 if (progress && progress.usedPages > progress.persistedPages) {
-                    if (!await recordCloudSeoCrawlPageProgress(attempt, progress.usedPages, signal)) {
-                        occurrence.abort();
+                    let persisted = false;
+                    try { persisted = await recordCloudSeoCrawlPageProgress(attempt, progress.usedPages, signal); }
+                    catch (error) {
+                        if (!signal.aborted) throw error;
+                    }
+                    if (!persisted || signal.aborted) {
+                        if (signal.aborted) await reconcileStoppedCloudSeoCrawlPages(attempt, progress.usedPages);
+                        else occurrence.abort();
                         return;
                     }
                 }

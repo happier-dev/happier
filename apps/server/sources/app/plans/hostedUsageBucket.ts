@@ -227,6 +227,27 @@ export async function settleHostedUsageBucketInTx(
     return await readHostedUsageBucketInTx(tx, key);
 }
 
+/** Charge a bounded observation that arrived after its reservation was terminally released. */
+export async function addSettledHostedUsageBucketInTx(tx: Tx, input: Readonly<{
+    ownerKind: 'account' | 'team'; ownerId: string; period: string;
+    metric: HostedUsageBucketMetric; accountId: string; units: number;
+}>): Promise<boolean> {
+    if (!Number.isSafeInteger(input.units) || input.units <= 0 || input.units > MAX_HOSTED_USAGE_BUCKET_UNITS) {
+        throw new Error('Invalid hosted usage correction');
+    }
+    const key = { ownerKind: input.ownerKind, ownerId: input.ownerId, period: input.period, metric: input.metric };
+    const updated = await tx.hostedUsageBucket.updateMany({ where: key, data: { settled: { increment: input.units } } });
+    if (updated.count === 0) return false;
+    if (input.ownerKind === 'team') {
+        await tx.hostedUsageAttribution.upsert({
+            where: { ownerKind_ownerId_period_metric_accountId: { ...key, accountId: input.accountId } },
+            create: { ...key, accountId: input.accountId, reserved: 0, settled: input.units },
+            update: { settled: { increment: input.units } },
+        });
+    }
+    return true;
+}
+
 /** Releases previously reserved units without settling (e.g. aborted before work ran). */
 export async function releaseHostedUsageBucketInTx(
     tx: Tx,

@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { readCloudSeoCrawlTarget, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import { reserveHostedGrowthUsageInTx } from '@/app/plans/accountPlanEntitlement';
-import { MAX_HOSTED_USAGE_BUCKET_UNITS, settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
+import { addSettledHostedUsageBucketInTx, MAX_HOSTED_USAGE_BUCKET_UNITS, settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { inTx, type Tx } from '@/storage/inTx';
@@ -76,6 +76,39 @@ export async function recordCloudSeoCrawlPageProgress(attempt: CloudGrowthAttemp
     }, { isolationLevel: 'ReadCommitted', signal, transactionClass: 'hosted-growth-usage' });
 }
 
+/** A terminal cancellation may precede the worker's next heartbeat; charge its observed pages once. */
+export async function reconcileStoppedCloudSeoCrawlPages(attempt: CloudGrowthAttempt, observedPages: number) {
+    return inTx(async tx => {
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: attempt.accountId, runIds: [attempt.runId] });
+        const run = await tx.automationRun.findFirst({ where: {
+            id: attempt.runId, accountId: attempt.accountId, cloudJobKind: 'seo_crawl',
+            claimedByWorkerId: attempt.workerId, attempt: attempt.attempt,
+            state: { in: ['cancelled', 'failed', 'succeeded', 'outcome_uncertain'] },
+        }, select: { cloudGrowthTarget: true, cloudGrowthUsageReservation: true } });
+        if (!run?.cloudGrowthUsageReservation) return false;
+        const reservation = crawlReservation.parse(run.cloudGrowthUsageReservation);
+        const target = readCloudSeoCrawlTarget(run.cloudGrowthTarget);
+        if (!target || target.maxPages !== reservation.reservedPages || !Number.isSafeInteger(observedPages)
+            || observedPages < 0 || observedPages > reservation.reservedPages) return false;
+        const event = await tx.automationRunEvent.findFirst({ where: {
+            runId: attempt.runId, type: 'seo_crawl_progress',
+        }, select: { id: true } });
+        if (!event) return false;
+        if (observedPages <= reservation.usedPages) return true;
+        const delta = observedPages - reservation.usedPages;
+        if (!await addSettledHostedUsageBucketInTx(tx, { ownerKind: reservation.ownerKind,
+            ownerId: reservation.ownerId, period: reservation.period, accountId: attempt.accountId,
+            metric: 'growth_crawl_pages', units: delta })) return false;
+        await tx.automationRun.update({ where: { id: attempt.runId }, data: {
+            cloudGrowthUsageReservation: { ...reservation, usedPages: observedPages },
+        } });
+        await tx.automationRunEvent.update({ where: { id: event.id }, data: {
+            payload: { pagesVisited: observedPages },
+        } });
+        return true;
+    }, { isolationLevel: 'ReadCommitted', transactionClass: 'hosted-growth-usage' });
+}
+
 /** Call inside the transaction that changes the Run's lease or terminal state. */
 export async function settleCloudGrowthOccurrenceUsageInTx(
     tx: Tx, runId: string, accountId: string, settled: boolean,
@@ -96,13 +129,20 @@ export async function settleCloudGrowthOccurrenceUsageInTx(
     if (crawl) await tx.automationRunEvent.create({ data: {
         runId, type: 'seo_crawl_progress', payload: { pagesVisited: crawl.usedPages },
     } });
-    await tx.automationRun.update({ where: { id: runId }, data: { cloudGrowthUsageReservation: prismaRuntime.DbNull } });
+    // The terminal Run keeps this bounded charge receipt for a worker aborted after the last heartbeat.
+    if (!crawl) await tx.automationRun.update({ where: { id: runId }, data: {
+        cloudGrowthUsageReservation: prismaRuntime.DbNull,
+    } });
 }
 
 /** Account erasure already holds the exclusive Account fence, ahead of the FK cascade. */
 export async function releaseErasedAccountCloudGrowthUsageInTx(tx: Tx, accountId: string): Promise<void> {
     const runs = await tx.automationRun.findMany({ where: {
         accountId, cloudGrowthUsageReservation: { not: prismaRuntime.DbNull },
-    }, select: { id: true }, orderBy: { id: 'asc' } });
-    for (const { id } of runs) await settleCloudGrowthOccurrenceUsageInTx(tx, id, accountId, false);
+    }, select: { id: true, state: true }, orderBy: { id: 'asc' } });
+    for (const { id, state } of runs) {
+        if (state === 'queued' || state === 'claimed' || state === 'running') {
+            await settleCloudGrowthOccurrenceUsageInTx(tx, id, accountId, false);
+        }
+    }
 }

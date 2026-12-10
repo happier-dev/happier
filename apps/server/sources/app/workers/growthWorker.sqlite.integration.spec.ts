@@ -20,6 +20,7 @@ import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
+import { cancelAutomationRun } from '@/app/automations/automationRunService';
 import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { admitScheduledArtifactBlobInTx } from '@/app/artifacts/scheduledArtifactBlobCustody';
@@ -40,7 +41,8 @@ import { isVerifiedCloudGrowthJobKind, selectVerifiedCloudGrowthJob } from '@/ap
 import { runAutomationNow } from '@/app/automations/automationCrudService';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { claimNextCloudAutomationRun, settleCloudAutomationRun, startCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
-import { recordCloudSeoCrawlPageProgress, reserveCloudGrowthOccurrenceUsage } from '@/app/automations/automationCloudGrowthUsage';
+import { reconcileStoppedCloudSeoCrawlPages, recordCloudSeoCrawlPageProgress,
+    reserveCloudGrowthOccurrenceUsage } from '@/app/automations/automationCloudGrowthUsage';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
@@ -214,6 +216,49 @@ describe('Growth worker SQLite execution', () => {
                 && sql.includes('cloudGrowthUsageReservation'));
             expect(usageWrites.length).toBeGreaterThan(0);
             expect(usageWrites.length).toBeLessThanOrEqual(3);
+        } finally { harness.restoreEnv(); }
+    });
+
+    it('charges pages fetched before a Cloud crawl is cancelled ahead of its first heartbeat', async () => {
+        const expandedEnv = { ...env, HAPPIER_PLANS__CONFIG: env.HAPPIER_PLANS__CONFIG.replace(
+            '"growthCrawlPagesPerMonth":3', '"growthCrawlPagesPerMonth":8') };
+        harness.resetEnv({ HAPPIER_PLANS__CONFIG: expandedEnv.HAPPIER_PLANS__CONFIG });
+        await worker.stop();
+        worker = execution.startGrowthWorker({ env: expandedEnv });
+        try {
+            const owner = await account('pro');
+            const { siteId } = await cloudSite(owner.id);
+            const automation = await savedSeoAutomation(owner.id, seoTarget(siteId, 'http://93.184.216.34', 8));
+            const enteredSecondPage = deferred<void>();
+            vi.spyOn(http, 'request').mockImplementation(((options: http.RequestOptions, receive: (result: unknown) => void) => {
+                const request = Object.assign(new EventEmitter(), { end() {
+                    if (options.path === '/one') {
+                        enteredSecondPage.resolve();
+                        return;
+                    }
+                    const row = options.path === '/sitemap.xml'
+                        ? { status: 200, body: '<urlset><url><loc>http://93.184.216.34/one</loc></url></urlset>' }
+                        : options.path === '/' ? { status: 200, body: '<title>Home</title>' }
+                            : { status: 404, body: '' };
+                    receive(Object.assign(Readable.from([Buffer.from(row.body)]), {
+                        statusCode: row.status, headers: {},
+                    }));
+                } });
+                options.signal?.addEventListener('abort', () => request.emit('error', options.signal?.reason), { once: true });
+                return request;
+            }) as typeof http.request);
+            const { id } = await startSeoRun(owner.id, automation.id);
+            await enteredSecondPage.promise;
+            expect(await cancelAutomationRun({ accountId: owner.id, runId: id })).toMatchObject({ state: 'cancelled' });
+            await vi.waitFor(async () => {
+                expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 1 });
+            }, { timeout: 5_000 });
+            expect(await waitSeoRun(id)).toMatchObject({ state: 'cancelled' });
+            const run = await db.automationRun.findUniqueOrThrow({ where: { id },
+                select: { claimedByWorkerId: true, attempt: true } });
+            expect(await reconcileStoppedCloudSeoCrawlPages({ runId: id, accountId: owner.id,
+                workerId: run.claimedByWorkerId!, attempt: run.attempt }, 1)).toBe(true);
+            expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 1 });
         } finally { harness.restoreEnv(); }
     });
 
