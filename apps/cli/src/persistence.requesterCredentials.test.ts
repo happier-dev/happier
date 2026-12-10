@@ -99,6 +99,27 @@ describe('requester Session private credential custody', () => {
     expect(JSON.stringify(encodeRequesterCredentials(guest))).toBe(JSON.stringify(encodeStoredCredentials(guest)));
   });
 
+  it('round-trips the current key of a re-paired encrypted Account', () => {
+    const contentRoot = tweetnacl.randomBytes(32);
+    const recoveryLocator = tweetnacl.randomBytes(32);
+    const credentials: StoredCredentials = {
+      token: 'requester-fixture', refreshCredential: 'refresh-fixture',
+      encryption: { type: 'rotatedContent', contentRoot, recoveryLocator },
+    };
+    const wire = SessionRequesterBootstrapCredentialsV1Schema.parse(encodeRequesterCredentials(credentials));
+    const received = decodeStoredCredentials(wire);
+
+    expect(received?.encryption?.type).toBe('rotatedContent');
+    if (received?.encryption?.type !== 'rotatedContent') throw new Error('Requester lost its current Account key');
+    expect(Buffer.from(received.encryption.contentRoot).equals(Buffer.from(contentRoot))).toBe(true);
+    expect(Buffer.from(received.encryption.recoveryLocator).equals(Buffer.from(recoveryLocator))).toBe(true);
+    expect(received.refreshCredential).toBeUndefined();
+    expect(SessionRequesterBootstrapCredentialsV1Schema.safeParse({
+      ...wire, encryption: { publicKey: 'AA==', machineKey: 'AA==' },
+    }).success).toBe(false);
+    expect(encodeRequesterCredentials({ ...credentials, accountE2eeCustody: 'historical' })).toEqual({ token: credentials.token });
+  });
+
   it('rejects caller credential-path overrides and clears inherited requester custody from ordinary children', () => {
     expect(stripSessionControlEnvOverrides({ HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: '/forged',
       HAPPIER_SESSION_REQUESTER_SESSION_ID: 'forged', USER_SETTING: 'retained' })).toEqual({ USER_SETTING: 'retained' });

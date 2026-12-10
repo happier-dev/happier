@@ -1,4 +1,5 @@
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
+import { RotatedAccountContentCredentialV1Schema } from '../../account/encryptionMode.js';
 import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
 import { isMachineSetupNativeCodecActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -71,12 +72,13 @@ export const SessionRequesterBootstrapCredentialsV1Schema = lazyZodSchema(() => 
       publicKey: z.string().check(z.base64()),
       machineKey: z.string().check(z.base64()),
     })),
-}));
+    rotatedContent: z.optional(RotatedAccountContentCredentialV1Schema),
+}).check(z.refine((credentials) => !credentials.rotatedContent || !credentials.encryption)));
 
 // A retained recovery secret must fail the read instead of being stripped and
 // turning the credentials into a token-only sign-in.
 defineStoredReadProjection(SessionRequesterBootstrapCredentialsV1Schema, () => createStoredReadSchema(
-  z.extend(SessionRequesterBootstrapCredentialsV1Schema, { secret: z.optional(z.never()) }),
+  z.safeExtend(SessionRequesterBootstrapCredentialsV1Schema, { secret: z.optional(z.never()) }),
 ));
 
 /** Private Machine transport only. Never an Action input, output, or persisted metadata. */
@@ -795,9 +797,13 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
     purpose: projectRequesterAccountContextPurpose(input.purpose, authorization.binding.machineId), credentials: input.credentials,
     ...(input.invocation ? { invocation: input.invocation } : {}) });
   const mode = authorization.binding.accountEncryptionMode;
-  if (mode === 'plain' && plaintext.credentials.encryption
-    || mode === 'e2ee' && !plaintext.credentials.encryption
-    || mode === undefined) throw new Error('requester_account_mode_mismatch');
+  const hasAccountMaterial = Boolean(plaintext.credentials.encryption || plaintext.credentials.rotatedContent);
+  if (mode === 'e2ee' && !hasAccountMaterial) {
+    throw createActionExecuteFailureError({
+      ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,
+    });
+  }
+  if ((mode === 'plain' && hasAccountMaterial) || mode === undefined) throw new Error('requester_account_mode_mismatch');
   const sealed = sealInstallationContext({ ...input, plaintext,
     installationId: moveRecipient?.installationId ?? preparation?.controller.installationId ?? wake?.target.controller?.installationId ?? authorization.binding.installationId,
     machineId: moveRecipient?.machineId ?? preparation?.controller.machineId ?? wake?.target.controller?.machineId ?? authorization.binding.machineId,

@@ -137,6 +137,19 @@ describe('requester bootstrap installation confidentiality', () => {
       } });
     expect(await port.invoke({ action: childActionId, role: 'delete', input: childInput })).toMatchObject({ ok: true });
   });
+  it('refuses an encrypted Session requester without Account content material', () => {
+    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const target = { kind: 'machine', machineId: 'shared-machine' };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'session-admission', binding: {
+      accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: target.machineId, installationId: 'installation', accountEncryptionMode: 'e2ee',
+      actionId: 'session.spawn_new', requestId: 'create-session', requestEnvelopeDigest: 'a'.repeat(43), target,
+    } });
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, credentials: { token: 'requester-fixture' },
+      purpose: { kind: 'external_action' }, installationPublicKey: receiver.publicKey, randomBytes: tweetnacl.randomBytes }))
+      .toThrow(expect.objectContaining({ code: 'requester_account_material_unavailable', effectAttempted: false }));
+  });
+
   it.each(['plain', 'e2ee'] as const)('retains one private Session defaults selection under its exact requester admission (%s)', accountEncryptionMode => {
     const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
     const target = { kind: 'machine' as const, machineId: 'shared-machine' };

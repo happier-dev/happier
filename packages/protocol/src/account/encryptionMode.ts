@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 
+import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
 import { AccountPqEnrollmentFactsV1Schema, AccountPqEnrollmentKeyFieldsV1Schema } from '../crypto/accountPqEnrollment.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
@@ -10,6 +11,11 @@ import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connected
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
 
 export const ACCOUNT_MODE_DOWNGRADE_UNVERIFIED = 'account_mode_downgrade_unverified' as const;
+
+export const RotatedAccountContentCredentialV1Schema = lazyZodSchema(() => z.strictObject({
+  contentRoot: z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32)),
+  recoveryLocator: z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32)),
+}));
 
 export const AccountEncryptionModeResponseSchema = lazyZodSchema(() => z.strictObject({
   mode: AccountEncryptionModeSchema,

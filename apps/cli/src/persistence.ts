@@ -1,6 +1,7 @@
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 /**
@@ -665,10 +666,7 @@ const credentialsSchema = lazyZodSchema(() => z.object({
     machineKey: z.string().check(z.base64()),
     contentRoot: z.optional(z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32))),
   })),
-  rotatedContent: z.optional(z.strictObject({
-    contentRoot: z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32)),
-    recoveryLocator: z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32)),
-  })),
+  rotatedContent: z.optional(RotatedAccountContentCredentialV1Schema),
   /** This computer's own reclassification of its keys; absent means active. */
   custody: z.optional(z.literal('historical')),
 }).check(z.refine((value) => !value.rotatedContent || (!value.secret && !value.encryption && !value.recoveryLocator))))
@@ -872,9 +870,13 @@ export function encodeStoredCredentials(credentials: StoredCredentials): z.infer
  * Home-signed Account mode. A recovery secret leaves as the Account content key
  * it derives: the secret signs in as the Account and survives sign-out.
  */
-export function encodeRequesterCredentials(credentials: StoredCredentials): Pick<ReturnType<typeof encodeStoredCredentials>, 'token' | 'encryption'> {
+export function encodeRequesterCredentials(credentials: StoredCredentials): Pick<ReturnType<typeof encodeStoredCredentials>, 'token' | 'encryption' | 'rotatedContent'> {
   if (readAccountE2eeCustody(credentials) !== 'active') return { token: credentials.token };
   let contentKey = credentials.encryption;
+  if (contentKey?.type === 'rotatedContent') {
+    const { token, rotatedContent } = encodeStoredCredentials(credentials);
+    return { token, rotatedContent };
+  }
   if (contentKey?.type === 'legacy') {
     const machineKey = resolveAccountContentSecretKey(contentKey);
     contentKey = { type: 'dataKey', publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, machineKey };

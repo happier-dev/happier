@@ -6,7 +6,7 @@ export { deliverExternalActionRequest } from './deliverExternalActionRequest';
 import { isProjectCheckoutRemovalActionIdV1, isProjectSessionDefaultsPreparationReadActionIdV1, isReviewAgentRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { SCM_WORKTREE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
 import { PROJECT_DEFINITION_ACTION_IDS, isRequesterProjectDefinitionActionIdV1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
-import { projectActionFailureCauseV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type ExternalActionHeaderRefusal, refuseExternalActionHeaders } from './externalActionHeaderRefusal';
 import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
@@ -1177,6 +1177,19 @@ type PendingSessionResumePreparation = OriginalAccountActionPreparation | 'pendi
 export function dispatchOriginalAccountAction(input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly: true }>): Promise<ActionExecuteResult | null>;
 export function dispatchOriginalAccountAction(input: OriginalAccountActionInput): Promise<ActionExecuteResult>;
 /** Original Account/terminal delivery enters Home before a retained guest can accept it. */
+function projectRequesterSealFailure(error: unknown, signal?: AbortSignal): ActionExecuteFailure {
+  if (isExternalActionRequestAbort(error, signal)) {
+    return { ok: false, errorCode: 'cancelled', error: 'cancelled', effectAttempted: false };
+  }
+  const refusal = parseActionExecuteFailure(error);
+  if (refusal) return refusal;
+  const phase = 'dispatch.requester_context_seal';
+  const code = readActionErrorCodeV1(error);
+  if (!code) refuseExternalActionPhase(phase, undefined, error);
+  const errorCode = code ?? 'internal_error';
+  return { ok: false, errorCode, error: errorCode, effectAttempted: false, failureCause: projectActionFailureCauseV1(error, phase) };
+}
+
 export async function dispatchOriginalAccountAction(input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true }>): Promise<ActionExecuteResult | null> {
   const prepared = await prepareOriginalAccountAction(input);
   return prepared && 'deliver' in prepared ? await prepared.deliver() : prepared;
@@ -1776,7 +1789,7 @@ async function prepareOriginalAccountAction(
         if (!await isCurrent()) return fail('target_unavailable', 'dispatch.workflow_authorization.currentness');
         body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1,
           machineId: root.machineId, envelope, executionAuthorization: authorization });
-      } catch (error) { return parseActionExecuteFailure(error) ?? fail('content_unavailable'); }
+      } catch (error) { return projectRequesterSealFailure(error, input.signal); }
     }
   } else if (telemetryRead && input.target.kind === 'machine' || linkCarrierDispatch && input.target.kind === 'machine' || scopedController || machine && access && (foreign || requiresMachineProof)) {
     const serverIdentityId = input.serverIdentityId;
@@ -1928,7 +1941,7 @@ async function prepareOriginalAccountAction(
         }
         admittedBody = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: destinationId, envelope,
           executionAuthorization: authorization });
-      } catch (error) { return parseActionExecuteFailure(error) ?? fail('content_unavailable'); }
+      } catch (error) { return projectRequesterSealFailure(error, signal); }
       const deliveryHeaders = signUsageRequest
         ? await signUsageRequest(`${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`, admittedBody) : headers;
       if (!deliveryHeaders) return fail('admission_unavailable', 'dispatch.usage_collector_signature');
@@ -2116,7 +2129,7 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
         requesterAccountContext: sealed.requesterAccountContext,
       };
     } catch (error) {
-      return parseActionExecuteFailure(error) ?? fail('content_unavailable');
+      return projectRequesterSealFailure(error, input.signal);
     }
   }
   const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: root.machineId,
