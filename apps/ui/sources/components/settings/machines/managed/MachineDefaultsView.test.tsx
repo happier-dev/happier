@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachineRetentionDefaultsV1 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
 import { MachineRetentionDefaultsV1Schema } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1, CloudMachineDefaultAccessV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { z } from 'zod/mini';
 
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
@@ -24,6 +25,7 @@ const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
   creationEnabled: true,
   creationWrites: [] as boolean[],
+  confirm: vi.fn<import('@/modal').IModal['confirm']>(),
 }));
 
 installSettingsViewCommonModuleMocks({
@@ -43,7 +45,17 @@ installSettingsViewCommonModuleMocks({
     };
   },
   storage: 'real',
+  modal: async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({ spies: { confirm: state.confirm } }).module;
+  },
 });
+
+// The Protocol build activation is an external input to the Settings presentation.
+const writerActivation = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+  get pqcWriterActivationEnabled() { return writerActivation.enabled; },
+}));
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -58,6 +70,11 @@ let home: string;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let concurrentCategoryWrite = false;
 
+// Native Worklets is loaded by the reorder controls in the shared Settings tree.
+vi.mock('react-native-worklets', () => ({
+  scheduleOnRN: (callback: (...args: unknown[]) => void, ...args: unknown[]) => callback(...args),
+}));
+
 // Platform boundary: the device class decides between the in-place rows and the phone push.
 vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/utils/platform/responsive')>()),
@@ -66,6 +83,8 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
 
 beforeEach(async () => {
   await harness.reset();
+  writerActivation.enabled = false;
+  state.confirm.mockReset();
   resetScopedHomeActionExecutorsForTests();
   await loadSyncSingletonForTests();
   home = await harness.addHome({ name: 'Build', serverUrl: 'https://build.example', serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true });
@@ -148,6 +167,56 @@ function detailOf(screen: Awaited<ReturnType<typeof render>>, testID: string): u
 }
 
 describe('MachineDefaultsView', () => {
+  it('saves Restricted inline and requires confirmation to return to Full', async () => {
+    writerActivation.enabled = true;
+    const path = ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1;
+    let stored: MachineAccessClassV1 = 'full';
+    harness.answer(home, path, { select: () => ({ body: { cloudMachineDefaultAccess: stored } }) });
+    harness.answer(home, `PUT ${path}`, { select: input => {
+      stored = CloudMachineDefaultAccessV1Schema.parse(input).cloudMachineDefaultAccess;
+      return { body: { cloudMachineDefaultAccess: stored } };
+    } });
+    const screen = await render();
+    const selectId = 'settings.machineDefaults.cloudAccess.select';
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId(`${selectId}.trigger`)?.props.accessibilityLabel).toContain('Full');
+    });
+    const selectAccess = async (choice: MachineAccessClassV1) => {
+      // This harness renders the Settings sheet without the app's overlay portal.
+      const menu = screen.findAll(node => node.props?.testID === selectId
+        && Array.isArray(node.props.items) && typeof node.props.onSelect === 'function')[0];
+      expect(menu).toBeDefined();
+      expect(menu!.props.items).toContainEqual(expect.objectContaining({ id: choice }));
+      await act(async () => menu!.props.onSelect(choice));
+    };
+    await selectAccess('restricted');
+    await waitForHomeGovernance(() => {
+      expect(stored).toBe('restricted');
+      expect(screen.findByTestId(`${selectId}.trigger`)?.props.accessibilityLabel).toContain('Restricted');
+    });
+    expect(state.confirm).not.toHaveBeenCalled();
+
+    state.confirm.mockResolvedValueOnce(false);
+    await selectAccess('full');
+    expect(state.confirm).toHaveBeenCalledTimes(1);
+    expect(stored).toBe('restricted');
+
+    state.confirm.mockResolvedValueOnce(true);
+    await selectAccess('full');
+    await waitForHomeGovernance(() => {
+      expect(stored).toBe('full');
+      expect(screen.findByTestId(`${selectId}.trigger`)?.props.accessibilityLabel).toContain('Full');
+    });
+  });
+
+  it('omits the cloud access preference until Restricted enrollment is active', async () => {
+    const path = ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1;
+    harness.answer(home, path, { body: { cloudMachineDefaultAccess: 'full' } });
+    const screen = await render();
+    expect(screen.findByTestId('settings.machineDefaults.cloudAccess')).toBeNull();
+    expect(harness.requestsFor(path)).toHaveLength(0);
+  });
+
   it('names declared provisioner kinds without a controller or a live catalog answer', async () => {
     const screen = await render();
     const local = screen.findAll(node => node.props?.testID === 'settings.machineDefaults.local.header'

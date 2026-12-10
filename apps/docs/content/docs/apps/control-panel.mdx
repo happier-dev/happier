@@ -151,6 +151,13 @@ The Coder guest needs a POSIX shell. Template presets can fill in parameters. Re
 
 ### Cloud machines
 
+Eligible new cloud machines start with **Full** account access in the 0.3
+development build. When Restricted enrollment is available, open **Settings →
+Machines → Machine defaults** and choose **Restricted** under **Account access
+for new cloud Machines**. A Restricted machine never holds your account key.
+Its runs use scoped grants. Switching back to **Full** asks you to confirm.
+To change access for a machine you already have, pair it again.
+
 Hetzner, DigitalOcean Droplets, Fly Machines, and Cua BYOC require a selected cloud account. DigitalOcean creation runs from a native app with SSH support (browser SSH bootstrap is unavailable).
 
 - **Hetzner and DigitalOcean**: stopped [Hetzner servers](https://docs.hetzner.com/cloud/billing/faq/) and [DigitalOcean Droplets](https://docs.digitalocean.com/products/droplets/details/pricing/) continue to incur compute charges; native prices keep their original currency and billing unit.
