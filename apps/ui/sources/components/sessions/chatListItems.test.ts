@@ -1,6 +1,8 @@
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { describe, expect, it } from 'vitest';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { AgentTextMessage, Message, ToolCall } from "@happier-dev/session-core/messages";
+import { buildTurnChangeSetDiffInput } from '../../../../cli/src/agent/tools/diff/buildTurnChangeSetDiffInput';
 import { buildChatListItems, buildChatListItemsCached } from './chatListItems';
 
 function buildPending(params: {
@@ -899,29 +901,27 @@ describe('buildChatListItemsCached', () => {
                 localId: null,
                 createdAt: 2,
                 name: 'Diff',
-                input: {
-                    unified_diff: [
-                        'diff --git a/apps/ui/a.ts b/apps/ui/a.ts',
-                        '--- a/apps/ui/a.ts',
-                        '+++ b/apps/ui/a.ts',
-                        '@@ -1,1 +1,1 @@',
-                        '-old',
-                        '+new',
-                    ].join('\n'),
-                    _happier: {
-                        sessionChangeScope: 'turn',
+                input: buildTurnChangeSetDiffInput({
+                    source: { protocol: 'native', agent: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex },
+                    rawToolName: 'CodexDiff',
+                    turnChangeSet: {
                         turnId: 'turn-1',
                         sessionId: 'session-1',
                         provider: 'codex',
-                        source: 'canonical_diff_tool',
-                        confidence: 'exact',
-                        turnStatus: 'completed',
-                        seqRange: {
-                            startSeqInclusive: 1,
-                            endSeqInclusive: 2,
-                        },
+                        status: 'completed',
+                        derivedAt: 2,
+                        seqRange: { startSeqInclusive: 1, endSeqInclusive: 2 },
+                        files: [{
+                            filePath: 'apps/ui/a.ts',
+                            changeKind: 'modified',
+                            provider: 'codex',
+                            source: 'canonical_diff_tool',
+                            confidence: 'exact',
+                            oldText: 'old\n',
+                            newText: 'new\n',
+                        }],
                     },
-                },
+                }),
             }),
         ];
         const messagesById = Object.fromEntries(messages.map((m) => [m.id, m]));
