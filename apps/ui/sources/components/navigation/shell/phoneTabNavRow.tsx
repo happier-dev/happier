@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { sessionListStyles } from '@/components/sessions/shell/sessionListStyles';
+import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 
 /**
@@ -45,10 +46,11 @@ export function usePhoneTabNavRow(): PhoneTabNavRow | null {
  */
 export function PhoneTabNavRowLine(props: Readonly<{ testID: string; controls?: React.ReactNode }>) {
   const navRow = usePhoneTabNavRow();
+  const launcherReservePx = useSideChatLauncherReservePx();
   if (!navRow) return null;
   return (
     <View style={[sessionListStyles.searchChrome, PHONE_TAB_HEAD_EDGE_STYLE]}>
-      <View testID={props.testID} style={sessionListStyles.searchChromeControlsRow}>
+      <View testID={props.testID} style={[sessionListStyles.searchChromeControlsRow, { marginRight: launcherReservePx }]}>
         <View style={sessionListStyles.searchChromeTitleSlot}>{navRow.leading}</View>
         {props.controls}
         {navRow.trailing}
