@@ -17,8 +17,8 @@ import type { PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/libra
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { CurrentCursorResponseSchema } from '@happier-dev/protocol/changes';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import type { Socket } from 'socket.io-client';
-import { createArtifactBodyUpdateFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import {
   PROMPT_LIBRARY_ROWS_ROUTE_V1,
   PromptLibraryCatalogKeyV1Schema,
@@ -29,11 +29,14 @@ import {
 import {
   ProjectAccountOrganizationV1Schema,
   ProjectAccountRowMutationRequestV1Schema,
+  ProjectAccountRowReadRequestV1Schema,
+  ProjectAccountRowReadResponseV1Schema,
   PROJECT_ACCOUNT_ROWS_ROUTE_V1,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
+  createHydratedPlainMachineFixture,
   createMachineFixture,
   createPlainMachineRowFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
@@ -55,6 +58,7 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
   configureConnectedServerSocketBoundary,
@@ -196,31 +200,24 @@ const fact = (id: string, text: string): MemoryFactV1 => ({
   sourceSessionRef: null,
 });
 
-function selectSummaryDaemon(
+async function selectSummaryDaemon(
   homeId: string,
   serverIdentityId: string,
   accountId = 'account-a',
   machineId = 'memory-machine',
 ) {
-  const machine = createMachineFixture({
+  const machine = createHydratedPlainMachineFixture({
     id: machineId,
-    activeAt: Date.now(),
+    accountId,
+    machine: { activeAt: Date.now(), presenceProtocolVersion: 1 },
   });
   // Real inventory refresh must retain the same explicitly selected daemon.
   homes.answer(homeId, '/v1/machines', {
-    body: [createPlainMachineRowFixture({ id: machine.id, accountId })],
+    body: [createPlainMachineRowFixture({ id: machine.id, accountId, machine })],
   });
+  await publishMachineInventoryForTest({ serverId: homeId, accountId }, [machine]);
   storage.setState((state) => ({
     isDataReady: true,
-    ...(homeId === serverId ? { machines: { [machine.id]: machine } } : {}),
-    machineListByServerId: {
-      ...state.machineListByServerId,
-      [homeId]: [machine],
-    },
-    machineListStatusByServerId: {
-      ...state.machineListStatusByServerId,
-      [homeId]: 'idle',
-    },
     settings: {
       ...state.settings,
       machineAdministrationTargetsLocalV1: {
@@ -309,7 +306,12 @@ async function deliverMemoryBodyUpdate(ref: PromptDocArtifactRefV1) {
   const cursorResponse = await boundary.handle('/v2/cursor');
   if (!cursorResponse?.ok) throw new Error('Expected the committed Home Account cursor');
   const { cursor } = CurrentCursorResponseSchema.parse(await cursorResponse.json());
-  const packet = createArtifactBodyUpdateFixture(row, cursor);
+  const packet = UpdateContainerSchema.parse({
+    id: `account-change-${cursor}`,
+    seq: cursor,
+    createdAt: row.updatedAt,
+    body: { t: 'account-change', changeKinds: ['artifact'], entityIds: [row.id], artifactKinds: ['memory_doc.v1'] },
+  });
   const home = getServerProfileById(ref.serverId ?? serverId);
   if (!home) throw new Error('Expected the qualified Memory Home');
   // Sync uses Socket.onAny. Deliver through that real network listener on this exact Home.
@@ -984,7 +986,7 @@ it('keeps an honest error with Retry when the chosen Memory Machine fails to ans
     'https://memory-body.test',
     'srv_memory_body',
   );
-  selectSummaryDaemon(serverId, 'srv_memory_body');
+  await selectSummaryDaemon(serverId, 'srv_memory_body');
   await sync.refreshMachines();
   machineRpc.mockRejectedValue(new Error('daemon failed'));
   const screen = await renderDocument(ref);
@@ -1008,7 +1010,7 @@ it('says it is offline once and keeps the retained facts, instead of an error wi
     'https://memory-body.test',
     'srv_memory_body',
   );
-  selectSummaryDaemon(serverId, 'srv_memory_body');
+  await selectSummaryDaemon(serverId, 'srv_memory_body');
   await sync.refreshMachines();
   machineRpc.mockRejectedValue(new Error('daemon failed'));
   await act(async () =>
@@ -1114,7 +1116,7 @@ it('shows unavailable counts instead of a permanent skeleton when the selected d
     'https://memory-body.test',
     'srv_memory_body',
   );
-  selectSummaryDaemon(serverId, 'srv_memory_body');
+  await selectSummaryDaemon(serverId, 'srv_memory_body');
   await sync.refreshMachines();
   machineRpc.mockReturnValue(new Promise(() => {}));
   const screen = await renderDocument(ref);
@@ -1137,7 +1139,7 @@ it('keeps last-known counts for the same document and preparation basis while a 
     'https://memory-body.test',
     'srv_memory_body',
   );
-  selectSummaryDaemon(serverId, 'srv_memory_body');
+  await selectSummaryDaemon(serverId, 'srv_memory_body');
   await sync.refreshMachines();
   const response = summaryStatus(ref, { headerVersion: 1, bodyVersion: 1 });
   const initial = {
@@ -1192,7 +1194,7 @@ it('keeps last-known counts for the same document and preparation basis while a 
 it('reads summary status only for a changed Account, custody, target, scope or document identity', async () => {
   const ref = await seedDocument({ v: 1, index: [fact('one', 'One')], topics: [] });
   await setServerProfileIdentityForUrl('https://memory-body.test', 'srv_memory_body');
-  selectSummaryDaemon(serverId, 'srv_memory_body');
+  await selectSummaryDaemon(serverId, 'srv_memory_body');
   await sync.refreshMachines();
   const document = await renderHook(() => useMemoryDocument({ ref, serverId }));
   await settled(() => expect(document.getCurrent().status).toBe('ready'));
@@ -1248,7 +1250,7 @@ it('reads summary status only for a changed Account, custody, target, scope or d
 it('owns last-known counts in the summary reader and retires them with Account custody', async () => {
   const ref = await seedDocument({ v: 1, index: [fact('one', 'One')], topics: [] });
   await setServerProfileIdentityForUrl('https://memory-body.test', 'srv_memory_body');
-  selectSummaryDaemon(serverId, 'srv_memory_body');
+  await selectSummaryDaemon(serverId, 'srv_memory_body');
   await sync.refreshMachines();
   const document = await renderHook(() => useMemoryDocument({ ref, serverId }));
   await settled(() => expect(document.getCurrent().status).toBe('ready'));
@@ -1276,7 +1278,7 @@ it('owns last-known counts in the summary reader and retires them with Account c
 it('does not present one Machine coverage count while its replacement Machine status is pending', async () => {
   const ref = await seedDocument({ v: 1, index: [fact('one', 'One')], topics: [] });
   await setServerProfileIdentityForUrl('https://memory-body.test', 'srv_memory_body');
-  selectSummaryDaemon(serverId, 'srv_memory_body');
+  await selectSummaryDaemon(serverId, 'srv_memory_body');
   await sync.refreshMachines();
   const document = await renderHook(() => useMemoryDocument({ ref, serverId }));
   await settled(() => expect(document.getCurrent().status).toBe('ready'));
@@ -1469,6 +1471,15 @@ function serveProjectContext(
     promptStack: entries,
   });
   let revision = 4;
+  homes.answer(serverId, 'POST ' + PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/read', {
+    select: (input) => {
+      expect(ProjectAccountRowReadRequestV1Schema.parse(input).key).toEqual(key);
+      const { rows } = createPlainProjectAccountRowListFixture({ organizations: [{ key, value, revision }] });
+      const row = rows.find((candidate) => candidate.key.kind === 'project-organization');
+      if (!row) throw new Error('Expected the canonical Project organization row');
+      return { body: ProjectAccountRowReadResponseV1Schema.parse({ status: 'present', row }) };
+    },
+  });
   homes.answer(serverId, 'POST ' + PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/list', {
     select: () => ({
       body: createPlainProjectAccountRowListFixture({
@@ -1803,7 +1814,7 @@ describe('MemoryDocumentBody', () => {
         metadata: { ...base.metadata, work: { memoryEnabled: true } },
       });
       storage.getState().applySessions([session]);
-      selectSummaryDaemon(serverId, 'srv_memory_body');
+      await selectSummaryDaemon(serverId, 'srv_memory_body');
       machineRpc.mockResolvedValue(
         summaryStatus(ref, {
           headerVersion: stored.headerVersion,
@@ -1848,7 +1859,7 @@ describe('MemoryDocumentBody', () => {
       );
       await screen.unmount();
       machineRpc.mockClear();
-      selectSummaryDaemon(foreignHome, 'srv_foreign_memory', 'foreign-a');
+      await selectSummaryDaemon(foreignHome, 'srv_foreign_memory', 'foreign-a');
       const page = await renderScreen(
         <InjectedAuthProvider credentials={connection.credentials}>
           <MemoryDocumentScreen
