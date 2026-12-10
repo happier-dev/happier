@@ -62,7 +62,7 @@ import {
   type RetainedManagedProviderAuthorizationCurrentnessCheck,
 } from '../sessions/retainedManagedProviderPolicy';
 import { projectProviderRuntimeBindingBasis } from './runtimeBindingBasis';
-import { admitRuntimeProviderSavedSecret, providerSavedSecretAdmissionError, resolveRuntimeProviderCredential, type RuntimeProviderSavedSecretAdmission } from './runtimeCredential';
+import { admitRuntimeProviderSavedSecret, providerSavedSecretAdmissionError, readProviderLaunchCredentialRedactionValues, resolveRuntimeProviderCredential, type RuntimeProviderSavedSecretAdmission } from './runtimeCredential';
 import { bindExternalBackgroundTaskBrokerRequest, createHeaderlessBackgroundTaskCredentialLease } from '../broker/backgroundTaskExternalRequest';
 import type { BackgroundTaskBrokerRequest } from '../broker/backgroundTaskRequest';
 import { createSavedSecretMaterializerFromSnapshotV1, type SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
@@ -127,20 +127,6 @@ export function filterSuppressedConnectedServiceBindings(input: Readonly<{
       : ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId }),
     suppressedServiceIds: Object.freeze(suppressedServiceIds),
   };
-}
-
-function renderCredential(
-  value: string,
-  transport: Pick<NonNullable<AgentProviderBindingResolvedFacts['runtimeCredentialTransport']>, 'destination'> | null,
-): readonly string[] {
-  if (!transport) return [value];
-  const format = transport.destination.format;
-  const rendered = format === 'raw'
-    ? value
-    : format === 'bearer'
-      ? `Bearer ${value}`
-      : format.template.replace('{secret}', value);
-  return rendered === value ? [value] : [value, rendered];
 }
 
 export type ProviderSpawnMaterializationResult =
@@ -265,14 +251,13 @@ export function createProviderSpawnAuthorizationAttempt<
     redactionLease = (input.createRedactionLease ?? createProviderRedactionLease)({
       values: [
         ...(params.credential.kind === 'apiKey'
-          ? [...renderCredential(
+          ? [...readProviderLaunchCredentialRedactionValues(
               params.credential.value,
               params.binding.runtimeCredentialTransport,
-            ), ...(params.credential.additionalCredentials ?? []).flatMap(credential => renderCredential(
+            ), ...(params.credential.additionalCredentials ?? []).flatMap(credential => readProviderLaunchCredentialRedactionValues(
               credential.value, params.binding.runtimeCredentialTransport?.additionalCredentials?.find(row => row.slotId === credential.slotId) ?? null,
             ))]
           : []),
-        ...Object.values(params.binding.endpoint.publicHeaders).filter((value) => value.length > 0),
       ],
     });
     try {

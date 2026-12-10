@@ -68,6 +68,7 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
   expectedAccountsByPurposeKey?: ReadonlyMap<string, QualifiedConnectedAccountRef>;
   credentialFileScope?: CredentialFileScope;
   retainCredentialFileCleanup?(cleanup: ManagedServiceCredentialFileCleanup): void;
+  observeMaterializationSecretValues?(values: readonly string[]): void;
 }>): Promise<Readonly<{
   env: Readonly<Record<string, string>>;
   unsetEnvKeys: readonly string[];
@@ -141,6 +142,7 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
           : {}),
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
         expectedAccount,
+        observeMaterializationSecretValues: input.observeMaterializationSecretValues,
         request: Object.freeze({
           kind: 'environment' as const,
           keys: Object.freeze([use.environmentKey]),
@@ -160,6 +162,7 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
           : {}),
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
         expectedAccount,
+        observeMaterializationSecretValues: input.observeMaterializationSecretValues,
         request: Object.freeze({
           kind: 'files' as const,
           fileIds: Object.freeze([use.fileId]),

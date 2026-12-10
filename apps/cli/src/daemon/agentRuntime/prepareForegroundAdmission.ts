@@ -1349,9 +1349,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
               Object.freeze({});
             let sensitiveEnvironmentVariableNames: readonly string[] =
               Object.freeze([]);
-            // Credentials a Connected Account materializer wrote into the runtime home: not in the
-            // environment, so the runner learns them as values.
-            let transcriptSecretValues: readonly string[] = Object.freeze([]);
+            // Carry the materializers' admitted secrets through the private foreground claim.
+            let transcriptSecretValues: readonly string[] = activeProviderLaunch?.additionalRedactionValues ?? [];
             if (request.profileId) {
               const exactProfileSnapshot = readExactProfileSnapshot();
               if (!exactProfileSnapshot) {
@@ -1563,8 +1562,12 @@ export async function prepareForegroundAgentRuntimeAdmission(
                   'Foreground Connected Account launch authority is unavailable',
                 );
               }
+              const launchSecretValues = new Set<string>();
               const launchEnvironment =
                 await materializeQualifiedConnectedAccountLaunchUses({
+                  observeMaterializationSecretValues: values => {
+                    for (const value of values) launchSecretValues.add(value);
+                  },
                   connectedAccountsOwner,
                   credentialFileOwner:
                     lease.registry.resolveManagedServiceCredentialFileOwner?.(),
@@ -1595,26 +1598,19 @@ export async function prepareForegroundAgentRuntimeAdmission(
                     });
                   },
                 });
-              if (Object.keys(launchEnvironment.env).length > 0) {
-                const redaction = registerSensitiveDiagnosticValues(
-                  Object.values(launchEnvironment.env),
-                );
+              if (launchSecretValues.size > 0) {
+                transcriptSecretValues = Object.freeze([...new Set([...transcriptSecretValues, ...launchSecretValues])]);
+                const redaction = registerSensitiveDiagnosticValues([...launchSecretValues]);
                 connectedServiceLaunchScope.register({
                   onFailure: () => redaction.close(),
                   onExit: () => redaction.close(),
                 });
-                connectedServiceEnvironment = Object.freeze({
-                  ...connectedServiceEnvironment,
-                  ...launchEnvironment.env,
-                });
-                sensitiveEnvironmentVariableNames = Object.freeze([
-                  ...new Set([
-                    ...sensitiveEnvironmentVariableNames,
-                    ...Object.keys(launchEnvironment.env),
-                  ]),
-                ]);
                 ownsConnectedServiceLaunchScope = true;
               }
+              connectedServiceEnvironment = Object.freeze({
+                ...connectedServiceEnvironment,
+                ...launchEnvironment.env,
+              });
               connectedServiceUnsetEnvironmentVariableNames = Object.freeze([
                 ...connectedServiceUnsetEnvironmentVariableNames,
                 ...launchEnvironment.unsetEnvKeys,
@@ -1687,14 +1683,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
               connectedServiceLaunchScope.register({ onFailure: materialized.cleanupOnFailure ?? (() => {}),
                 onExit: materialized.cleanupOnExit ?? (() => {}) });
               if (materialized.agentLaunchMaterials) agentLaunchMaterials = materialized.agentLaunchMaterials;
-              connectedServiceRedactionLease.add([
-                ...Object.values(materialized.env), ...Object.values(materialized.agentLaunchMaterials?.environment ?? {}),
-                ...(materialized.secretValues ?? []),
-              ]);
+              connectedServiceRedactionLease.add(materialized.secretValues ?? []);
               transcriptSecretValues = Object.freeze([...new Set([...transcriptSecretValues, ...(materialized.secretValues ?? [])])]);
-              sensitiveEnvironmentVariableNames = Object.freeze([
-                ...new Set([...sensitiveEnvironmentVariableNames, ...Object.keys(materialized.env)]),
-              ]);
               connectedServiceEnvironment = Object.freeze({ ...connectedServiceEnvironment, ...materialized.env });
               connectedServiceUnsetEnvironmentVariableNames = Object.freeze([
                 ...connectedServiceUnsetEnvironmentVariableNames, ...(materialized.unsetEnvKeys ?? []),

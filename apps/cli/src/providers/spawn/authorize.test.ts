@@ -1,4 +1,8 @@
 import { logger } from '@/ui/logger';
+import { CODEBUDDY_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/codebuddy/src/agent/providerBinding/adapter';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { buildDurableOutboundSessionMessagePayload } from '@/api/session/client/transport/outboundSessionMessagePayload';
+import { beginSessionLaunchSecretRedaction } from '@/plugins/runtime/providerBindings/runtimeDiagnosticRedaction';
 import { rmSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -130,6 +134,55 @@ function authorization(): ExternalProviderSpawnAuthorization {
 
 
 describe('provider spawn authorization lifecycle', () => {
+  it('stores CodeBuddy public switch values verbatim and masks the acquired bearer in a Hosted Session', async () => {
+    const initial = authorization();
+    const prepared = CODEBUDDY_PROVIDER_BINDING_ADAPTER_V1.prepare();
+    const bearer = 'synthetic-codebuddy-bearer';
+    const protectedValue = 'explicitly-protected-provider-value';
+    const attempt = createProviderSpawnAuthorizationAttempt({
+      initial: {
+        ...initial,
+        binding: { ...initial.binding, endpoint: { ...initial.binding.endpoint, publicHeaders: { 'x-fixture-feature': 'control-enabled' } } },
+        prepared,
+      },
+      resolveCredential: () => ({ ok: true, credential: { kind: 'apiKey', value: bearer } }),
+      materialize: async ({ binding, credential }) => ({
+        ...CODEBUDDY_PROVIDER_BINDING_ADAPTER_V1.materialize({ v: 1, binding, credential, prepared }),
+        additionalRedactionValues: [protectedValue],
+      }),
+      materializationBaseDir: tmpdir(),
+    });
+
+    try {
+      const result = await attempt.materializeAfterHooks();
+      if (!result.ok) throw new Error(result.error.code);
+      const environment = Object.fromEntries(result.materialization.providerEnvironmentOverlay.map(entry => [entry.name, entry.value ?? undefined]));
+      expect(environment.CODEBUDDY_DISABLE_PRODUCT_CACHE).toBe('1');
+      expect(environment.CODEBUDDY_AUTH_TOKEN).toBe(bearer);
+
+      runAddedHostedSession({ environment, workingDirectory: tmpdir(), end: () => {} }, () => {
+        const registration = beginSessionLaunchSecretRedaction(result.redactionLease.values());
+        try {
+          const message = 'start1end control-enabled';
+          const durable = (text: string) => buildDurableOutboundSessionMessagePayload({ mode: 'plain', ctx: null }, {
+            content: { role: 'agent', content: { type: 'acp', data: { type: 'message', message: text } } },
+            sessionId: 'session-codebuddy', localId: 'fixture-local-id',
+          }).payload;
+          expect(durable(`Bearer ${bearer} ${protectedValue}`)).toMatchObject({
+            t: 'plain', v: { content: { data: { message: '[redacted] [redacted]' } } },
+          });
+          expect(durable(message)).toMatchObject({
+            t: 'plain', v: { content: { data: { message } } },
+          });
+        } finally {
+          registration.close();
+        }
+      });
+    } finally {
+      attempt.cleanupOnFailure();
+    }
+  });
+
   it('retains native journals when the Session is committed after Provider authorization', async () => {
     const base = await mkdtemp(join(tmpdir(), 'happier-provider-late-session-'));
     const createAttempt = (sessionId?: string) => createProviderSpawnAuthorizationAttempt({
@@ -607,7 +660,7 @@ describe('provider spawn authorization lifecycle', () => {
     attempt.cleanupOnFailure();
   });
 
-  it('registers raw/rendered credentials and every Provider public-header value before materialization', async () => {
+  it('registers raw and rendered credentials before materialization', async () => {
     const base = authorization();
     const initial: ExternalProviderSpawnAuthorization = {
       ...base,
@@ -616,8 +669,8 @@ describe('provider spawn authorization lifecycle', () => {
         endpoint: {
           ...base.binding.endpoint,
           publicHeaders: {
-            'x-tenant': 'tenant-sensitive-value',
-            'x-routing': 'routing-sensitive-value',
+            'x-tenant': 'public-tenant-value',
+            'x-routing': 'public-routing-value',
           },
         },
       },
@@ -636,12 +689,7 @@ describe('provider spawn authorization lifecycle', () => {
     });
 
     await expect(attempt.materializeAfterHooks()).resolves.toMatchObject({ ok: true });
-    expect(observedValues).toEqual([expect.arrayContaining([
-      'secret-value',
-      'Bearer secret-value',
-      'tenant-sensitive-value',
-      'routing-sensitive-value',
-    ])]);
+    expect(observedValues).toEqual([['secret-value', 'Bearer secret-value']]);
     attempt.cleanupOnFailure();
   });
 

@@ -4875,11 +4875,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 params.sessionInput.bootstrap.resolveLateEnvironment;
             let resolvedLateEnvironmentValues:
                 Readonly<Record<string, string>> | null = null;
-            let resolvedLateSensitiveEnvironmentVariableNames:
-                readonly string[] = Object.freeze([]);
-            // Launch secrets the Agent can reach outside its environment: runtime-home credentials
-            // from the foreground admission and the credentials late Provider bindings substitute.
-            let resolvedLateLaunchSecretValues: readonly string[] = Object.freeze([]);
+            let resolvedLateLaunchSecretValues: readonly string[] = [];
             let resolvedLateSessionConnectedAccounts:
                 NonNullable<AgentSessionOpenRequest['connectedAccounts']>
                 | undefined;
@@ -5105,12 +5101,21 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     );
                     resolvedLateEnvironmentValues =
                         Object.freeze(lateEnvironment);
-                    resolvedLateSensitiveEnvironmentVariableNames =
-                        resolvedLateEnvironment
-                            .sensitiveEnvironmentVariableNames;
-                    resolvedLateLaunchSecretValues = Object.freeze([
+                    const sensitiveEnvironmentVariableNames = resolvedLateEnvironment.sensitiveEnvironmentVariableNames;
+                    if (new Set(sensitiveEnvironmentVariableNames).size !== sensitiveEnvironmentVariableNames.length) {
+                        throw new Error('Late Profile environment contains duplicate sensitive requirement names');
+                    }
+                    const sensitiveProfileValues = sensitiveEnvironmentVariableNames.map((name) => {
+                        const value = resolvedLateEnvironment.environmentVariables[name];
+                        if (typeof value !== 'string' || value.length === 0) {
+                            throw new Error('Late Profile environment is missing a declared sensitive requirement');
+                        }
+                        return value;
+                    });
+                    resolvedLateLaunchSecretValues = [
+                        ...sensitiveProfileValues,
                         ...(resolvedLateEnvironment.transcriptSecretValues ?? []),
-                    ]);
+                    ];
                     resolvedLateSessionConnectedAccounts =
                         resolvedLateEnvironment.sessionConnectedAccounts;
                     resolvedLateProviderBindingHandoff =
@@ -5610,18 +5615,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     cleanupLateProviderBindingMaterialization();
                     lateProviderBindingMaterializationCleanup =
                         publicBinding.cleanup;
-                    resolvedLateEnvironmentValues =
-                        Object.freeze(lateEnvironment);
-                    resolvedLateSensitiveEnvironmentVariableNames =
-                        Object.freeze([
-                            ...new Set([
-                                ...resolvedLateSensitiveEnvironmentVariableNames,
-                                ...publicBinding.environmentOverlay
-                                    .filter((entry) =>
-                                        entry.value !== null && entry.value.length > 0)
-                                    .map((entry) => entry.name),
-                            ]),
-                        ]);
                     resolvedLateProviderBindingHandoff =
                         publicBinding.handoff;
                     resolvedLateLaunchSecretValues = Object.freeze([
@@ -5693,18 +5686,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     }),
                     providerBinding: teamBinding.providerBinding,
                 });
-                resolvedLateEnvironmentValues = openInputs.launchEnvironment.values;
                 resolvedLateLaunchSecretValues = Object.freeze([
                     ...resolvedLateLaunchSecretValues,
                     ...teamBinding.additionalRedactionValues,
-                ]);
-                resolvedLateSensitiveEnvironmentVariableNames = Object.freeze([
-                    ...new Set([
-                        ...resolvedLateSensitiveEnvironmentVariableNames,
-                        ...teamBinding.environmentOverlay
-                            .filter((entry) => entry.value !== null && entry.value.length > 0)
-                            .map((entry) => entry.name),
-                    ]),
                 ]);
             }
             // All binding sources are resolved now, including late Team custody.
@@ -6094,48 +6078,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 return sanitizeBoundaryError(error);
             };
             try {
-                if (resolvedLateEnvironmentValues) {
-                    const lateEnvironment =
-                        resolvedLateEnvironmentValues;
-                    const providerBindingHandoff =
-                        resolvedLateProviderBindingHandoff;
-                    const sensitiveEnvironmentVariableNames =
-                        resolvedLateSensitiveEnvironmentVariableNames;
-                    if (
-                        new Set(sensitiveEnvironmentVariableNames).size
-                        !== sensitiveEnvironmentVariableNames.length
-                    ) {
-                        throw new Error(
-                            'Late Profile environment contains duplicate sensitive requirement names',
-                        );
-                    }
-                    const sensitiveProfileValues =
-                        sensitiveEnvironmentVariableNames.map((name) => {
-                            const value = lateEnvironment[name];
-                            if (
-                                typeof value !== 'string'
-                                || value.length === 0
-                            ) {
-                                throw new Error(
-                                    'Late Profile environment is missing a declared sensitive requirement',
-                                );
-                            }
-                            return value;
-                        });
-                    lateDiagnosticRedaction =
-                        beginLateLaunchSecretRedaction({
-                            agentId: identity.agentId,
-                            providerBindingActive:
-                                providerBindingHandoff !== undefined,
-                            providerRequirements:
-                                params.agent.richDefinition?.definition
-                                    .providerRequirements,
-                            environment: lateEnvironment,
-                            launchSecretValues: [
-                                ...sensitiveProfileValues,
-                                ...resolvedLateLaunchSecretValues,
-                            ],
-                        });
+                if (resolvedLateLaunchSecretValues.length > 0) {
+                    lateDiagnosticRedaction = beginLateLaunchSecretRedaction(resolvedLateLaunchSecretValues);
                 }
                 assertGenerationCurrent();
                 sessions = runtime.sessions;

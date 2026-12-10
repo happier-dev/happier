@@ -743,6 +743,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
         environment: { PROFILE_SECRET: 'profile-plaintext', HAPPIER_CODEX_PROVIDER_API_KEY: 'provider-plaintext' },
         invocationContext: { cwd: fixture.directory, environment: {}, providerBindingActive: false },
         sensitiveEnvironmentVariableNames: expect.arrayContaining(['PROFILE_SECRET']),
+        transcriptSecretValues: expect.arrayContaining(['provider-plaintext', 'Bearer provider-plaintext']),
       });
       if (!claimed.ok) throw new Error(claimed.error.code);
       const handoff = consumeProviderBindingLaunchHandoffFromEnvironments([{ ...claimed.environment }]);

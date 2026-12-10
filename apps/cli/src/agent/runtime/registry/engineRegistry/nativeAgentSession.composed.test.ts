@@ -45,6 +45,7 @@ import {
 } from '../../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
 import * as processIdentity from '@/daemon/processIdentity';
 import * as daemonControlHttp from '@/daemon/controlHttp';
+import { buildDurableOutboundSessionMessagePayload } from '@/api/session/client/transport/outboundSessionMessagePayload';
 import { CODEBUDDY_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../../../packages/plugins/codebuddy/src/agent/providerBinding/adapter';
 
 it('restricts native MCP catalogs through the session matcher without confusing server prefixes', () => {
@@ -3655,6 +3656,7 @@ describe('native Agent session host adapter', () => {
                         },
                         unsetEnvironmentVariables: [],
                         sensitiveEnvironmentVariableNames: [],
+                        transcriptSecretValues: ['retained-file-fixture-credential'],
                     }),
                 }),
             });
@@ -8431,7 +8433,15 @@ describe('native Agent session host adapter', () => {
                     CODEBUDDY_AUTH_TOKEN: placeholder,
                     CODEBUDDY_CUSTOM_HEADERS: '',
                 });
-                expect(redactBugReportSensitiveText(`value=${placeholder}`)).toBe('value=[REDACTED]');
+                expect(redactBugReportSensitiveText(`value=${placeholder}`)).toBe(`value=${placeholder}`);
+                const marker = 'start1end';
+                const durable = buildDurableOutboundSessionMessagePayload({ mode: 'plain', ctx: null }, {
+                    content: { role: 'agent', content: { type: 'acp', data: { type: 'message', message: `${marker} ${credential}` } } },
+                    sessionId: 'session-public-managed', localId: 'fixture-local-id',
+                });
+                expect(durable.payload).toMatchObject({
+                    t: 'plain', v: { content: { data: { message: `${marker} [redacted]` } } },
+                });
                 return {
                     send: vi.fn(async () => ({ status: 'admitted' as const })),
                     watch: () => ({ dispose: () => undefined }),
@@ -8698,15 +8708,16 @@ describe('native Agent session host adapter', () => {
             environmentOverlay: [
                 { name: 'TEAM_PROVIDER_CLEARED', value: '', source: 'provider' },
                 { name: 'TEAM_PROVIDER_TOKEN', value: 'team-provider-fixture-token', source: 'provider' },
-            ], additionalRedactionValues: ['dummy-team-config-file-credential'], cleanup: () => undefined,
+                { name: 'TEAM_PROVIDER_SWITCH', value: '1', source: 'provider' },
+            ], additionalRedactionValues: ['team-provider-fixture-token', 'Bearer team-provider-fixture-token', 'dummy-team-config-file-credential'], cleanup: () => undefined,
         }));
         const plan = await createNativeAgentRuntimeSessionPlan({
             runtime: { sessions: { open: async request => {
                 expect(request.launchEnvironment?.values.TEAM_PROVIDER_CLEARED).toBe('');
                 expect(request.launchEnvironment?.values.TEAM_PROVIDER_TOKEN).toBe('team-provider-fixture-token');
                 // Team credential values the runner materialized stay out of the transcript.
-                expect(redactTranscriptSecrets({ text: 'team-provider-fixture-token dummy-team-config-file-credential' }))
-                    .toEqual({ text: '[redacted] [redacted]' });
+                expect(redactTranscriptSecrets({ text: 'start1end team-provider-fixture-token Bearer team-provider-fixture-token dummy-team-config-file-credential' }))
+                    .toEqual({ text: 'start1end [redacted] [redacted] [redacted]' });
                 return nativeSession;
             } } },
             lease: createLease(agentId), backend: contributions.backend, agent: contributions.agent,

@@ -24,6 +24,7 @@ import {
 } from '@/plugins/runtime/providerBindings/adapter';
 import { isSameTeamCredentialBrokerApplication } from '@/providers/broker/teamCredentialModelCatalog';
 import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
+import { readProviderLaunchCredentialRedactionValues } from '@/providers/spawn/runtimeCredential';
 import { resolveProviderCredentialPlaintextAsync } from '@/providers/spawn/credentials';
 import { IrohNativeOperationError, MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
 import { readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -456,7 +457,7 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
       // The one-shot carrier capability is a credential, never a public header
       // or engine-config literal; redact it like a direct source credential.
       additionalRedactionValues: Object.freeze([
-        agentCredential,
+        ...readProviderLaunchCredentialRedactionValues(agentCredential, credentialTransport),
         ...composed.additionalRedactionValues,
       ]),
       ...(backgroundTaskRequest ? { backgroundTaskRequest } : {}),
@@ -661,7 +662,7 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
       environmentOverlay: composed.providerEnvironmentOverlay,
       ...(composed.memberNativeConfig ? { memberNativeConfig: composed.memberNativeConfig } : {}),
       additionalRedactionValues: Object.freeze([
-        resolved.credential.value,
+        ...readProviderLaunchCredentialRedactionValues(resolved.credential.value, runtimeBinding.credentialTransport),
         ...composed.additionalRedactionValues,
       ]),
       async cleanup() {

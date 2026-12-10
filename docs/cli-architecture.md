@@ -7251,11 +7251,14 @@ transcript. For a daemon-spawned Session the daemon writes its launch redaction
 lease (Profile saved secrets, Provider binding credentials, managed and
 request-auth credentials materialized before spawn) into the runner bootstrap as
 `transcriptSecretValues`; the runner registers them when it reads the bootstrap.
-A foreground Session registers its admission's sensitive Profile and Connected
-Account environment. Both go through `beginSessionLaunchSecretRedaction`
-(`plugins/runtime/providerBindings/runtimeDiagnosticRedaction.ts`), which also
-registers the credential values an active Provider binding owns in the launch
-environment, for diagnostics and the transcript, until the Session ends.
+A foreground Session registers secrets from its Profile, Connected Account and
+Provider admissions, including material acquired for late or retained launches.
+`beginSessionLaunchSecretRedaction`
+(`plugins/runtime/providerBindings/runtimeDiagnosticRedaction.ts`) registers the
+admitted values for diagnostics and the hosted Session's transcript. Provider
+materialization supplies the acquired credential, its rendered forms and any
+explicitly protected values. The Agent's owned environment keys govern launch
+isolation. Public switches and headers keep their original text.
 
 Agents launch the Session MCP as `happier-session-holder mcp-relay` (the shipped
 holder binary; no Node bridge process per Session). The relay reads the

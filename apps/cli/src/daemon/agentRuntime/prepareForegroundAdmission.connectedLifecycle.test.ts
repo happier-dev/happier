@@ -190,12 +190,19 @@ describe('foreground Connected Account custody through real authored Agent activ
       service: { pluginId: 'acme.connected-account', localId: 'credential' },
       materializationKinds: ['environment'],
       launch: {
-        ...(materialize ? { environmentUses: [{ purpose: 'primary', environmentKey: 'ACME_TOKEN' }] } : {}),
+        ...(materialize ? { environmentUses: [
+          { purpose: 'primary', environmentKey: 'ACME_TOKEN' },
+          { purpose: 'primary', environmentKey: 'ACME_PUBLIC_SWITCH' },
+        ] } : {}),
         environmentUnsetUses: [{ purpose: 'primary', environmentKey: 'ACME_NATIVE_TOKEN' }],
       },
-      materializeAccount: async ({ request }) => {
+      materializeAccount: async ({ request, observeMaterializationSecretValues }) => {
         if (request.kind !== 'environment') throw new Error('Unexpected Account materialization kind');
-        return { kind: 'environment', env: { ACME_TOKEN: 'selected-account-credential' } };
+        if (request.keys.includes('ACME_TOKEN')) {
+          observeMaterializationSecretValues?.(['selected-account-credential']);
+          return { kind: 'environment', env: { ACME_TOKEN: 'selected-account-credential' } };
+        }
+        return { kind: 'environment', env: { ACME_PUBLIC_SWITCH: '1' } };
       },
     });
     await withRealForegroundAdmissionFixture({ plugins: account.plugins, runtimeOptions: { connectedAccounts: account.owner } }, async (fixture) => {
@@ -206,7 +213,9 @@ describe('foreground Connected Account custody through real authored Agent activ
       expect(claimed.ok).toBe(true);
       if (!claimed.ok) throw new Error(claimed.error.code);
       expect(claimed.environment.ACME_TOKEN).toBe(materialize ? 'selected-account-credential' : undefined);
-      expect(claimed.sensitiveEnvironmentVariableNames.includes('ACME_TOKEN')).toBe(materialize);
+      expect(claimed.environment.ACME_PUBLIC_SWITCH).toBe(materialize ? '1' : undefined);
+      expect(claimed.transcriptSecretValues).toEqual(materialize ? ['selected-account-credential'] : undefined);
+      expect(claimed.sensitiveEnvironmentVariableNames).not.toContain('ACME_PUBLIC_SWITCH');
       expect(claimed.unsetEnvironmentVariableNames).toContain('ACME_NATIVE_TOKEN');
       expect(claimed.environment).not.toHaveProperty('env');
       expect(claimed.environment).not.toHaveProperty('unsetEnvKeys');

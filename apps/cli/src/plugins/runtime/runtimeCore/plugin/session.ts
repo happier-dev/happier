@@ -1122,9 +1122,6 @@ export async function createNativeAgentHostSessionRuntimePlan(params: Readonly<{
                     : {}),
                 policyAgentId,
                 readSessionAgent: () => params.agent,
-                providerRequirements:
-                    params.agent.richDefinition?.definition
-                        .providerRequirements,
                 ...(params.agentSessionRealtimeVoiceAuthority
                     ? {
                         agentSessionRealtimeVoiceAuthority:

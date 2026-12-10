@@ -146,6 +146,14 @@ export function renderProviderProbeCredential(
   return { kind: transport.destination.kind, name: transport.destination.name, value: rendered };
 }
 
+export function readProviderLaunchCredentialRedactionValues(
+  value: string,
+  transport: Pick<ProviderCredentialTransportV1, 'destination'> | null,
+): readonly string[] {
+  const rendered = transport ? renderProviderProbeCredential(value, transport).value : value;
+  return rendered === value ? [value] : [value, rendered];
+}
+
 export async function resolveRuntimeProviderCredential(
   input: Readonly<{
     credentialRef: ProviderProbeHostCredentialReference;

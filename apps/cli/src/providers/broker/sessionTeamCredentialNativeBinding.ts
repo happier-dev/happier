@@ -7,6 +7,7 @@ import type { SessionTeamCredentialBindingIntentV1, TeamCredentialProviderModelC
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { materializeLeasedAgentProviderBinding, prepareLeasedAgentProviderBinding, readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
 import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
+import { readProviderLaunchCredentialRedactionValues } from '@/providers/spawn/runtimeCredential';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import type { SessionTeamCredentialProviderBinding } from './sessionTeamCredentialProviderBinding';
 
@@ -116,7 +117,10 @@ export async function materializeSessionTeamCredentialNativeBinding(input: Reado
         materialization: composed.launchMaterialization },
       environmentOverlay: composed.providerEnvironmentOverlay,
       ...(composed.memberNativeConfig ? { memberNativeConfig: composed.memberNativeConfig } : {}),
-      additionalRedactionValues: Object.freeze([opened.placeholder, ...composed.additionalRedactionValues]),
+      additionalRedactionValues: Object.freeze([
+        ...readProviderLaunchCredentialRedactionValues(opened.placeholder, transport),
+        ...composed.additionalRedactionValues,
+      ]),
       cleanup() {
         if (closed) return Promise.resolve();
         cleanupInFlight ??= (async () => {

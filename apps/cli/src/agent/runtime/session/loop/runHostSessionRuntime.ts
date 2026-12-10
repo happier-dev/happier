@@ -270,7 +270,6 @@ import {
   consumeProviderBindingLaunchHandoffFromEnvironments,
   type ProviderBindingLaunchHandoffV1,
 } from '@/plugins/runtime/providerBindings/handoff';
-import { beginSessionLaunchSecretRedaction } from '@/plugins/runtime/providerBindings/runtimeDiagnosticRedaction';
 import { logger } from '@/ui/logger';
 import { bindHostedSessionId, bindHostedSessionLiveWork, bindHostedSessionProjectFilesSource, bindHostedSessionWorkingDirectory, runInHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { bindPlacedSessionWorkspaceSource } from '@/workspaces/source/placedSessionWorkspaceSource';
@@ -884,7 +883,6 @@ export type HostSessionRuntimeConfig = {
   localWorkflow?: boolean;
   flavor: CreateSessionMetadataOptions['flavor'];
   policyAgentId: string;
-  providerRequirements?: unknown;
   /** The native factory admits a managed binding after canonical Session acknowledgement. */
   providerBindingAdmission?: 'runtime';
   publishHostRuntimeEvent?: (event: AgentSessionRuntimeEvent) => void;
@@ -1276,21 +1274,6 @@ async function runHostedSessionRuntime(
   const providerBindingMaterialization = providerBindingHandoff?.materialization;
   const providerBindingMetadataUpdate = providerBindingHandoff?.sessionBindingMetadata
     ?? (launchModelRef?.providerConnectionId === null ? null : undefined);
-  const sessionLaunchSecretRedaction = beginSessionLaunchSecretRedaction({
-    agentId: config.policyAgentId,
-    providerBindingActive: providerBindingHandoff !== undefined,
-    ...(Object.prototype.hasOwnProperty.call(
-      config,
-      'providerRequirements',
-    )
-      ? { providerRequirements: config.providerRequirements }
-      : {}),
-    environment: buildScopedProcessEnv({
-      baseEnv: sessionEnvironment,
-      explicitEnv: runtimeOpts.environmentVariables,
-      unsetEnvKeys: runtimeOpts.unsetEnvironmentVariables,
-    }),
-  });
   let disposeAgentSessionRealtimeVoiceRpc: (() => void) | null = null;
   let disposeSessionFollowWake: (() => void) | null = null;
   try {
@@ -4697,7 +4680,6 @@ async function runHostedSessionRuntime(
     startupRegistrationLifetime.abort();
     await sessionAccountRuntime?.dispose();
     disposeAgentSessionRealtimeVoiceRpc?.();
-    sessionLaunchSecretRedaction.close();
   }
 }
 
