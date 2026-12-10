@@ -7,6 +7,7 @@ import type { SessionCredentialReadinessV1 } from '@happier-dev/protocol/session
 import type { CanonicalAgentId } from './registryCore';
 import { isBundledAgentId } from './registryCore';
 import { codexCloudUi } from './agentUiBehavior/codexCloudUi';
+import { droidCloudUi } from './agentUiBehavior/droidCloudUi';
 import { devinCloudUi } from './agentUiBehavior/devinCloudUi';
 
 export type AgentCloudControllerProps = Readonly<{
@@ -49,6 +50,7 @@ export type AgentCloudUi = Readonly<{
 
 const bundledCloudUi: Readonly<Partial<Record<CanonicalAgentId, AgentCloudUi>>> = {
     codex: codexCloudUi,
+    droid: droidCloudUi,
     devin: devinCloudUi,
 };
 

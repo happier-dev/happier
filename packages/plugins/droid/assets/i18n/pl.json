@@ -2,5 +2,15 @@
   "agentInput.agent.droid": "Factory Droid",
   "profiles.aiBackend.droidSubtitleExperimental": "Factory Droid (eksperymentalne)",
   "sessionInfo.droidSessionId": "Identyfikator sesji Droid",
-  "sessionInfo.droidSessionIdCopied": "Skopiowano identyfikator sesji Droid"
+  "sessionInfo.droidSessionIdCopied": "Skopiowano identyfikator sesji Droid",
+  "newSession.factoryCloud.title": "Factory Cloud",
+  "newSession.factoryCloud.environmentId": "Identyfikator zapisanego środowiska",
+  "newSession.factoryCloud.computer": "Komputer",
+  "newSession.factoryCloud.computerId": "Identyfikator komputera Factory",
+  "newSession.factoryCloud.workspaceRequired": "Wpisz identyfikator środowiska lub komputera Factory",
+  "newSession.factoryCloud.consequence": "Factory uruchamia sesję w wybranym obszarze roboczym. Kontroler pobiera aktualizacje na żądanie.",
+  "newSession.factoryCloud.open": "Otwórz Factory",
+  "newSession.factoryCloud.waiting": "Factory czeka na odpowiedź",
+  "newSession.factoryCloud.paused": "Odśwież dane lub otwórz Factory",
+  "newSession.factoryCloud.connect": "Połącz klucz API Factory"
 }

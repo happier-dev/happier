@@ -2,5 +2,15 @@
   "agentInput.agent.droid": "Factory Droid",
   "profiles.aiBackend.droidSubtitleExperimental": "Factory Droid（實驗性）",
   "sessionInfo.droidSessionId": "Droid 工作階段 ID",
-  "sessionInfo.droidSessionIdCopied": "已複製 Droid 工作階段 ID"
+  "sessionInfo.droidSessionIdCopied": "已複製 Droid 工作階段 ID",
+  "newSession.factoryCloud.title": "Factory Cloud",
+  "newSession.factoryCloud.environmentId": "已儲存的環境 ID",
+  "newSession.factoryCloud.computer": "電腦",
+  "newSession.factoryCloud.computerId": "Factory 電腦 ID",
+  "newSession.factoryCloud.workspaceRequired": "輸入 Factory 環境或電腦 ID",
+  "newSession.factoryCloud.consequence": "Factory 會在所選工作區執行此工作階段。控制機器會依需求讀取更新。",
+  "newSession.factoryCloud.open": "開啟 Factory",
+  "newSession.factoryCloud.waiting": "Factory 正在等待輸入",
+  "newSession.factoryCloud.paused": "重新整理以查看更新，或開啟 Factory",
+  "newSession.factoryCloud.connect": "連接 Factory API 金鑰"
 }

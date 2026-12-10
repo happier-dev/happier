@@ -2,5 +2,15 @@
   "agentInput.agent.droid": "Factory Droid",
   "profiles.aiBackend.droidSubtitleExperimental": "Factory Droid (experimental)",
   "sessionInfo.droidSessionId": "Droid session ID",
-  "sessionInfo.droidSessionIdCopied": "Droid session ID copied"
+  "sessionInfo.droidSessionIdCopied": "Droid session ID copied",
+  "newSession.factoryCloud.title": "Factory Cloud",
+  "newSession.factoryCloud.environmentId": "Saved environment ID",
+  "newSession.factoryCloud.computer": "Computer",
+  "newSession.factoryCloud.computerId": "Factory computer ID",
+  "newSession.factoryCloud.workspaceRequired": "Enter a Factory environment or computer ID",
+  "newSession.factoryCloud.consequence": "Factory runs this session in your chosen workspace. The controller reads updates on demand.",
+  "newSession.factoryCloud.open": "Open Factory",
+  "newSession.factoryCloud.waiting": "Factory is waiting for input",
+  "newSession.factoryCloud.paused": "Refresh for updates or open Factory",
+  "newSession.factoryCloud.connect": "Connect a Factory API key"
 }

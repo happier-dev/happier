@@ -2,5 +2,15 @@
   "agentInput.agent.droid": "Factory Droid",
   "profiles.aiBackend.droidSubtitleExperimental": "Factory Droid（实验性）",
   "sessionInfo.droidSessionId": "Droid 会话 ID",
-  "sessionInfo.droidSessionIdCopied": "已复制 Droid 会话 ID"
+  "sessionInfo.droidSessionIdCopied": "已复制 Droid 会话 ID",
+  "newSession.factoryCloud.title": "Factory Cloud",
+  "newSession.factoryCloud.environmentId": "已保存的环境 ID",
+  "newSession.factoryCloud.computer": "计算机",
+  "newSession.factoryCloud.computerId": "Factory 计算机 ID",
+  "newSession.factoryCloud.workspaceRequired": "输入 Factory 环境或计算机 ID",
+  "newSession.factoryCloud.consequence": "Factory 会在所选工作区中运行此会话。控制机器按需读取更新。",
+  "newSession.factoryCloud.open": "打开 Factory",
+  "newSession.factoryCloud.waiting": "Factory 正在等待输入",
+  "newSession.factoryCloud.paused": "刷新以查看更新，或打开 Factory",
+  "newSession.factoryCloud.connect": "连接 Factory API 密钥"
 }

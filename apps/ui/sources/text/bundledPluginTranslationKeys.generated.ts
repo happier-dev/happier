@@ -362,6 +362,16 @@ export type BundledPluginTranslationKey =
     | 'managedPurpose.openai.title'
     | 'managedPurpose.unavailable.sdkRegistration'
     | 'managedPurpose.xai.title'
+    | 'newSession.factoryCloud.computer'
+    | 'newSession.factoryCloud.computerId'
+    | 'newSession.factoryCloud.connect'
+    | 'newSession.factoryCloud.consequence'
+    | 'newSession.factoryCloud.environmentId'
+    | 'newSession.factoryCloud.open'
+    | 'newSession.factoryCloud.paused'
+    | 'newSession.factoryCloud.title'
+    | 'newSession.factoryCloud.waiting'
+    | 'newSession.factoryCloud.workspaceRequired'
     | 'plugins.appContext.annotation.note'
     | 'plugins.appContext.annotation.refused'
     | 'plugins.appContext.annotation.save'
@@ -5702,6 +5712,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "managedPurpose.openai.title",
   "managedPurpose.unavailable.sdkRegistration",
   "managedPurpose.xai.title",
+  "newSession.factoryCloud.computer",
+  "newSession.factoryCloud.computerId",
+  "newSession.factoryCloud.connect",
+  "newSession.factoryCloud.consequence",
+  "newSession.factoryCloud.environmentId",
+  "newSession.factoryCloud.open",
+  "newSession.factoryCloud.paused",
+  "newSession.factoryCloud.title",
+  "newSession.factoryCloud.waiting",
+  "newSession.factoryCloud.workspaceRequired",
   "plugins.appContext.annotation.note",
   "plugins.appContext.annotation.refused",
   "plugins.appContext.annotation.save",

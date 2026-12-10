@@ -2,5 +2,15 @@
   "agentInput.agent.droid": "Factory Droid",
   "profiles.aiBackend.droidSubtitleExperimental": "Factory Droid (expérimental)",
   "sessionInfo.droidSessionId": "Identifiant de session Droid",
-  "sessionInfo.droidSessionIdCopied": "Identifiant de session Droid copié"
+  "sessionInfo.droidSessionIdCopied": "Identifiant de session Droid copié",
+  "newSession.factoryCloud.title": "Factory Cloud",
+  "newSession.factoryCloud.environmentId": "Identifiant de l’environnement enregistré",
+  "newSession.factoryCloud.computer": "Ordinateur",
+  "newSession.factoryCloud.computerId": "Identifiant de l’ordinateur Factory",
+  "newSession.factoryCloud.workspaceRequired": "Saisissez un identifiant d’environnement ou d’ordinateur Factory",
+  "newSession.factoryCloud.consequence": "Factory exécute cette session dans l’espace de travail choisi. Le contrôleur récupère les mises à jour à la demande.",
+  "newSession.factoryCloud.open": "Ouvrir Factory",
+  "newSession.factoryCloud.waiting": "Factory attend une réponse",
+  "newSession.factoryCloud.paused": "Actualisez la vue ou ouvrez Factory",
+  "newSession.factoryCloud.connect": "Associer une clé API Factory"
 }

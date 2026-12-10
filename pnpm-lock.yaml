@@ -1591,6 +1591,9 @@ importers:
       '@happier-dev/plugins-codex':
         specifier: 0.0.0
         version: link:../../packages/plugins/codex
+      '@happier-dev/plugins-droid':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/droid
       '@happier-dev/plugins-cursor':
         specifier: 0.0.0
         version: link:../../packages/plugins/cursor

@@ -7,6 +7,8 @@ import { droidExternalSessionsContribution } from './agent/externalSessions/cont
 import { DROID_NATIVE_AUTH_ENV_KEY, DROID_PROVIDER_SECRET_ENV } from './agent/providerBinding/settings.js';
 import { createDroidAgentRuntime } from './agent/runtime/factory.js';
 import { DROID_CONNECTED_ACCOUNT_PURPOSES, DROID_CONNECTED_ACCOUNT_LAUNCH, prepareDroidConnectedAccount } from './agent/runtime/connectedAccount.js';
+import { factoryCloudAccountDescriptor } from './connectedAccounts/cloudAccount.js';
+import { FACTORY_CLOUD_ACCOUNT, FACTORY_CLOUD_ORIGIN, FACTORY_CLOUD_PURPOSE } from './connectedAccounts/cloudIdentity.js';
 
 
 export const DROID_PLUGIN = definePlugin({
@@ -15,13 +17,20 @@ export const DROID_PLUGIN = definePlugin({
   hostAccess: { required: [{
     id: 'droid-process', capability: 'process', reason: 'Run the declared Factory Droid CLI executable.',
     scope: { envKeys: [DROID_PROVIDER_SECRET_ENV, DROID_NATIVE_AUTH_ENV_KEY, DROID_CONNECTED_ACCOUNT_LAUNCH.stateSharingDescriptor.nativeHome.environmentKey], executables: [{ kind: 'systemTool', id: DROID_ACP_COMMAND.toolId }] },
+  }, {
+    id: 'factory-cloud-sessions', capability: 'network', reason: 'Submit and read turns in the selected Factory Cloud Session.',
+    scope: { targets: [{ kind: 'fixedOrigin', origin: FACTORY_CLOUD_ORIGIN }], methods: ['GET', 'POST'] },
   }], optional: [] },
+  connectedAccountDescriptors: { [FACTORY_CLOUD_ACCOUNT.localId]: factoryCloudAccountDescriptor },
   agents: { droid: {
     declaration: {
       title: { key: 'agentInput.agent.droid', fallback: 'Factory Droid' },
       description: { key: 'profiles.aiBackend.droidSubtitleExperimental', fallback: 'Factory Droid (experimental)' },
       runtime: { kind: 'custom' },
-      connectedAccounts: DROID_CONNECTED_ACCOUNT_PURPOSES.map(row => ({ ...row, credentialKinds: [...row.credentialKinds], materializationKinds: [...row.materializationKinds] })),
+      connectedAccounts: [
+        ...DROID_CONNECTED_ACCOUNT_PURPOSES.map(row => ({ ...row, credentialKinds: [...row.credentialKinds], materializationKinds: [...row.materializationKinds] })),
+        { purpose: FACTORY_CLOUD_PURPOSE, service: FACTORY_CLOUD_ACCOUNT, credentialKinds: ['token'], materializationKinds: ['httpHeaders'] },
+      ],
       cli: {
         displayName: 'Factory Droid CLI', executable: { binaryName: 'droid', knownUserBinDirSuffixes: ['.local/bin'], sourcePreference: 'system-first', systemCommandResolutionStrategy: 'path-first' },
         install: {

@@ -2,5 +2,15 @@
   "agentInput.agent.droid": "Factory Droid",
   "profiles.aiBackend.droidSubtitleExperimental": "Factory Droid（実験的）",
   "sessionInfo.droidSessionId": "Droid セッション ID",
-  "sessionInfo.droidSessionIdCopied": "Droid セッション ID をコピーしました"
+  "sessionInfo.droidSessionIdCopied": "Droid セッション ID をコピーしました",
+  "newSession.factoryCloud.title": "Factory Cloud",
+  "newSession.factoryCloud.environmentId": "保存済みの環境 ID",
+  "newSession.factoryCloud.computer": "コンピューター",
+  "newSession.factoryCloud.computerId": "Factory のコンピューター ID",
+  "newSession.factoryCloud.workspaceRequired": "Factory の環境 ID またはコンピューター ID を入力",
+  "newSession.factoryCloud.consequence": "Factory は選択したワークスペースでセッションを実行します。コントローラーは必要に応じて更新を取得します。",
+  "newSession.factoryCloud.open": "Factory を開く",
+  "newSession.factoryCloud.waiting": "Factory が入力を待っています",
+  "newSession.factoryCloud.paused": "更新を取得するか Factory を開く",
+  "newSession.factoryCloud.connect": "Factory API キーを接続"
 }

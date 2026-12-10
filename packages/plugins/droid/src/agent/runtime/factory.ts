@@ -6,6 +6,8 @@ import { DROID_ACP_COMMAND } from '../preflight.js';
 import { droidProviderModelDisplayName } from '../providerBinding/settings.js';
 import { DROID_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
 import { prepareDroidConnectedAccount, type DroidConnectedAccountLaunch } from './connectedAccount.js';
+import { openFactoryCloudSession, resolveFactoryCloudDescriptor } from './cloud.js';
+import { FACTORY_CLOUD_QUALIFIED_PURPOSE } from '../../connectedAccounts/cloudIdentity.js';
 export { droidExternalSessionsContribution } from '../externalSessions/contribution.js';
 
 function launch<TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest>(request: TRequest, customModel?: DroidConnectedAccountLaunch<TRequest>['customModel']) {
@@ -75,7 +77,10 @@ async function openDroid<Request extends AgentSessionOpenRequest | AgentExecutio
 }
 
 export const createDroidAgentRuntime: AgentRuntimeFactory = () => ({ surfaces: { terminal: DROID_TERMINAL_CONTRIBUTION }, sessions: {
+  cloudCredentialPurpose: FACTORY_CLOUD_QUALIFIED_PURPOSE,
+  resolveRetainedSourceDescriptor: resolveFactoryCloudDescriptor,
   open(request, context) {
+    if (request.runtimeDescriptorV1?.agent.source === 'cloud') return openFactoryCloudSession(request, context, request.runtimeDescriptorV1);
     return openDroid(request, context, prepared => context.protocols.acp.open(prepared.request, prepared.options));
   },
   executionRunContextV1: {
