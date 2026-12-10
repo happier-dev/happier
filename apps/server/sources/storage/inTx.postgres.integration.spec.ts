@@ -89,6 +89,32 @@ describe.skipIf(!databaseUrl)("inTx on PostgreSQL under contention on one Accoun
         expect(transactionRetryGate.waitingCount).toBe(0);
     });
 
+    it("keeps a conflict retry from losing to writers without a lane key that arrive during it", async () => {
+        applyEnvValues({
+            HAPPIER_DB_PROVIDER: undefined,
+            HAPPY_DB_PROVIDER: undefined,
+            HAPPIER_DB_TX_MAX_RETRIES: "1",
+            HAPPIER_DB_TX_SERIALIZE_CONFLICT_RETRIES: undefined,
+        });
+        const { inTx } = await import("@/storage/inTx");
+        const { noteAccountRowWrite } = await import("@/storage/transactionRetryGate");
+        const accountId = "acct-stream";
+        await client.$executeRawUnsafe(`INSERT INTO "${schema}"."Account" (id) VALUES ('${accountId}')`);
+        // Writers without a lane key (as the KV store) keep arriving while earlier ones conflict and retry.
+        const results = await Promise.allSettled(Array.from({ length: writers }, async (_, index) => {
+            await new Promise((resolve) => setTimeout(resolve, index * 5));
+            await inTx(async (tx) => {
+                await tx.account.findUnique({ where: { id: accountId }, select: { seq: true } });
+                await new Promise((resolve) => setTimeout(resolve, 20));
+                // Stand-in for markAccountChanged.
+                noteAccountRowWrite(accountId);
+                await tx.account.updateMany({ where: { id: accountId }, data: { seq: { increment: 1 } } });
+            });
+        }));
+        const failures = results.filter((r) => r.status === "rejected").map((r) => (r as PromiseRejectedResult).reason);
+        expect(failures).toEqual([]);
+    });
+
     it("runs writers that share a write lane one after another, so none of them loses a conflict", async () => {
         applyEnvValues({
             HAPPIER_DB_PROVIDER: undefined,

@@ -1,4 +1,5 @@
 import type { Tx } from "@/storage/inTx";
+import { noteAccountRowWrite } from "@/storage/transactionRetryGate";
 import { ChangeKindSchema, type ChangeKind } from "@happier-dev/protocol/changes";
 
 function compactHint(_kind: ChangeKind, hint: unknown): unknown {
@@ -67,6 +68,8 @@ export async function markAccountChanged(
     // Cursor strategy (locked in a.project.md):
     // - allocate a unique per-account cursor by incrementing Account.seq once per call,
     // - write that cursor value into the coalesced AccountChange row.
+    // Rolls this attempt back if a conflict retry of another writer has claimed the row.
+    noteAccountRowWrite(accountId);
     const next = await tx.account.update({
         where: { id: accountId },
         data: { seq: { increment: 1 } },

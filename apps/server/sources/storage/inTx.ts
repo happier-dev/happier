@@ -4,10 +4,13 @@ import { db } from "@/storage/db";
 import { getDbProviderFromEnv, isPrismaErrorCode, type TransactionClient } from "@/storage/prisma";
 import { isRetryableSqliteWriteError } from "@/storage/sqliteRetryClassifier";
 import {
+    AccountRowClaimedError,
+    accountRowClaims,
     isInsideGatedTransaction,
     runInsideGatedTransaction,
     transactionRetryGate,
     transactionWriteLanes,
+    type TransactionAttempt,
     type TransactionGateRelease,
 } from "@/storage/transactionRetryGate";
 
@@ -238,17 +241,29 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions =
             ? await transactionWriteLanes.acquire(options.writeLaneKey, retryGateConfig.maxWaitMs)
             : transactionWriteLanes.tryAcquire(options.writeLaneKey);
         try {
-            return await inTx(fn, { ...options, writeLaneKey: undefined });
+            return await runTransactionAttempts(fn, options, { provider, sqliteTransactionConfig, retryGateConfig, inWriteLane: true });
         } finally {
             releaseLane?.();
         }
     }
+    return await runTransactionAttempts(fn, options, { provider, sqliteTransactionConfig, retryGateConfig, inWriteLane: false });
+}
+
+async function runTransactionAttempts<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions, context: Readonly<{
+    provider: ReturnType<typeof getDbProviderFromEnv>;
+    sqliteTransactionConfig: ReturnType<typeof readSqliteTransactionConfigFromEnv> | null;
+    retryGateConfig: ReturnType<typeof readTransactionRetryGateConfigFromEnv>;
+    inWriteLane: boolean;
+}>): Promise<T> {
+    const { provider, sqliteTransactionConfig, retryGateConfig, inWriteLane } = context;
     let conflicts = 0;
     const maxRetries = sqliteTransactionConfig?.maxRetries
         ?? readTransactionMaxRetriesFromEnv(process.env, DEFAULT_POSTGRES_TRANSACTION_MAX_RETRIES);
     const startedAtMs = Date.now();
     let counter = 0;
     let transactionCallbackEntered = false;
+    // Account rows the last failed attempt bumped; its conflict retry claims them (AccountRowClaims).
+    let previousAccounts = new Set<string>();
     let wrapped = async (tx: Tx) => {
         transactionCallbackEntered = true;
         (tx as any)[symbol] = [];
@@ -259,14 +274,22 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions =
     while (true) {
         transactionCallbackEntered = false;
         let releaseGate: TransactionGateRelease | null = null;
+        let releaseClaim: TransactionGateRelease | null = null;
+        let attempt: TransactionAttempt | null = null;
         try {
             if (retryGateConfig) {
                 const gateMode = conflicts > 0 ? "exclusive" : "shared";
-                // A deadline-bound request never waits on the gate, so another writer's conflict
-                // retry cannot spend its budget; it holds the gate only when the gate is free.
-                releaseGate = options.deadlineAtMs === undefined
+                // Only conflict retries and first attempts of write-lane (hot account) writers wait
+                // on the gate. Any other first attempt, and every deadline-bound attempt, holds the
+                // gate only when it is free, so another writer's retry cannot delay it.
+                const waitForGate = options.deadlineAtMs === undefined && (conflicts > 0 || inWriteLane);
+                releaseGate = waitForGate
                     ? await transactionRetryGate.acquire(gateMode, retryGateConfig.maxWaitMs)
                     : transactionRetryGate.tryAcquire(gateMode);
+                attempt = { accounts: new Set(), deadlineBound: options.deadlineAtMs !== undefined };
+                if (conflicts > 0 && options.deadlineAtMs === undefined && previousAccounts.size > 0) {
+                    releaseClaim = await accountRowClaims.claim(attempt, previousAccounts, retryGateConfig.maxWaitMs);
+                }
             }
             const bounded = options.deadlineAtMs === undefined
                 ? null
@@ -285,9 +308,12 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions =
                     timeout: bounded?.timeout ?? 10_000,
                     ...(bounded ? { maxWait: bounded.maxWait } : {}),
                 };
-            let result = retryGateConfig
-                ? await runInsideGatedTransaction(() => db.$transaction(wrapped, txOpts))
+            let result = attempt
+                ? await runInsideGatedTransaction(attempt, () => db.$transaction(wrapped, txOpts))
                 : await db.$transaction(wrapped, txOpts);
+            if (attempt) accountRowClaims.end(attempt);
+            releaseClaim?.();
+            releaseClaim = null;
             releaseGate?.();
             releaseGate = null;
             for (let callback of result.callbacks) {
@@ -299,10 +325,18 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions =
             }
             return result.result;
         } catch (e) {
+            if (attempt) {
+                accountRowClaims.end(attempt);
+                previousAccounts = new Set(attempt.accounts);
+                if (e instanceof AccountRowClaimedError) previousAccounts.add(e.accountId);
+            }
+            releaseClaim?.();
+            releaseClaim = null;
             releaseGate?.();
             releaseGate = null;
+            const claimedRow = e instanceof AccountRowClaimedError;
             const acquisitionTimeout = isTransactionAcquisitionTimeout(e) && !transactionCallbackEntered;
-            const retryable = acquisitionTimeout || isRetryableTransactionError({ provider, err: e });
+            const retryable = claimedRow || acquisitionTimeout || isRetryableTransactionError({ provider, err: e });
             if (
                 options.deadlineAtMs !== undefined
                 && transactionCallbackEntered
@@ -340,7 +374,7 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions =
                     throw new TransactionDeadlineExceededError(e);
                 }
                 counter = nextAttempt;
-                if (isPrismaErrorCode(e, "P2034")) conflicts += 1;
+                if (claimedRow || isPrismaErrorCode(e, "P2034")) conflicts += 1;
                 await delay(retryDelayMs);
                 continue;
             }

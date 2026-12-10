@@ -192,7 +192,113 @@ export function accountWriteLaneKey(accountId: string): string {
     return `account:${accountId}`;
 }
 
-const insideGatedTransaction = new AsyncLocalStorage<true>();
+/** One inTx attempt on Postgres while the retry gate is enabled. */
+export type TransactionAttempt = Readonly<{
+    /** Accounts whose Account row this attempt bumped (markAccountChanged). */
+    accounts: Set<string>;
+    /** A deadline-bound attempt never waits and is never rolled back for a claim. */
+    deadlineBound: boolean;
+}>;
+
+export class AccountRowClaimedError extends Error {
+    constructor(readonly accountId: string) {
+        super(`Account ${accountId} is claimed by a conflict retry; rolling back to retry after it`);
+        this.name = "AccountRowClaimedError";
+    }
+}
+
+/**
+ * Keeps a conflict retry alone on the Account rows it needs.
+ *
+ * The gate holds back only attempts that wait on it: conflict retries and write-lane writers.
+ * Any other first attempt runs without waiting, so it is not delayed by another account's retry.
+ * Such an attempt may still bump the same Account row as a running retry and make it lose again.
+ * A retry therefore claims the Account rows its failed attempt bumped and waits for the open
+ * attempts that bumped them to end. While the claim stands, another attempt that bumps a claimed
+ * row rolls back right there (before it writes the row) and retries after the claim ends.
+ */
+export class AccountRowClaims {
+    private readonly writers = new Map<string, Set<TransactionAttempt>>();
+    private readonly claims = new Map<string, TransactionAttempt>();
+    private readonly drainWaiters = new Map<string, Array<() => void>>();
+
+    /** Number of claimed Account rows (for tests and diagnostics). */
+    get claimCount(): number {
+        return this.claims.size;
+    }
+
+    /** Called before an attempt bumps an Account row. Throws when another retry claims the row. */
+    noteWrite(attempt: TransactionAttempt, accountId: string): void {
+        const claim = this.claims.get(accountId);
+        if (claim && claim !== attempt && !attempt.deadlineBound) throw new AccountRowClaimedError(accountId);
+        attempt.accounts.add(accountId);
+        let writers = this.writers.get(accountId);
+        if (!writers) {
+            writers = new Set();
+            this.writers.set(accountId, writers);
+        }
+        writers.add(attempt);
+    }
+
+    /**
+     * Claims the rows for a retry and waits until no other open attempt has bumped them. Waiting
+     * is capped like the gate: after `maxWaitMs` the retry runs anyway. Returns the release.
+     */
+    async claim(attempt: TransactionAttempt, accountIds: Iterable<string>, maxWaitMs: number): Promise<TransactionGateRelease> {
+        const claimed = [...new Set(accountIds)].filter((accountId) => !this.claims.has(accountId));
+        for (const accountId of claimed) this.claims.set(accountId, attempt);
+        const release = () => {
+            for (const accountId of claimed) {
+                if (this.claims.get(accountId) === attempt) this.claims.delete(accountId);
+            }
+        };
+        const deadline = Date.now() + Math.max(0, maxWaitMs);
+        for (const accountId of claimed) {
+            while ((this.writers.get(accountId)?.size ?? 0) > 0) {
+                const remainingMs = deadline - Date.now();
+                if (remainingMs <= 0 || !(await this.waitForDrain(accountId, remainingMs))) {
+                    warn({ module: "db-tx" }, `Account row claim wait exceeded ${maxWaitMs}ms; running the retry anyway`);
+                    return release;
+                }
+            }
+        }
+        return release;
+    }
+
+    /** Called when an attempt ends, committed or rolled back. */
+    end(attempt: TransactionAttempt): void {
+        for (const accountId of attempt.accounts) {
+            const writers = this.writers.get(accountId);
+            if (!writers) continue;
+            writers.delete(attempt);
+            if (writers.size > 0) continue;
+            this.writers.delete(accountId);
+            const waiters = this.drainWaiters.get(accountId) ?? [];
+            this.drainWaiters.delete(accountId);
+            for (const wake of waiters) wake();
+        }
+    }
+
+    private waitForDrain(accountId: string, timeoutMs: number): Promise<boolean> {
+        return new Promise((resolve) => {
+            const waiters = this.drainWaiters.get(accountId) ?? [];
+            this.drainWaiters.set(accountId, waiters);
+            const wake = () => {
+                clearTimeout(timer);
+                resolve(true);
+            };
+            const timer = setTimeout(() => {
+                const index = waiters.indexOf(wake);
+                if (index >= 0) waiters.splice(index, 1);
+                resolve(false);
+            }, timeoutMs);
+            timer.unref?.();
+            waiters.push(wake);
+        });
+    }
+}
+
+const currentAttempt = new AsyncLocalStorage<TransactionAttempt>();
 
 /**
  * True while running inside a transaction callback that holds the gate. A nested inTx must not
@@ -200,12 +306,19 @@ const insideGatedTransaction = new AsyncLocalStorage<true>();
  * waits for the nested one.
  */
 export function isInsideGatedTransaction(): boolean {
-    return insideGatedTransaction.getStore() === true;
+    return currentAttempt.getStore() !== undefined;
 }
 
-export function runInsideGatedTransaction<T>(fn: () => Promise<T>): Promise<T> {
-    return insideGatedTransaction.run(true, fn);
+export function runInsideGatedTransaction<T>(attempt: TransactionAttempt, fn: () => Promise<T>): Promise<T> {
+    return currentAttempt.run(attempt, fn);
 }
 
 export const transactionRetryGate = new TransactionRetryGate();
 export const transactionWriteLanes = new TransactionWriteLanes();
+export const accountRowClaims = new AccountRowClaims();
+
+/** markAccountChanged calls this before it bumps Account.seq; a no-op outside a gated inTx. */
+export function noteAccountRowWrite(accountId: string): void {
+    const attempt = currentAttempt.getStore();
+    if (attempt) accountRowClaims.noteWrite(attempt, accountId);
+}

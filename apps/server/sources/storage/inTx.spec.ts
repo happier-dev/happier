@@ -131,9 +131,11 @@ describe("inTx", () => {
         const { inTx } = await import("./inTx");
         const { transactionRetryGate } = await import("./transactionRetryGate");
         const acquire = vi.spyOn(transactionRetryGate, "acquire");
+        const tryAcquire = vi.spyOn(transactionRetryGate, "tryAcquire");
 
         await expect(inTx(async () => 5)).resolves.toBe(5);
-        expect(acquire.mock.calls.map(([mode]) => mode)).toEqual(["shared", "exclusive"]);
+        expect(tryAcquire.mock.calls.map(([mode]) => mode)).toEqual(["shared"]);
+        expect(acquire.mock.calls.map(([mode]) => mode)).toEqual(["exclusive"]);
         expect(transactionRetryGate.activeCount).toBe(0);
     });
 
@@ -164,6 +166,30 @@ describe("inTx", () => {
                 new Promise<"waited">((resolve) => setTimeout(() => resolve("waited"), 1_000)),
             ]);
             expect(outcome).toEqual({ value: 2 });
+        } finally {
+            releaseExclusive();
+        }
+        expect(transactionRetryGate.activeCount).toBe(0);
+    });
+
+    it("does not hold a first attempt outside a write lane behind another writer's conflict retry", async () => {
+        restoreEnv(envSnapshot);
+        applyEnvValues({
+            HAPPY_DB_PROVIDER: undefined,
+            HAPPIER_DB_PROVIDER: undefined,
+            HAPPIER_DB_TX_SERIALIZE_CONFLICT_RETRIES: "true",
+        });
+
+        const { inTx } = await import("./inTx");
+        const { transactionRetryGate } = await import("./transactionRetryGate");
+        const releaseExclusive = await transactionRetryGate.acquire("exclusive", 60_000);
+        try {
+            const run = inTx(async () => 4);
+            const outcome = await Promise.race([
+                run.then((value) => ({ value })),
+                new Promise<"waited">((resolve) => setTimeout(() => resolve("waited"), 1_000)),
+            ]);
+            expect(outcome).toEqual({ value: 4 });
         } finally {
             releaseExclusive();
         }
@@ -204,15 +230,15 @@ describe("inTx", () => {
 
         const { inTx } = await import("./inTx");
         const { transactionRetryGate } = await import("./transactionRetryGate");
-        const acquire = vi.spyOn(transactionRetryGate, "acquire");
+        const tryAcquire = vi.spyOn(transactionRetryGate, "tryAcquire");
 
         await expect(inTx(async () => inTx(async () => 6))).resolves.toBe(6);
-        expect(acquire).toHaveBeenCalledTimes(1);
+        expect(tryAcquire).toHaveBeenCalledTimes(1);
 
-        acquire.mockClear();
+        tryAcquire.mockClear();
         applyEnvValues({ HAPPIER_DB_TX_SERIALIZE_CONFLICT_RETRIES: "0" });
         await expect(inTx(async () => 7)).resolves.toBe(7);
-        expect(acquire).not.toHaveBeenCalled();
+        expect(tryAcquire).not.toHaveBeenCalled();
     });
 
     it("reads the P2034 retry limit from HAPPIER_DB_TX_MAX_RETRIES on postgres", async () => {
