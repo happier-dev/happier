@@ -81,7 +81,7 @@ it.each(['dirty', 'unpushed', 'raw-commit-ref', 'published', 'published-with-new
     });
 });
 
-it.each(['remote preview', 'local-only', 'pull request only'] as const)('pins and acquires the selected %s branch without moving the checkout', async kind => {
+it.each(['remote preview', 'local-only', 'pull request only', 'pushed commit'] as const)('pins and acquires the selected %s without moving the checkout', async kind => {
     const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
         runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
     onTestFinished(() => runtime.dispose());
@@ -105,6 +105,7 @@ it.each(['remote preview', 'local-only', 'pull request only'] as const)('pins an
             expect(() => git(checkout, ['cat-file', '-e', sha])).toThrow();
         }
         if (kind === 'local-only') git(checkout, ['branch', 'fixture-specimens-1112-20261112-review-native']);
+        if (kind === 'pushed commit') expect(() => git(checkout, ['cat-file', '-e', sha])).toThrow();
         const expectedSha = kind === 'local-only' ? git(checkout, ['rev-parse', 'HEAD']) : sha;
         const cloneUrl = 'https://github.com/happier-dev/triage-qa-sandbox.git';
         git(checkout, ['remote', 'set-url', 'origin', cloneUrl]);
@@ -127,14 +128,14 @@ it.each(['remote preview', 'local-only', 'pull request only'] as const)('pins an
                 repository: { protocol: 'https', provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'happier-dev/triage-qa-sandbox', cloneUrl } } } }) });
         const selected = await readDeploymentSourceIntentForHost({ request: { environment, context: {}, requireWorkspace: true,
-            ...(kind === 'pull request only' ? { sha } : {}) },
+            ...(kind === 'pull request only' || kind === 'pushed commit' ? { sha } : {}) },
             host: { credentials: { token: 'fixture', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
                 machineId: 'controller', async assertAuthority() {}, async resolveRequesterIdentity() {
                     return { kind: 'owner_person' as const, requester: { serverId: 'home', accountId: 'owner',
                         machineId: 'controller', installationId: 'installation' } };
                 },
                 async resolveRepositoryRef(_repository, ref) {
-                    if (kind === 'local-only') throw new Error('Local refs must not acquire hosting credentials');
+                    if (kind === 'local-only' || kind === 'pushed commit') throw new Error('An exact commit must not resolve a different branch tip');
                     expect(ref).toBe('fixture-specimens-1112-20261112-review-native');
                     return sha;
                 } } });

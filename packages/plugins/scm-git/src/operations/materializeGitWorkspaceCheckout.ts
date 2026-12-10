@@ -234,8 +234,9 @@ async function resolveSourceTipRemote(input: Readonly<{
 export async function fetchVerifiedGitCommitRef(input: Readonly<{
     repoRoot: string; cloneUrl: string; ref: string; expectedCommitSha: string; signal?: AbortSignal;
 }>): Promise<void> {
+    const exactObject = input.ref.toLowerCase() === input.expectedCommitSha.toLowerCase();
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(input.expectedCommitSha)
-        || !input.ref.startsWith('refs/') || hasForbiddenGitRefName(input.ref)) {
+        || (!exactObject && (!input.ref.startsWith('refs/') || hasForbiddenGitRefName(input.ref)))) {
         throw Object.assign(new Error('Invalid source ref'), { code: 'git_selection_unavailable' });
     }
     const remote = await resolveSourceTipRemote({ ...input, sourceTip: { cloneUrl: input.cloneUrl } });

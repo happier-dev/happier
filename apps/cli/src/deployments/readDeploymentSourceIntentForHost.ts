@@ -251,6 +251,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
     const pinnedSha = intent?.kind === 'repository' ? intent.sha : sha;
     if (repository && needsWorkspace) {
         await runWithAdmittedDaemonScmRunner(signal, async () => {
+        let checkoutMissingCommit: typeof workspace;
         for (const checkout of machineCheckouts) {
             if (checkout.source?.sourceId !== sourceId || checkout.source.revision !== sourceRevision) continue;
             try {
@@ -293,7 +294,10 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
                         const resolved = await resolveWorkspaceCommitRef({ sourcePath: checkout.rootPath, ref: pinnedSha, signal });
                         if (resolved !== pinnedSha) return refuse('deployment_conflict');
                     } catch (error) {
-                        if (error instanceof Error && 'code' in error && error.code === SCM_OPERATION_ERROR_CODES.NOT_FOUND) continue;
+                        if (error instanceof Error && 'code' in error && error.code === SCM_OPERATION_ERROR_CODES.NOT_FOUND) {
+                            if (request.sha) checkoutMissingCommit ??= checkout;
+                            continue;
+                        }
                         throw error;
                     }
                 }
@@ -306,6 +310,14 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             }
             workspace = checkout;
             break;
+        }
+        if (!workspace && checkoutMissingCommit && request.sha && sourceRepository) {
+            const cloneUrl = sourceRepository.protocol === 'ssh'
+                ? sourceRepository.repository.sshUrl : sourceRepository.repository.cloneUrl;
+            if (!cloneUrl) return refuse('deployment_source_unavailable');
+            await fetchWorkspaceCommitRef({ sourcePath: checkoutMissingCommit.rootPath, cloneUrl,
+                ref: request.sha, expectedCommitSha: request.sha, signal }).catch(rethrowDeploymentSourceAcquisitionFailure);
+            workspace = checkoutMissingCommit;
         }
         });
         if (!workspace) return refuseMissingCheckout();
