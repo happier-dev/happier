@@ -38,7 +38,6 @@ import { startDaemonControlServer } from '@/daemon/controlServer';
 import { createDaemonPatVerifier } from '@/daemon/auth/daemonPatVerifier';
 import { createAccountServerPatIntrospector } from '@/daemon/auth/accountServerPatIntrospector';
 import { resolveLiveDaemonControlTargetForServer } from '@/daemon/multiDaemon';
-import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/accessActionIdsV1';
 import { db } from '../../../server/sources/storage/db';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
@@ -56,32 +55,39 @@ it('settles one reviewed Team Machine grant through the signed requester route',
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
             () => installationBoundary.getStore() ?? readS0Installation(home));
         daemon = await createS0DeploymentDaemonIngress({ home });
-        const credentials = readS0ControllerCredentials(home);
+        const token = await auth.createToken(home.accountId, undefined, {
+            kind: 'account', authority: 'present_user', signIn: 'new',
+        });
+        const credentials = readS0ControllerCredentials({ ...home, token });
         const executor = createCliActionExecutorFromCredentials({
             credentials, readCredentials: async () => credentials, externalActionClient: true,
-            machineId: home.machineId, serverId, serverIdentityId: serverId, serverApiUrl: home.baseUrl,
+            serverId, serverIdentityId: serverId, serverApiUrl: home.baseUrl,
         });
         const team = await db.team.create({ data: { name: 'Reviewed Machine grant' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: home.accountId, role: 'owner' } });
         const action = MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1;
         const input = { serverId, machineId: home.machineId, principal: { kind: 'team', teamId: team.id }, level: 'view' } as const;
         const context = { surface: 'cli', authority: 'present_user', actionRequestId: randomUUID(),
-            runtimeAccountId: home.accountId, serverId, serverIdentityId: serverId,
-            externalActionTarget: { kind: 'machine', machineId: home.machineId } } as const;
+            runtimeAccountId: home.accountId, serverId, serverIdentityId: serverId } as const;
         const readGrant = () => db.machineGrant.findFirst({
             where: { machineId: home.machineId, teamId: team.id }, select: { accessLevel: true },
         });
-        const review = await executor.execute(action, input, context);
-        expect(review).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
-        if (review.ok || typeof review.details?.reviewDigest !== 'string') throw new Error('No current Machine grant review was returned');
+        const offered = await executor.execute(action, input, context);
+        if (!offered.ok) throw new Error(`Machine grant review refused (${offered.errorCode})`);
+        const approval = ActionApprovalRequestCreatedResultSchema.parse(offered.result);
+        expect(approval.actionId).toBe(action);
         expect(await readGrant()).toBeNull();
-        const digest = review.details.reviewDigest;
-        const staleDigest = `${digest[0] === '0' ? '1' : '0'}${digest.slice(1)}`;
-        const stale = await executor.execute(action, input, bindPresentUserActionConfirmationV1(action, input, context, staleDigest));
-        expect(stale).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
-        expect(await readGrant()).toBeNull();
-        const settled = await executor.execute(action, input, bindPresentUserActionConfirmationV1(action, input, context, digest));
-        expect(settled).toMatchObject({ ok: true, result: { kind: 'saved' } });
+
+        const decided = await executor.execute('approval.request.decide', {
+            artifactId: approval.artifactId, decision: 'approve',
+        }, { ...context, actionRequestId: randomUUID() });
+        if (!decided.ok) throw new Error(`Machine grant decision refused (${decided.errorCode})`);
+        const settlement = decided.result;
+        if (settlement === null || typeof settlement !== 'object' || !('execution' in settlement))
+            throw new Error('Machine grant approval did not execute');
+        expect(projectExternalActionExecutionResultV1(settlement.execution)).toMatchObject({
+            ok: true, result: { kind: 'saved' },
+        });
         expect(await readGrant()).toEqual({ accessLevel: 'view' });
     } finally {
         try { await daemon?.close(); } finally { await home.close(); }

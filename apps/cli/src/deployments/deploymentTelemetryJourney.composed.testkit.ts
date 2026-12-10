@@ -22,7 +22,6 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import { ManagedNativeFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { DoctorSnapshotDaemonStatusSchema } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { createHappierJsonExecutorFromTextRunner } from '../../../../packages/cli-common/src/systemTasks/executors/happierJsonExecutorFromTextRunner';
-import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/accessActionIdsV1';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
@@ -34,7 +33,7 @@ import { FIRST_PARTY_INSTALL_HOME_ENV_KEY, MANAGED_TOOLS_ROOT_ENV_KEY, resolveIn
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { CORE_MACHINE_ROLE_IDS_V1, DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1, MachineRolesGetResultV1Schema,
     projectPublishedMachineRolesV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
-import { MachineAccessGrantsListResultV1Schema, MachineAccessGrantSetInputV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantsListResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResultV1Schema,
     DeploymentReceiptResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
@@ -147,24 +146,12 @@ function createInvoke(
         const action = parseQualifiedPluginActionId(name);
         const actionId = action ? 'action.invoke' : ActionIdSchema.parse(name);
         const actionRequestId = randomUUID();
-        if (actionId === MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1) {
-            const grant = MachineAccessGrantSetInputV1Schema.parse(input);
-            const context = {
-                surface: 'cli', authority: 'present_user', actionRequestId, runtimeAccountId: accountId,
-                serverId, serverIdentityId: serverId,
-                externalActionTarget: { kind: 'machine', machineId: grant.machineId },
-            } as const;
-            const review = await executor.execute(actionId, grant, context);
-            expect(review).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
-            if (review.ok || review.errorCode !== 'action_interactive_review_required') return review;
-            const digest = review.details?.reviewDigest;
-            expect(digest, 'Machine sharing must carry its current review').toEqual(expect.any(String));
-            if (typeof digest !== 'string') return review;
-            return executor.execute(actionId, grant, bindPresentUserActionConfirmationV1(actionId, grant, context, digest));
-        }
         return executor.execute(actionId, action ? { action, input } : input, {
             surface: 'cli', serverId, ...(machineId ? { externalActionTarget: { kind: 'machine', machineId } } : {}),
-            actionRequestId, authority: 'present_user', presentUserConfirmation: { actionId },
+            actionRequestId, authority: 'present_user',
+            ...(actionId === MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1
+                ? { runtimeAccountId: accountId, serverIdentityId: serverId }
+                : { presentUserConfirmation: { actionId } }),
         });
     };
 }
@@ -558,11 +545,11 @@ export function registerProductionTelemetrySetupJourney(support: Readonly<{
                         metadataPort, reachabilityPostureField);
                     expect(seeded.status).toBe('applied');
                 }
-                const createReader = async () => {
+                const createReader = async (signIn?: 'new') => {
                     const keys = encryptionMode === 'e2ee' ? nacl.box.keyPair() : null;
                     const account = await db.account.create({ data: { encryptionMode,
                         ...(keys ? createSignedAccountContentBinding(keys.publicKey) : {}) } });
-                    const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
+                    const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn });
                     const readerCredentials = readS0ControllerCredentials({ ...home, token,
                         encryption: keys ? { type: 'dataKey', machineKey: new Uint8Array(keys.secretKey),
                             publicKey: new Uint8Array(keys.publicKey) } : null });
@@ -959,7 +946,7 @@ export function registerProductionTelemetrySetupJourney(support: Readonly<{
                     source: captureSource, page: { limit: 6 } }, home.machineId);
                 if (denied.ok) expect(DatabaseCaptureQueriesListResultV1Schema.parse(denied.result).ok).toBe(false);
                 else expect(denied.effectAttempted).not.toBe(true);
-                const collectorOperator = await createReader();
+                const collectorOperator = await createReader('new');
                 const operatorTeam = await db.team.create({ data: { name: 'F14 collector operators' } });
                 await db.teamMembership.createMany({ data: [
                     { teamId: operatorTeam.id, accountId: home.accountId, role: 'owner' },
@@ -967,9 +954,19 @@ export function registerProductionTelemetrySetupJourney(support: Readonly<{
                 ] });
                 // Progress the operator from Use to Manage through reviewed grants.
                 // The separate reader Team never receives a grant on either Machine.
+                const ownerSignIn = await createAccountTokenForTests(home.accountId, {
+                    kind: 'account', authority: 'present_user', signIn: 'new',
+                });
+                const invokeOwner = createInvoke(createExecutor(readS0ControllerCredentials({ ...home, token: ownerSignIn })),
+                    home.serverId, home.accountId);
                 const grantCollectorHost = async (level: 'view' | 'admin') => {
-                    await accepted(MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1, { serverId: home.serverId, machineId: home.machineId,
-                        principal: { kind: 'team', teamId: operatorTeam.id }, level });
+                    const offer = await invokeOwner(MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1, {
+                        serverId: home.serverId, machineId: home.machineId,
+                        principal: { kind: 'team', teamId: operatorTeam.id }, level,
+                    });
+                    const result = await support.settlePublicApproval(invokeOwner, offer);
+                    if (!result.ok) throw new Error(`F14 collector host grant refused (${result.errorCode}): ${JSON.stringify(result.failureCause)}`);
+                    expect(result.result).toMatchObject({ kind: 'saved' });
                     const grant = await db.machineGrant.findFirst({
                         where: { machineId: home.machineId, teamId: operatorTeam.id },
                         select: { accessLevel: true },

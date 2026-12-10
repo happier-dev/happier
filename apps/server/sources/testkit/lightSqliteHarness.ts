@@ -22,14 +22,16 @@ import { applyEnvValues, restoreEnv as restoreSnapshotEnv, snapshotEnv, type Env
 export async function createAccountTokenForTests(accountId: string, options: Readonly<{
     kind: 'account' | 'terminal';
     authority: 'present_user' | 'account_automation';
+    signIn?: 'new';
 }>): Promise<string> {
+    const { signIn = { none: 'readiness' } as const, ...provenance } = options;
     const authSource = '@/app/auth/auth';
     // The loaded server module is the real token issuer at this testkit boundary.
     const { vi } = await import('vitest');
     const { auth } = await vi.importActual<{ auth: {
-        createToken(accountId: string, extras: undefined, provenance: typeof options & { signIn: { none: "readiness" } }): Promise<string>;
+        createToken(accountId: string, extras: undefined, input: typeof provenance & { signIn: typeof signIn }): Promise<string>;
     } }>(authSource);
-    return auth.createToken(accountId, undefined, { ...options, signIn: { none: "readiness" } });
+    return auth.createToken(accountId, undefined, { ...provenance, signIn });
 }
 
 export type LightSqliteHarness = {
