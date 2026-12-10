@@ -7446,12 +7446,15 @@ own selected Agent credential on the admitted installation; it grants neither
 new admission authority nor server read access to another person's private Runs.
 
 A direct start on another Account's Machine requires the requester's confirmation
-before Home mints the relayed authorization. Home binds it to the Run id, the
-normalized start input, the Machine's custodian and the requester's effective
-access class. The receiver can still require its own review. Home rechecks the
-custodian and class at admission, and the Run claim receipt prevents reuse even
-after deletion. A direct start has no time limit of its own. A Restricted grant
-withholds the requester's Account credentials.
+before Home mints the relayed authorization. Home binds the confirmation to the
+Run ID and checks the Machine's custodian and the requester's effective access
+class against the confirmation. For plain Accounts, Home also compares the
+normalized start input against the confirmation. For E2EE Accounts, Home uses
+the Run ID for the input binding and cannot compare the encrypted start input.
+The receiver can still require its own review. Home rechecks the custodian and
+class at admission, and the Run claim receipt prevents reuse even after deletion.
+A direct start has no time limit of its own. A Restricted grant withholds the
+requester's Account credentials.
 
 - `AccessKey.data` is treated as an **opaque encrypted string**.
 - The server does not decode it or inspect its contents.
