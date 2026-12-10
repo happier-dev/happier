@@ -17,18 +17,16 @@ export async function enrichCliActionApprovalContext(input: Readonly<{
 }>): Promise<ActionExecutorContext> {
   let serverIdentityId = readNonEmptyString(input.context?.serverIdentityId)
     ?? readNonEmptyString(input.serverIdentityId);
-  if (!serverIdentityId) {
-    const snapshot = await input.resolveServerFeaturesSnapshot().catch(() => undefined);
-    if (snapshot?.status === 'ready' && snapshot.provenance === 'authenticated') {
-      serverIdentityId = normalizeServerIdentityIdCapability(
-        snapshot.features.capabilities.serverIdentity?.serverIdentityId,
-      ) ?? null;
-    }
-  }
-  let machineId = readNonEmptyString(input.context?.defaultSessionMachineId)
+  const knownMachineId = readNonEmptyString(input.context?.defaultSessionMachineId)
     ?? readNonEmptyString(input.machineId);
-  if (!machineId && input.fixedServerId === null) {
-    machineId = await readActiveMachineId().catch(() => null);
+  const [snapshot, machineId] = await Promise.all([
+    serverIdentityId ? undefined : input.resolveServerFeaturesSnapshot().catch(() => undefined),
+    knownMachineId || input.fixedServerId !== null ? knownMachineId : readActiveMachineId().catch(() => null),
+  ]);
+  if (snapshot?.status === 'ready' && snapshot.provenance === 'authenticated') {
+    serverIdentityId = normalizeServerIdentityIdCapability(
+      snapshot.features.capabilities.serverIdentity?.serverIdentityId,
+    ) ?? null;
   }
   return {
     ...(input.context ?? {}),
