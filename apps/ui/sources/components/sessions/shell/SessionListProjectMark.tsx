@@ -113,44 +113,46 @@ function SessionListProjectMarkCutout(
   }>,
 ) {
   const { size, centerX, centerY, radius } = props;
-  if (Platform.OS === 'web') {
+  const sizeStyle = React.useMemo(() => ({ width: size, height: size }), [size]);
+  const centeredBoxStyle = React.useMemo(
+    () => ({
+      width: size,
+      height: size,
+      alignItems: 'center' as const,
+      justifyContent: 'center' as const,
+    }),
+    [size],
+  );
+  const webCutoutStyle = React.useMemo(() => {
+    if (Platform.OS !== 'web') return null;
     // Half a pixel of feather, as the lab's gradient stop pair.
     const mask = `radial-gradient(circle at ${centerX}px ${centerY}px, transparent ${radius - 0.25}px, #000 ${radius + 0.25}px)`;
+    return [centeredBoxStyle, { maskImage: mask, WebkitMaskImage: mask } as object];
+  }, [centerX, centerY, centeredBoxStyle, radius]);
+  const nativeMaskElement = React.useMemo(() => {
+    if (Platform.OS === 'web') return null;
+    // The mask is opaque everywhere but the badge's disc (even-odd: the square minus the circle).
+    const hole = `M0 0H${size}V${size}H0Z M${centerX - radius} ${centerY}a${radius} ${radius} 0 1 0 ${radius * 2} 0a${radius} ${radius} 0 1 0 ${-radius * 2} 0Z`;
     return (
-      <View
-        style={[
-          {
-            width: size,
-            height: size,
-            alignItems: 'center',
-            justifyContent: 'center',
-          },
-          { maskImage: mask, WebkitMaskImage: mask } as object,
-        ]}
-      >
+      <Svg width={size} height={size}>
+        <Path d={hole} fill="#000" fillRule="evenodd" />
+      </Svg>
+    );
+  }, [centerX, centerY, radius, size]);
+
+  if (Platform.OS === 'web') {
+    return (
+      <View style={webCutoutStyle}>
         {props.children}
       </View>
     );
   }
-  // The mask is opaque everywhere but the badge's disc (even-odd: the square minus the circle).
-  const hole = `M0 0H${size}V${size}H0Z M${centerX - radius} ${centerY}a${radius} ${radius} 0 1 0 ${radius * 2} 0a${radius} ${radius} 0 1 0 ${-radius * 2} 0Z`;
   return (
     <MaskedView
-      style={{ width: size, height: size }}
-      maskElement={
-        <Svg width={size} height={size}>
-          <Path d={hole} fill="#000" fillRule="evenodd" />
-        </Svg>
-      }
+      style={sizeStyle}
+      maskElement={nativeMaskElement!}
     >
-      <View
-        style={{
-          width: size,
-          height: size,
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
+      <View style={centeredBoxStyle}>
         {props.children}
       </View>
     </MaskedView>

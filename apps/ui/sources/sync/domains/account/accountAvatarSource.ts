@@ -1,4 +1,4 @@
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@/encryption/base64';
 import {
     ACCOUNT_AVATAR_ACCEPTED_MIME_TYPES_V1,
     ACCOUNT_AVATAR_MAX_SOURCE_BYTES_V1,

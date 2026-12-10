@@ -22,6 +22,8 @@ type SupportedDaemonTtsOutput = Extract<DaemonVoiceInferenceAudioOutput, Readonl
     codec: SupportedPlaybackFormat;
 }>>;
 
+const ALLOWED_WAV_MIME_TYPES: ReadonlySet<string> = new Set(['audio/wav', 'audio/wave', 'audio/x-wav']);
+
 function normalizeDaemonTtsOutput(
     output: Readonly<{ codec?: unknown; mimeType?: unknown }> | null | undefined,
 ): SupportedDaemonTtsOutput {
@@ -29,8 +31,7 @@ function normalizeDaemonTtsOutput(
     const mimeType = typeof output?.mimeType === 'string' ? output.mimeType : '';
 
     if (codec === 'wav') {
-        const allowed = new Set(['audio/wav', 'audio/wave', 'audio/x-wav']);
-        if (!allowed.has(mimeType)) {
+        if (!ALLOWED_WAV_MIME_TYPES.has(mimeType)) {
             throw createDaemonVoiceInferenceClientError('unsupported_codec');
         }
         return { codec: 'wav', mimeType: 'audio/wav' };
@@ -47,7 +48,9 @@ export function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
     if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer) {
         return bytes.buffer;
     }
-    return Uint8Array.from(bytes).buffer;
+    return bytes.buffer instanceof ArrayBuffer
+        ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+        : bytes.slice().buffer;
 }
 
 export type DaemonTtsControllerDeps = Readonly<{

@@ -23,13 +23,13 @@ export const BackdropCanvas = React.memo(function BackdropCanvas(props: Backdrop
     const state = useCanvasRenderState(geometryInput, props.source);
     const [shown, setShown] = React.useState<{ uri: string; render: NativeBackdropRender }>();
     const [target, setTarget] = React.useState<Readonly<{ key: string; uri: string; render: NativeBackdropRender; settle: NonNullable<ReturnType<typeof backdropSettle>>; drawn: Drawn }> | null>(null);
-    const owned = React.useRef(new Set<NativeBackdropRender>());
+    const [owned] = React.useState(() => new Set<NativeBackdropRender>());
     React.useLayoutEffect(() => {
-        for (const render of owned.current) if (render !== shown?.render && render !== target?.render) {
-            render.release(); owned.current.delete(render);
+        for (const render of owned) if (render !== shown?.render && render !== target?.render) {
+            render.release(); owned.delete(render);
         }
-    }, [shown, target]);
-    React.useEffect(() => () => { for (const render of owned.current) render.release(); owned.current.clear(); }, []);
+    }, [owned, shown, target]);
+    React.useEffect(() => () => { for (const render of owned) render.release(); owned.clear(); }, [owned]);
     const targetRef = React.useRef(target); targetRef.current = target;
     const [playback, setPlayback] = React.useState<{
         transition: Awaited<ReturnType<typeof createNativeBackdropTransition>>;
@@ -80,7 +80,7 @@ export const BackdropCanvas = React.memo(function BackdropCanvas(props: Backdrop
         const render = acquireNativeBackdrop(request);
         void render.promise.then(next => {
             if (cancelled) return;
-            owned.current.add(render);
+            owned.add(render);
             const source = props.source;
             const drawn = { localId: 'localId' in source ? source.localId : null, w: request.width, h: request.height };
             const settle = backdropSettle({ enabled: props.resettle, fact: atmosphereResettleFact.get(), settled: settled.current, shown: frame.current, next: drawn });
@@ -91,7 +91,7 @@ export const BackdropCanvas = React.memo(function BackdropCanvas(props: Backdrop
             render.release();
             if (!cancelled) failed.current?.(error instanceof Error ? error : new Error(String(error)));
         });
-        return () => { cancelled = true; if (!owned.current.has(render)) render.release(); };
+        return () => { cancelled = true; if (!owned.has(render)) render.release(); };
         // The serialized key includes all configuration; source is its own identity.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [key, props.source, state.visible, props.resettle]);

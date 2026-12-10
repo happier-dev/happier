@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Canvas, Path as SkiaPath, Skia, type SkPath } from '@shopify/react-native-skia';
-import { useSharedValue, withTiming, Easing } from 'react-native-reanimated';
+import { cancelAnimation, useSharedValue, withTiming, Easing } from 'react-native-reanimated';
 
 import { INSTRUMENT_DURATIONS } from '../motion/motionTokens';
 import { useMotionPreferences } from '../motion/useMotionPreferences';
@@ -45,6 +45,9 @@ const SkiaDrawnLinePath = React.memo(function SkiaDrawnLinePath(props: Readonly<
             duration: INSTRUMENT_DURATIONS.entranceEmphasis,
             easing: Easing.bezier(0.2, 0, 0, 1),
         });
+        return () => {
+            cancelAnimation(end);
+        };
         // Entrance plays at most ONCE per mount by design.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);

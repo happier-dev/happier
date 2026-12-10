@@ -1,11 +1,13 @@
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64 } from '@/encryption/base64';
 import { PluginHostedHtmlSourceV1Schema } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlSourceV1';
 import { SessionSurfaceItemV1Schema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
 
 import type { SessionBoardItemBuildResult } from '../useSessionBoardItemEditor';
 
 export type SessionBoardHostedHtmlEditorInvalidReason = 'session_board_invalid';
+
+const sharedFatalUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
 /** The editable entrypoint of the submitted item, also used to reconcile recovery. */
 export function readSessionBoardHostedHtmlItemText(item: SessionSurfaceItemV1): string | null {
@@ -14,7 +16,7 @@ export function readSessionBoardHostedHtmlItemText(item: SessionSurfaceItemV1): 
     const entrypoint = source.source.files[source.source.entrypoint];
     if (!entrypoint) return null;
     try {
-        return new TextDecoder('utf-8', { fatal: true }).decode(decodeBase64(entrypoint.contentBase64));
+        return sharedFatalUtf8Decoder.decode(decodeBase64(entrypoint.contentBase64));
     } catch {
         return null;
     }

@@ -7,6 +7,7 @@ import Animated, {
     useFrameCallback,
     useSharedValue,
     withSpring,
+    type FrameInfo,
     type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -127,10 +128,14 @@ const SessionSwitcherScrim = React.memo(function SessionSwitcherScrim(props: Rea
     const { open } = props;
     const { height: windowHeight } = useWindowDimensions();
     const scrimStyle = useAnimatedStyle(() => ({ opacity: open.value }), [open]);
+    const containerStyle = React.useMemo(
+        () => [styles.scrim, { height: windowHeight }, scrimStyle],
+        [scrimStyle, windowHeight],
+    );
     return (
         <Animated.View
             pointerEvents={props.docked ? 'auto' : 'none'}
-            style={[styles.scrim, { height: windowHeight }, scrimStyle]}
+            style={containerStyle}
             testID={SESSION_SWITCHER_SCRIM_TEST_ID}
         >
             {props.docked ? (
@@ -184,7 +189,7 @@ const SessionSwitcherOpenOverlay = React.memo(function SessionSwitcherOpenOverla
         setSelected(null);
     }, [panel.prepared, panel.mode, panel.docked]);
 
-    const frame = useFrameCallback((info) => {
+    const onFrame = React.useCallback((info: FrameInfo) => {
         'worklet';
         const p = phase.value;
         if (p !== 'scrub' && p !== 'side') { autoAccumulator.value = 0; return; }
@@ -211,7 +216,8 @@ const SessionSwitcherOpenOverlay = React.memo(function SessionSwitcherOpenOverla
             scrubbed.value = true;
             scheduleOnRN(hapticsSelection);
         }
-    }, false);
+    }, [anchorIndex, autoAccumulator, bandTop, count, index, lastY, lift, phase, reveal, scroll, scrubbed, viewportHeight]);
+    const frame = useFrameCallback(onFrame, false);
 
     React.useEffect(() => {
         frame.setActive(!panel.docked);
@@ -248,12 +254,16 @@ const SessionSwitcherOpenOverlay = React.memo(function SessionSwitcherOpenOverla
         opacity: phase.value === 'scrub' ? 1 : 0,
         transform: [{ translateY: -lift.value }],
     }), [lift, phase]);
+    const stayContainerStyle = React.useMemo(
+        () => [styles.stay, { bottom: bottomPadding }, stayStyle],
+        [bottomPadding, stayStyle],
+    );
 
     const current = panel.prepared.current;
     return (
         <>
             {panel.mode === 'up' && !panel.docked && current ? (
-                <Animated.View pointerEvents="none" style={[styles.stay, { bottom: bottomPadding }, stayStyle]}>
+                <Animated.View pointerEvents="none" style={stayContainerStyle}>
                     <SessionSwitcherStayPill title={current.title} />
                 </Animated.View>
             ) : null}
@@ -307,6 +317,12 @@ export function SessionSwitcherBand(props: Readonly<{
     const panelRef = React.useRef<PanelState | null>(null);
     panelRef.current = panel;
     const closeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    React.useEffect(() => () => {
+        if (closeTimerRef.current) {
+            clearTimeout(closeTimerRef.current);
+            closeTimerRef.current = null;
+        }
+    }, []);
 
     const phase = useSharedValue<SessionSwitcherPhase>('idle');
     const anchorY = useSharedValue(0);

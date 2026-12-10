@@ -1,4 +1,4 @@
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@/encryption/base64';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 
 import type {
@@ -92,7 +92,12 @@ export function createTauriPluginNativeArtifactResourceRegistrar(input: Readonly
 
     const resolveInvoke = async (): Promise<TauriHostedArtifactCommandInvoke> => {
         if (invoke) return invoke;
-        loadingInvoke ??= import('@tauri-apps/api/core').then((module) => module.invoke);
+        loadingInvoke ??= import('@tauri-apps/api/core')
+            .then((module) => module.invoke)
+            .catch((error) => {
+                loadingInvoke = null;
+                throw error;
+            });
         invoke = await loadingInvoke;
         return invoke;
     };

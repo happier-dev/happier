@@ -4,6 +4,7 @@ import {
     useDerivedValue,
     useFrameCallback,
     useSharedValue,
+    type FrameInfo,
     type SharedValue,
 } from 'react-native-reanimated';
 
@@ -141,9 +142,11 @@ export const LiquidFill = React.memo(function LiquidFill(props: LiquidFillProps)
 
     const running = isStreaming && hostViewed;
     const timeSeconds = useSharedValue(0);
-    const frame = useFrameCallback((info) => {
+    const onFrame = React.useCallback((info: FrameInfo) => {
+        'worklet';
         timeSeconds.value += (info.timeSincePreviousFrame ?? 0) / 1000;
-    }, false);
+    }, [timeSeconds]);
+    const frame = useFrameCallback(onFrame, false);
     const setFrameActive = frame.setActive;
     React.useEffect(() => {
         setFrameActive(running);
@@ -160,13 +163,14 @@ export const LiquidFill = React.memo(function LiquidFill(props: LiquidFillProps)
         track: liquidFillColorUniform(props.trackColor),
     }), [props.dangerColor, props.okColor, props.trackColor, props.warnColor]);
 
+    const center = React.useMemo(() => [radius, radius], [radius]);
     const fillPct = props.fillPct;
     const uniforms = useDerivedValue(() => {
         const pct = fillPct.value;
         const tone = resolveUsageTone(pct);
         const fill = tone === 'danger' ? toneFloat4.danger : tone === 'warn' ? toneFloat4.warn : toneFloat4.ok;
         return {
-            u_center: [radius, radius],
+            u_center: center,
             u_radius: radius,
             u_level: Math.max(0, Math.min(1, pct / 100)),
             u_time: timeSeconds.value,
@@ -175,7 +179,7 @@ export const LiquidFill = React.memo(function LiquidFill(props: LiquidFillProps)
             u_fill: fill,
             u_track: toneFloat4.track,
         };
-    }, [radius, running, toneFloat4]);
+    }, [center, radius, running, toneFloat4]);
 
     const canvasStyle = React.useMemo(() => ({ width: size, height: size }), [size]);
     const effect = resolveLiquidFillEffect();

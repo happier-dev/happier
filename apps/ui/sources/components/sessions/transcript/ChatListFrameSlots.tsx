@@ -18,7 +18,7 @@ export const ListHeader = React.memo(() => {
     const findClearance = useTranscriptFindClearance();
     const target = Math.max(TRANSCRIPT_TOP_GUTTER_PX, findClearance);
     const reducedMotion = useReducedMotionPreference();
-    const height = React.useRef(new Animated.Value(target)).current;
+    const [height] = React.useState(() => new Animated.Value(target));
     const previous = React.useRef(target);
     React.useLayoutEffect(() => {
         if (previous.current === target) return;
@@ -34,9 +34,10 @@ export const ListHeader = React.memo(() => {
         animation.start();
         return () => animation.stop();
     }, [height, reducedMotion, target]);
+    const gutterStyle = React.useMemo(() => ({ height }), [height]);
     return (
         <View>
-            <Animated.View testID="transcript-top-gutter" style={{ height }} />
+            <Animated.View testID="transcript-top-gutter" style={gutterStyle} />
         </View>
     );
 });

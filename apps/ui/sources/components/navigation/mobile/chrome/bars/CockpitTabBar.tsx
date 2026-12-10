@@ -211,20 +211,20 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
     const { metrics } = props;
     // The phone bar is shell chrome too: the same quiet ink at rest, the primary ink for the open tab.
     const restInk = useChromeGlyphInk();
-    const anchors = React.useRef(new Map<string, unknown>());
+    const [anchors] = React.useState(() => new Map<string, unknown>());
     const renderTab = (tab: CockpitTabBarTabDefinition<TSurface>, fixedBesideTrack = false) => {
         const active = tab.id === props.activeSurface;
         const surfaceState = resolveThemeSurfaceState('tab-bar', { disabled: tab.disabled, selected: active });
         const tintColor = active ? theme.colors.text.primary : restInk.color;
-        const hold = props.onTabLongPress && !tab.disabled ? () => props.onTabLongPress?.(tab.id, anchors.current.get(tab.id) ?? null) : undefined;
+        const hold = props.onTabLongPress && !tab.disabled ? () => props.onTabLongPress?.(tab.id, anchors.get(tab.id) ?? null) : undefined;
         return (
             <HappierPressable
                 themeSurface={{ surface: 'tab-bar', part: 'tab' }}
                 key={tab.id}
                 testID={`${props.tabTestIdPrefix}${tab.id}`}
                 controlRef={(node) => {
-                    if (node) anchors.current.set(tab.id, node);
-                    else anchors.current.delete(tab.id);
+                    if (node) anchors.set(tab.id, node);
+                    else anchors.delete(tab.id);
                 }}
                 onPress={() => props.onSurfacePress(tab.id)}
                 {...(hold ? { onLongPress: hold, onContextMenu: (event: unknown) => {
@@ -352,16 +352,16 @@ const CockpitTabBarTrack = React.memo(function CockpitTabBarTrack(props: Readonl
     const offset = React.useRef(0);
     const viewport = React.useRef(0);
     const content = React.useRef(0);
-    const layouts = React.useRef(new Map<string, Readonly<{ x: number; width: number }>>());
+    const [layouts] = React.useState(() => new Map<string, Readonly<{ x: number; width: number }>>());
     const childrenRef = React.useRef(props.children);
     childrenRef.current = props.children;
     const getItems = React.useCallback(() => React.Children.toArray(childrenRef.current).flatMap(child => {
-        const box = React.isValidElement<{ id: string }>(child) ? layouts.current.get(child.props.id) : undefined;
+        const box = React.isValidElement<{ id: string }>(child) ? layouts.get(child.props.id) : undefined;
         return box ? [box] : [];
-    }).sort((a, b) => a.x - b.x), []);
+    }).sort((a, b) => a.x - b.x), [layouts]);
     const mask = useHorizontalScrollEdgeMask({ fadePx: edgeFade.fadeSize, getItems });
     const reveal = React.useCallback(() => {
-        const active = props.activeId === undefined ? undefined : layouts.current.get(props.activeId);
+        const active = props.activeId === undefined ? undefined : layouts.get(props.activeId);
         if (!active || viewport.current <= 0) return;
         const x = resolveCockpitTrackRevealX({ ...active, offset: offset.current, viewport: viewport.current, fade: edgeFade.fadeSize,
             ...(content.current > 0 ? { content: content.current } : {}) });
@@ -369,13 +369,13 @@ const CockpitTabBarTrack = React.memo(function CockpitTabBarTrack(props: Readonl
         // The last tab (the open item from More rides there) is the track's end, wherever its content ends.
         if (props.activeId === props.lastId) scrollRef.current?.scrollToEnd({ animated: false });
         else scrollRef.current?.scrollTo({ x, animated: false });
-    }, [props.activeId, props.lastId, edgeFade.fadeSize]);
+    }, [edgeFade.fadeSize, layouts, props.activeId, props.lastId]);
     React.useEffect(reveal, [reveal]);
     const report = React.useCallback((id: string, x: number, width: number) => {
-        layouts.current.set(id, { x, width });
+        layouts.set(id, { x, width });
         mask.onItemsLayout();
         if (id === props.activeId) reveal();
-    }, [mask.onItemsLayout, props.activeId, reveal]);
+    }, [layouts, mask.onItemsLayout, props.activeId, reveal]);
     const maskOnScroll = mask.onScroll;
     const onScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         offset.current = event.nativeEvent.contentOffset.x;

@@ -346,7 +346,7 @@ export async function createComposerStagedMediaPreviewSource(input: Readonly<{
                 return { ok: false, error: 'Composer media inspection returned an incomplete preview' };
             }
 
-            const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+            const { decodeBase64 } = await import('@/encryption/base64');
             const bytes = decodeBase64(inspection.result.bytesBase64, 'base64');
             if (bytes.byteLength !== input.handle.sizeBytes) {
                 return { ok: false, error: 'Composer media inspection returned an invalid preview size' };

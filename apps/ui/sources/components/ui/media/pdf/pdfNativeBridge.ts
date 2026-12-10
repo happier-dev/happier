@@ -1,4 +1,5 @@
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64 } from '@/encryption/base64';
 import type { PdfPasswordReason } from './pdfDocumentLoader';
 import type { PdfZoom } from './pdfZoom';
 
@@ -24,28 +25,59 @@ export function parsePdfWebViewMessage(raw: unknown, documentId: string): PdfWeb
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const record = value as Record<string, unknown>;
     if (record.documentId !== documentId) return null;
-    const keys = Object.keys(record).sort().join(',');
-    if (record.type === 'ready' && keys === 'documentId,pages,type' && integer(record.pages, 1)) return { type: 'ready', pages: record.pages };
-    if (record.type === 'page' && keys === 'documentId,page,type' && integer(record.page, 1)) return { type: 'page', page: record.page };
-    if (record.type === 'location' && keys === 'documentId,left,page,top,type' && integer(record.page, 1)
-        && typeof record.top === 'number' && Number.isFinite(record.top) && record.top >= 0
-        && typeof record.left === 'number' && Number.isFinite(record.left) && record.left >= 0) {
-        return { type: 'location', page: record.page, top: record.top, left: record.left };
+    let keyCount = 0;
+    for (const key in record) {
+        if (Object.prototype.hasOwnProperty.call(record, key)) keyCount += 1;
     }
-    if (record.type === 'zoom' && keys === 'documentId,type,zoom' && (record.zoom === 'fit-width' || record.zoom === 'fit-page'
-        || (typeof record.zoom === 'number' && Number.isFinite(record.zoom) && record.zoom > 0))) {
-        return { type: 'zoom', zoom: record.zoom };
-    }
-    if (record.type === 'find' && keys === 'complete,current,documentId,total,type' && integer(record.current, 0) && integer(record.total, 0)
-        && record.current <= record.total && (record.total > 0 || record.current === 0) && typeof record.complete === 'boolean') {
-        return { type: 'find', current: record.current, total: record.total, complete: record.complete };
-    }
-    if (record.type === 'password' && keys === 'documentId,reason,type' && (record.reason === 'required' || record.reason === 'incorrect')) {
-        return { type: 'password', reason: record.reason };
-    }
-    if (record.type === 'state' && keys === 'documentId,state,type'
-        && (record.state === 'loading' || record.state === 'protected' || record.state === 'invalid' || record.state === 'error')) {
-        return { type: 'state', state: record.state };
+    switch (record.type) {
+        case 'ready':
+            if (keyCount === 3 && integer(record.pages, 1)) return { type: 'ready', pages: record.pages };
+            return null;
+        case 'page':
+            if (keyCount === 3 && integer(record.page, 1)) return { type: 'page', page: record.page };
+            return null;
+        case 'location':
+            if (
+                keyCount === 5
+                && integer(record.page, 1)
+                && typeof record.top === 'number' && Number.isFinite(record.top) && record.top >= 0
+                && typeof record.left === 'number' && Number.isFinite(record.left) && record.left >= 0
+            ) {
+                return { type: 'location', page: record.page, top: record.top, left: record.left };
+            }
+            return null;
+        case 'zoom':
+            if (
+                keyCount === 3
+                && (record.zoom === 'fit-width' || record.zoom === 'fit-page'
+                    || (typeof record.zoom === 'number' && Number.isFinite(record.zoom) && record.zoom > 0))
+            ) {
+                return { type: 'zoom', zoom: record.zoom };
+            }
+            return null;
+        case 'find':
+            if (
+                keyCount === 5
+                && integer(record.current, 0) && integer(record.total, 0)
+                && record.current <= record.total && (record.total > 0 || record.current === 0)
+                && typeof record.complete === 'boolean'
+            ) {
+                return { type: 'find', current: record.current, total: record.total, complete: record.complete };
+            }
+            return null;
+        case 'password':
+            if (keyCount === 3 && (record.reason === 'required' || record.reason === 'incorrect')) {
+                return { type: 'password', reason: record.reason };
+            }
+            return null;
+        case 'state':
+            if (
+                keyCount === 3
+                && (record.state === 'loading' || record.state === 'protected' || record.state === 'invalid' || record.state === 'error')
+            ) {
+                return { type: 'state', state: record.state };
+            }
+            return null;
     }
     return null;
 }
@@ -63,8 +95,9 @@ export function createPdfSliceAssembler(size: number) {
             const length = readCanonicalPaddedBase64DecodedLength(base64);
             if (!base64 || length === null) throw new Error('Invalid PDF byte slice');
             if (offset + length > size) throw new Error('PDF file changed during download');
-            const decoded = atob(base64);
-            for (let index = 0; index < decoded.length; index++) bytes[offset++] = decoded.charCodeAt(index);
+            const decoded = decodeBase64(base64, 'base64');
+            bytes.set(decoded, offset);
+            offset += decoded.length;
         },
         finish(): Uint8Array {
             if (!bytes || offset !== size) throw new Error('Incomplete PDF byte assembly');

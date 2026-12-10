@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64 } from '@/encryption/base64';
 import type { PetPortableImportSourceV1 } from '@happier-dev/protocol/pets/importActionV1';
 import { computeAccountPetPackageDigestV1, findMatchingAccountPetV1 } from '@happier-dev/protocol/pets/portablePetV1';
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';

@@ -1,6 +1,6 @@
 import { HAPPIER_ICON_BUTTON_SIZE, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
-import { Animated, View } from 'react-native';
+import { Animated, Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { DETAILS_TAB_STRIP_METRICS } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
@@ -178,19 +178,33 @@ function PaneMainRestoreChipBody(props: Readonly<{
   const { main, state, name, shortcut } = props;
   const layout = useOptionalAppPaneScopeLayout();
   const reducedMotion = useReducedMotionPreference();
-  const arrival = React.useRef(new Animated.Value(0)).current;
+  const [arrival] = React.useState(() => new Animated.Value(0));
   React.useEffect(() => {
     const panel = motionTokens.overlay.panel;
     const animation = Animated.timing(arrival, {
       toValue: 1,
       duration: reducedMotion ? panel.reducedMotionFadeMs : panel.enterMs,
       easing: motionTokens.easing.standard,
-      useNativeDriver: false,
+      useNativeDriver: Platform.OS !== 'web',
     });
     animation.start();
     return () => animation.stop();
   }, [arrival, reducedMotion]);
   const fromEdgePx = layout?.arrangement === 'editor' ? 12 : -12;
+  const arrivalStyle = React.useMemo(
+    () => [
+      styles.arrival,
+      {
+        opacity: arrival,
+        transform: [{
+          translateX: reducedMotion
+            ? 0
+            : arrival.interpolate({ inputRange: [0, 1], outputRange: [fromEdgePx, 0] }),
+        }],
+      },
+    ],
+    [arrival, fromEdgePx, reducedMotion],
+  );
   const attention = state === 'attention';
   // App pages name themselves in the show label ("Show Plugins"); say the name once.
     const showLabelNamesIt = main.labels.showLabel.includes(name);
@@ -198,10 +212,7 @@ function PaneMainRestoreChipBody(props: Readonly<{
         ? t('panes.mainColumn.chipNeedsYouA11y', { label: main.labels.showLabel, name })
         : showLabelNamesIt ? main.labels.showLabel : t('panes.mainColumn.chipA11y', { label: main.labels.showLabel, name });
   return (
-    <Animated.View style={[styles.arrival, {
-      opacity: arrival,
-      transform: [{ translateX: reducedMotion ? 0 : arrival.interpolate({ inputRange: [0, 1], outputRange: [fromEdgePx, 0] }) }],
-    }]}>
+    <Animated.View style={arrivalStyle}>
     <HappierPressable
       testID={props.testID ?? 'pane-main-restore-chip'}
       accessibilityRole="button"

@@ -71,6 +71,8 @@ export const OVERLAY_SCRIM_BOTTOM_EXTENSION = 400;
 
 const GRADIENT_START = { x: 0.5, y: 1 } as const;
 const GRADIENT_END = { x: 0.5, y: 0 } as const;
+const FLEX_ONE_STYLE = { flex: 1 } as const;
+const SOLID_MASK_FILL_STYLE = { flex: 1, backgroundColor: 'black' } as const;
 
 type GradientColors = React.ComponentProps<typeof LinearGradient>['colors'];
 
@@ -136,29 +138,36 @@ function useBandGround(): Readonly<{ colors: string[]; ramp: ScrimRamp }> {
 const ScrimBlurStack = React.memo(function ScrimBlurStack(props: Readonly<{ baseIntensity: number; rampHeight: number }>) {
     const { theme } = useUnistyles();
     const BlurView = getBlurViewComponent();
+    const layers = React.useMemo(() => {
+        const rampStyle = { height: props.rampHeight };
+        return scrimBlurLayers().map(({ scale, band }) => ({
+            scale,
+            maskElement: (
+                <View style={RNStyleSheet.absoluteFill}>
+                    <LinearGradient
+                        style={rampStyle}
+                        start={GRADIENT_START}
+                        end={GRADIENT_END}
+                        // The mask reads alpha only; black is simply "keep this pixel".
+                        colors={toGradientColors(band.alphas.map((alpha) => `rgba(0,0,0,${alpha})`))}
+                        locations={[...band.locations]}
+                    />
+                    <View style={SOLID_MASK_FILL_STYLE} />
+                </View>
+            ),
+        }));
+    }, [props.rampHeight]);
     if (!BlurView) return null;
 
     return (
         <>
-            {scrimBlurLayers().map(({ scale, band }) => {
+            {layers.map(({ scale, maskElement }) => {
                 const intensity = Math.max(1, Math.min(100, Math.round(props.baseIntensity * scale)));
                 return (
                     <MaskedView
                         key={scale}
                         style={RNStyleSheet.absoluteFill}
-                        maskElement={(
-                            <View style={RNStyleSheet.absoluteFill}>
-                                <LinearGradient
-                                    style={{ height: props.rampHeight }}
-                                    start={GRADIENT_START}
-                                    end={GRADIENT_END}
-                                    // The mask reads alpha only; black is simply "keep this pixel".
-                                    colors={toGradientColors(band.alphas.map((alpha) => `rgba(0,0,0,${alpha})`))}
-                                    locations={[...band.locations]}
-                                />
-                                <View style={{ flex: 1, backgroundColor: 'black' }} />
-                            </View>
-                        )}
+                        maskElement={maskElement}
                     >
                         <BlurView
                             tint={theme.dark ? 'dark' : 'light'}
@@ -195,6 +204,68 @@ export const OverlayScrim = React.memo(function OverlayScrim(props: OverlayScrim
     const bandBlurIntensity = blurIntensity * (preset ? preset.blurPx / FLOATING_BACKDROP_STRENGTHS.soft.blurPx : 1);
     const picture = glassBlurEnabled && !reduceTransparency && props.picture?.kind === 'picture' ? props.picture : null;
     const animatedStyle = useAnimatedStyle(() => ({ opacity: props.progress.value }), [props.progress]);
+    const reachRight = props.reach?.right ?? 0;
+    const reachBottom = props.reach?.bottom ?? OVERLAY_SCRIM_BOTTOM_EXTENSION;
+    const seatTop = props.seatTop ?? 0;
+    const wrapperStyle = React.useMemo(
+        () => [
+            {
+                position: 'absolute' as const,
+                left: -reachRight,
+                right: -reachRight,
+                top: seatTop - (rampHeight - SCRIM_RAMP_UNDERLAP),
+                bottom: -reachBottom,
+            },
+            animatedStyle,
+        ],
+        [animatedStyle, rampHeight, reachBottom, reachRight, seatTop],
+    );
+    const pictureMaskElement = React.useMemo(() => {
+        const rampStyle = { height: rampHeight };
+        return (
+            <View style={FLEX_ONE_STYLE}>
+                <LinearGradient
+                    style={rampStyle}
+                    start={GRADIENT_START}
+                    end={GRADIENT_END}
+                    colors={toGradientColors(ramp.alphas.map((alpha) => `rgba(0,0,0,${alpha})`))}
+                    locations={[...ramp.locations]}
+                />
+                <View style={SOLID_MASK_FILL_STYLE} />
+            </View>
+        );
+    }, [ramp, rampHeight]);
+    const pictureUri = picture?.uri;
+    const pictureSource = React.useMemo(
+        () => (pictureUri ? { uri: pictureUri } : null),
+        [pictureUri],
+    );
+    const pictureOpacity = preset?.picture.opacity;
+    const pictureScale = preset?.picture.scale;
+    const pictureImageStyle = React.useMemo(
+        () => (pictureOpacity !== undefined && pictureScale !== undefined
+            ? [RNStyleSheet.absoluteFill, { opacity: pictureOpacity, transform: [{ scale: pictureScale }] }]
+            : RNStyleSheet.absoluteFill),
+        [pictureOpacity, pictureScale],
+    );
+    const dimBaseColor = dim.colors[0];
+    const dimSolidStyle = React.useMemo(
+        () => ({
+            position: 'absolute' as const,
+            left: 0,
+            right: 0,
+            top: rampHeight,
+            bottom: 0,
+            backgroundColor: dimBaseColor,
+        }),
+        [dimBaseColor, rampHeight],
+    );
+    const dimRampContainerStyle = React.useMemo(
+        () => ({ position: 'absolute' as const, left: 0, right: 0, top: 0, height: rampHeight }),
+        [rampHeight],
+    );
+    const dimColors = React.useMemo(() => toGradientColors(dim.colors), [dim.colors]);
+    const dimLocations = React.useMemo(() => [...dim.ramp.locations] as [number, number, ...number[]], [dim.ramp.locations]);
 
     return (
         // Positions itself against the surface it seats: it fills that surface and reaches exactly
@@ -205,52 +276,31 @@ export const OverlayScrim = React.memo(function OverlayScrim(props: OverlayScrim
         <Animated.View
             testID={props.testID}
             pointerEvents="none"
-            style={[
-                {
-                    position: 'absolute',
-                    left: -(props.reach?.right ?? 0),
-                    right: -(props.reach?.right ?? 0),
-                    top: (props.seatTop ?? 0) - (rampHeight - SCRIM_RAMP_UNDERLAP),
-                    bottom: -(props.reach?.bottom ?? OVERLAY_SCRIM_BOTTOM_EXTENSION),
-                },
-                animatedStyle,
-            ]}
+            style={wrapperStyle}
         >
             {showsBlur ? <ScrimBlurStack baseIntensity={bandBlurIntensity} rampHeight={rampHeight} /> : null}
             {/* The picture sits with the frost, under the ground: like the frost it tints only the dissolve,
                 never the held page colour under the seated rows. */}
-            {picture && preset ? (
-                <MaskedView style={RNStyleSheet.absoluteFill} maskElement={
-                    <View style={{ flex: 1 }}>
-                        <LinearGradient style={{ height: rampHeight }} start={GRADIENT_START} end={GRADIENT_END}
-                            colors={toGradientColors(ramp.alphas.map(alpha => `rgba(0,0,0,${alpha})`))}
-                            locations={[...ramp.locations]} />
-                        <View style={{ flex: 1, backgroundColor: 'black' }} />
-                    </View>
-                }>
-                    <Image source={{ uri: picture.uri }} resizeMode="cover" blurRadius={preset.picture.blurPx}
-                        style={[RNStyleSheet.absoluteFill, { opacity: preset.picture.opacity, transform: [{ scale: preset.picture.scale }] }]} />
+            {picture && preset && pictureSource ? (
+                <MaskedView style={RNStyleSheet.absoluteFill} maskElement={pictureMaskElement}>
+                    <Image
+                        source={pictureSource}
+                        resizeMode="cover"
+                        blurRadius={preset.picture.blurPx}
+                        style={pictureImageStyle}
+                    />
                 </MaskedView>
             ) : null}
             {/* Full strength behind the surface itself. Invisible under an opaque card, and what
                 seats anything translucent sitting beside it. */}
-            <View
-                style={{
-                    position: 'absolute',
-                    left: 0,
-                    right: 0,
-                    top: rampHeight,
-                    bottom: 0,
-                    backgroundColor: dim.colors[0],
-                }}
-            />
-            <View style={{ position: 'absolute', left: 0, right: 0, top: 0, height: rampHeight }}>
+            <View style={dimSolidStyle} />
+            <View style={dimRampContainerStyle}>
                 <LinearGradient
                     style={RNStyleSheet.absoluteFill}
                     start={GRADIENT_START}
                     end={GRADIENT_END}
-                    colors={toGradientColors(dim.colors)}
-                    locations={[...dim.ramp.locations]}
+                    colors={dimColors}
+                    locations={dimLocations}
                     // Android dithers gradients by default and it is what keeps a soft ramp from
                     // banding there; harmless elsewhere.
                     dither

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Animated, Easing, Pressable, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
+import { Animated, Easing, Platform, Pressable, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { resolveThemeColor } from '@/theme/parseThemeColor';
 
@@ -74,14 +74,27 @@ export const TerminalArrowPad = React.memo(function TerminalArrowPad(props: Read
     const dimmedAppear = React.useMemo(() => Animated.multiply(appear, 0.3), [appear]);
     const [lifted, setLifted] = React.useState(false);
     const press = React.useRef<Press | null>(null);
+    const activeAnimationRef = React.useRef<Animated.CompositeAnimation | null>(null);
     const latest = React.useRef({ props, placement, savePlacement, reducedMotion });
     latest.current = { props, placement, savePlacement, reducedMotion };
-    React.useEffect(() => () => { if (press.current?.timer) clearTimeout(press.current.timer); }, []);
+    React.useEffect(() => () => {
+        if (press.current?.timer) clearTimeout(press.current.timer);
+        activeAnimationRef.current?.stop();
+        activeAnimationRef.current = null;
+    }, []);
 
     const fadeIn = React.useCallback(() => {
         if (latest.current.reducedMotion) { appear.setValue(1); return; }
+        activeAnimationRef.current?.stop();
         appear.setValue(0);
-        Animated.timing(appear, { toValue: 1, duration: 180, easing: Easing.out(Easing.cubic), useNativeDriver: false }).start();
+        const animation = Animated.timing(appear, {
+            toValue: 1,
+            duration: 180,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: Platform.OS !== 'web',
+        });
+        activeAnimationRef.current = animation;
+        animation.start();
     }, [appear]);
 
     const onGrant = React.useCallback((event: GestureResponderEvent) => {
@@ -132,8 +145,11 @@ export const TerminalArrowPad = React.memo(function TerminalArrowPad(props: Read
             setTranslate(dropped.x - landed.x, dropped.y - landed.y);
             if (latest.current.reducedMotion) setTranslate(0, 0);
             else {
-                const settle = { toValue: 0, duration: 180, easing: Easing.out(Easing.cubic), useNativeDriver: false };
-                Animated.parallel([Animated.timing(translateX, settle), Animated.timing(translateY, settle)]).start();
+                activeAnimationRef.current?.stop();
+                const settle = { toValue: 0, duration: 180, easing: Easing.out(Easing.cubic), useNativeDriver: Platform.OS !== 'web' };
+                const animation = Animated.parallel([Animated.timing(translateX, settle), Animated.timing(translateY, settle)]);
+                activeAnimationRef.current = animation;
+                animation.start();
             }
             return;
         }

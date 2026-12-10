@@ -1,6 +1,6 @@
 import { resolveBrowserContextPrivacyDenial } from '@happier-dev/protocol/browser/context/privacy';
 import type { BrowserScreenshotMediaReferenceV1 } from '@happier-dev/protocol/browser/context/v1';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@/encryption/base64';
 import type { ImageAnnotationSource } from '@/components/ui/media/annotation/types';
 
 import type {

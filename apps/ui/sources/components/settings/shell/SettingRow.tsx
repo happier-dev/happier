@@ -33,28 +33,44 @@ function notifyRequestedAnchorListeners(registrationKey: string) {
     for (const listener of requestedAnchorListeners.get(registrationKey) ?? []) listener();
 }
 
-function useRequestedAnchorMounted(registrationKey: string): boolean {
+const NOOP_UNSUBSCRIBE = () => {};
+const NOOP_SUBSCRIBE = () => NOOP_UNSUBSCRIBE;
+const ALWAYS_FALSE = () => false;
+
+function useRequestedAnchorMounted(registrationKey: string | null): boolean {
     const subscribe = React.useCallback((listener: () => void) => {
-        const listeners = requestedAnchorListeners.get(registrationKey) ?? new Set<() => void>();
+        if (registrationKey === null) return NOOP_UNSUBSCRIBE;
+        let listeners = requestedAnchorListeners.get(registrationKey);
+        if (!listeners) {
+            listeners = new Set<() => void>();
+            requestedAnchorListeners.set(registrationKey, listeners);
+        }
         listeners.add(listener);
-        requestedAnchorListeners.set(registrationKey, listeners);
         return () => {
             listeners.delete(listener);
             if (listeners.size === 0) requestedAnchorListeners.delete(registrationKey);
         };
     }, [registrationKey]);
-    const getSnapshot = React.useCallback(() => mountedRequestedAnchors.has(registrationKey), [registrationKey]);
-    return React.useSyncExternalStore(subscribe, getSnapshot, () => false);
+    const getSnapshot = React.useCallback(
+        () => (registrationKey !== null && mountedRequestedAnchors.has(registrationKey)),
+        [registrationKey],
+    );
+    return React.useSyncExternalStore(
+        registrationKey === null ? NOOP_SUBSCRIBE : subscribe,
+        registrationKey === null ? ALWAYS_FALSE : getSnapshot,
+        ALWAYS_FALSE,
+    );
 }
 
-function useAnchorRegistrationKey(anchor: string | null): string {
-    return JSON.stringify([useDestinationInstanceKey(), anchor]);
+function useAnchorRegistrationKey(anchor: string | null): string | null {
+    const destinationInstanceKey = useDestinationInstanceKey();
+    return anchor === null ? null : `${destinationInstanceKey}\0${anchor}`;
 }
 
 function useRegisterRequestedAnchor(anchor: string, isTarget: boolean) {
-    const registrationKey = useAnchorRegistrationKey(anchor);
+    const registrationKey = useAnchorRegistrationKey(isTarget ? anchor : null);
     React.useEffect(() => {
-        if (!isTarget) return;
+        if (!isTarget || registrationKey === null) return;
         const wasMounted = mountedRequestedAnchors.has(registrationKey);
         mountedRequestedAnchors.set(registrationKey, (mountedRequestedAnchors.get(registrationKey) ?? 0) + 1);
         if (!wasMounted) notifyRequestedAnchorListeners(registrationKey);
@@ -84,6 +100,12 @@ function revealWebBlock(host: unknown): 'center' | 'start' {
  * under reduced motion it marks it briefly without animation.
  */
 /** Scrolls the host into view and pulses it once while `active`: settings search anchors and in-page section links. */
+let sharedIdleHighlight: Animated.Value | null = null;
+function getSharedIdleHighlight(): Animated.Value {
+    sharedIdleHighlight ??= new Animated.Value(0);
+    return sharedIdleHighlight;
+}
+
 export function useSettingReveal(
     /** On, or the id of the target to reveal: a new id reveals again while the page stays mounted. */
     active: boolean | string | null,
@@ -93,12 +115,18 @@ export function useSettingReveal(
     const reducedMotion = useReducedMotionPreference();
     const scrollSourceRef = usePopoverScrollSourceRef();
     const hostRef = React.useRef<View>(null);
-    const highlight = React.useRef(new Animated.Value(0)).current;
+    const highlightRef = React.useRef<Animated.Value | null>(null);
+    if (active && highlightRef.current === null) {
+        highlightRef.current = new Animated.Value(0);
+    }
+    const highlight = highlightRef.current ?? getSharedIdleHighlight();
 
     React.useEffect(() => {
         // A retained page still owns its query while hidden. Reveal when search presents it,
         // rather than spending the scroll/pulse on its off-screen mounted tree.
         if (!active || !focused) return;
+        const value = highlightRef.current ?? (highlightRef.current = new Animated.Value(0));
+        const useNativeDriver = Platform.OS !== 'web';
         const timer = setTimeout(() => {
             const node = hostRef.current as unknown as {
                 scrollIntoView?: (options: Readonly<{ block: 'center' | 'start'; behavior: 'instant' }>) => void;
@@ -114,23 +142,23 @@ export function useSettingReveal(
                 }, () => {});
             }
             if (reducedMotion) {
-                highlight.setValue(1);
-                Animated.timing(highlight, { toValue: 0, duration: 0, delay: REVEAL_PULSE_MS * 2, useNativeDriver: false }).start();
+                value.setValue(1);
+                Animated.timing(value, { toValue: 0, duration: 0, delay: REVEAL_PULSE_MS * 2, useNativeDriver }).start();
                 return;
             }
             Animated.sequence([
-                Animated.timing(highlight, { toValue: 1, duration: REVEAL_PULSE_MS / 2, useNativeDriver: false }),
-                Animated.timing(highlight, { toValue: 0.25, duration: REVEAL_PULSE_MS / 2, useNativeDriver: false }),
-                Animated.timing(highlight, { toValue: 1, duration: REVEAL_PULSE_MS / 2, useNativeDriver: false }),
-                Animated.timing(highlight, { toValue: 0, duration: REVEAL_PULSE_MS, useNativeDriver: false }),
+                Animated.timing(value, { toValue: 1, duration: REVEAL_PULSE_MS / 2, useNativeDriver }),
+                Animated.timing(value, { toValue: 0.25, duration: REVEAL_PULSE_MS / 2, useNativeDriver }),
+                Animated.timing(value, { toValue: 1, duration: REVEAL_PULSE_MS / 2, useNativeDriver }),
+                Animated.timing(value, { toValue: 0, duration: REVEAL_PULSE_MS, useNativeDriver }),
             ]).start();
         }, delayMs);
         return () => {
             clearTimeout(timer);
-            highlight.stopAnimation();
-            highlight.setValue(0);
+            value.stopAnimation();
+            value.setValue(0);
         };
-    }, [active, focused, delayMs, highlight, reducedMotion, scrollSourceRef]);
+    }, [active, focused, delayMs, reducedMotion, scrollSourceRef]);
 
     return { hostRef, highlight };
 }
@@ -319,7 +347,7 @@ export const SettingSection = React.memo(function SettingSection(props: Readonly
     const [rowMissing, setRowMissing] = React.useState(false);
 
     React.useEffect(() => {
-        if (!holdsRequested || requested === null || rowMounted) {
+        if (!holdsRequested || requested === null || registrationKey === null || rowMounted) {
             setRowMissing(false);
             return;
         }

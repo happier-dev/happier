@@ -431,7 +431,7 @@ const TimelineStaggerFrame = React.memo((props: Readonly<{
     children: React.ReactNode;
 }>) => {
     const enabled = props.enabled;
-    const progress = React.useRef(new Animated.Value(enabled ? 0 : 1)).current;
+    const [progress] = React.useState(() => new Animated.Value(enabled ? 0 : 1));
 
     React.useEffect(() => {
         if (!enabled) {
@@ -451,22 +451,25 @@ const TimelineStaggerFrame = React.memo((props: Readonly<{
         };
     }, [enabled, progress, props.delayMs]);
 
+    const frameStyle = React.useMemo(
+        () => [
+            stylesheet.staggerFrame,
+            enabled
+                ? {
+                    opacity: progress,
+                    transform: [{
+                        translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [6, 0] }),
+                    }],
+                }
+                : null,
+        ],
+        [enabled, progress],
+    );
+
     // The frame is present in both cases so reduced motion changes the animation, never
     // the layout: the row body still owns the remaining width beside the rail.
     return (
-        <Animated.View
-            style={[
-                stylesheet.staggerFrame,
-                enabled
-                    ? {
-                        opacity: progress,
-                        transform: [{
-                            translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [6, 0] }),
-                        }],
-                    }
-                    : null,
-            ]}
-        >
+        <Animated.View style={frameStyle}>
             {props.children}
         </Animated.View>
     );

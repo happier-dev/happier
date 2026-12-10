@@ -171,7 +171,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
     const rightInMain = props.rightInMain === true;
     const hasMainSurface = props.rightSurfaces?.some(surface => surface.placement === 'main') === true;
     const sharedMainModal = mainModalActive && hasMainSurface;
-    const settledMainProgress = React.useRef(new Animated.Value(1)).current;
+    const [settledMainProgress] = React.useState(() => new Animated.Value(1));
     const rightModalActive = !rightInMain && layout.right === 'overlay' && rightPresence.present && !mainModalActive;
     const detailsOverlayActive = layout.details === 'overlay' && detailsPresence.present && !rightModalActive && !mainModalActive;
     const detailsModalActive = detailsOverlayActive && props.detailsOverPage !== true;
@@ -259,7 +259,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
     const shownMainWidthRef = React.useRef(mainWidthPx);
     if (!shouldHideDockedMainRegion && mainWidthPx > 0) shownMainWidthRef.current = mainWidthPx;
     const slideWidthPx = shownMainWidthRef.current;
-    const mainSlide = React.useRef(new Animated.Value(shouldHideDockedMainRegion ? 0 : 1)).current;
+    const [mainSlide] = React.useState(() => new Animated.Value(shouldHideDockedMainRegion ? 0 : 1));
     const mainSlideNodeRef = React.useRef<View | null>(null);
     const mainSlideHiddenRef = React.useRef(shouldHideDockedMainRegion);
     const [mainParked, setMainParked] = React.useState(shouldHideDockedMainRegion);
@@ -288,11 +288,21 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
         return () => animation.stop();
     }, [mainSlide, mirrored, reducedMotion, shouldHideDockedMainRegion, slideWidthPx]);
     const mainLeaving = shouldHideDockedMainRegion && !mainParked;
-    const mainSlideStyle = Platform.OS === 'web' ? { flex: 1, minWidth: 0, minHeight: 0 } : {
-        flex: 1, minWidth: 0, minHeight: 0,
-        opacity: mainSlide,
-        transform: [{ translateX: reducedMotion ? 0 : mainSlide.interpolate({ inputRange: [0, 1], outputRange: [mirrored ? slideWidthPx : -slideWidthPx, 0] }) }],
-    };
+    const mainSlideStyle = React.useMemo(() => (
+        Platform.OS === 'web'
+            ? { flex: 1, minWidth: 0, minHeight: 0 }
+            : {
+                flex: 1,
+                minWidth: 0,
+                minHeight: 0,
+                opacity: mainSlide,
+                transform: [{
+                    translateX: reducedMotion
+                        ? 0
+                        : mainSlide.interpolate({ inputRange: [0, 1], outputRange: [mirrored ? slideWidthPx : -slideWidthPx, 0] }),
+                }],
+            }
+    ), [mainSlide, mirrored, reducedMotion, slideWidthPx]);
     // A pane presented in the main column covers it down to the composer's top edge. The composer
     // reports itself (`PaneMainComposerAnchor`); the inset is measured against this column.
     const mainComposerNodeRef = React.useRef<View | null>(null);

@@ -1,6 +1,8 @@
 import type { ComposerTransactionResultV1 } from '@happier-dev/protocol/plugins/ui/composer';
 import type { AttachmentsUploadFileSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@/encryption/base64';
+
+const sharedTextEncoder = new TextEncoder();
 import { admitAttachmentDraftSources } from '../attachments/attachmentDraftAdmission';
 import { readAttachmentsUploadConfig } from '../attachments/useAttachmentsUploadConfig';
 import type { AttachmentDraft } from '../attachments/attachmentDraftModel';
@@ -29,7 +31,7 @@ export function admitComposerDraftItems(input: ComposerDraftAppendContent):
             ? { ...source, previewUri: `data:${source.mimeType || 'image/png'};base64,${encodeBase64(source.bytes)}` } : source];
     });
     if (input.windowText) sources.push({ kind: 'memory', name: input.windowText.name,
-        bytes: new TextEncoder().encode(input.windowText.text), mimeType: 'text/plain' });
+        bytes: sharedTextEncoder.encode(input.windowText.text), mimeType: 'text/plain' });
     const admission = sources.length > 0
         ? admitAttachmentDraftSources({ sources, maxFileBytes: readAttachmentsUploadConfig().maxFileBytes })
         : { drafts: [], skippedOversizeCount: 0 };

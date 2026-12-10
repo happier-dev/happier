@@ -43,19 +43,64 @@ async function post(options: HttpOptions, body: object, signal: AbortSignal, rea
   return response.body;
 }
 
+function extractSseEventData(buffer: string, start: number, end: number): string {
+  let data = '';
+  let hasData = false;
+  let lineStart = start;
+  while (lineStart <= end) {
+    const nl = buffer.indexOf('\n', lineStart);
+    const rawLineEnd = nl === -1 || nl > end ? end : nl;
+    const lineEnd = rawLineEnd > lineStart && buffer.charCodeAt(rawLineEnd - 1) === 13 ? rawLineEnd - 1 : rawLineEnd;
+    if (
+      lineEnd - lineStart >= 5
+      && buffer.charCodeAt(lineStart) === 100
+      && buffer.charCodeAt(lineStart + 1) === 97
+      && buffer.charCodeAt(lineStart + 2) === 116
+      && buffer.charCodeAt(lineStart + 3) === 97
+      && buffer.charCodeAt(lineStart + 4) === 58
+    ) {
+      let valueStart = lineStart + 5;
+      if (valueStart < lineEnd && buffer.charCodeAt(valueStart) === 32) valueStart += 1;
+      const value = buffer.slice(valueStart, lineEnd);
+      data = hasData ? `${data}\n${value}` : value;
+      hasData = true;
+    }
+    if (nl === -1 || nl >= end) break;
+    lineStart = nl + 1;
+  }
+  return data;
+}
+
 // Process complete SSE records across transport chunks, including CRLF and multi-line data.
 async function* sse(stream: ReadableStream<Uint8Array>) {
   const decoder = new TextDecoder();
   let pending = '';
   for await (const chunk of stream) {
     pending += decoder.decode(chunk, { stream: true });
-    let boundary: RegExpExecArray | null;
-    while ((boundary = /\r?\n\r?\n/.exec(pending))) {
-      const data = pending.slice(0, boundary.index).split(/\r?\n/)
-        .filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n');
-      pending = pending.slice(boundary.index + boundary[0].length);
+    let cursor = 0;
+    let scan = 0;
+    const len = pending.length;
+    while (scan < len) {
+      const nl = pending.indexOf('\n', scan);
+      if (nl === -1) break;
+      let nextCursor = -1;
+      if (nl + 1 < len && pending.charCodeAt(nl + 1) === 10) {
+        nextCursor = nl + 2;
+      } else if (nl + 2 < len && pending.charCodeAt(nl + 1) === 13 && pending.charCodeAt(nl + 2) === 10) {
+        nextCursor = nl + 3;
+      } else {
+        scan = nl + 1;
+        continue;
+      }
+      const blockEnd = nl > cursor && pending.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+      const data = extractSseEventData(pending, cursor, blockEnd);
+      cursor = nextCursor;
+      scan = nextCursor;
       if (data === '[DONE]') { yield null; return; }
       if (data) yield record(JSON.parse(data));
+    }
+    if (cursor > 0) {
+      pending = cursor >= len ? '' : pending.slice(cursor);
     }
   }
 }

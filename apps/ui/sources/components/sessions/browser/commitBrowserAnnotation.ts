@@ -6,7 +6,7 @@ import type { AttachmentDraft } from '../attachments/attachmentDraftModel';
 import { uploadAttachmentDraftsToSession } from '../attachments/uploadAttachmentDraftsToSession';
 import { admitComposerDraftItems } from '../composer/admitComposerDraftItems';
 import { appendToSessionDraft } from '../composer/appendToSessionDraft';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64 } from '@/encryption/base64';
 import type { ImageAnnotationSource } from '@/components/ui/media/annotation/types';
 
 export type BrowserAnnotationCommitInput = Readonly<{
