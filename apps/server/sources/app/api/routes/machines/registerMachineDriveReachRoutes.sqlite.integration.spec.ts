@@ -12,6 +12,7 @@ import { auth } from '@/app/auth/auth';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { machinesRoutes } from './machinesRoutes';
 import { registerMachineDriveReachRoutes } from './registerMachineDriveReachRoutes';
 
 describe('registerMachineDriveReachRoutes (canonical Home-domain Actions)', () => {
@@ -141,6 +142,34 @@ describe('registerMachineDriveReachRoutes (canonical Home-domain Actions)', () =
             );
             expect(missingRead.statusCode).toBe(404);
             expect(missingRead.json()).toEqual({ error: 'not_found' });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('registers the drive reach routes through machinesRoutes(app)', async () => {
+        const account = await db.account.create({
+            data: { publicKey: `drive-reach-wired-${randomUUID()}`, encryptionMode: 'plain' },
+        });
+        const deviceToken = await auth.createToken(account.id, undefined, {
+            signIn: 'new',
+            kind: 'account',
+            authority: 'present_user',
+        });
+
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        machinesRoutes(app);
+        await app.ready();
+
+        try {
+            const bound = bindHomeDomainActionHttpRequestV1(ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, {});
+            const response = await app.inject({
+                method: bound.method,
+                url: bound.path,
+                headers: { authorization: `Bearer ${deviceToken}` },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toEqual({ rule: { kind: 'any' }, override: null });
         } finally {
             await app.close();
         }
