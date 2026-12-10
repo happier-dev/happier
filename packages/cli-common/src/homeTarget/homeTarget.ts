@@ -1,6 +1,6 @@
-import { isDeepStrictEqual } from 'node:util';
 import { ACCOUNT_DIRECTORY_MAX_URL_UTF8_BYTES, HomeApplicationOriginV1Schema, HomeConnectionDescriptorV1Schema, HomeCredentialDestinationV1Schema, createHomeCredentialDestinationV1, isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { HomeConnectionDescriptorV1, HomeCredentialDestinationV1 } from '@happier-dev/protocol';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { resolveDefaultWebappUrl } from '../happierCloud.js';
 import {
@@ -319,7 +319,7 @@ export function parseResolvedHomeTarget(value: unknown): ResolvedHomeTarget {
     && (
       identity !== descriptor.homeServerIdentityId
       || !credentialDestination
-      || !isDeepStrictEqual(credentialDestination, createHomeCredentialDestinationV1(descriptor))
+      || !sameStrictJsonValue(credentialDestination, createHomeCredentialDestinationV1(descriptor))
     )
   ) {
     throw new HomeTargetResolutionError('invalid_target', 'Resolved Home target descriptor projection is inconsistent');

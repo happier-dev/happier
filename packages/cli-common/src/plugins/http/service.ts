@@ -1,5 +1,5 @@
-import { isDeepStrictEqual } from 'node:util';
 import type { PluginRequestInterceptorContributionV1 } from '@happier-dev/protocol';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type {
     HttpMethod,
     PluginFetchCredentialBinding,
@@ -462,7 +462,7 @@ function declarationsEqual(
     left: PluginRequestInterceptorContributionV1,
     right: PluginRequestInterceptorContributionV1,
 ): boolean {
-    return isDeepStrictEqual(left, right);
+    return sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
 }
 
 function resolveDemandedBindings(params: Readonly<{
