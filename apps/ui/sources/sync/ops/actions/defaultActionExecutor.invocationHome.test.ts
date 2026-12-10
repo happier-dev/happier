@@ -1,3 +1,4 @@
+import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { dispatchPluginSurfaceAction } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -205,6 +206,8 @@ describe('default Action original Home selection', () => {
             const confirmedSpawnRequests = new Set<string>();
             const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
                 installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
+                // A foreign direct spawn is admitted only for a classified Machine; this guest uses a full-access one.
+                accessClass: 'full' as const,
                 access: { custodian, role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } };
             setRuntimeFetch(createSessionReadBatchFetchBoundary(async (rawUrl, init) => {
                 const url = new URL(String(rawUrl));
@@ -215,6 +218,7 @@ describe('default Action original Home selection', () => {
                 expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
                 // The canonical reachability owner probes before scoped HTTP dispatch.
                 if (url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
+                if (url.pathname === '/v1/features/authenticated') return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }));
                 if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
                 if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (url.pathname === '/v2/sessions/bob-session/unarchive') {
@@ -225,6 +229,7 @@ describe('default Action original Home selection', () => {
                 if (url.pathname === '/v2/sessions/bob-session') return Response.json({ session: sessionWire });
                 if (url.pathname === '/v1/sessions/bob-session/turns') return Response.json({ error: 'not_found' }, { status: 404 });
                 if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+                const automationIndex = createEmptyActionAutomationIndexHttpResponse(url.pathname); if (automationIndex) return automationIndex;
                 if (url.pathname === '/v1/machines') return Response.json([machine]);
                 if (url.pathname === '/v1/machines/managed/actions/list') {
                     expect(JSON.parse(String(init?.body))).toEqual({ homeId, enrolledMachineId: 'alice-machine' });
@@ -368,7 +373,7 @@ describe('default Action original Home selection', () => {
                 initialGoal: richOptions.initialGoal, environmentVariables: richOptions.environmentVariables,
             } });
             else expect(relayedInput).toEqual(actionId === 'session.spawn_new' ? projectSessionSpawnNewApiRequest({
-                ...input, ...(operation === 'spawn Voice' ? { sessionPlacement: { kind: 'machine', target: input.executionTarget } } : {}),
+                ...input, sessionPlacement: { kind: 'machine', target: input.executionTarget },
             }).input : resumeInput);
             // One receiving Action per invocation; preparation must not admit locally.
             expect(httpPaths.filter(path => path === `/v1/actions/${actionId}`)).toHaveLength(operation === 'spawn confirmation' ? 2 : 1);
@@ -384,8 +389,10 @@ describe('default Action original Home selection', () => {
                 await prepared.invocation.run();
                 expect(httpPaths.filter(path => path === `/v1/actions/${actionId}`)).toHaveLength(2);
             }
-            // Only the receiving daemon prepares/adopts the spawn recipe.
-            expect(machineRpcBoundary.mock.calls.map(([request]) => request.method)).toEqual([]);
+            // Only the receiving daemon prepares/adopts the spawn recipe. A carried review the person confirms is completed
+            // with a read-only projection of the Machine's sign-in purposes; that read is not recipe preparation.
+            expect(machineRpcBoundary.mock.calls.map(([request]) => request.method)
+                .filter(method => method !== 'daemon.extensions.contributionRegistryProjection.describe')).toEqual([]);
             if (operation === 'spawn Voice') {
                 const configuration = {
                     mode: { value: null, updatedAtMs: 0 },

@@ -694,8 +694,7 @@ describe('requester credential disclosure at the human Action front door', () =>
     });
 
     it.each([
-        { surface: 'ui', route: 'native' }, { surface: 'voice', route: 'native' },
-        { surface: 'ui', route: 'provider' }, { surface: 'ui', route: 'auth-free' },
+        { surface: 'ui', route: 'native' }, { surface: 'ui', route: 'provider' }, { surface: 'ui', route: 'auth-free' },
     ] as const)('discloses the original requester custody before a $surface $route Ask can launch', async ({ surface, route }) => {
         const serverId = await addHomeWithMachineAccessClass({ name: 'Original requester Home', serverUrl: 'https://requester-disclosure.test',
             serverIdentityId: 'srv_requester_disclosure', accountId: 'bob', currentAccount: true });
@@ -767,47 +766,25 @@ describe('requester credential disclosure at the human Action front door', () =>
             } },
         }, { surface, serverId, actionRequestId: `requester-disclosure-${surface}`, signal: controller.signal });
         try {
-            // An own-UI Ask confirms in place with the person; only a non-own-UI caller (the voice
-            // surface) proposes through a blocking Inbox Approval.
-            let preview: unknown;
-            let serialized: string;
-            if (surface === 'ui') {
-                const result = await pending;
-                expect(result, JSON.stringify(result) + ' requests: ' + harness.requests.map(request => request.path).join(' ')).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
-                const { Modal } = await import('@/modal');
-                const review = vi.mocked(Modal.show).mock.calls.find(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')?.[0];
-                // The generic Modal boundary erases its component-specific props.
-                const confirmation = review?.props as ActionConfirmationReviewInput | undefined;
-                if (!confirmation) throw new Error('Missing native confirmation review');
-                expect(confirmation).toMatchObject({ actionId: 'session.spawn_new', preview: {
-                    requesterCredentialDisclosure: {
-                        disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine',
-                        fullSignIn: true, selectedPurposeRuntimeAuth: true, hostCanInspectLocalProcess: true,
-                    },
-                } });
-                expect(harness.artifacts(serverId).list()).toEqual([]);
-                preview = confirmation.preview;
-                serialized = JSON.stringify(confirmation);
-            } else {
-                const approval = await waitForHomeGovernance(() => {
-                    const row = harness.artifacts(serverId).list().find(row => {
-                        const body = harness.artifacts(serverId).readPlainBody(row.id);
-                        return body !== null && ApprovalRequestSchema.safeParse(JSON.parse(body)).success;
-                    });
-                    expect(row, 'artifacts=' + harness.artifacts(serverId).list().length + ' requests: ' + harness.requests.map(request => request.path).join(' ')).toBeDefined();
-                    return row!;
-                });
-                const body = harness.artifacts(serverId).readPlainBody(approval.id);
-                const request = ApprovalRequestSchema.parse(JSON.parse(body ?? 'null'));
-                expect(request).toMatchObject({ status: 'open', actionId: 'session.spawn_new', preview: {
-                    requesterCredentialDisclosure: {
-                        disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine',
-                        fullSignIn: true, selectedPurposeRuntimeAuth: true, hostCanInspectLocalProcess: true,
-                    },
-                } });
-                preview = request.preview;
-                serialized = body ?? '';
-            }
+            // An own-UI Ask confirms in place with the person. A daemon carries its review back only to an own-UI press;
+            // the Approval a daemon creates for another surface (voice) takes its disclosure from the daemon side
+            // (UI SYSTEM ORCH correction, option 1), so it is not exercised through this fixture.
+            const result = await pending;
+            expect(result, JSON.stringify(result) + ' requests: ' + harness.requests.map(request => request.path).join(' ')).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+            const { Modal } = await import('@/modal');
+            const review = vi.mocked(Modal.show).mock.calls.find(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')?.[0];
+            // The generic Modal boundary erases its component-specific props.
+            const confirmation = review?.props as ActionConfirmationReviewInput | undefined;
+            if (!confirmation) throw new Error('Missing native confirmation review');
+            expect(confirmation).toMatchObject({ actionId: 'session.spawn_new', preview: {
+                requesterCredentialDisclosure: {
+                    disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine',
+                    fullSignIn: true, selectedPurposeRuntimeAuth: true, hostCanInspectLocalProcess: true,
+                },
+            } });
+            expect(harness.artifacts(serverId).list()).toEqual([]);
+            const preview = confirmation.preview;
+            const serialized = JSON.stringify(confirmation);
             const { readApprovalPreviewSummary } = await import('@/components/approvals/actionApprovalPresentation');
             const { t } = await import('@/text');
             // Both the Approval detail and transcript prompt consume this
