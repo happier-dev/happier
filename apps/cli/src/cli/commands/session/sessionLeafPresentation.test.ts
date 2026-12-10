@@ -9,7 +9,7 @@ import { summarizeSessionRecord } from '@/cli/output/session/sessionSummary';
 import { SESSION_STATUS_PRESENTATION } from './sessionLeafPresentation';
 
 describe('Session status presentation', () => {
-  it('prints the pending permission address and its published operands', async () => {
+  it('prints the pending permission and observed native controls', async () => {
     const argumentsFixture = { text: 'Check the fixture' };
     const pendingRequests = projectSessionStatusPendingRequestsV1(listPendingRequests({
       sessionId: 'session', active: true, permissionRelationship: 'owner',
@@ -20,7 +20,8 @@ describe('Session status presentation', () => {
     }));
     const session = summarizeSessionRecord({ credentials: { token: 'test-token', encryption: null }, accountEncryptionMode: 'plain',
       session: createSessionRecordFixture({ id: 'session', active: true, encryptionMode: 'plain', metadata: '{}' }) });
-    const payload = SessionStatusResultSchema.parse({ session, pendingRequests });
+    const observedControls = { model: { id: 'test/selected', reasoningEffort: 'low' }, modeId: 'plan' };
+    const payload = SessionStatusResultSchema.parse({ session, pendingRequests, observedControls });
     const command = compileActionCliCommands().find(candidate => candidate.actionId === 'session.status.get');
     if (!command) throw new Error('Missing status command');
     const output = captureStdout();
@@ -28,6 +29,7 @@ describe('Session status presentation', () => {
       await SESSION_STATUS_PRESENTATION.presentSuccess!(payload, { command, json: true, input: { sessionId: 'session' }, callerInput: {} });
       expect(JSON.parse(output.text())).toMatchObject({ ok: true, kind: 'session_status', data: {
         pendingRequests: [{ requestId: 'permission-address', kind: 'permission', tool: 'mcp__fixture__echo', arguments: argumentsFixture }],
+        observedControls,
       } });
     } finally {
       output.restore();

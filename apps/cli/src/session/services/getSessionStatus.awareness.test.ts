@@ -319,9 +319,58 @@ describe('getSessionStatus awareness acquisition', () => {
       if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: row } };
       throw new Error(`Unexpected request: ${url}`);
     });
-    await expect(getSessionStatus({ credentials, idOrPrefix: sessionId, live: false }))
-      .resolves.toMatchObject({ ok: true, session: { title: 'Shared safe title' } });
+    const status = await getSessionStatus({ credentials, idOrPrefix: sessionId, live: false });
+    expect(status).toMatchObject({ ok: true, session: { title: 'Shared safe title' } });
+    expect(status).not.toHaveProperty('observedControls');
     expect(axios.patch).not.toHaveBeenCalled();
+  });
+
+  it('reports the current native controls from retained owner metadata', async () => {
+    const metadata = {
+      path: '/retained', host: 'host', flavor: 'opencode',
+      acpSessionModelsV1: { v: 1, agentId: 'opencode', updatedAt: 12, currentModelId: 'test/selected',
+        availableModels: [
+          { id: 'test/previous', name: 'Previous', modelOptions: [
+            { id: 'reasoning_effort', name: 'Reasoning', type: 'select', currentValue: 'high' },
+          ] },
+          { id: 'test/selected', name: 'Selected', modelOptions: [
+            { id: 'reasoning_effort', name: 'Reasoning', type: 'select', currentValue: 'low' },
+          ] },
+        ] },
+      sessionModesV2: { v: 2, agentId: 'opencode', updatedAt: 12, currentModeId: 'plan', availableModes: [] },
+      sessionModeOverrideV1: { v: 1, updatedAt: 11, modeId: 'build' },
+    };
+    const fields = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+      metadata, agentState: {} });
+    const row = createSessionRecordFixture({ id: sessionId, share: null, encryptionMode: 'plain', metadataLayoutVersion: 1,
+      metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
+    });
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (String(url).endsWith('/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: row } };
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const result = await getSessionStatus({ credentials, idOrPrefix: sessionId, live: false });
+    expect(SessionStatusActionResultV1Schema.parse(result)).toHaveProperty('observedControls', {
+      model: { id: 'test/selected', reasoningEffort: 'low' }, modeId: 'plan',
+    });
+  });
+
+  it('omits private control readback for a legacy shared Session', async () => {
+    const row = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 0,
+      share: { accessLevel: 'view', canApprovePermissions: false }, metadata: JSON.stringify({
+        summary: { text: 'Shared safe title', updatedAt: 1 },
+        sessionModesV2: { v: 2, agentId: 'opencode', updatedAt: 12, currentModeId: 'plan', availableModes: [] },
+      }),
+    });
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (String(url).endsWith('/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: row } };
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const result = await getSessionStatus({ credentials, idOrPrefix: sessionId, live: false });
+    expect(result).toMatchObject({ ok: true, session: { title: 'Shared safe title' } });
+    expect(result).not.toHaveProperty('observedControls');
   });
 
   it('keeps the authorized full fallback when the same admitted Account token cannot write', async () => {

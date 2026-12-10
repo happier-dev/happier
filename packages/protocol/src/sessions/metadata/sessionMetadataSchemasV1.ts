@@ -19,6 +19,7 @@ import { BotTemplateInstanceV1Schema } from '../../bots/templates/templateInstan
 import { AgentSessionToolPolicyShapeV1 } from '../../runtime/permissionIntentV1.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { NonBlankOpaqueIdentifierSchema, readNonBlankOpaqueIdentifier } from '../../strings/opaqueIdentifier.js';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '../../providers/catalog/reasoningEffort.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionPermissionApprovalReviewerClaimV1Schema } from '../permissions/v1.js';
 import { SessionPublisherGenerationV1Schema } from '../control/machineSessionTerminalV1.js';
@@ -995,6 +996,38 @@ const SessionOwnerModelCatalogV1Schema = lazyZodSchema(() => z.strictObject({
   // does not authorize owner-migration or backfill.
   activeSelectionV1: z.optional(SessionActiveModelSelectionSchema),
 }));
+
+export const SessionObservedControlsV1Schema = lazyZodSchema(() => z.strictObject({
+  model: z.optional(z.strictObject({
+    id: SessionOwnerCatalogIdentifierV1Schema,
+    reasoningEffort: z.optional(SessionOwnerCatalogIdentifierV1Schema),
+  })),
+  modeId: z.optional(BoundedIdentifierSchema),
+}));
+export type SessionObservedControlsV1 = z.infer<typeof SessionObservedControlsV1Schema>;
+
+/** Project only published selections from an already opened owner view. */
+export function projectSessionObservedControlsV1(
+  metadata: Readonly<Record<string, unknown>> | null | undefined,
+): SessionObservedControlsV1 | undefined {
+  if (!metadata) return undefined;
+  const modeId = readSessionModesMetadata(metadata)?.currentModeId;
+  const models = readRecord('sessionModelsV1' in metadata ? metadata.sessionModelsV1 : metadata.acpSessionModelsV1);
+  const current = SessionOwnerCatalogIdentifierV1Schema.safeParse(models?.currentModelId);
+  if (!current.success) return modeId ? { modeId } : undefined;
+
+  const selectedModel = Array.isArray(models?.availableModels)
+    ? readRecord(models.availableModels.find((candidate: unknown) => readRecord(candidate)?.id === current.data))
+    : null;
+  const effort = Array.isArray(selectedModel?.modelOptions)
+    ? readRecord(selectedModel.modelOptions.find((option: unknown) => readRecord(option)?.id === PROVIDER_REASONING_EFFORT_OPTION_ID))
+    : null;
+  const currentEffort = SessionOwnerCatalogIdentifierV1Schema.safeParse(effort?.currentValue);
+  return {
+    model: { id: current.data, ...(currentEffort.success ? { reasoningEffort: currentEffort.data } : {}) },
+    ...(modeId ? { modeId } : {}),
+  };
+}
 
 const SessionOwnerConfigOptionV1Schema = SessionOwnerModelOptionV1Schema;
 const SessionOwnerConfigCatalogV1Schema = lazyZodSchema(() => z.strictObject({

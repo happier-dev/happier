@@ -242,6 +242,12 @@ script reads one session and a list of sessions through the same states. With
 `--live`, runtime evidence observed over the socket is folded in before the
 states are decided rather than patched onto them afterwards.
 
+In 0.3 development, status also includes `observedControls` when the opened
+Session owner metadata contains a reported selection. Its `model.id`,
+`model.reasoningEffort`, and `modeId` show the last reported native choices.
+The same fields appear in the `session.status.get` Action result. Unavailable
+choices are omitted.
+
 ## Messaging
 
 Send a user message:

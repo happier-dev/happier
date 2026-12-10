@@ -3,6 +3,7 @@ import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/proto
 import { buildMachineAgentInventoryKey } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { readSystemSessionMetadataFromMetadata } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
+import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { composeSessionReadinessV1, isSessionReadinessNativeSelectionV1, readSessionOperationCredentialReadinessV1,
   type SessionCredentialReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
@@ -80,6 +81,7 @@ export async function readUiSessionStatus(
       ...(access.audienceContext !== undefined ? { audienceContext: access.audienceContext } : {}),
       ...(access.primaryTeamId !== undefined ? { primaryTeamId: access.primaryTeamId } : {}) } : null;
     const metadata = readSessionOwnerMetadataView(session);
+    const observedControls = invocation?.level === 'owner' ? projectSessionObservedControlsV1(metadata) : undefined;
     const presentationMetadata = metadata ?? session.metadata;
     const system = presentationMetadata ? readSystemSessionMetadataFromMetadata({ metadata: presentationMetadata }) : null;
     const summary = projectSessionSummaryV1({ row: { ...session, ...(invocation ? { effectiveAccess: invocation } : {}) },
@@ -94,6 +96,7 @@ export async function readUiSessionStatus(
     const pendingRequests = projectSessionStatusPendingRequestsV1(pending);
     const result = { ok: true as const, session: summary, awareness: projectUiSessionAwareness(session, Date.now()),
       compaction: readAgentSessionCompactionAvailability({ agentId: resolveAgentIdFromSessionMetadata(metadata), metadata }),
+      ...(observedControls ? { observedControls } : {}),
       pendingRequests,
       agentState: session.agentState ? { controlledByUser: session.agentState.controlledByUser === true, pendingRequestsCount: pending.length } : null,
       ...(agentTarget ? { agentTarget } : {}),

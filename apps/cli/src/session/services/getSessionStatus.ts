@@ -23,7 +23,8 @@ import type { SessionReadinessV1 } from '@happier-dev/protocol/sessions/control/
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import type { QualifiedConnectedAccountPurposeTeamResourceSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { SessionEffectiveAccessV1Schema, readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { SessionEffectiveAccessV1Schema, readSessionAccessProjectionRoleV1, sessionAccessProjectionRoleFromLevelV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { ensureSessionDisplayProjectionAfterOwnerRead } from '@/session/metadata/updateSessionMetadataWithRetry';
 import type { SessionAcceptedWorkspaceV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
@@ -31,6 +32,7 @@ import { evaluateAgentSessionCompactionAvailability, resolveAgentIdFromSessionMe
 
 export type GetSessionStatusResult =
   | Readonly<{ ok: true; session: SessionSummary; agentState: AgentStateSummary | null; awareness: SessionAwarenessProjectionV1; readiness?: SessionReadinessV1;
+      observedControls?: SessionStatusResult['observedControls'];
       connectedServices?: SessionStatusResult['connectedServices'];
       acceptedWorkspace?: SessionAcceptedWorkspaceV1;
       projectContextSource?: SessionStatusResult['projectContextSource'];
@@ -162,8 +164,11 @@ export async function getSessionStatus(params: Readonly<{
     rawSession: sessionTarget.rawSession,
   });
   const effectiveAccess = SessionEffectiveAccessV1Schema.safeParse(sessionTarget.rawSession.effectiveAccess);
+  const accessRole = effectiveAccess.success
+    ? sessionAccessProjectionRoleFromLevelV1(effectiveAccess.data.level)
+    : readSessionAccessProjectionRoleV1(sessionTarget.rawSession);
   const permissionRelationship = effectiveAccess.success
-    ? effectiveAccess.data.level === 'owner' ? 'owner' as const : 'sharedApprover' as const
+    ? accessRole === 'owner' ? 'owner' as const : 'sharedApprover' as const
     : null;
   const pendingFacts: PendingRequestFacts = {
     sessionId: sessionTarget.sessionId,
@@ -190,6 +195,7 @@ export async function getSessionStatus(params: Readonly<{
   const pendingRequests = openRequests === null ? null : projectSessionStatusPendingRequestsV1(openRequests);
 
   const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(ownerMetadata?.connectedServices);
+  const observedControls = accessRole === 'owner' ? projectSessionObservedControlsV1(ownerMetadata) : undefined;
   const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(ownerMetadata);
   // A readable shared Session does not admit the viewing Account's private checkout census.
   const explicitAccess = sessionTarget.rawSession.effectiveAccess !== undefined || sessionTarget.rawSession.share !== undefined;
@@ -200,7 +206,7 @@ export async function getSessionStatus(params: Readonly<{
     ...(agentStateEvidence ? { agentState: agentStateEvidence } : {}),
   }, presentation);
   const workspaceContextPromise = params.includeAcceptedWorkspace === true && ownerMetadata && explicitAccess
-    && readSessionAccessProjectionRoleV1(sessionTarget.rawSession) === 'owner'
+    && accessRole === 'owner'
     && params.readAcceptedWorkspaceContext
     ? params.readAcceptedWorkspaceContext(ownerMetadata, sessionTarget.sessionId)
     : Promise.resolve(undefined);
@@ -222,6 +228,7 @@ export async function getSessionStatus(params: Readonly<{
 
   return {
     ok: true,
+    ...(observedControls ? { observedControls } : {}),
     compaction: evaluateAgentSessionCompactionAvailability({
       agentId: resolveAgentIdFromSessionMetadata(ownerMetadata) ?? '', metadata: ownerMetadata,
     }),

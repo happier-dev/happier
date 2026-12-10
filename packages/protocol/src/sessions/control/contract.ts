@@ -2,6 +2,7 @@ import { SessionControlErrorCodeSchema } from './errorCode.js';
 export { SessionControlErrorCodeSchema, type SessionControlErrorCode } from './errorCode.js';
 import { SessionBotPausedAtV1Schema } from '../identity/sessionBotV1.js';
 import { MachineDeletedSessionLifecycleReasonSchema } from '../metadata/sessionDisplaySchemasV1.js';
+import { SessionObservedControlsV1Schema } from '../metadata/sessionMetadataSchemasV1.js';
 import { createSessionSystemSessionV1Schema } from '../metadata/systemSessionV1.js';
 export { createSessionSystemSessionV1Schema, SessionSystemSessionV1Schema, readSystemSessionMetadataFromMetadata, isHiddenSystemSession, buildSystemSessionMetadataV1, type SessionSystemSessionV1 } from '../metadata/systemSessionV1.js';
 import { maxCodeUnits } from '../../strings/maxCodeUnits.js';
@@ -673,6 +674,7 @@ export type V2SessionMessageResponse = z.infer<typeof V2SessionMessageResponseSc
 
 export const SessionStatusResultSchema = lazyZodSchema(() => z.looseObject({
   session: SessionSummarySchema,
+  observedControls: z.optional(SessionObservedControlsV1Schema),
   compaction: z.optional(AgentSessionCompactionAvailabilityV1Schema),
   acceptedWorkspace: z.optional(SessionAcceptedWorkspaceV1Schema),
   projectContextSource: z.optional(ProjectContextSourceResolutionV1Schema),

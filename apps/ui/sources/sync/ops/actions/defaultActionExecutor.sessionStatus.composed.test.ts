@@ -155,6 +155,36 @@ it('exposes the pending native permission offer and published operands through t
   }
 });
 
+it('projects only admitted native selections through the exact-Home status Action', async () => {
+  const serverId = await homes.addHome({ name: 'Controls', serverUrl: 'https://control-status.test', accountId: 'alice', currentAccount: true });
+  for (const [role, layout] of [['owner', 1], ['view', 1], ['view', 0]] as const) {
+    const session = createSessionFixture({ id: `controls-${role}-${layout}`, encryptionMode: 'plain', access: createSessionAccessFixture(role),
+      metadata: { ...createSessionFixture().metadata!, flavor: 'opencode',
+        sessionModelsV1: { v: 1, agentId: 'opencode', updatedAt: 12, currentModelId: 'test/selected',
+          availableModels: [{ id: 'test/selected', name: 'Selected', modelOptions: [
+            { id: 'reasoning_effort', name: 'Reasoning', type: 'select', currentValue: 'low' },
+          ] }] },
+        sessionModesV2: { v: 2, agentId: 'opencode', updatedAt: 12, currentModeId: 'plan', availableModes: [] },
+      } });
+    const response = createPlainSessionByIdResponseFixture(session);
+    const record = layout === 0
+      ? { ...response.session, metadataLayoutVersion: 0, metadata: JSON.stringify(session.metadata) }
+      : response.session;
+    homes.answer(serverId, `/v2/sessions/${session.id}`, { body: { session: record } });
+    const result = await createDefaultActionExecutor().execute('session.status.get', { sessionId: session.id },
+      { surface: 'ui', serverId, expectedAccountId: 'alice' });
+    expect(result).toMatchObject({ ok: true, result: { session: { id: session.id } } });
+    if (!result.ok) throw new Error('Expected status result');
+    const status = SessionStatusActionResultV1Schema.parse(result.result);
+    if (role === 'owner') {
+      expect(status).toHaveProperty('observedControls', { model: { id: 'test/selected', reasoningEffort: 'low' }, modeId: 'plan' });
+    } else {
+      expect(status).not.toHaveProperty('observedControls');
+    }
+  }
+  expect(homes.requests.filter(request => request.path.startsWith('/v1/machines'))).toHaveLength(0);
+});
+
 it('WF44 reaches exact managed-subtree proof through the default Action executor and denies a detached target', async () => {
   // This scenario serves the exact batch route itself; the legacy scalar
   // fixture adapter deliberately synthesizes batches without forwarding it.
