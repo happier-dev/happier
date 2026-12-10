@@ -12,6 +12,7 @@ import { QualifiedConnectedAccountPurposeBindingTargetV1Schema } from '../../con
 import { canonicalizeFingerprintValue } from '../fingerprints.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { ProviderModelConfirmationSourceKeyV1Schema } from '../compatibility/sourceFacts.js';
+import type { ProviderBindingCompatibilityV1 } from '../compatibility/v1.js';
 import { ProviderReasoningEffortLevelsV1Schema } from '../catalog/reasoningEffort.js';
 import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
 export { PROVIDER_REASONING_EFFORT_LEVELS_V1, ProviderReasoningEffortLevelV1Schema, ProviderReasoningEffortLevelsV1Schema,
@@ -173,6 +174,17 @@ export function getProviderExperimentalConfirmationCatalogSourceKeyV1(source: Pi
   ]);
 }
 
+type ProviderExperimentalConfirmationScopeV1 = Extract<ProviderBindingCompatibilityV1, { status: 'experimental' }>['confirmationScope'];
+
+/** A connection-wide offer can also be confirmed for just the selected model. */
+export function matchesProviderExperimentalConfirmationScopeV1(
+  confirmationModelId: string | null,
+  modelId: string,
+  scope: ProviderExperimentalConfirmationScopeV1,
+): boolean {
+  return confirmationModelId === modelId || (confirmationModelId === null && scope.kind === 'connection');
+}
+
 /** Exact consent match shared by Account projection and worker launch admission. */
 export function hasProviderExperimentalConfirmation(input: Readonly<{
   providerSettings: Pick<ProviderSettingsV1, 'experimentalBindingConfirmations'>;
@@ -182,16 +194,15 @@ export function hasProviderExperimentalConfirmation(input: Readonly<{
   agentTargetKey: string;
   modelId: string;
   compatibilityFingerprint: string;
-  confirmationScope: Readonly<{ kind: 'connection' } | { kind: 'model'; modelId: string }>;
+  confirmationScope: ProviderExperimentalConfirmationScopeV1;
 }>): boolean {
-  const expectedModelId = input.confirmationScope.kind === 'model' ? input.modelId : null;
   const sourceKey = getProviderExperimentalConfirmationSourceKeyV1(input);
   return input.providerSettings.experimentalBindingConfirmations.some((confirmation) =>
     confirmation.connectionId === input.connectionId
     && getProviderExperimentalConfirmationSourceKeyV1(confirmation) === sourceKey
     && confirmation.agentTargetKey === input.agentTargetKey
-    && confirmation.modelId === expectedModelId
-    && confirmation.compatibilityFingerprint === input.compatibilityFingerprint);
+    && confirmation.compatibilityFingerprint === input.compatibilityFingerprint
+    && matchesProviderExperimentalConfirmationScopeV1(confirmation.modelId, input.modelId, input.confirmationScope));
 }
 
 export function isCanonicalProviderSavedSecretIdV1(value: unknown): value is string {

@@ -66,6 +66,23 @@ function baseSettings() {
 }
 
 describe('personal experimental confirmation', () => {
+  it('accepts a model-only confirmation within a connection-wide offer without confirming a sibling', () => {
+    const providerSettings = baseSettings();
+    const offered = { providerSettings, connectionId: 'pc_a', agentTargetKey: 'agent:codex', modelId: 'model-a',
+      compatibilityFingerprint: 'compatibility:v1:a', confirmationScope: { kind: 'connection' as const } };
+    expect(hasProviderExperimentalConfirmation(offered)).toBe(true);
+    expect(hasProviderExperimentalConfirmation({ ...offered, modelId: 'model-b' })).toBe(false);
+
+    const connectionWide = setProviderExperimentalConfirmationV1(providerSettings, {
+      connectionId: offered.connectionId, agentTargetKey: offered.agentTargetKey, modelId: null,
+      compatibilityFingerprint: offered.compatibilityFingerprint, confirmedAt: 2,
+    });
+    const sibling = { ...offered, providerSettings: connectionWide, modelId: 'model-b' };
+    expect(hasProviderExperimentalConfirmation(sibling)).toBe(true);
+    expect(hasProviderExperimentalConfirmation({ ...sibling,
+      confirmationScope: { kind: 'model', modelId: sibling.modelId } })).toBe(false);
+  });
+
   it('requires the exact personal compatibility fingerprint', () => {
     const providerSettings = baseSettings();
     const personal = { providerSettings, connectionId: 'pc_a', agentTargetKey: 'agent:codex', modelId: 'model-a',

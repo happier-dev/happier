@@ -2255,6 +2255,11 @@ describe('runtime provider model-management composition', () => {
       .toMatchObject({ status: 'success' });
     expect(transport).toHaveBeenCalledTimes(2);
     expect(await services.mutateModelSettings(confirmRequest)).toMatchObject({ status: 'success' });
+    expect(compatibility.confirmationScope.kind).toBe('connection');
+    expect(await services.mutateModelSettings({ ...confirmRequest, modelId: offered.ref.modelId }))
+      .toMatchObject({ status: 'success' });
+    expect(await services.mutateModelSettings({ ...confirmRequest, modelId: 'different-model' }))
+      .toMatchObject({ status: 'error', error: { code: 'provider_compatibility_unverified' } });
     expect(transport).toHaveBeenCalledTimes(2);
 
     // A fresh observation is reusable without starting another probe. This is

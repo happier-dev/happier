@@ -1909,6 +1909,12 @@ The compatibility result is `verified`, `experimental`, or `incompatible`:
 - **experimental** personal bindings require an explicit per-Agent confirmation; Team bindings use an informational badge without confirmation;
 - **incompatible** bindings are not selectable.
 
+`providers.models.experimental.confirm` records personal consent for the exact
+Provider source, Agent and compatibility fingerprint. A connection-wide offer
+can be confirmed for just one model by passing its ID. Pass `modelId: null` to
+confirm a connection-wide offer for models with the same fingerprint.
+Model-specific offers require consent for their exact model.
+
 Provider plugins may declare narrow compatibility overrides for known endpoint quirks. Generic host code must not branch on provider ids.
 
 Compatibility and Connected Account suppression use the qualified contributed identity, not a

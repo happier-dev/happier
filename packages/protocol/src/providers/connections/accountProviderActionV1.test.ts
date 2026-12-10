@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../plugins/deepseek/src/provider/contribution.js';
 import { OLLAMA_PROVIDER_CONTRIBUTION } from '../../../../plugins/ollama/src/provider/contribution.js';
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../plugins/cliproxyapi/src/provider/contribution.js';
+import { KILO_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../plugins/kilo/src/provider/contribution.js';
+import { resolveProviderBindingCompatibilityWithFingerprintV1 } from '../compatibility/resolve.js';
 import { ProviderContributionV1Schema } from '../contributions/v1.js';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, parseProviderActionRequestV1 } from '../providerActionsV1.js';
 import { ProviderConnectionV1Schema } from './v1.js';
@@ -13,7 +15,7 @@ import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '../capabilities/v1.js
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogV1 } from './connectionRowsV1.js';
 import { serializeModelVisibilityRefV1 } from '../selection/v1.js';
-import { getProviderExperimentalConfirmationCatalogSourceKeyV1, parseProviderSettingsV1Narrow } from '../settings/v1.js';
+import { getProviderExperimentalConfirmationCatalogSourceKeyV1, hasProviderExperimentalConfirmation, parseProviderSettingsV1Narrow } from '../settings/v1.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../../actions/actionExecutor.js';
 import { normalizeActionsSettingsV1 } from '../../actions/actionSettings.js';
 import { createProviderActionExecuteV1 } from '../executeProviderActionV1.js';
@@ -695,6 +697,36 @@ describe('shared Provider Account Action producer', () => {
       confirmedAt: 10 }]);
     expect(row.writes).toBe(1);
     expect(row.catalog.connections).toEqual([connection]);
+  });
+  it('uses the exact-model Account Action receipt for an anonymous Kilo Gateway connection offer', async () => {
+    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_kilo',
+      source: { kind: 'contribution', contributionKey: 'happier.agent.kilo/kilo-gateway' },
+      role: 'named', displayName: 'Kilo Gateway', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 });
+    const definition = ProviderContributionV1Schema.parse(KILO_GATEWAY_PROVIDER_CONTRIBUTION);
+    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection] });
+    const agentTargetKey = 'agent:happier.agent.kilo/kilo';
+    const modelId = 'kilo-auto/free';
+    const { result, compatibilityFingerprint } = resolveProviderBindingCompatibilityWithFingerprintV1({
+      agentTargetKey, endpoints: definition.endpointTemplates, credential: definition.credential, adapterVersion: 1,
+      model: { id: modelId, name: modelId, capabilities: { toolRoundTrips: 'supported' } },
+      agent: { acceptsProtocols: ['openai-chat'], required: { streaming: true, toolRoundTrips: true },
+        credentialSupport: { supportsNoAuth: true, apiKeyTransports: [{ protocol: 'openai-chat',
+          destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] } }] },
+        authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] },
+        materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true },
+    });
+    expect(result).toMatchObject({ status: 'experimental', selectedProtocol: 'openai-chat',
+      reasons: ['compatibility_evidence_missing'], confirmationScope: { kind: 'connection' } });
+    if (result.status !== 'experimental') throw new Error('Expected experimental compatibility');
+
+    const evidence = { connectionId: connection.id, agentTargetKey, modelId, compatibilityFingerprint };
+    const isConfirmed = () => hasProviderExperimentalConfirmation({ ...evidence, providerSettings: row.catalog,
+      confirmationScope: result.confirmationScope });
+    expect(isConfirmed()).toBe(false);
+    expect(await row.execute(parseProviderActionRequestV1('providers.models.experimental.confirm', {
+      ...evidence, action: 'confirmExperimental', expectedConnectionRevision: connection.revision,
+    }), { surface: 'cli' })).toMatchObject({ ok: true, result: { status: 'success' } });
+    expect(isConfirmed()).toBe(true);
   });
   it('atomically creates a distinct managed gateway without converting a same-name external connection', async () => {
     const half = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_half', source: { kind: 'contribution',

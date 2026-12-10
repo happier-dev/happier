@@ -13,6 +13,7 @@ import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/con
 import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { DEFAULT_PROVIDER_SETTINGS_V1 } from '@happier-dev/protocol/providers/settings/v1';
 import { composeProviderSettingsV1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { matchesProviderExperimentalConfirmationScopeV1 } from '@happier-dev/protocol/providers/settings/v1';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { selectProviderRuntimeCredentialTransportV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { resolveProviderCurrentSelectionRecoveryV1 } from '@happier-dev/protocol/providers/catalog/currentSelectionRecoveryV1';
@@ -1639,8 +1640,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         const row = group?.rows.find((candidate) =>
           candidate.compatibility.result.status === 'experimental'
           && candidate.compatibility.compatibilityFingerprint === request.compatibilityFingerprint
-          && candidate.compatibility.result.confirmationScope.kind === (request.modelId === null ? 'connection' : 'model')
-          && (request.modelId === null || candidate.ref.modelId === request.modelId));
+          && matchesProviderExperimentalConfirmationScopeV1(request.modelId, candidate.ref.modelId,
+            candidate.compatibility.result.confirmationScope));
         if (!group) {
           return { status: 'error', error: createProviderErrorV1('provider_compatibility_unverified', context) };
         }
