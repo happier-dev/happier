@@ -19,10 +19,12 @@ installSessionShellCommonModuleMocks({
 
 const { SessionPaneHeader } = await import('./SessionPaneHeader');
 const { storage } = await import('@/sync/domains/state/storage');
-const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
 const { serveActionHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
 const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
 const syncRuntime = await import('@/sync/sync');
+// Collect the lazy Action graph before timing the Home's held response.
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -104,31 +106,37 @@ describe('SessionPaneHeader inline title (DOM keyboard)', () => {
     });
 
     it('retains the draft until the Home acknowledges a changed title, then returns focus to the title', async () => {
-        // The Home's persisted seed stays independent of the client's changing projection.
-        const persistedSessions: ReturnType<typeof storage.getState>['sessions'] = {};
-        const boundary = createSessionMetadataHttpBoundary(() => persistedSessions);
+        // The Home already has a current display projection, so opening the Session
+        // does not issue a background metadata backfill while we hold its rename.
+        const boundary = createSessionMetadataHttpBoundary(() => ({}));
+        const session = createPlainSessionWithDisplayRecordFixture({ id: 'session-a',
+            metadata: { path: '/repo', host: 'test', name: 'Fix settings modal remount' } });
+        boundary.replaceSession(session.id, session);
         const writeAcknowledgement = new Promise<void>(resolve => { releaseHeldWrite = resolve; });
         let writeIssued = false;
         let holdRenameWrite = false;
-        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://title-focus.test', accountId: 'account-a', currentAccount: true }],
+        let acknowledgementStatus: number | undefined;
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://title-focus.test', serverIdentityId: 'srv_title_focus', accountId: 'account-a', currentAccount: true }],
             route: async request => {
-                if (holdRenameWrite && request.method === 'PATCH' && request.path === '/v2/sessions/session-a') {
+                const renameWrite = holdRenameWrite && request.method === 'PATCH' && request.path === '/v2/sessions/session-a';
+                if (renameWrite) {
                     writeIssued = true;
                     await writeAcknowledgement;
                 }
-                return boundary.handle(request.url, { method: request.method, body: JSON.stringify(request.body) })
+                const response = boundary.handle(request.url, { method: request.method, body: JSON.stringify(request.body) })
                     ?? (request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined);
+                if (renameWrite) acknowledgementStatus = response?.status;
+                return response;
             } });
         const server = home.homes.a!;
-        const session = createSessionFixture({ id: 'session-a', serverId: server.id, encryptionMode: 'plain',
-            metadata: { path: '/repo', host: 'test', name: 'Fix settings modal remount' } });
-        persistedSessions[session.id] = structuredClone(session);
         await act(async () => {
             await syncRuntime.sync.refreshSessions({ awaitSessionListHydration: true });
+            await expect(syncRuntime.sync.ensureSessionVisibleForMessageRoute(session.id, {
+                serverId: server.id,
+                hydrateMessages: false,
+            })).resolves.toMatchObject({ kind: 'available' });
             root.render(<SessionPaneHeader title="Fix settings modal remount" rename={{ sessionId: session.id, serverId: server.id }} />);
         });
-        // Hydration may migrate the retained tuple before the person's rename.
-        boundary.writes.splice(0);
         holdRenameWrite = true;
         await beginEditing();
         await act(async () => {
@@ -139,11 +147,16 @@ describe('SessionPaneHeader inline title (DOM keyboard)', () => {
         const save = byTestId('session-header-title-save');
         if (!save) throw new Error('missing save');
         await act(async () => { save.focus(); save.click(); });
-        await vi.waitFor(() => expect(writeIssued).toBe(true));
+        await vi.waitFor(() => expect(writeIssued, byTestId('session-header-title-reason')?.textContent ?? undefined).toBe(true));
         expect(input()?.value).toBe('Renamed session');
         expect(boundary.writes).toEqual([]);
         await act(async () => { releaseHeldWrite!(); });
-        await vi.waitFor(() => expect(input(), byTestId('session-header-title-reason')?.textContent ?? undefined).toBeNull());
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(acknowledgementStatus).toBe(200);
+            const reason = byTestId('session-header-title-reason')?.textContent;
+            expect(input(), reason ?? undefined).toBeNull();
+        });
         expect(boundary.writes).toEqual([session.id]);
         expect(document.activeElement).toBe(trigger());
     });
