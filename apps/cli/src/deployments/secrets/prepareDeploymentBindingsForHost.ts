@@ -35,7 +35,8 @@ import { readSavedSecretMaterializerForOperation } from '@/settings/secrets/save
 import { materializeSavedSecretReferenceBinding } from '@/settings/secrets/secretReferenceOverlay';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { DeploymentBindingPreparationRequestV1, PreparedDeploymentBindingStorageV1 } from '../createCliDeploymentActionDeps';
 import { createDeploymentArtifactForHost } from '../createArtifactForHost';
 import { prepareEnvironmentSecretBindings, type EnvironmentSecretInstallation } from './environmentSecretBindingService';
@@ -102,11 +103,16 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
         let admission: Awaited<ReturnType<typeof readEnvironmentSecretBindingPreparationForHost>> | undefined;
         let dataRolePreparation: Awaited<ReturnType<PrepareDataRoleBindingsForHost>> | undefined;
         try {
-            const { credentials, operation } = resolveRequesterSavedSecretActionCustody({
-                authorization: request.context.externalActionExecutionAuthorization,
-                credentials: host.credentials, operationContext: host.savedSecretOperationContext,
-            });
-            const artifacts = host.accountArtifacts ?? createCredentialedAccountArtifactStore(credentials);
+            const authorization = request.context.externalActionExecutionAuthorization;
+            const patArtifacts = authorization && !readRequesterAccountActionContext(authorization)
+                ? readRequesterDeploymentArtifactStore(authorization) : null;
+            const { credentials, operation } = patArtifacts
+                ? { credentials: host.credentials, operation: undefined }
+                : resolveRequesterSavedSecretActionCustody({
+                    authorization,
+                    credentials: host.credentials, operationContext: host.savedSecretOperationContext,
+                });
+            const artifacts = patArtifacts ?? host.accountArtifacts ?? createCredentialedAccountArtifactStore(credentials);
             const input = DeploymentBindingsSetInputV1Schema.parse(request.input);
             const child = readHostAdmittedReviewedChildV1(request.context);
             const childRole = readHostAdmittedReviewedChildRoleV1(request.context, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, request.input);
@@ -404,7 +410,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                     references: (managedPlatformBindings ? preparedBindings : candidate.content.bindings).flatMap(binding =>
                         binding.source.kind === 'secret' ? [{ ref: binding.source.ref, revision: binding.source.resourceRevision }] : []) });
                 return admitted.materializer;
-            } : undefined;
+            } : patArtifacts ? async () => refuse('client_required') : undefined;
             const decodeInstallation = (installation: typeof retainedAdmission.bindingPreparation.runtimeInstallations[number]) => ({
                 ...installation, publicKey: decodeBase64(installation.publicKey, 'base64url'),
                 xWingPublicKey: decodeBase64(installation.xWingPublicKey, 'base64url'),

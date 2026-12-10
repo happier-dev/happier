@@ -935,3 +935,174 @@ it('[R3]: overlaps platform link artifact read with environment read and overlap
     expect(linkReadStartedWhileEnvPending).toBe(true);
     expect(secondCreateStartedWhileFirstPending).toBe(true);
 });
+
+it('allows a PAT with admitted accountArtifacts to prepare non-secret bindings without borrowing daemon Saved Secret custody, while refusing secret bindings with client_required', async () => {
+    const detail = createDeploymentEnvironmentDetailV1();
+    const environment = { ...detail.environment, buildMachineId: undefined };
+    const { targetLinks, content } = detail;
+    const targetLinkHeaders = targetLinks.map(entry => entry.targetLink);
+    const seed = new Uint8Array(32).fill(41);
+    const keys = nacl.sign.keyPair.fromSeed(seed);
+    const installation = {
+        machineId: 'machine-1',
+        installationId: 'installation-1',
+        publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+        xWingPublicKey: (await machineSecretGrantTestKeys(seed)).wire.xWingPublicKey,
+    };
+    vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+        version: 1,
+        installationId: installation.installationId,
+        publicKey: installation.publicKey,
+        privateKey: Buffer.from(keys.secretKey).toString('base64url'),
+        createdAt: 1,
+    });
+    const patArtifacts = {
+        read: async (artifactId: string) => {
+            if (artifactId !== environment.contentArtifactId) throw new Error(`unexpected artifact read: ${artifactId}`);
+            return {
+                artifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Staging' },
+                body: JSON.stringify(content),
+                revision: { headerVersion: 1, bodyVersion: 1 },
+            };
+        },
+        create: async () => ({ artifactId: 'created-pat-env', revision: { headerVersion: 1, bodyVersion: 1 } }),
+    };
+    const patAuthorization = {
+        v: 1 as const,
+        token: 'pat-root-token',
+        binding: {
+            serverIdentityId: 'home',
+            accountId: 'requester-pat',
+            custodianAccountId: 'owner',
+            machineId: 'machine-1',
+            installationId: 'installation-1',
+            actionId: 'deployments.bindings.set',
+            requestId: 'req-pat-bindings',
+            requestEnvelopeDigest: 'A'.repeat(43),
+            target: { kind: 'machine' as const, machineId: 'machine-1' },
+            credentialId: '00000000-0000-4000-8000-000000000042',
+            grant: { v: 1 as const, mode: 'full' as const },
+            accountEncryptionMode: 'plain' as const,
+        },
+    };
+    Object.defineProperty(patAuthorization, 'requesterHttpProjection', {
+        value: {
+            accountId: 'requester-pat',
+            serverId: 'home',
+            serverIdentityId: 'home',
+            serverHttpBaseUrl: 'http://127.0.0.1:1',
+            accountEncryptionMode: 'plain',
+            isCurrent: async () => true,
+            createRequestHeaders: async () => ({ Authorization: 'Bearer pat-signed' }),
+        },
+        enumerable: false,
+    });
+    const preparedPat = await import('@/daemon/sessionEncryption/requesterAccountActionProjection')
+        .then(mod => mod.prepareApiTokenDeploymentAccountProjection(patAuthorization as never));
+    expect(preparedPat).not.toBeNull();
+
+    vi.spyOn(axios, 'request').mockImplementation(async config => {
+        if (config.url?.includes('/secret-launch-admission')) {
+            return {
+                status: 200,
+                data: EnvironmentSecretLaunchAdmissionResultV1Schema.parse({
+                    ok: true,
+                    grants: [],
+                    bindingPreparation: {
+                        runtimeInstallations: [installation],
+                    },
+                }),
+            };
+        }
+        if (config.url?.includes(`/v1/deployments/environments/${environment.id}`)) {
+            return { status: 200, data: { ok: true, environment, targetLinks: targetLinkHeaders } };
+        }
+        throw new Error(`Unexpected request ${config.method} ${config.url}`);
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        if (url.includes(`/v1/deployments/environments/${environment.id}`)) {
+            return { status: 200, data: { ok: true, environment, targetLinks: targetLinkHeaders } };
+        }
+        if (url.includes('/v1/features/authenticated')) {
+            return { status: 200, data: { features: {}, capabilities: {} } };
+        }
+        if (url.includes(`/v1/artifacts/${environment.contentArtifactId}`)) {
+            return {
+                status: 200,
+                data: {
+                    id: environment.contentArtifactId,
+                    ownerAccountId: 'requester-pat',
+                    access: 'owner',
+                    publicAudience: 'none',
+                    encryptionMode: 'plain',
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                    header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Staging' }),
+                    body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }),
+                    headerVersion: 1,
+                    bodyVersion: 1,
+                    seq: 1,
+                    createdAt: 1,
+                    updatedAt: 1,
+                },
+            };
+        }
+        throw new Error(`Unexpected GET ${url}`);
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        if (url.endsWith('/v1/artifacts')) {
+            const payload = body as { id?: string };
+            return { status: 200, data: { id: payload?.id ?? 'created-pat-env', headerVersion: 1, bodyVersion: 1 } };
+        }
+        throw new Error(`Unexpected POST ${url}`);
+    });
+    const daemonToken = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const daemonSavedSecretSpy = vi.fn(() => { throw new Error('must not read daemon Saved Secret custody'); });
+    const prepare = createPrepareDeploymentBindingsForHost({
+        credentials: { token: daemonToken, encryption: null } as StoredCredentials,
+        accountArtifacts: patArtifacts as never,
+        savedSecretOperationContext: {
+            credentials: { token: daemonToken, encryption: null } as StoredCredentials,
+            serverHttpBaseUrl: 'http://127.0.0.1:1',
+            isCurrent: async () => true,
+            readSnapshot: daemonSavedSecretSpy,
+        } as never,
+        serverId: 'home',
+        serverHttpBaseUrl: 'http://127.0.0.1:1',
+        machineId: 'machine-1',
+        resolveRequestHeaders: () => ({ Authorization: 'Bearer pat-signed' }),
+    });
+
+    try {
+        // 1. Literal value binding (no Saved Secret materialization) succeeds for an admitted PAT.
+        const literalResult = await prepare({
+            input: {
+                serverId: 'home',
+                environmentId: environment.id,
+                expectedRevision: environment.revision,
+                set: [{ purpose: 'variable', name: 'PUBLIC_MODE', phase: 'runtime', source: { kind: 'value', value: 'demo' } }],
+                remove: [],
+            },
+            context: { externalActionExecutionAuthorization: patAuthorization as never },
+        });
+        expect(literalResult, JSON.stringify(literalResult)).not.toHaveProperty('errorCode');
+        expect(daemonSavedSecretSpy).not.toHaveBeenCalled();
+
+        // 2. Saved Secret reference binding still fails closed with client_required (never borrows daemon custody).
+        const secretResult = await prepare({
+            input: {
+                serverId: 'home',
+                environmentId: environment.id,
+                expectedRevision: environment.revision,
+                set: [{ purpose: 'variable', name: 'SECRET_TOKEN', phase: 'runtime',
+                    source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('00000000-0000-4000-8000-000000000099'), resourceRevision: 1 } }],
+                remove: [],
+            },
+            context: { externalActionExecutionAuthorization: patAuthorization as never },
+        });
+        expect(secretResult).toMatchObject({ ok: false, errorCode: 'client_required' });
+        expect(daemonSavedSecretSpy).not.toHaveBeenCalled();
+    } finally {
+        preparedPat?.dispose();
+    }
+});

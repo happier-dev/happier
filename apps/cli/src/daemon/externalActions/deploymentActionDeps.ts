@@ -1,6 +1,7 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_READINESS_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectReadinessActionIdsV1';
@@ -38,6 +39,7 @@ export function createRequesterBoundDeploymentActionDeps(
 ): DaemonDeploymentDeps {
   const forContext = async (context: ActionExecutorContext) => {
     const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+    const requesterArtifacts = readRequesterDeploymentArtifactStore(context.externalActionExecutionAuthorization);
     const { createDaemonDeploymentActionDeps } = await import('@/deployments/createDaemonDeploymentActionDeps');
     return createDaemonDeploymentActionDeps(requester ? {
       ...host, credentials: requester.credentials,
@@ -46,7 +48,7 @@ export function createRequesterBoundDeploymentActionDeps(
       readMachine: undefined,
     } : context.externalActionExecutionAuthorization
       // A signed root must not borrow the deciding invocation's private Settings snapshot.
-      ? { ...host, savedSecretOperationContext: undefined } : host);
+      ? { ...host, ...(requesterArtifacts ? { accountArtifacts: requesterArtifacts } : {}), savedSecretOperationContext: undefined } : host);
   };
   return {
     deploymentAction: async (...args) => (await forContext(args[2])).deploymentAction(...args),

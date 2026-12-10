@@ -35,7 +35,7 @@ import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/acco
 import { assertAccountEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
 import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import { bootstrapAccountSettingsContext, type AccountSettingsContext } from "@/settings/accountSettings/bootstrapAccountSettingsContext";
-import { resolvePublishedMachineEncryptionContext } from '@/api/machine/machineDataEncryptionKey';
+import { MachineContentKeyUnavailableError, resolvePublishedMachineEncryptionContext } from '@/api/machine/machineDataEncryptionKey';
 import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedCryptoMaterial,
   type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -204,6 +204,22 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       accountId: root.accountId, serverId: http.serverId, accountEncryptionMode: mode, isCurrent,
       projectAccountRowCipher: createProjectAccountRowCipherV1({ mode, material,
         randomBytes: length => new Uint8Array(randomBytes(length)) }),
+      resolveMachineContentEncryptionContext: async row => {
+        if (!live || !await isCurrent()) throw new MachineContentKeyUnavailableError(row.id);
+        const context = await resolvePublishedMachineEncryptionContext({
+          credentials: { token: '', encryption },
+          viewerAccountId: root.accountId,
+          machineId: row.id,
+          expectedAccountMode: row.access?.resourceMode ?? row.storageMode ?? mode,
+          access: row.access,
+          publishedDataEncryptionKey: row.dataEncryptionKey,
+          machineKind: row.kind,
+          installationId: row.installationId,
+          runnerContentKeyBinding: row.runnerContentKeyBinding,
+        });
+        return context.encryptionMode === 'plain' ? { encryptionMode: 'plain' as const }
+          : { ...context, encryptionMode: 'e2ee' as const };
+      },
       readArtifact: async (ref, options) => {
         if (ref.serverId !== root.serverIdentityId && ref.serverId !== http.serverId || !await isCurrent()
           || options?.authorization?.token !== authorization.token

@@ -30,6 +30,8 @@ type PublishedMachineContentInput = Readonly<{
   machineKind?: 'persistent' | 'ephemeral_session_runner';
   installationId?: string | null;
   runnerContentKeyBinding?: unknown;
+  /** Optional explicit viewer Account identity for admitted PAT projections without a JWT bearer. */
+  viewerAccountId?: string;
   /** Independently trusted Home/Account/Machine scope, never a published field. */
   expectedRunnerMachineContentKeyBinding?: ExpectedRunnerMachineContentKeyBindingScope;
 }>;
@@ -90,7 +92,7 @@ export async function resolvePublishedMachineEncryptionContext(
     && encryption
       ? await openResourceDataKeyEnvelope({ credentials: params.credentials, dataEncryptionKey: published, purpose: 'machine' })
       : null;
-  const viewerAccountId = readAccountIdFromToken(params.credentials.token) ?? undefined;
+  const viewerAccountId = params.viewerAccountId ?? readAccountIdFromToken(params.credentials.token) ?? undefined;
   const resolution = resolvePublishedMachineDataEncryptionKeyV1({
     machine: {
       id: params.machineId,

@@ -216,4 +216,78 @@ describe('PAT custody for machines.services.* and projects.services.pin', () => 
       }
     },
   );
+
+  it.each(['plain', 'e2ee'] as const)(
+    'exposes resolveMachineContentEncryptionContext on PAT requesterAccountProjection (%s)',
+    async mode => {
+      const [actionId, input] = cases[0]!;
+      const requestId = `req-telemetry-machine-${mode}`;
+      const envelope: ExternalActionRequestEnvelope = mode === 'e2ee'
+        ? sealExternalActionRequestV2({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            binding: { serverIdentityId, accountId: principal.accountId, credentialId, actionId, requestId, target },
+            input,
+            material,
+            apiTokenContentAccess: { contentPublicKey: publicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') },
+            randomBytes: length => new Uint8Array(length).fill(9),
+          })
+        : { v: 1, requestId, target, input };
+
+      const network = vi.spyOn(axios, 'request').mockImplementation(async request => {
+        if (mode === 'e2ee' && request.url?.endsWith('/v1/auth/api-tokens/encryption-access')) {
+          return { status: 200, data: { v: 1, accountId: principal.accountId, tokenId: credentialId, encryptionAccess: access } };
+        }
+        throw new Error(`Unexpected network call: ${request.url}`);
+      });
+
+      const executor = createActionExecutor({});
+      let resolvedEncryptionMode: string | undefined;
+      let capturedProjection: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>['requesterAccountProjection'] | undefined;
+      const executed = vi.spyOn(executor, 'execute').mockImplementation(async (_id, _in, context?: ActionExecutorContext) => {
+        capturedProjection = context?.externalActionExecutionAuthorization?.requesterAccountProjection;
+        const machineContext = await capturedProjection?.resolveMachineContentEncryptionContext?.({
+          id: machineId,
+          kind: 'persistent',
+          installationId: 'machine-installation-1',
+          storageMode: mode,
+          dataEncryptionKey: null,
+        });
+        resolvedEncryptionMode = machineContext?.encryptionMode;
+        return { ok: true, result: { ok: true } };
+      });
+
+      try {
+        const result = await executeExternalAction({
+          currentServerId: serverIdentityId,
+          verifyExecutionAuthorization: async () => true,
+          externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
+          resolveEncryption: async () => ({ serverIdentityId, material }),
+          resolveTarget: async () => target,
+          executor,
+          actionId,
+          envelope,
+          principal,
+          currentMachineId: machineId,
+          currentInstallationId: 'machine-installation-1',
+          executionAuthorization: makeAuthorization(actionId, envelope, mode),
+        });
+        expect(result.kind).toBe('response');
+        expect(executed).toHaveBeenCalledTimes(1);
+        expect(typeof capturedProjection?.resolveMachineContentEncryptionContext).toBe('function');
+        expect(resolvedEncryptionMode).toBe(mode === 'plain' ? 'plain' : 'e2ee');
+        // After the invocation settles and disposes the PAT key, machine key resolution fails closed.
+        await expect(capturedProjection?.resolveMachineContentEncryptionContext?.({
+          id: machineId,
+          kind: 'persistent',
+          installationId: 'machine-installation-1',
+          storageMode: mode,
+          dataEncryptionKey: null,
+        })).rejects.toMatchObject({ code: 'machine_content_key_unavailable' });
+      } finally {
+        executed.mockRestore();
+        network.mockRestore();
+      }
+    },
+  );
 });
