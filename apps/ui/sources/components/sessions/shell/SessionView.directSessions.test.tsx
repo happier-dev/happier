@@ -1219,6 +1219,34 @@ describe('SessionView (direct sessions)', () => {
       id: 'engine:current', label: 'Current Agent', renderDetailContent: () => null,
     };
 
+    // A reviewed host invocation (the armed Agent transition) reaches the person's own Machine through the Home: the
+    // Home attests the Machine's installation, mints the execution authorization and relays over Home HTTP, never as
+    // a bare Socket RPC. The canonical Home boundary answers all three with the real custody admission and binding;
+    // only the receiving daemon's reply is this suite's, and the relayed request is recorded where it reads Agent
+    // transitions (`externalRpcRequests`).
+    beforeEach(async () => {
+      // The reviewed Machine action proves a present-user Account credential and the Home's published identity.
+      await accountConnection?.dispose();
+      const credentials = { token: createAccountTokenForTests('account-route-1', { currentAccount: true }) };
+      await homes.addHome({ name: 'Session Home', serverUrl: 'https://server-route-1', accountId: 'account-route-1',
+        serverIdentityId: 'srv_session_home', credentials });
+      accountConnection = await restoreServerAccountForTest({ serverUrl: 'https://server-route-1',
+        accountId: 'account-route-1', credentials, request: homes.request });
+      canonicalDraftScope = { serverId: accountConnection.serverId, accountId: 'account-route-1' };
+      useCanonicalDraftScope();
+      const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+      await getServerFeaturesSnapshot({ serverId: canonicalDraftScope.serverId, force: true });
+      const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+      await answerExternalActionAccountForHome(homes, 'server-route-1', {
+        machineId: 'machine-1', actionId: 'session.agent.transition', tokenEpoch: 0,
+        execute: input => {
+          const request = SessionAgentTransitionRequestV1Schema.parse({ v: 1, ...(input as Record<string, unknown>) });
+          externalRpcRequests.push({ targetId: 'machine-1', method: RPC_METHODS.SESSION_AGENT_TRANSITION, payload: request });
+          return agentTransitionReply?.(request) ?? { type: agentTransitionResult, localId: requireTransitionInput(request).localId };
+        },
+      });
+    });
+
     function targetKey(agentId: string): string {
       const entry = getResolvedBackendCatalogEntries({
         enabledAgentIds: ['claude', 'codex', 'gemini'],
