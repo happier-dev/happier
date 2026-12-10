@@ -335,5 +335,5 @@ export function useSessionListSearchTextByKey(
         () => (searchRuns ? { workflowRunsById: runStoreKeys } : undefined),
         [runStoreKeys, searchRuns],
     );
-    return useStorage(useShallow(selector), storageScope);
+    return useStorage(selector, storageScope);
 }

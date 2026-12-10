@@ -405,6 +405,8 @@ describe('mixed Session and Run search projection', () => {
         expect(matches('qa-agents-1110-kilo')).toEqual(items);
         act(() => storage.getState().applySessions([{ ...session, metadataVersion: 2,
             metadata: { ...session.metadata!, summary: { text: 'Saved kilo title', updatedAt: 2 } } }]));
+        const savedRow = storage.getState().sessionListRowsByServerId[serverId]![session.id]!;
+        expect(getSessionName(savedRow, serverId)).toBe('Saved kilo title');
         expect(matches('Saved kilo title')).toEqual(items);
         expect(matches('qa-agents-1110-kilo')).toHaveLength(0);
     });
