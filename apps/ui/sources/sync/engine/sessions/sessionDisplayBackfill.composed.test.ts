@@ -4,7 +4,8 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { createPlainSessionCurrentProjectionRecordFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture,
+    createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { renderHook } from '@/dev/testkit';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
@@ -72,9 +73,9 @@ it('acquires the 204 cold restored tab titles as one display demand without publ
     const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
     try {
         expect(isSessionListRowVisible(records[0]!.id, serverId)).toBe(true);
-        await vi.waitFor(() => expect(hook.getCurrent()[records[203]!.id]).toBe('Restored 203'), { timeout: 20_000 });
-        for (const [index, record] of records.entries()) expect(hook.getCurrent()[record.id]).toBe(`Restored ${index}`);
-        expect(hook.getCurrent()['warm-title-26']).toBe('Warm 26');
+        await vi.waitFor(() => expect(hook.getCurrent().get(records[203]!.id)).toBe('Restored 203'), { timeout: 20_000 });
+        for (const [index, record] of records.entries()) expect(hook.getCurrent().get(record.id)).toBe(`Restored ${index}`);
+        expect(hook.getCurrent().get('warm-title-26')).toBe('Warm 26');
         expect(fullPublications).toBe(0);
         expect(rowPublications).toBe(1);
         expect(persisted.writes).toEqual([]);
@@ -96,7 +97,7 @@ it('acquires the 204 cold restored tab titles as one display demand without publ
             metadata: { name: 'Renamed restored title', path: '/restored/0', host: 'owner-host' },
         }));
         await sync.hydrateSessionListRows([{ serverId, sessionId: records[0]!.id }], { contentDemand: 'list-display' });
-        await vi.waitFor(() => expect(hook.getCurrent()[records[0]!.id]).toBe('Renamed restored title'));
+        await vi.waitFor(() => expect(hook.getCurrent().get(records[0]!.id)).toBe('Renamed restored title'));
         expect(storage.getState().sessionListRowsByServerId[serverId]?.[records[1]!.id]).toBe(settledRows?.[records[1]!.id]);
         expect(fullPublications).toBe(0);
         expect(rowPublications).toBe(2);
@@ -162,6 +163,45 @@ it('reads no idle Session bodies in a 3,391-Session Home and backfills a newly d
     await sync.refreshSessions({ awaitSessionListHydration: true });
     expect(batches().length).toBe(demandedReads);
     expect(persisted.writes).toEqual([address.sessionId]);
+});
+
+it('reuses a cold list’s 90 snapshots without repairing display sidecars for offscreen results', async () => {
+    const { readSessionBatchForAuthority } = await import('@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority');
+    const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+    const records = Array.from({ length: 90 }, (_, index) => createPlainSessionCurrentProjectionRecordFixture({
+        id: `query-result-${index}`, metadataVersion: 7,
+        metadata: { name: `Query result ${index}`, path: `/query/${index}`, host: 'owner-host' },
+    }));
+    const persisted = createSessionMetadataHttpBoundary(() => ({}));
+    for (const record of records) persisted.replaceSession(record.id, record);
+    const transport = createSessionReadBatchHttpBoundary(request => {
+        if (request.path === '/v2/sessions') return Response.json({ sessions: [], hasNext: false, nextCursor: null });
+        if (request.path === '/v2/sessions/metadata-upgrades') return Response.json({ sessionIds: [] });
+        return persisted.handle(request.url, { method: request.method, headers: request.headers,
+            ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) })
+            ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+    });
+    homes = await serveAccountHomes({ homes: [{ key: 'owner', serverUrl: 'https://offscreen-query.test',
+        accountId: 'offscreen-query', currentAccount: true }], route: request => transport.handle(request) });
+    await homes.restoreActiveConnection();
+    const serverId = homes.homes.owner!.id;
+    const ids = records.map(record => record.id);
+    await runWithServerRequestAuthorityForServerAccountScope({ serverId, activeRequest: serverFetch }, async authority => {
+        const credentials = authority.context.credentials;
+        if (!credentials) throw new Error('Expected the captured owner Account credentials');
+        const parts = await readSessionBatchForAuthority({ authority, sessionIds: ids, accessProjectionVersion: 1,
+            includeSnapshot: true, includeTurns: false, includeMessages: false, assertCurrent: () => {} });
+        expect(parts.size).toBe(90);
+        const prefetched = new Map([...parts].map(([id, part]) => {
+            if (part.detail?.status !== 200) throw new Error(`Expected an admitted Session snapshot for ${id}`);
+            return [id, { detail: part.detail, accessProjectionVersion: 1 }] as const;
+        }));
+        expect(await ensureSessionDisplayProjectionsForRead({ serverId, credentials, request: authority.request,
+            prefetched, isCurrent: () => true })).toBe('satisfied');
+    });
+    expect(persisted.writes).toHaveLength(0);
+    expect(homes.httpRequests.filter(request => request.path === '/v2/sessions/read-batch').map(request => request.body))
+        .toEqual([expect.objectContaining({ sessionIds: ids })]);
 });
 
 it.each(['default', 'read-only'] as const)('retains full Session content with %s tuple-maintenance demand', async demand => {

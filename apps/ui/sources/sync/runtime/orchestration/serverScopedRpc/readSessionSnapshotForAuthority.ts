@@ -14,6 +14,8 @@ import type { SessionByIdPrefetchedRead } from '@/sync/engine/sessions/sessionBy
 import { readSessionBatchForAuthority, SessionPartsHttpError } from './readSessionBatchForAuthority';
 import { readSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { isSessionListRowVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
 import { OperationUpdateRequiredV1Schema } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 
 type SessionSnapshot = Omit<Session, 'presence'> & { presence?: 'online' | number };
@@ -205,9 +207,8 @@ export async function readSessionSnapshotsForAuthority(params: Readonly<{
 }
 
 /**
- * Finish the already-authorized list read through the full snapshot/tuple owner.
- * Retained inventory adds known IDs to that same batch; fetched parts are reused,
- * and no full Session is published merely because its display needed backfill.
+ * Repair the display for consumed Sessions and explicit maintenance inventory.
+ * Borrow fetched parts for those Sessions without publishing full snapshots.
  */
 export async function ensureSessionDisplayProjectionsForRead(params: Readonly<{
     serverId?: string | null;
@@ -219,14 +220,21 @@ export async function ensureSessionDisplayProjectionsForRead(params: Readonly<{
     isCurrent: () => boolean;
     signal?: AbortSignal;
 }>): Promise<'satisfied' | 'deferred' | 'unavailable'> {
-    const sessionIds = [...new Set([...(params.prefetched?.keys() ?? []), ...(params.sessionIds ?? [])])];
-    if (!sessionIds.length) return 'satisfied';
+    if (!params.prefetched?.size && !params.sessionIds?.length) return 'satisfied';
     if (!params.serverId || !params.isCurrent() || params.signal?.aborted
         || readCredentialAuthorityKind(params.credentials.token) !== 'account') return 'unavailable';
+    // A list may open all documents needed for its summaries. A borrowed
+    // snapshot supplies data for maintenance, and display demand admits the write.
+    const explicit = new Set(params.sessionIds);
+    const prefetched = new Map([...params.prefetched ?? []].filter(([id]) => explicit.has(id)
+        || isSessionListRowVisible(id, params.serverId)
+        || resolveSessionLiveConsumption(id, params.serverId).isFullContentConsumer));
+    const sessionIds = [...new Set([...prefetched.keys(), ...explicit])];
+    if (!sessionIds.length) return 'satisfied';
     if (!isLaunchUsable()) {
         // List/query rows can already render. The captured full parts retain
         // their original Account and cancellation checks after launch.
-        fireAndForget(whenLaunchUsable().then(() => ensureSessionDisplayProjectionsForRead(params)),
+        fireAndForget(whenLaunchUsable().then(() => ensureSessionDisplayProjectionsForRead({ ...params, prefetched })),
             { tag: 'SessionDisplay.afterLaunch' });
         return 'deferred';
     }
@@ -238,7 +246,7 @@ export async function ensureSessionDisplayProjectionsForRead(params: Readonly<{
                 || resolveAuthCredentialsScopeKey(authority.context.credentials) !== scopeKey) return 'unavailable';
             const results = await readSessionSnapshotsForAuthority({ authority, sessionIds,
                 awaitDisplayProjectionMaintenance: true,
-                prefetched: params.prefetched, includeTurns: false, signal: params.signal,
+                prefetched, includeTurns: false, signal: params.signal,
                 processingConcurrencyLimit: params.processingConcurrencyLimit ?? loadSyncTuning().resumeConcurrencyLimit,
                 isCurrent: params.isCurrent });
             if (!params.isCurrent() || [...results.values()].some(result => !result.ok)) return 'unavailable';
