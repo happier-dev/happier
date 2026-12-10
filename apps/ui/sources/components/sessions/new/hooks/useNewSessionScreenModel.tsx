@@ -3236,6 +3236,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         getCompatibleProfileBackendEntries,
         isBackendEntrySelectable,
         getBackendEntryUnavailabilityReason,
+        getBackendEntryPlacementAvailability,
         selectedBackendEntry,
         getBackendEntryMachineAgent,
         selectedMachineName: selectedMachineSentenceName,
@@ -4665,16 +4666,18 @@ export function useNewSessionScreenModel(input?: Readonly<{
             && temporaryComputerLaunchBlock === null);
     // Admission, the status line and recovery all consume the exact selected credential's
     // canonical state. Picker eligibility deliberately permits signed-out executables.
-    const agentStartBlock = React.useMemo(() => selectedMachineId ? resolveAgentSessionStartBlockLine({
+    const requiresLocalAgent = !cloudSelected || cloudUi?.credentialPurpose === undefined;
+    const agentStartBlock = React.useMemo(() => requiresLocalAgent && selectedMachineId ? resolveAgentSessionStartBlockLine({
         agent: selectedCredentialMachineAgent ?? null,
         machineName: selectedMachineSentenceName ?? selectedMachineId,
         onSetUp: targetServerId === null ? undefined : (agent) => showAgentSetupSheet({ agent, serverId: targetServerId, machineId: selectedMachineId, machineName: selectedMachineSentenceName ?? selectedMachineId }),
         connectedServicesRecoveryAction,
-    }) : null, [selectedMachineId, selectedCredentialMachineAgent, selectedMachineSentenceName, targetServerId, connectedServicesRecoveryAction]);
+    }) : null, [requiresLocalAgent, selectedMachineId, selectedCredentialMachineAgent, selectedMachineSentenceName, targetServerId, connectedServicesRecoveryAction]);
     const agentLaunchBlockedReason = resolveAgentLaunchBlockedReasonForNewSession({
         backendTarget, selectedBackendEntry, projectionPhase: daemonMergedProjection.phase,
         acpCatalog: acpCatalog?.catalog ?? null, agentLabel, selectedCredentialMachineAgent,
         machineAgentsStatus: machineAgents.status, machineAgentsFailure: machineAgents.failure, agentStartBlock,
+        requiresLocalAgent,
         resolvedHostAgentTargetKey: creationProfile?.modelCatalog ? creationProfile.agentTargetKey : null,
     });
     // The getting-started owner's "this Home has a machine" fact (unknown stays `null`): the composer's

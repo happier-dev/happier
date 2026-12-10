@@ -17,6 +17,7 @@ import { useAgentUiSettings } from '@/agents/catalog/useAgentUiSettings';
 type BuildNewSessionAgentPickerOptionInteractionsParams = Readonly<{
     entry: ResolvedBackendCatalogEntry;
     disabled: boolean;
+    preferredPlacement?: 'machine' | 'cloud' | null;
     selectedMachineId: string | null;
     capabilityServerId: string;
     selectedPath: string | null;
@@ -60,6 +61,15 @@ export function buildNewSessionAgentPickerOptionInteractions(
     | 'deferRenderDetailContent'
     | 'deferredDetailContentCacheKey'
 > {
+    const onSelectImmediate = () => {
+        if (params.disabled) return;
+        params.onRememberAgentPickerView?.({
+            kind: 'backend',
+            backendTargetKey: params.entry.backendTargetKey,
+        });
+        params.selectBackendTarget(params.entry);
+    };
+    if (params.preferredPlacement === 'cloud') return { onSelectImmediate };
     return {
         closeOnSelectImmediate: false,
         deferRenderDetailContent: true,
@@ -70,14 +80,7 @@ export function buildNewSessionAgentPickerOptionInteractions(
             params.entry.backendTargetKey,
             params.selectedPath ?? '',
         ].join(':'),
-        onSelectImmediate: () => {
-            if (params.disabled) return;
-            params.onRememberAgentPickerView?.({
-                kind: 'backend',
-                backendTargetKey: params.entry.backendTargetKey,
-            });
-            params.selectBackendTarget(params.entry);
-        },
+        onSelectImmediate,
         renderDetailContent: () => {
             const selection = params.getEngineSelectionForTargetKey(params.entry.backendTargetKey);
             return React.createElement(NewSessionAgentPickerDetailContent, {

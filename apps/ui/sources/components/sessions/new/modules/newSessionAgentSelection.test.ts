@@ -153,6 +153,21 @@ describe('newSessionAgentSelection', () => {
             agentStartBlock: null })).not.toBeNull();
     });
 
+    it('allows API-native Cloud launch without local Agent setup', () => {
+        const entry: NewSessionSelectableBackendEntry = {
+            backendTarget: { kind: 'backend', backendId: 'devin' }, backendTargetKey: 'agent:happier.agent.devin/devin',
+            builtInAgentId: 'devin', agentId: 'devin', kind: 'builtInAgent',
+        };
+        const input = {
+            backendTarget: entry.backendTarget, selectedBackendEntry: entry,
+            projectionPhase: 'ready' as const, acpCatalog: null, agentLabel: 'Devin',
+            selectedCredentialMachineAgent: createMachineAgent('devin', { installed: false }),
+            machineAgentsStatus: 'ready' as const, agentStartBlock: { text: 'Install Devin' },
+        };
+        expect(resolveAgentLaunchBlockedReasonForNewSession({ ...input, requiresLocalAgent: false })).toBeNull();
+        expect(resolveAgentLaunchBlockedReasonForNewSession({ ...input, requiresLocalAgent: true })).toBe('Install Devin');
+    });
+
     it('does not select Antigravity when its dependency exists but its own CLI is missing', () => {
         expect(isAgentSelectableForNewSession({
             agentId: 'antigravity',

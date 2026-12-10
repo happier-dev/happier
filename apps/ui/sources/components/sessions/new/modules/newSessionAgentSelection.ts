@@ -32,6 +32,7 @@ export function resolveAgentLaunchBlockedReasonForNewSession(params: Readonly<{
     machineAgentsStatus: MachineAgentsSnapshot['status'];
     machineAgentsFailure?: MachineAgentsSnapshot['failure'];
     agentStartBlock: Readonly<{ text: string }> | null;
+    requiresLocalAgent?: boolean;
     /** Exact Agent target successfully resolved by an injected creation host. */
     resolvedHostAgentTargetKey?: string | null;
 }>): string | null {
@@ -49,7 +50,7 @@ export function resolveAgentLaunchBlockedReasonForNewSession(params: Readonly<{
         return catalogLoading ? t('machineAgents.checking') : t('newSession.selectAiBackendTitle');
     }
     return params.selectedBackendEntry.capabilities?.session?.supported === false ? `${params.agentLabel} · ${t('common.unavailable')}`
-        : params.selectedBackendEntry.kind === 'configuredBackend'
+        : params.requiresLocalAgent === false || params.selectedBackendEntry.kind === 'configuredBackend'
             || resolveAgentSessionStartBlock(params.selectedCredentialMachineAgent ?? null) === null ? null
         : params.agentStartBlock?.text ?? `${params.agentLabel} · ${formatMachineAgentStatus(resolveMachineAgentStatus(
             params.selectedCredentialMachineAgent ?? null, undefined, params.machineAgentsStatus, params.machineAgentsFailure,
@@ -67,7 +68,7 @@ export type NewSessionProfileAvailabilityReason =
     | `logged-out:${AgentId}`;
 
 /** Choosing an executable is not credential admission; Start checks the exact binding. */
-function isAgentExecutableSelectable(agent: MachineAgent | undefined): boolean {
+export function isAgentExecutableSelectable(agent: MachineAgent | undefined): boolean {
     if (resolveAgentSessionStartBlock(agent ?? null) === null) return true;
     if (!agent || agent.state !== 'needsSignIn') return false;
     return resolveAgentSessionStartBlock({ ...agent, state: resolveMachineAgentState({ ...agent, authenticationRequired: false }) }) === null;

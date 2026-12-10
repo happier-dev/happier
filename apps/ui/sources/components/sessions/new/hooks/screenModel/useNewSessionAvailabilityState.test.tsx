@@ -180,6 +180,7 @@ describe('machine launch readiness', () => {
                 getCompatibleProfileBackendEntries: availability.getCompatibleProfileBackendEntries,
                 isBackendEntrySelectable: availability.isBackendEntrySelectable,
                 getBackendEntryUnavailabilityReason: availability.getBackendEntryUnavailabilityReason,
+                getBackendEntryPlacementAvailability: availability.getBackendEntryPlacementAvailability,
                 getBackendEntryMachineAgent: availability.getBackendEntryMachineAgent,
                 getEngineSelectionForTargetKey: () => ({ modelId: 'default', sessionModeId: null, configOverrides: {} }),
                 renderMachineAgentSetup: () => null,
@@ -193,7 +194,13 @@ describe('machine launch readiness', () => {
                 selectEngineSelection: () => {},
             });
             for (const entry of entries) {
-                picker.agentPickerOptions?.find(option => option.id === entry.backendTargetKey)?.onSelectImmediate?.();
+                const option = picker.agentPickerOptions?.find(candidate => candidate.id === entry.backendTargetKey);
+                option?.onSelectImmediate?.();
+                if (draftPlacements.get(entry.agentId) === 'cloud') {
+                    // Otherwise focusing the row mounts a native model probe, which sends the person to CLI setup.
+                    expect(option).toBeDefined();
+                    expect(option?.renderDetailContent).toBeUndefined();
+                }
             }
             expect(draftPlacements).toEqual(new Map(selectable.map(agentId => [agentId, 'cloud'])));
             const claude = entries.find(entry => entry.agentId === 'claude');

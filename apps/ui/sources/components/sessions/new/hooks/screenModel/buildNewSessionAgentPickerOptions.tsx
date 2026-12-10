@@ -6,6 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import type { useNewSessionAvailabilityState } from './useNewSessionAvailabilityState';
 import type { NewSessionProfileAvailabilityReason } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
@@ -41,6 +42,7 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
     getCompatibleProfileBackendEntries: (profile: AIBackendProfile) => readonly ResolvedBackendCatalogEntry[];
     isBackendEntrySelectable: (entry: ResolvedBackendCatalogEntry) => boolean;
     getBackendEntryUnavailabilityReason?: (entry: ResolvedBackendCatalogEntry) => NewSessionProfileAvailabilityReason | null;
+    getBackendEntryPlacementAvailability?: ReturnType<typeof useNewSessionAvailabilityState>['getBackendEntryPlacementAvailability'];
     getEngineSelectionForTargetKey: (targetKey: string) => SessionAgentPickerSelection;
     selectBackendTarget: (entry: ResolvedBackendCatalogEntry) => void;
     selectEngineSelection: (entry: ResolvedBackendCatalogEntry, selection: SessionAgentPickerSelection) => void;
@@ -265,6 +267,7 @@ export function buildNewSessionAgentPickerOptions(
                 return buildNewSessionAgentPickerOptionInteractions({
                 entry,
                 disabled: presentation.disabled,
+                preferredPlacement: params.getBackendEntryPlacementAvailability?.(entry).preferred,
                 selectedMachineId: params.selectedMachineId,
                 capabilityServerId: params.capabilityServerId,
                 selectedPath: params.selectedPath,

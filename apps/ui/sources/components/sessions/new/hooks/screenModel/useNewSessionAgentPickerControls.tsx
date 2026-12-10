@@ -7,6 +7,7 @@ import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends
 import type { SessionModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import type { useNewSessionAvailabilityState } from './useNewSessionAvailabilityState';
 import type { NewSessionProfileAvailabilityReason } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import type { ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import type { NewSessionAgentPickerViewV1 } from '@/sync/domains/state/newSessionInteractionSchemas';
@@ -54,6 +55,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     /** The composer placement owner admits a row when either Machine or Cloud is selectable. */
     isBackendEntrySelectable: (entry: ResolvedBackendCatalogEntry) => boolean;
     getBackendEntryUnavailabilityReason?: (entry: ResolvedBackendCatalogEntry) => NewSessionProfileAvailabilityReason | null;
+    getBackendEntryPlacementAvailability?: ReturnType<typeof useNewSessionAvailabilityState>['getBackendEntryPlacementAvailability'];
     selectedBackendEntry: ResolvedBackendCatalogEntry | null;
     selectedBackendTargetKey: string;
     setBackendTarget: React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>;
@@ -237,6 +239,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         getCompatibleProfileBackendEntries: params.getCompatibleProfileBackendEntries,
         isBackendEntrySelectable: params.isBackendEntrySelectable,
         getBackendEntryUnavailabilityReason: params.getBackendEntryUnavailabilityReason,
+        getBackendEntryPlacementAvailability: params.getBackendEntryPlacementAvailability,
         getEngineSelectionForTargetKey,
         selectEngineSelection,
         selectedMachineId: params.selectedMachineId,
@@ -291,6 +294,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         params.favoriteBackendTargetKeys,
         params.favoriteModelSelections,
         params.getBackendEntryUnavailabilityReason,
+        params.getBackendEntryPlacementAvailability,
         params.getCompatibleProfileBackendEntries,
         params.isBackendEntrySelectable,
         params.modelMode,
