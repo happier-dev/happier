@@ -143,6 +143,7 @@ import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE
 import { DeploymentEnvironmentTelemetrySetSuccessV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { DeploymentBackupActionResultSchemasV1, type DeploymentBackupActionResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DeploymentBackupRestoreResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
+import { ProjectReadinessReadResultV1Schema } from '@happier-dev/protocol/projects/readinessV1';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentEnvironmentCreateIntentInputV1Schema, resolveDeploymentPreviewExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { resolveExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
@@ -1661,6 +1662,15 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const control = readDeploymentBackupRelayControl(DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, execution.result);
       if (control) return control;
       const output = DeploymentBackupRestoreResultV1Schema.safeParse(execution.result);
+      return output.success ? output.data : executionRunActionFailure('invalid_action_output');
+    },
+    projectReadinessRead: async (input, context) => {
+      const execution = await dispatchOriginalDeploymentRoot('projects.readiness.read', input, context, async () =>
+        isSameActionHomeId(input.serverId)
+          ? { ok: true, machineId: input.machineId }
+          : executionRunActionFailure('server_scope_mismatch'));
+      if (!execution.ok) return execution;
+      const output = ProjectReadinessReadResultV1Schema.safeParse(execution.result);
       return output.success ? output.data : executionRunActionFailure('invalid_action_output');
     },
     deploymentReadArtifactHeaders: createDeploymentArtifactHeaderReader({ serverHttpBaseUrl: todoHomeBaseUrl, assertCurrent: assertDeploymentReadCurrent,

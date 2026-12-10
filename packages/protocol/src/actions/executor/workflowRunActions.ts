@@ -3578,7 +3578,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
     }
     if (args.actionId === 'workflow.run.summaries') {
-      if (target !== undefined) throw workflowError('target_unavailable');
+      const hostWorkflowRun = args.context.actionCaller?.kind === 'workflowRun'
+        && args.context.actionCaller.authorization.principal.kind === 'host'
+        && !args.context.externalActionCredential
+        && !args.context.externalActionExecutionAuthorization;
+      if (target !== undefined && !hostWorkflowRun) throw workflowError('target_unavailable');
       try {
         const result = WorkflowActionOutputSchemasV1[args.actionId].parse(await deps.storage.execute({
           operation: 'summaries', request: args.input, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,

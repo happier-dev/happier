@@ -8,6 +8,7 @@ import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
     DEPLOYMENT_TARGET_LINK_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
     isDeploymentBackupActionIdV1, isDeploymentNativeReadActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { isProjectReadinessActionIdV1 } from '@happier-dev/protocol/actions/projectReadinessActionIdsV1';
 import { isAutomationOriginRunPublisherTx } from '@/app/automations/automationTriggerCauseChain';
 import { canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, admitDeploymentMachineInTx } from '@/app/deployments/deploymentAdmission';
 import { loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
@@ -85,7 +86,7 @@ export async function hasCurrentDeploymentWorkflowOriginInTx(reader: Tx, input: 
         return (native?.kind === 'backup' || native?.kind === 'restore') && native.actionId === input.actionId
             && native.machineId === input.target.machineId && native.installationId === target.installationId;
     }
-    if (isDeploymentNativeReadActionIdV1(input.actionId)) {
+    if (isDeploymentNativeReadActionIdV1(input.actionId) || isProjectReadinessActionIdV1(input.actionId)) {
         // The root's read admission owner decides Environment access for the Run's
         // Account; this gate binds that exact read to the Run and its receiver.
         const read = input.deploymentReadAdmission;

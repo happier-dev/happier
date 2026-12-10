@@ -94,9 +94,11 @@ const invocationGrant = ApiTokenGrantV1Schema.parse({ v: 1, actions: { families:
 it('admits Workflow preview and reviewed Move roots without admitting unrelated deployment roots', () => {
   for (const actionId of ['deployments.environments.create', 'deployments.prepare',
     'deployments.deploy', 'deployments.rollback', 'deployments.promote', 'deployments.teardown',
-    'deployments.environments.update', 'deployments.health.read', 'deployments.targets.link']) {
+    'deployments.environments.update', 'deployments.health.read', 'deployments.targets.link',
+    'projects.readiness.read']) {
     expect(externalActionApi.isExternalActionWorkflowActionIdV1(actionId), actionId).toBe(true);
   }
+  expect(externalActionApi.isExternalActionMachineWorkflowActionIdV1('projects.readiness.read')).toBe(true);
   for (const actionId of ['deployments.cancel', 'deployments.targets.unlink', 'deployments.environments.delete']) {
     expect(externalActionApi.isExternalActionWorkflowActionIdV1(actionId), actionId).toBe(false);
   }

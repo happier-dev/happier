@@ -5646,6 +5646,44 @@ describe('shared Account workflow run owner', () => {
       .rejects.toMatchObject({ code: 'target_unavailable' });
   });
 
+  it('allows host-owned Workflow Runs to read automation summaries while keeping API-restricted targets refused', async () => {
+    const emptyResult = { automationSummaries: [], remainingAutomationIds: [] };
+    const nonEmptyResult = { automationSummaries: [{ automationId: 'auto-1', lastRun: null }], remainingAutomationIds: [] };
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async (operation) => {
+      expect(operation.operation).toBe('summaries');
+      const request = operation.request as Readonly<{ automationIds?: readonly string[] }>;
+      return request.automationIds?.length ? nonEmptyResult : emptyResult;
+    } }));
+    const workspaceTarget = { kind: 'machine' as const, machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } };
+    const hostWorkflowContext = {
+      externalActionTarget: workspaceTarget,
+      actionCaller: {
+        kind: 'workflowRun' as const,
+        runId,
+        authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const },
+      },
+    };
+    await expect(owner.execute({ actionId: 'workflow.run.summaries', input: { automationIds: [] }, context: hostWorkflowContext }))
+      .resolves.toEqual(emptyResult);
+    await expect(owner.execute({ actionId: 'workflow.run.summaries', input: { automationIds: ['auto-1'] }, context: hostWorkflowContext }))
+      .resolves.toEqual(nonEmptyResult);
+    await expect(owner.execute({
+      actionId: 'workflow.run.summaries',
+      input: { automationIds: ['auto-1'] },
+      context: {
+        externalActionTarget: workspaceTarget,
+        actionCaller: {
+          kind: 'workflowRun' as const,
+          runId,
+          authorization: {
+            principal: { kind: 'api' as const, principalId: 'principal-1', credentialId: 'cred-1' },
+            admittedPermissionCeiling: 'default' as const,
+          },
+        },
+      },
+    })).rejects.toMatchObject({ code: 'target_unavailable' });
+  });
+
   it('rejoins the frozen Team choice but rejects a different explicit admission audience', async () => {
     const snapshot = runSnapshot();
     snapshot.keyCensus.visibleTeamId = 'team-a';
