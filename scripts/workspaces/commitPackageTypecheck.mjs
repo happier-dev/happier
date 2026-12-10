@@ -832,6 +832,8 @@ function declarationFailureDiagnostics(failures) {
     }));
 }
 
+const installedDependencyPath = path => /(?:^|\/)node_modules\//u.test(path);
+
 function formatRollingDiagnostic(row) {
   return `${row.file}:${row.line}:${row.column} TS${row.code} ${row.text.replace(/\s+/gu, ' ')}`;
 }
@@ -2396,11 +2398,26 @@ function controllerDeclarationRows({ repo, env, log, requireInherited }) {
 function readPnpmDependencyGraph(path) {
   if (!existsSync(path)) return null;
   const { parseAllDocuments } = createRequire(import.meta.url)('yaml');
-  const documents = parseAllDocuments(readFileSync(path, 'utf8'));
+  return parsePnpmDependencyGraph(readFileSync(path, 'utf8'), parseAllDocuments);
+}
+
+function parsePnpmDependencyGraph(source, parseAllDocuments) {
+  const documents = parseAllDocuments(source);
   if (documents.some(doc => doc.errors.length)) return null;
   // pnpm writes its package-manager configuration in an earlier YAML document.
   const graph = documents.at(-1)?.toJS();
   return String(graph?.lockfileVersion) === '9.0' && graph.importers ? graph : null;
+}
+
+function verifiedWorkerLockfile(repo, tree, worktree) {
+  const spec = `${tree}:pnpm-lock.yaml`;
+  const [locked] = readBlobs(repo, [spec]);
+  const installedPath = join(worktree, 'node_modules', '.pnpm', 'lock.yaml');
+  if (locked === undefined || !existsSync(installedPath)) return null;
+  const { parseAllDocuments } = createRequire(join(worktree, 'package.json'))('yaml');
+  const expected = parsePnpmDependencyGraph(locked, parseAllDocuments);
+  const installed = parsePnpmDependencyGraph(readFileSync(installedPath, 'utf8'), parseAllDocuments);
+  return expected && isDeepStrictEqual(expected, installed) ? gitAt(repo)(['rev-parse', spec]).trim() : null;
 }
 
 function externalImporterDependencies(importers, dir) {
@@ -2789,7 +2806,8 @@ async function workerRows(argv, entry) {
   const state = lane ? join(slugState, `lane-${lane}`) : slugState;
   const retireOnFinish = lane && lane !== GATE_LANE && lane !== ATTRIBUTION_LANE;
   const request = { trees: option('tree').split(',').filter(Boolean), packages: option('packages').split(',').filter(Boolean),
-    sides: option('side').split(','), repo: join(slugState, 'repo.git'), ref: option('ref') || 'rolling', gate: lane === GATE_LANE };
+    sides: option('side').split(','), repo: join(slugState, 'repo.git'), ref: option('ref') || 'rolling',
+    gate: lane === GATE_LANE, verifyInstalledLockfile: !lane };
   const scope = option('scope') || 'packages';
   if (!request.trees.length || !request.packages.length) { console.error('[rolling-head-typecheck] --worker-rows needs --slug, --tree and --packages'); return 2; }
   // A scoped Git runner has a temporary root. Keep the broker's entry identity stable.
@@ -3512,6 +3530,7 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, log, re
     ...commitTypecheckApps(range).map(scope => [scope, [scope]]),
   ]);
   let files;
+  let lockfile;
   return Promise.all([...scopes].map(async ([scope, dirs]) => {
     if (!dirs.length) return { scope, red: [], failures: [] };
     const remote = remoteForScope?.(scope) ?? workerTreeRows({ repo, state, env, log, scope });
@@ -3526,32 +3545,43 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, log, re
     const red = [];
     const failures = [];
     const mismatches = new Set();
+    const dependencies = [];
     for (const dir of dirs) {
       const diagnostics = rows.get(dir);
       const detail = rows.failureDetails?.get(dir);
       const declarationDiagnostics = declarationFailureDiagnostics([{ detail }]);
-      const citedFiles = [...(diagnostics ?? []), ...declarationDiagnostics]
-        .map(row => row.file).filter(file => file !== '<global>');
-      if (citedFiles.length) {
-        files ??= new Set(nulList(git(['ls-tree', '-r', '-z', '--name-only', tree])));
-        const absent = citedFiles.filter(file => !files.has(file));
-        if (absent.length) {
-          for (const file of absent) mismatches.add(file);
-          // Discard rejected ordinary rows so the same SHA can be checked again.
+      const cited = [...(diagnostics ?? []), ...declarationDiagnostics].filter(row => row.file !== '<global>');
+      if (cited.length) files ??= new Set(nulList(git(['ls-tree', '-r', '-z', '--name-only', tree])));
+      const offTree = cited.filter(row => !files.has(row.file));
+      const absent = offTree.filter(row => !installedDependencyPath(row.file));
+      if (absent.length) {
+        for (const { file } of absent) mismatches.add(file);
+        // Discard rejected ordinary rows so the same SHA can be checked again.
+        if (diagnostics) rmSync(resultCachePath(state, tree, dir), { force: true });
+        continue;
+      }
+      if (offTree.length) {
+        lockfile ??= git(['rev-parse', `${tree}:pnpm-lock.yaml`]).trim();
+        if (offTree.some(row => row.installedLockfile !== lockfile)) {
           if (diagnostics) rmSync(resultCachePath(state, tree, dir), { force: true });
+          failures.push(`${dir}: installed-lockfile-mismatch (expected pnpm-lock.yaml ${lockfile})`);
           continue;
         }
+        const report = `${dir}: ${offTree.length} installed dependency diagnostic(s), pnpm-lock.yaml ${lockfile} (${formatRollingDiagnostic(offTree[0])})`;
+        dependencies.push(report);
+        log(`[rolling-head-typecheck] ${revision} ${report}`);
       }
       if (!diagnostics || diagnostics.some(row => row.file === '<global>')) {
         const code = rows.failures?.get(dir) ?? (diagnostics ? 'compiler-global-diagnostic' : 'compiler-incomplete');
-        const first = declarationDiagnostics[0];
+        const first = declarationDiagnostics.find(row => files?.has(row.file));
         failures.push(`${dir}: ${code}${first ? ` (${formatRollingDiagnostic(first)})` : ''}`);
       } else if (diagnostics.length) {
         red.push(dir);
-        log(`[rolling-head-typecheck] ${revision} ${dir} ${diagnostics.length} diagnostic(s): ${formatRollingDiagnostic(diagnostics[0])}`);
+        const first = diagnostics.find(row => files?.has(row.file));
+        if (first) log(`[rolling-head-typecheck] ${revision} ${dir} ${diagnostics.length} diagnostic(s): ${formatRollingDiagnostic(first)}`);
       }
     }
-    return { scope, red, failures, mismatches };
+    return { scope, red, failures, mismatches, dependencies };
   }));
 }
 
@@ -3638,15 +3668,16 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           }
           const failures = verdicts.flatMap(result => result.failures);
           const red = verdicts.filter(result => result.red.length);
+          const dependencies = verdicts.flatMap(result => result.dependencies ?? []);
           const verdict = failures.length ? 'INCOMPLETE' : red.length ? 'RED' : 'GREEN';
           const result = `ROLLING-HEAD status=${verdict} ${batch}`;
           if (verdict === 'GREEN' && verified !== attempted) {
             git(['update-ref', '-m', 'rolling HEAD compiler verdict', VERIFIED_ROLLING_REF, attempted, verified || '0'.repeat(attempted.length)]);
           }
-          append(`${result}${failures.length ? ` failures=${JSON.stringify(failures)}` : ''}`);
+          append(`${result}${failures.length ? ` failures=${JSON.stringify(failures)}` : ''}${dependencies.length ? ` dependencies=${JSON.stringify(dependencies)}` : ''}`);
           log(`[rolling-head-typecheck] ${result}`);
           announce('CLAIM', `Rolling HEAD ${verdict} at ${attempted.slice(0, 11)}`,
-            [`Batch: ${base} through ${attempted}.`, ...failures.slice(0, 4),
+            [`Batch: ${base} through ${attempted}.`, ...failures.slice(0, 4), ...dependencies.slice(0, 4),
               ...red.map(({ scope, red: dirs }) => `${scope}: ${dirs.join(', ')}`)].join('\n'));
           if (verdict === 'RED' && base !== EMPTY_TREE) {
             for (const { scope, red: packages } of red) {
@@ -3718,11 +3749,22 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
       log: message => process.stderr.write(`${message}\n`), worktreeRev: request.ref ?? 'rolling',
       onCompilePackage: (side, dir) => reportWorkerRowsProgress(`compiling ${side} ${dir}`) });
     const byTree = Object.fromEntries(request.trees.map((tree, index) => {
+      const installedLockfile = request.verifyInstalledLockfile && verifiedWorkerLockfile(request.repo, tree, join(state, 'worktree'));
+      if (request.verifyInstalledLockfile && !installedLockfile) {
+        return [tree, Object.fromEntries(request.packages.map(dir => [dir, { failure: 'installed-lockfile-mismatch' }]))];
+      }
+      const identifyInstalled = row => installedLockfile && installedDependencyPath(row.file) ? { ...row, installedLockfile } : row;
       const rows = rowsAt(tree, request.packages, request.sides[index] || tree.slice(0, 10));
       return [tree, Object.fromEntries([...rows].map(([dir, value]) => {
         const failure = rows.failures?.get(dir);
-        const detail = rows.failureDetails?.get(dir);
-        return [dir, failure ? { failure, detail } : value];
+        let detail = rows.failureDetails?.get(dir);
+        if (installedLockfile && detail) {
+          const diagnostics = declarationFailureDiagnostics([{ detail }]).map(identifyInstalled);
+          if (diagnostics.some(row => row.installedLockfile)) {
+            detail = `[typecheck-declaration-failure] ${JSON.stringify({ diagnostics })}`;
+          }
+        }
+        return [dir, failure ? { failure, detail } : value?.map(identifyInstalled) ?? value];
       }))];
     }));
     process.stdout.write(`${WORKER_ROWS}${JSON.stringify(byTree)}\n`);

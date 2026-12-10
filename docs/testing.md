@@ -831,8 +831,11 @@ When a full verdict rotation leaves a pending scope's checkpoint unchanged,
 the verifier logs `ROLLING-STALE` and alerts the configured coordination recipients once for that
 checkpoint. A deferred scope uses its next eligible recovery turn to check the
 latest HEAD. If recovery fails, the verifier logs `ROLLING-STALLED` and keeps the
-last judged checkpoint. Compiler diagnostics outside the judged tree make the
-affected workspace incomplete. Completed rows from other workspaces stay usable.
+last judged checkpoint. The verifier withholds the verdict if a compiler
+diagnostic cites a repository path absent from the judged tree. Installed
+dependency diagnostics count toward the verdict and identify the matching
+`pnpm-lock.yaml` Git blob. A worker installation with a different lockfile
+produces an incomplete result for its scope.
 Exact-tree row workers report dependency preparation, compiler admission and
 the active project in the default verifier log. During quiet compilation or
 preparation, a worker samples CPU for its own descendants at the admission
