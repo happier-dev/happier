@@ -5,6 +5,12 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "imports": {
+    "#claude-fork-at-message-worker": {
+      "happier-source": "./src/agent/runtime/remote/sdk/forkAtMessageWorker.ts",
+      "default": "./dist/agent/runtime/remote/sdk/forkAtMessageWorker.js"
+    }
+  },
   "exports": {
     "./connected-account-service": {
       "happier-source": "./src/connectedAccounts/service.ts",
@@ -127,6 +133,7 @@
     "build:ui": "happier-plugin-build-ui"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.337",
     "@happier-dev/protocol": "0.0.0",
     "@happier-dev/plugin-sdk": "0.0.0",
     "string-width": "8.1.0",

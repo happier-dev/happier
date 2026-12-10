@@ -23,6 +23,19 @@ const ProviderTurnEventBaseSchema = z.extend(ProviderEventBaseSchema, {
   agentTurnId: z.optional(providerIdentity()),
 });
 
+export const ClaudeSdkUuidSchema = z.uuid();
+
+// The original user-message checkpoint remains the file rewind witness.
+// A completed turn can also attest its inclusive assistant-message cutoff.
+export const ClaudeSdkTurnCheckpointSchema = z.union([
+  z.object({
+    kind: z.literal('claude_sdk_user_message_id'),
+    userMessageId: providerIdentity(),
+    assistantMessageId: z.optional(ClaudeSdkUuidSchema),
+  }),
+  ClaudeSdkUuidSchema,
+]);
+
 export const ClaudeProviderEventSchema = z.discriminatedUnion('kind', [
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ProviderTurnEventBaseSchema, {
     kind: z.literal('skill-usage'),
@@ -51,9 +64,9 @@ export const ClaudeProviderEventSchema = z.discriminatedUnion('kind', [
     turnId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   }),
   z.extend(ProviderTurnEventBaseSchema, {
-    kind: z.literal('sdk-file-checkpoint'),
-    inputId: providerIdentity(),
-    userMessageId: providerIdentity(),
+    kind: z.literal('sdk-turn-checkpoint'),
+    inputId: z.optional(providerIdentity()),
+    providerCheckpoint: ClaudeSdkTurnCheckpointSchema,
   }),
   z.extend(ProviderTurnEventBaseSchema, {
     kind: z.literal('turn-start'),

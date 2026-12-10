@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
@@ -5,6 +9,7 @@ import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { createEventsFixture, createPluginContextFixture, createSdkExecFixture, createSessionHooksFixture, createTerminalHostFixture } from './engine.testkit.js';
 import { createClaudeAgentRuntime } from './nativeRuntime.js';
+import { getClaudeProjectPath } from '../surfaces/sessions/handoff/path.js';
 
 const parentId = 'claude-parent';
 const childId = 'claude-child';
@@ -14,7 +19,7 @@ const forkRequest = {
   source: { sessionId: 'happier-parent', providerSessionId: parentId, cwd },
 } as const satisfies AgentSessionOpenRequest;
 
-function createFixture(unified = false) {
+function createFixture(unified = false, sdkVersion?: string) {
   const sdk = createSdkExecFixture({ providerExitOwnership: 'direct' });
   const terminal = createTerminalHostFixture();
   const hooks = createSessionHooksFixture();
@@ -25,6 +30,7 @@ function createFixture(unified = false) {
   const launches: string[][] = [];
   const exec = {
     readEnvironment: () => ({}),
+    agentCli: { checkReadiness: async () => ({ launchable: [{ agentId: 'claude', ...(sdkVersion ? { version: sdkVersion } : {}) }] }) },
     systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'claude-cli' }, executablePath: '/managed/claude' }) },
     run: async () => ({
       termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
@@ -158,11 +164,117 @@ describe('Claude native conversation fork', () => {
     }
   });
 
-  it('refuses exact-message and Unified Terminal forks before spawning Claude', async () => {
+  it('opens a persisted exact child in the admitted Claude profile before its first prompt', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-claude-point-fork-'));
+    const project = join(directory, 'project');
+    const configDir = join(directory, 'profile');
+    const sourceId = randomUUID();
+    const selected = randomUUID();
+    const transcript = join(getClaudeProjectPath(project, configDir), `${sourceId}.jsonl`);
+    const parentMessages = [
+      { type: 'user', uuid: randomUUID(), message: { role: 'user', content: 'Keep my question' } },
+      { type: 'assistant', uuid: selected, message: { role: 'assistant', content: [{ type: 'text', text: 'Keep this answer' }] } },
+      { type: 'user', uuid: randomUUID(), message: { role: 'user', content: 'Omit my later question' } },
+      { type: 'assistant', uuid: randomUUID(), message: { role: 'assistant', content: [{ type: 'text', text: 'Omit the later answer' }] } },
+    ];
+    const parentBytes = parentMessages.map((message, index) => JSON.stringify({
+      ...message, parentUuid: parentMessages[index - 1]?.uuid ?? null, isSidechain: false,
+      sessionId: sourceId, cwd: project, timestamp: '2026-12-09T12:00:00.000Z',
+    })).join('\n') + '\n';
+    const request = {
+      ...forkRequest, cwd: project,
+      launchEnvironment: { values: { CLAUDE_CONFIG_DIR: configDir }, unset: [] },
+      source: { ...forkRequest.source, cwd: project, providerSessionId: sourceId,
+        target: { turnId: 'exact-turn', providerCheckpoint: {
+          kind: 'claude_sdk_user_message_id', userMessageId: parentMessages[0]!.uuid, assistantMessageId: selected,
+        } } },
+    } satisfies AgentSessionOpenRequest;
+    const fixture = createFixture();
+    let child: AgentSessionRuntime | undefined;
+    try {
+      await mkdir(project);
+      await mkdir(dirname(transcript), { recursive: true });
+      await writeFile(transcript, parentBytes);
+      const fileCheckpoint = { kind: 'claude_sdk_user_message_id', userMessageId: parentMessages[0]!.uuid };
+      await expect(fixture.open({ ...request, source: { ...request.source,
+        target: { ...request.source.target, providerCheckpoint: fileCheckpoint },
+      } })).rejects.toMatchObject({ code: 'agent_session_fork_unavailable' });
+      await expect(fixture.open({ ...request, source: { ...request.source,
+        target: { ...request.source.target, providerCheckpoint: { ...fileCheckpoint, assistantMessageId: randomUUID() } },
+      } })).rejects.toMatchObject({ code: 'agent_session_fork_unavailable' });
+      expect(await readdir(dirname(transcript))).toEqual([`${sourceId}.jsonl`]);
+      child = await fixture.open(request);
+      const events = collect(child);
+      const identity = events.find(event => event.kind === 'provider-session-id');
+      expect(identity).toBeDefined();
+      if (!identity) throw new Error('Claude child provider identity was not published.');
+      expect(identity.providerSessionId).not.toBe(sourceId);
+      const childBytes = await readFile(join(dirname(transcript), `${identity.providerSessionId}.jsonl`), 'utf8');
+      expect(childBytes).toContain('Keep my question');
+      expect(childBytes).toContain('Keep this answer');
+      expect(childBytes).not.toContain('Omit my later question');
+      expect(childBytes).not.toContain('Omit the later answer');
+      expect(await readFile(transcript, 'utf8')).toBe(parentBytes);
+      expect(fixture.launches).toEqual([]);
+      await expect(send(child, 'child-turn', 'Follow up in the child')).resolves.toMatchObject({ status: 'admitted' });
+      expect(fixture.launches[0]).toEqual(expect.arrayContaining(['--resume', identity.providerSessionId]));
+      expect(fixture.launches[0]).not.toContain('--fork-session');
+    } finally {
+      await child?.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('adds the final foreground Claude UUID to the same checkpoint that supports file rewind', async () => {
+    const fixture = createFixture(false, '2.1.339');
+    const runtime = await fixture.open({ kind: 'resume', sessionId: 'happier-parent', cwd, providerSessionId: parentId });
+    const events = collect(runtime);
+    try {
+      const selected = randomUUID();
+      await expect(send(runtime, 'exact-turn', 'Prompt')).resolves.toMatchObject({ status: 'admitted' });
+      const process = fixture.processes[0]!;
+      expect(events.filter(event => event.kind === 'turn-rollback-boundary')).toEqual([]);
+      await process.emit(init(parentId));
+      const assistant = { type: 'assistant', uuid: selected, session_id: parentId, parent_tool_use_id: null,
+        message: { id: 'native-message', role: 'assistant', model: 'claude-haiku-4-5', content: [{ type: 'text', text: 'Answer' }] } };
+      await process.emit({ ...assistant, uuid: randomUUID() });
+      await process.emit(assistant);
+      await process.emit({ ...assistant, uuid: randomUUID(), parent_tool_use_id: 'subagent-tool' });
+      await process.emit({ ...assistant, uuid: randomUUID(), isReplay: true });
+      await process.emit(result(parentId));
+      await expect.poll(() => events.filter(event => event.kind === 'turn-rollback-boundary' || event.kind === 'turn-complete'))
+        .toEqual([
+          expect.objectContaining({ kind: 'turn-rollback-boundary', turnId: 'exact-turn', inputId: 'exact-turn', providerCheckpoint: {
+            kind: 'claude_sdk_user_message_id', userMessageId: expect.any(String), assistantMessageId: selected,
+          } }),
+          expect.objectContaining({ kind: 'turn-complete', turnId: 'exact-turn' }),
+        ]);
+      const followUpMessageId = randomUUID();
+      await expect(runtime.send({ inputIds: ['follow-up-input'], input: { text: 'Follow up' },
+        delivery: { kind: 'followUp', turnId: 'follow-up-turn', afterTurnId: 'exact-turn' },
+      })).resolves.toMatchObject({ status: 'admitted' });
+      const followUpProcess = fixture.processes.at(-1)!;
+      await followUpProcess.emit({ ...assistant, uuid: followUpMessageId });
+      await followUpProcess.emit(result(parentId));
+      await expect.poll(() => events.filter(event => event.kind === 'turn-rollback-boundary' && event.turnId === 'follow-up-turn'))
+        .toEqual([expect.objectContaining({ inputId: 'follow-up-input', providerCheckpoint: {
+          kind: 'claude_sdk_user_message_id', userMessageId: expect.any(String), assistantMessageId: followUpMessageId,
+        } })]);
+      await expect(send(runtime, 'failed-turn', 'Another prompt')).resolves.toMatchObject({ status: 'admitted' });
+      const nextProcess = fixture.processes.at(-1)!;
+      await nextProcess.emit({ ...assistant, uuid: randomUUID() });
+      await nextProcess.emit(result(parentId, false));
+      await expect.poll(() => events).toContainEqual(expect.objectContaining({ kind: 'turn-failed', turnId: 'failed-turn' }));
+      expect(events.filter(event => event.kind === 'turn-rollback-boundary' && event.turnId === 'failed-turn'))
+        .toEqual([expect.objectContaining({ providerCheckpoint: { kind: 'claude_sdk_user_message_id', userMessageId: expect.any(String) } })]);
+    } finally { await runtime.dispose(); }
+  });
+
+  it('refuses malformed checkpoints and Unified Terminal forks before spawning Claude', async () => {
     const sdk = createFixture();
     await expect(sdk.open({ ...forkRequest, source: { ...forkRequest.source,
-      target: { turnId: 'exact-turn', providerCheckpoint: 'checkpoint' },
-    } })).rejects.toMatchObject({ code: 'claude_native_point_fork_unsupported' });
+      target: { turnId: 'exact-turn', providerCheckpoint: 'malformed' },
+    } })).rejects.toMatchObject({ code: 'agent_session_fork_unavailable' });
     const unified = createFixture(true);
     await expect(unified.open(forkRequest)).rejects.toThrow('Claude Unified Terminal native fork opening is not yet available');
     expect([...sdk.launches, ...unified.launches]).toEqual([]);

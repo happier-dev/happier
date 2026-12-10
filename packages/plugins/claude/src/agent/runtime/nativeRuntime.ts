@@ -43,6 +43,7 @@ import type {
   ClaudeEffectiveModelEvidenceSubscription,
 } from './effectiveModelEvidence.js';
 import { createClaudeAgentSdkTurnOperations } from './remote/sdk/session.js';
+import { forkClaudeSdkSessionAtMessage } from './remote/sdk/forkAtMessage.js';
 import type {
   ClaudeRuntimePromptSendMeta,
   ClaudeRuntimePromptSubmissionOutcome,
@@ -326,9 +327,9 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
         ...(event.retry ? { retry: event.retry } : {}) };
     case 'turn-agent-id-observed':
       return { kind: event.kind, turnId: event.turnId, agentTurnId: event.agentTurnId };
-    case 'sdk-file-checkpoint':
-      return { kind: 'turn-rollback-boundary', turnId: event.turnId, inputId: event.inputId,
-        providerCheckpoint: { kind: 'claude_sdk_user_message_id', userMessageId: event.userMessageId } };
+    case 'sdk-turn-checkpoint':
+      return { kind: 'turn-rollback-boundary', turnId: event.turnId, providerCheckpoint: event.providerCheckpoint,
+        ...(event.inputId ? { inputId: event.inputId } : {}) };
     case 'turn-complete':
       return { kind: event.kind, turnId: event.turnId, ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}) };
     case 'turn-failed': {
@@ -1443,10 +1444,6 @@ async function openClaudeNativeAgentSdkSession(input: Readonly<{
   supportsEffort?: boolean;
   supportsSystemPromptSnapshotOff?: boolean;
 }>): Promise<ClaudeNativeSessionOperations> {
-  if (input.request.kind === 'fork' && input.request.source.target) {
-    throw new PluginError({ code: 'claude_native_point_fork_unsupported', retryable: false,
-      message: 'Claude Agent SDK supports conversation forks only.' });
-  }
   const sdkContext = createClaudeNativeAgentSdkContext(input.context);
   const [launchSettings, readiness] = await Promise.all([
     resolveClaudeNativeLaunchSettings({
@@ -1480,6 +1477,16 @@ async function openClaudeNativeAgentSdkSession(input: Readonly<{
   const initialUltracode = input.supportsEffort === true
     && (requestedUltracode === true || requestedUltracode === 'true')
     && isClaudeUltracodeSupportedModelId(initialModelId, providerModel);
+  const forkSource = input.request.kind === 'fork' ? input.request.source : null;
+  const materializedForkChildProviderSessionId = forkSource?.target
+    ? await forkClaudeSdkSessionAtMessage({
+      directory: forkSource.cwd,
+      providerSessionId: forkSource.providerSessionId,
+      checkpoint: forkSource.target.providerCheckpoint,
+      launchEnv: launchSettings.launchEnv,
+      signal: input.context.signal,
+    })
+    : null;
   return createClaudeAgentSdkTurnOperations({
     ctx: sdkContext,
     queryContext: sdkContext.agentRuntime.exec,
@@ -1504,8 +1511,8 @@ async function openClaudeNativeAgentSdkSession(input: Readonly<{
     ...(input.request.providerBinding
       ? { providerModel: input.request.providerBinding.model }
       : {}),
-    ...(input.request.kind === 'fork'
-      ? { forkSourceProviderSessionId: input.request.source.providerSessionId }
+    ...(materializedForkChildProviderSessionId ? { materializedForkChildProviderSessionId }
+      : forkSource ? { forkSourceProviderSessionId: forkSource.providerSessionId }
       : { initialProviderSessionId: input.request.kind === 'resume' ? input.request.providerSessionId : null }),
     happierSessionId: input.request.sessionId,
     mcpServers: input.request.mcpServers,

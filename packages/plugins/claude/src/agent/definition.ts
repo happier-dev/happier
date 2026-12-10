@@ -71,7 +71,7 @@ export const AGENT_DEFINITION = defineAgentWithPublicModelConfig({
     structuredOutput: { formats: ['json'] },
     sessionCapabilities: {
       sessionListing: 'supported',
-      sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
+      sessionFork: { conversation: 'supported', fromMessage: 'supported' },
       sessionRollback: { conversation: 'unsupported' },
       usageLimitRecovery: { checkNow: 'unsupported' },
       usageReporting: 'supported',
