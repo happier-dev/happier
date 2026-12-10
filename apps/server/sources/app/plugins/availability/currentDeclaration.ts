@@ -292,7 +292,7 @@ export function mergeReleaseLessDeclarationV2(params: Readonly<{
 export function readCurrentMachinePluginDeclarationsV1(
     intent: StoredDeclarationIntentRow | null | undefined,
     pluginId: string,
-) {
+): { machineId: string; machineInstallationId: string; declaration: CurrentPluginDeclarationV1 }[] {
     if (!intent?.enabled || intent.desiredVersion !== null) return [];
     return readReleaseLessDeclarationsV2(intent.releaseLessDeclaration, pluginId).machines.map(entry => ({
         machineId: entry.machineId,
