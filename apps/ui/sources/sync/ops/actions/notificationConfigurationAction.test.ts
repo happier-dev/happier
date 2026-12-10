@@ -22,13 +22,15 @@ vi.mock('expo-asset', () => ({ Asset: { fromModule: (asset: string) => ({ uri: a
 // The bare module specifier resolves to the native player under Vitest; this Action's preview plays through the browser's Audio.
 vi.mock('@/activity/notifications/sounds/notificationSoundAudio', async () =>
   await vi.importActual('@/activity/notifications/sounds/notificationSoundAudio.web'));
-// Bundled clips are bundler assets: each resolves to its own file name, so Expo's resolver and Audio see a distinct source.
+// Bundled clips are bundler assets: each is a numeric module id, and Expo's resolver maps it to its own file name.
+const bundledClipIds = vi.hoisted(() => ({ ids: [] as string[] }));
 vi.mock('@/activity/notifications/sounds/notificationSoundLibrary', async importOriginal => {
   const actual = await importOriginal<typeof import('@/activity/notifications/sounds/notificationSoundLibrary')>();
-  const assets = Object.fromEntries(Object.keys(actual.BUNDLED_NOTIFICATION_SOUND_ASSETS)
-    .map(id => [id, () => `happier_${id}.wav`])) as unknown as typeof actual.BUNDLED_NOTIFICATION_SOUND_ASSETS;
+  bundledClipIds.ids = Object.keys(actual.BUNDLED_NOTIFICATION_SOUND_ASSETS);
+  const assets = Object.fromEntries(bundledClipIds.ids.map((id, index) => [id, () => index + 1])) as unknown as typeof actual.BUNDLED_NOTIFICATION_SOUND_ASSETS;
   return { ...actual, BUNDLED_NOTIFICATION_SOUND_ASSETS: assets };
 });
+vi.mock('expo-asset', () => ({ Asset: { fromModule: (moduleId: number) => ({ uri: `happier_${bundledClipIds.ids[moduleId - 1]}.wav` }) } }));
 
 vi.mock('socket.io-client', async importOriginal =>
   (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -276,8 +278,12 @@ describe('builtin push configuration Action authority', () => {
     } });
     vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => undefined });
     vi.stubGlobal('Audio', class {
+      volume = 1;
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
       constructor(readonly src: string) {}
-      async play() { played.push(this.src); }
+      // The web player settles when the clip ends.
+      async play() { played.push(this.src); queueMicrotask(() => this.onended?.()); }
     });
     try {
       await withBuiltinCatalog('present', async fixture => {
