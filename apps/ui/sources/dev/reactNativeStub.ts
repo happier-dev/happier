@@ -205,20 +205,26 @@ export const Animated = {
         },
         stop: () => {},
     }),
-    sequence: (steps: Array<{ start?: (cb?: (result: { finished: boolean }) => void) => void }>) => ({
+    sequence: (steps: Array<{ start?: (cb?: (result: { finished: boolean }) => void) => void; stop?: () => void }>) => ({
         start: (cb?: (result: { finished: boolean }) => void) => {
             for (const step of steps) {
                 step?.start?.();
             }
             cb?.({ finished: true });
         },
+        stop: () => {
+            for (const step of steps) step?.stop?.();
+        },
     }),
-    parallel: (steps: Array<{ start?: (cb?: (result: { finished: boolean }) => void) => void }>) => ({
+    parallel: (steps: Array<{ start?: (cb?: (result: { finished: boolean }) => void) => void; stop?: () => void }>) => ({
         start: (cb?: (result: { finished: boolean }) => void) => {
             for (const step of steps) {
                 step?.start?.();
             }
             cb?.({ finished: true });
+        },
+        stop: () => {
+            for (const step of steps) step?.stop?.();
         },
     }),
     stagger: (_delay: number, steps: Array<{ start?: (cb?: (result: { finished: boolean }) => void) => void; stop?: () => void }>) => ({
