@@ -1,7 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PluginCollectionMutationOperationV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import tweetnacl from 'tweetnacl';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
+import { openPluginCollectionPrivatePayloadV1, sealPluginCollectionPrivatePayloadV1, type PluginCollectionMutationOperationV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 
+import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -15,6 +19,7 @@ import {
 } from './contracts';
 import {
     mutatePluginCollection,
+    mutatePluginCollectionInTx,
     preparePluginCollectionDerivedStateForPromotionInTx,
 } from './mutation';
 import { backfillPluginCollectionUsageTotalsInTx } from './usageTotals';
@@ -47,6 +52,7 @@ describe('Plugin collection batch mutation & promotion SQL cost contracts (SQLit
     }, 120_000);
 
     afterEach(async () => {
+        await db.pluginCollectionKeyEnvelope.deleteMany();
         await db.pluginCollectionIndexEntry.deleteMany();
         await db.pluginCollectionIndexState.deleteMany();
         await db.pluginCollectionProjection.deleteMany();
@@ -162,6 +168,44 @@ describe('Plugin collection batch mutation & promotion SQL cost contracts (SQLit
             }),
         };
     }
+
+    it('creates a protected first row only together with its current owner envelope', async () => {
+        const { accountId, pluginId, contractRef, mutate } = await seedCollection();
+        const auth = tweetnacl.sign.keyPair();
+        const recipient = tweetnacl.box.keyPair();
+        await db.account.update({ where: { id: accountId }, data: {
+            encryptionMode: 'e2ee', publicKey: Buffer.from(auth.publicKey).toString('hex'),
+            contentPublicKey: Buffer.from(recipient.publicKey),
+            contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
+                contentPublicKey: recipient.publicKey, accountSigningSecretKey: auth.secretKey,
+            })),
+        } });
+        const rowDataKey = randomBytes(32);
+        const payload = { body: 'Private scheduled delivery' };
+        const content = { t: 'encrypted', k: 'collection', c: sealPluginCollectionPrivatePayloadV1({
+            writeRule: 'predecessor', material: { type: 'dataKey', machineKey: rowDataKey }, payload, randomBytes,
+        }) } as const;
+        const operation = { kind: 'put', rowId: 'private-item', expectedRevision: 'absent', expectedAbsenceEpoch: 0,
+            content, projection: { id: 'private-item', status: 'open', score: 0 } } as const;
+        await expect(mutate([operation])).rejects.toMatchObject({ code: 'collection_content_mode_mismatch' });
+        expect(await db.pluginCollectionRow.count({ where: { accountId, rowId: operation.rowId } })).toBe(0);
+
+        const create = { accountId, authentication, deployment: readPluginsFeatureEnv(process.env).collectionLimits,
+            request: { pluginId, collectionId: 'items', writerContext: {
+                schemaVersion: contractRef.schemaVersion, contractDigest: contractRef.contractDigest,
+            }, operations: [operation] }, firstWriteResourceDataKey: rowDataKey };
+        expect(await inTx(tx => mutatePluginCollectionInTx({ tx, ...create }))).toMatchObject({ status: 'updated' });
+        const row = await db.pluginCollectionRow.findFirstOrThrow({
+            where: { accountId, rowId: operation.rowId }, include: { keyEnvelopes: true },
+        });
+        expect(row.contentEnvelope).toEqual(content);
+        expect(row.keyEnvelopes.map(wrap => wrap.recipientAccountId)).toEqual([accountId]);
+        const opened = openEncryptedDataKeyEnvelopeV1({ envelope: row.keyEnvelopes[0]!.encryptedDataKey,
+            recipientSecretKeyOrSeed: recipient.secretKey });
+        expect(opened).toEqual(new Uint8Array(rowDataKey));
+        expect(openPluginCollectionPrivatePayloadV1({ material: { type: 'dataKey', machineKey: opened! },
+            ciphertext: content.c })).toEqual(payload);
+    });
 
     it('batches 16 creates, 16 updates, and 16 deletes in O(1) row/projection/index writes instead of 5N statements', async () => {
         const { accountId, pluginId, mutate } = await seedCollection();

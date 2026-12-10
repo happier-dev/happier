@@ -9,9 +9,15 @@ import { isCanonicalPluginCollectionIndexedInstantV1 } from '@happier-dev/protoc
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { type PluginCollectionRelationV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 import { type PluginDataCollectionsCapabilities } from '@happier-dev/protocol/features/payload/capabilities/pluginDataCollectionsCapabilities';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { openPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { accountSealRecipientFingerprint, sealDataKeyForAccountRecipient } from '@/app/encryption/sealToAccountRecipient';
 import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { isPrismaErrorCode } from "@/storage/db";
 import { inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
@@ -34,7 +40,7 @@ import {
     type PluginCollectionQuotaIncompatibility,
 } from "./quota";
 import { createPluginCollectionMutationQuotaInTx, type PluginCollectionQuotaRowWrite } from './mutationQuota';
-import { endCollectionSharingInTx, publishCollectionSharingRowsChangedInTx, readCollectionSharingAudienceInTx } from './sharingStorage';
+import { collectionRecipientEnvelopeStorageAdapter, endCollectionSharingInTx, publishCollectionSharingRowsChangedInTx, readCollectionSharingAudienceInTx } from './sharingStorage';
 
 export { measurePluginCollectionStoredRowEncodedBytes } from "./quota";
 
@@ -490,17 +496,17 @@ export function buildPluginCollectionIndexEntries(input: Readonly<{
     });
 }
 
-async function resolveWritableCollectionInTx(input: Readonly<{
+export async function readEnabledCollectionWriterRefInTx(input: Readonly<{
     tx: Tx;
     accountId: string;
-    encryptionMode: "plain" | "e2ee";
-    request: Pick<PluginCollectionMutationRequestV1, "pluginId" | "collectionId" | "writerContext">;
-}>): Promise<ResolvedWritableCollection> {
+    pluginId: string;
+    collectionId: string;
+}>) {
     const intent = await input.tx.accountPluginIntent.findUnique({
         where: {
             accountId_pluginId: {
                 accountId: input.accountId,
-                pluginId: input.request.pluginId,
+                pluginId: input.pluginId,
             },
         },
         select: {
@@ -525,8 +531,20 @@ async function resolveWritableCollectionInTx(input: Readonly<{
         throw new PluginCollectionMutationOperationError("collection_unavailable");
     }
     const writer = parsedIntent.data.writableCollections.find((candidate) => (
-        candidate.collectionId === input.request.collectionId
+        candidate.collectionId === input.collectionId
     ));
+    return writer ?? null;
+}
+
+async function resolveWritableCollectionInTx(input: Readonly<{
+    tx: Tx;
+    accountId: string;
+    encryptionMode: "plain" | "e2ee";
+    request: Pick<PluginCollectionMutationRequestV1, "pluginId" | "collectionId" | "writerContext">;
+}>): Promise<ResolvedWritableCollection> {
+    const writer = await readEnabledCollectionWriterRefInTx({
+        tx: input.tx, accountId: input.accountId, pluginId: input.request.pluginId, collectionId: input.request.collectionId,
+    });
     if (
         !writer
         || writer.schemaVersion !== input.request.writerContext.schemaVersion
@@ -1746,6 +1764,7 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
      */
     physicallyRetiresRequestedRow?: boolean;
     resourcePromotionRowId?: string;
+    firstWriteResourceDataKey?: Uint8Array;
 }>): Promise<PluginCollectionMutationInTxResult> {
     const resolved = input.resolved;
     const operations = input.request.operations;
@@ -1873,6 +1892,7 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
     }> = [];
     const rowsToUpdateDelete: Array<{ id: string; revision: number }> = [];
     const projectionDeleteRowDbIds: string[] = [];
+    let firstWriteEnvelope: Readonly<{ rowDbId: string; envelope: ResourceRecipientKeyEnvelopeInputV1 }> | undefined;
     const projectionRowsToCreate: Array<{
         rowDbId: string;
         accountId: string;
@@ -1900,7 +1920,9 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
             const previousResource = previousContent !== null && typeof previousContent === 'object'
                 && !Array.isArray(previousContent) && 'k' in previousContent && previousContent.k === 'collection';
             const nextResource = operation.content.t === 'encrypted' && operation.content.k === 'collection';
-            if (previousResource !== nextResource && !(nextResource && input.resourcePromotionRowId === operation.rowId)) {
+            const firstWriteKey = existing === undefined && nextResource ? input.firstWriteResourceDataKey : undefined;
+            const existingPromotion = existing !== undefined && nextResource && input.resourcePromotionRowId === operation.rowId;
+            if (previousResource !== nextResource && !existingPromotion && !firstWriteKey) {
                 throw new PluginCollectionMutationOperationError('collection_content_mode_mismatch');
             }
             const projection = validatePutContent({
@@ -1915,6 +1937,21 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
             }
             const parsedContent = JSON.parse(encodedContent) as Prisma.InputJsonValue;
             const rowDbId = existing ? existing.id : randomBytes(16).toString('base64url');
+            if (firstWriteKey) {
+                const recipient = await readAccountSealRecipientInTx(input.tx, input.accountId);
+                if (!nextResource || (recipient.kind !== 'legacy' && recipient.kind !== 'other')
+                    || !openPluginCollectionPrivatePayloadV1({ material: { type: 'dataKey', machineKey: firstWriteKey },
+                        ciphertext: operation.content.c })) {
+                    throw new PluginCollectionMutationOperationError('collection_content_mode_mismatch');
+                }
+                firstWriteEnvelope = { rowDbId, envelope: {
+                    recipientAccountId: input.accountId,
+                    recipientContentPublicKeyFingerprint: accountSealRecipientFingerprint(recipient),
+                    encryptedDataKey: encodeBase64(await sealDataKeyForAccountRecipient({
+                        recipient, purpose: 'collection', dataKey: firstWriteKey,
+                    })),
+                } };
+            }
             if (existing) {
                 rowsToUpdatePut.push({
                     id: existing.id,
@@ -1993,6 +2030,10 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
         for (const chunk of portableQueryChunks({ values: rowsToCreate, bindingsPerValue: 10, fixedBindings: 0 })) {
             await input.tx.pluginCollectionRow.createMany({ data: [...chunk] });
         }
+    }
+    if (firstWriteEnvelope) {
+        await collectionRecipientEnvelopeStorageAdapter.writeRecipientEnvelopeInTx(input.tx,
+            firstWriteEnvelope.rowDbId, firstWriteEnvelope.envelope);
     }
 
     const provider = rowsToUpdatePut.length > 1 || rowsToUpdateDelete.length > 1
@@ -2254,7 +2295,17 @@ export async function mutatePluginCollectionInTx(input: Readonly<{
     authentication: SessionAccessAuthentication | undefined;
     physicallyRetiresRequestedRow?: boolean;
     resourcePromotionRowId?: string;
+    /** Host-private key for a single absent marked put, written with its current owner wrap. */
+    firstWriteResourceDataKey?: Uint8Array;
 }>): Promise<PluginCollectionMutationInTxResult> {
+    if (input.firstWriteResourceDataKey !== undefined) {
+        const [write, ...otherWrites] = input.request.operations.filter(operation => operation.kind !== 'assert');
+        if (input.firstWriteResourceDataKey.length !== ENCRYPTED_DATA_KEY_V1_BYTES || otherWrites.length !== 0
+            || write?.kind !== 'put' || write.expectedRevision !== 'absent' || write.content.t !== 'encrypted'
+            || write.content.k !== 'collection' || input.resourcePromotionRowId !== undefined) {
+            throw new PluginCollectionMutationOperationError('collection_content_mode_mismatch');
+        }
+    }
     const batchIncompatibility = findPluginCollectionBatchQuotaIncompatibility({
         deployment: input.deployment,
         operationCount: input.request.operations.length,
