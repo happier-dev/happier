@@ -398,9 +398,10 @@ export function R11SecurityPage() {
                             <p className="ed-eyebrow">POST-QUANTUM</p>
                             <h2 id="sec-pq-h">Post-quantum, in plain terms</h2>
                             <p className="ed-lede">
-                                Traffic recorded today could be opened later by a large enough quantum computer. So every session key is
-                                sealed twice, with a classical lock and a post-quantum lock at once, and a recording stays closed unless
-                                both are broken.
+                                Traffic recorded today could be opened later by a large enough quantum computer. Your own sessions are locked
+                                with symmetric keys made from your account's secret key, which a quantum computer does not break. When you share
+                                a session, its key is sealed for each person with a classical lock and a post-quantum lock at once, and a
+                                recording stays closed unless both are broken.
                             </p>
                         </div>
 
@@ -424,14 +425,14 @@ export function R11SecurityPage() {
                                     </div>
                                 </div>
                             </div>
-                            <figcaption>Each of your devices, and each teammate you share with, gets its own sealed copy.</figcaption>
+                            <figcaption>Your devices open your own sessions with your account's key. Each teammate you share with gets their own sealed copy.</figcaption>
                         </figure>
 
                         <ul className="ed-bn" style={{ '--bn-cols': 3 } as CSSProperties} data-quiet="">
                             <li className="ed-bn__item">
                                 <div className="ed-bn__head">
                                     <canvas data-dot-icon="lock" data-size={22} aria-hidden="true" />
-                                    <h3>Two locks on every key</h3>
+                                    <h3>Two locks on every shared key</h3>
                                 </div>
                                 <p>
                                     The classical and post-quantum key exchanges run together. A weakness found in either one alone does not
@@ -444,8 +445,8 @@ export function R11SecurityPage() {
                                     <h3>Signed on your devices</h3>
                                 </div>
                                 <p>
-                                    Signing in, and every computer you add to your account, is proved with post-quantum signatures made from
-                                    keys only your devices hold.
+                                    Signing in, and every computer you approve from a device with your secret key, is proved with post-quantum
+                                    signatures made from keys only your devices hold.
                                 </p>
                             </li>
                             <li className="ed-bn__item">
@@ -576,8 +577,9 @@ export function R11SecurityPage() {
                                         Account keys derive from a device-generated root secret through an HMAC-SHA-512 key tree with labelled
                                         child steps (separate content and account-signing branches, and separate keys per stored blob kind).
                                         Session content is encrypted with AES-256-GCM using a 32-byte random per-session data key and a fresh
-                                        12-byte nonce per message. Session data keys are sealed with a hybrid post-quantum key exchange (X-Wing:
-                                        X25519 with ML-KEM-768), account proofs are signed with ML-DSA-65, and account-scoped blobs use
+                                        12-byte nonce per message. Your own devices unwrap a session data key with a symmetric key derived from the
+                                        root secret. A data key shared with someone else is sealed for them with a hybrid post-quantum key exchange
+                                        (X-Wing: X25519 with ML-KEM-768). Account proofs are signed with ML-DSA-65, and account-scoped blobs use
                                         XSalsa20-Poly1305. Older sessions sealed with X25519 alone stay readable.
                                     </p>
                                 </div>

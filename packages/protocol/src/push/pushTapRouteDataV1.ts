@@ -1,0 +1,64 @@
+import type { z } from '../zodRuntimePolicy.js';
+
+import { GuardStopWarningPushDataV1Schema } from '../activity/webhookPayload.js';
+import { AccountNoticePushDataV1Schema, PluginSessionPushDataV1Schema } from '../activity/usageNoticeArtifactV1.js';
+import { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, PUSH_CONTENT_RECIPIENT_BINDING_KEYS_V1 } from './encryptedPushContentSchemaV1.js';
+
+/**
+ * The push topics a tap routes from their exact data, and that data's schema.
+ *
+ * This is the one route table: the tap router parses with it, and the push
+ * sender keeps every key these schemas name readable when it encrypts content
+ * (`splitPushDataForEncryptionV1`), so a tap opens the right place without
+ * decrypting anything. That holds when the device cannot open the content:
+ * a status-only preview, a locked phone, or a sender that had no key.
+ */
+const PUSH_TAP_ROUTE_SCHEMAS_V1 = {
+  account_notice: AccountNoticePushDataV1Schema,
+  plugin_session: PluginSessionPushDataV1Schema,
+  guard_stop_warning: GuardStopWarningPushDataV1Schema,
+} as const;
+type PushTapRouteTopicV1 = keyof typeof PUSH_TAP_ROUTE_SCHEMAS_V1;
+
+export type PushTapRouteV1 = {
+  [Topic in PushTapRouteTopicV1]: Readonly<{ topic: Topic; data: z.infer<(typeof PUSH_TAP_ROUTE_SCHEMAS_V1)[Topic]> }>
+}[PushTapRouteTopicV1];
+
+function isRouteTopic(topic: unknown): topic is PushTapRouteTopicV1 {
+  return typeof topic === 'string' && Object.hasOwn(PUSH_TAP_ROUTE_SCHEMAS_V1, topic);
+}
+
+type SchemaDefinition = Readonly<{ type: string; shape?: Readonly<Record<string, unknown>>; options?: readonly unknown[] }>;
+function schemaKeys(schema: unknown): string[] {
+  const def = (schema as { _zod: { def: SchemaDefinition } })._zod.def;
+  if (def.type === 'object' && def.shape) return Object.keys(def.shape);
+  if (def.type === 'union' && def.options) return def.options.flatMap(schemaKeys);
+  throw new TypeError(`Push tap route schemas must be objects or unions of objects, not ${def.type}`);
+}
+
+const DELIVERY_ONLY_KEYS: ReadonlySet<string> = new Set([ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, ...PUSH_CONTENT_RECIPIENT_BINDING_KEYS_V1]);
+const routeKeysByTopic = new Map<PushTapRouteTopicV1, ReadonlySet<string>>();
+
+/** Keys a tap reads for this topic, derived from its schema; null when the topic is not routed from its data. */
+export function readPushTapRouteKeysV1(topic: unknown): ReadonlySet<string> | null {
+  if (!isRouteTopic(topic)) return null;
+  let keys = routeKeysByTopic.get(topic);
+  if (!keys) routeKeysByTopic.set(topic, keys = new Set(schemaKeys(PUSH_TAP_ROUTE_SCHEMAS_V1[topic])));
+  return keys;
+}
+
+/**
+ * Parses tapped push data against the route table. Delivery-only fields a
+ * protected push adds (the sealed content and the recipient binding) are not
+ * route data and are ignored. Returns null for a topic that is not routed
+ * from its data, and 'malformed' when a routed topic's data does not parse.
+ */
+export function readPushTapRouteV1(data: unknown): PushTapRouteV1 | 'malformed' | null {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;
+  const record = data as Record<string, unknown>;
+  const topic = record.topic;
+  if (!isRouteTopic(topic)) return null;
+  const routeData = Object.fromEntries(Object.entries(record).filter(([key]) => !DELIVERY_ONLY_KEYS.has(key)));
+  const parsed = PUSH_TAP_ROUTE_SCHEMAS_V1[topic].safeParse(routeData);
+  return parsed.success ? { topic, data: parsed.data } as PushTapRouteV1 : 'malformed';
+}

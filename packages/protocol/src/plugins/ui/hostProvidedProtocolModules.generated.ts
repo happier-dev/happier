@@ -2426,6 +2426,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/push/notificationQuestionActions': () => import('../../push/notificationQuestionActions.js'),
     '@happier-dev/protocol/push/pushNotificationActions': () => import('../../push/pushNotificationActions.js'),
     '@happier-dev/protocol/push/pushNotificationTest': () => import('../../push/pushNotificationTest.js'),
+    '@happier-dev/protocol/push/pushTapRouteDataV1': () => import('../../push/pushTapRouteDataV1.js'),
     '@happier-dev/protocol/push/pushTokenRegistration': () => import('../../push/pushTokenRegistration.js'),
     '@happier-dev/protocol/push/readyNotificationContent': () => import('../../push/readyNotificationContent.js'),
     '@happier-dev/protocol/push/sessionChangedWake': () => import('../../push/sessionChangedWake.js'),

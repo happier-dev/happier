@@ -9,9 +9,9 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { resolveIncomingActivityRemoteAlert } from './remoteAlerts/activityRemoteAlertRouting';
 import { resolveIncomingMachineRemoteAlert } from './remoteAlerts/machineRemoteAlertRouting';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
-import { GuardStopWarningPushDataV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
 import { resolveNotificationSavedHome } from './resolveNotificationSavedHome';
-import { AccountNoticePushDataV1Schema, PluginSessionPushDataV1Schema, type PluginNotificationPushContextV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { PluginNotificationPushContextV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
 import { parsePluginNotificationButtonId, PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { resolveInboxNoticePageRoute } from '@/components/inbox/inboxItemFocus';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
@@ -88,9 +88,12 @@ export function parseNotificationTap(params: Readonly<{
     const data = readNotificationData({ response: params.response });
     const notificationId = readNotificationId({ response: params.response });
     const dedupeKey = notificationId ? `${notificationId}:${actionIdentifier}` : null;
-    if (isRecord(data) && data.topic === 'plugin_session') {
-        const session = PluginSessionPushDataV1Schema.safeParse(data);
-        if (!session.success) return { command: { kind: 'ignore', reason: 'malformed' }, dedupeKey };
+    // Topics routed from their exact data read through the protocol route table, which also
+    // ignores the delivery-only fields of a protected push.
+    const route = readPushTapRouteV1(data);
+    if (route === 'malformed') return { command: { kind: 'ignore', reason: 'malformed' }, dedupeKey };
+    if (route?.topic === 'plugin_session') {
+        const session = route;
         const press = readPluginButtonPress(actionIdentifier, session.data.pluginNotification);
         if (actionIdentifier !== params.defaultActionIdentifier && !press) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
         const home = resolveNotificationSavedHome(session.data);
@@ -100,9 +103,8 @@ export function parseNotificationTap(params: Readonly<{
             ...(press ? { pluginNotificationPress: press } : {}) },
             dedupeKey, actionIdentifier, accountId: session.data.accountId };
     }
-    if (isRecord(data) && data.topic === 'account_notice') {
-        const notice = AccountNoticePushDataV1Schema.safeParse(data);
-        if (!notice.success) return { command: { kind: 'ignore', reason: 'malformed' }, dedupeKey };
+    if (route?.topic === 'account_notice') {
+        const notice = route;
         // Plugin buttons never enter Session permission response admission.
         const press = readPluginButtonPress(actionIdentifier, notice.data.pluginNotification);
         const signOut = actionIdentifier === PUSH_NOTIFICATION_ACTION_IDS.accountSignInSignOutV1
@@ -116,9 +118,8 @@ export function parseNotificationTap(params: Readonly<{
             ...(press ? { pluginNotificationPress: press } : {}) },
             dedupeKey, actionIdentifier, accountId: notice.data.accountId };
     }
-    if (isRecord(data) && data.topic === 'guard_stop_warning') {
-        const warning = GuardStopWarningPushDataV1Schema.safeParse(data);
-        if (!warning.success) return { command: { kind: 'ignore', reason: 'malformed' }, dedupeKey };
+    if (route?.topic === 'guard_stop_warning') {
+        const warning = route;
         const home = resolveNotificationSavedHome({ serverId: warning.data.serverId, serverUrl: warning.data.serverUrl ?? '' });
         if (!home) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
         return { command: resolveActivityInteractionCommand({ actionIdentifier, defaultActionIdentifier: params.defaultActionIdentifier,

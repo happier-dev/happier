@@ -4317,7 +4317,11 @@ sender keeps today's payloads byte for byte.
   `turnId`, `runId`, `kind`, `type`, `topic`), navigation-only facts (`url`, `page`,
   `machineId`, `artifactId`, `permissionId`, `primarySessionId`, `updateKind`,
   `pluginNotification`, `activityEvent`), the action `categoryId`, `mutableContent` and generic
-  visible text in clear. Every other data field, plus the title, body and subtitle, moves
+  visible text in clear. The fields a tap routes from also stay clear: for `account_notice`,
+  `plugin_session` and `guard_stop_warning` pushes, every key of that topic's schema in the
+  tap route table (`packages/protocol/src/push/pushTapRouteDataV1.ts`), so a phone that never
+  opens the content (the default `status_only` ceiling) still opens the right screen and
+  runs the right action. Every other data field, plus the title, body and subtitle, moves
   into `data.encryptedContentV1`.
 - **Keys.** `{v:1,key:'account_notice',envelope,payload}` carries a fresh 32-byte data key
   wrapped SELF (tag `01`) under the Account-notice purpose (`ACCOUNT_NOTICE_DATA_KEY_PURPOSE`). Only Account devices hold that

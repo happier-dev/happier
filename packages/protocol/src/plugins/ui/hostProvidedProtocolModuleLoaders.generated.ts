@@ -2425,6 +2425,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/push/notificationQuestionActions': () => require('@happier-dev/protocol/push/notificationQuestionActions'),
     '@happier-dev/protocol/push/pushNotificationActions': () => require('@happier-dev/protocol/push/pushNotificationActions'),
     '@happier-dev/protocol/push/pushNotificationTest': () => require('@happier-dev/protocol/push/pushNotificationTest'),
+    '@happier-dev/protocol/push/pushTapRouteDataV1': () => require('@happier-dev/protocol/push/pushTapRouteDataV1'),
     '@happier-dev/protocol/push/pushTokenRegistration': () => require('@happier-dev/protocol/push/pushTokenRegistration'),
     '@happier-dev/protocol/push/readyNotificationContent': () => require('@happier-dev/protocol/push/readyNotificationContent'),
     '@happier-dev/protocol/push/sessionChangedWake': () => require('@happier-dev/protocol/push/sessionChangedWake'),

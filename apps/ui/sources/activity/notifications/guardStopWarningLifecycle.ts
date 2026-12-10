@@ -1,4 +1,5 @@
-import { GuardStopWarningPushDataV1Schema, isGuardStopWarningCurrentV1 } from '@happier-dev/protocol/activity/webhookPayload';
+import { isGuardStopWarningCurrentV1 } from '@happier-dev/protocol/activity/webhookPayload';
+import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
 import type { GuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import type { MachineGuardViewV1 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -15,6 +16,11 @@ import { desktopGuardNotificationTransport } from './channels/tauriNotificationP
 type PresentedGuardNotification = Readonly<{ request: Readonly<{
     identifier: string; content: Readonly<{ data?: unknown; accountId?: string }>;
 }> }>;
+/** A delivered Guard warning, read through the same route table as its tap (protected pushes included). */
+function readDeliveredGuardWarning(notification: PresentedGuardNotification): GuardStopWarningPushDataV1 | null {
+    const route = readPushTapRouteV1(notification.request.content.data);
+    return route !== null && route !== 'malformed' && route.topic === 'guard_stop_warning' ? route.data : null;
+}
 type GuardNotificationTransport = Readonly<{
     getPresentedNotificationsAsync: () => Promise<readonly PresentedGuardNotification[]>;
     dismissNotificationAsync: (identifier: string) => Promise<void>;
@@ -61,9 +67,8 @@ export async function reconcileGuardStopWarningNotifications(params: Readonly<{
         ? desktopGuardNotificationTransport : await loadExpoNotifications());
     const presented = await notifications.getPresentedNotificationsAsync();
     for (const notification of presented) {
-        const parsed = GuardStopWarningPushDataV1Schema.safeParse(notification.request.content.data);
-        if (!parsed.success) continue;
-        const warning = parsed.data;
+        const warning = readDeliveredGuardWarning(notification);
+        if (!warning) continue;
         const home = resolveNotificationSavedHome({ serverId: warning.serverId, serverUrl: warning.serverUrl ?? '' });
         if (!home || params.session && (!areServerProfileIdentifiersEquivalent(params.session.serverId, home.id) || warning.rule === 'idle_terminals'
             || warning.sessionId !== params.session.sessionId)) continue;
@@ -104,9 +109,8 @@ export function observeGuardStopWarningNotifications(notifications: GuardNotific
                     const presented = await notifications.getPresentedNotificationsAsync();
                     for (const notification of presented) {
                         if (disposed) return;
-                        const parsed = GuardStopWarningPushDataV1Schema.safeParse(notification.request.content.data);
-                        if (!parsed.success) continue;
-                        const warning = parsed.data;
+                        const warning = readDeliveredGuardWarning(notification);
+                        if (!warning) continue;
                         const home = resolveNotificationSavedHome({ serverId: warning.serverId, serverUrl: warning.serverUrl ?? '' });
                         if (!home) continue;
                         const binding = await resolveServerCredentialAccountScope(home.id);

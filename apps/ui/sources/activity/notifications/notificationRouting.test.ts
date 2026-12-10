@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isUnsafeNotificationServerUrl, parseNotificationTap } from './notificationRouting';
 import { buildGuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
+import {
+    ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1,
+    sealEncryptedPushContentV1,
+    splitPushDataForEncryptionV1,
+} from '@happier-dev/protocol/push/encryptedPushContentV1';
 
 const serverProfiles = await import('@/sync/domains/server/serverProfiles');
 
@@ -134,6 +139,43 @@ describe('activity remote alert taps', () => {
             expect(parseNotificationTap({ response: { ...tapResponse({ ...data, notificationId: 'wrong' }),
                 actionIdentifier: PUSH_NOTIFICATION_ACTION_IDS.guardStopNowV1 }, defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER })?.command)
                 .toMatchObject({ kind: 'ignore', reason: 'malformed' });
+        }
+    });
+
+    it('routes every protected Account notice, plugin Session and Guard push from its readable fields alone', async () => {
+        const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://protected.example.test', name: 'Protected' });
+        const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
+        // What a phone receives when its extension cannot open the content (status-only preview, locked device):
+        // the sender's readable fields plus the recipient binding and the sealed field.
+        const protect = async (data: Record<string, unknown>) => {
+            const { clear, sealed } = splitPushDataForEncryptionV1({ ...data, homeServerIdentityId: 'home-identity', registrationId: 'registration-1' });
+            const encrypted = await sealEncryptedPushContentV1({ content: { title: 'Private', body: 'Private', data: sealed },
+                routing: clear, key: { kind: 'account_notice', contentRoot: randomBytes(32) }, randomBytes });
+            return { ...clear, [ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1]: encrypted };
+        };
+        const pluginNotification = { pluginId: 'acme.tasks', categoryId: 'review', occurrenceId: 'current', clientRequestId: 'send-one' };
+        const pluginButton = 'happier.pluginNotification.v1/acme.tasks/review/Show';
+        const taps: Array<readonly [Record<string, unknown>, string]> = [
+            [{ v: 1, topic: 'account_notice', serverId: home.id, serverUrl: home.serverUrl, accountId: 'owner',
+                artifactId: 'device-notice', source: { kind: 'host', topic: 'account_sign_in' } }, PUSH_NOTIFICATION_ACTION_IDS.accountSignInSignOutV1],
+            [{ v: 1, topic: 'account_notice', serverId: home.id, serverUrl: home.serverUrl, accountId: 'owner', artifactId: 'notice-one',
+                source: { kind: 'plugin', pluginId: 'acme.tasks', itemId: 'deployment/one' },
+                page: { pageId: 'deployment-review', subPath: 'repo/one' }, pluginNotification }, pluginButton],
+            [{ v: 1, topic: 'plugin_session', serverId: home.id, serverUrl: home.serverUrl, accountId: 'owner',
+                sessionId: 'session-one', pluginNotification }, pluginButton],
+            ...[{ topic: 'guard_stop_warning', machineId: 'machine', sessionId: 'session', rule: 'idle_sessions', stopAt: 300_000 } as const,
+                { topic: 'guard_stop_warning', machineId: 'machine', terminalId: 'terminal', terminalKey: 'key', rule: 'idle_terminals', stopAt: 300_000 } as const]
+                .map(warning => [{ ...buildGuardStopWarningPushDataV1(warning), serverUrl: home.serverUrl }, PUSH_NOTIFICATION_ACTION_IDS.guardStopNowV1] as const),
+        ];
+        for (const [data, actionIdentifier] of taps) {
+            const protectedData = await protect(data);
+            for (const identifier of [DEFAULT_ACTION_IDENTIFIER, actionIdentifier]) {
+                const parse = (payload: unknown) => parseNotificationTap({ response: { ...tapResponse(payload), actionIdentifier: identifier },
+                    defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER })?.command;
+                const expected = parse(data);
+                expect(expected?.kind).not.toBe('ignore');
+                expect(parse(protectedData)).toEqual(expected);
+            }
         }
     });
 

@@ -11,6 +11,13 @@ import {
   readEncryptedDataKeyEnvelopeV1Tag,
   sealEncryptedDataKeyEnvelopeV1,
 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import {
+  ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1,
+  EncryptedPushContentV1Schema,
+  PUSH_CONTENT_RECIPIENT_BINDING_KEYS_V1,
+  type EncryptedPushContentV1,
+} from './encryptedPushContentSchemaV1.js';
+import { readPushTapRouteKeysV1 } from './pushTapRouteDataV1.js';
 
 /**
  * Encrypted presentation for a push notification.
@@ -27,13 +34,13 @@ import {
  *   root. The device obtains that key from its Home, as server alerts do.
  * The AES-GCM additional data binds the ciphertext to the clear routing ids.
  */
-export const ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1 = 'encryptedContentV1';
+export { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1 };
 
 /** Ids a device needs before it can decrypt; also the order of the additional data. */
 const PUSH_CONTENT_BOUND_KEYS_V1 = ['serverId', 'accountId', 'sessionId', 'requestId', 'turnId', 'runId', 'kind', 'type', 'topic'] as const;
 /** Navigation-only facts that stay readable so a tap still opens the right place without decryption. */
 const PUSH_CLEAR_NAVIGATION_KEYS_V1 = ['url', 'page', 'machineId', 'artifactId', 'permissionId', 'primarySessionId', 'updateKind', 'pluginNotification', 'activityEvent'] as const;
-const PUSH_CONTENT_RECIPIENT_KEYS_V1 = ['homeServerIdentityId', 'registrationId', 'serverUrl'] as const;
+const PUSH_CONTENT_RECIPIENT_KEYS_V1 = [...PUSH_CONTENT_RECIPIENT_BINDING_KEYS_V1, 'serverUrl'] as const;
 const PUSH_CLEAR_KEYS_V1: ReadonlySet<string> = new Set([
   ...PUSH_CONTENT_BOUND_KEYS_V1, ...PUSH_CONTENT_RECIPIENT_KEYS_V1, ...PUSH_CLEAR_NAVIGATION_KEYS_V1,
 ]);
@@ -51,7 +58,6 @@ const EncryptedPushContentPlaintextV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type EncryptedPushContentPlaintextV1 = z.infer<typeof EncryptedPushContentPlaintextV1Schema>;
 
-import { EncryptedPushContentV1Schema, type EncryptedPushContentV1 } from './encryptedPushContentSchemaV1.js';
 export { EncryptedPushContentV1Schema, type EncryptedPushContentV1 };
 
 export type EncryptedPushContentSealKeyV1 =
@@ -61,16 +67,21 @@ export type EncryptedPushContentOpenKeyV1 =
   | Readonly<{ kind: 'account_notice'; selfWrappingKey: Uint8Array }>
   | Readonly<{ kind: 'session'; dataKey: Uint8Array }>;
 
-/** Splits push data into what stays readable and what is encrypted. Unknown fields are encrypted. */
+/**
+ * Splits push data into what stays readable and what is encrypted. Unknown fields are encrypted,
+ * except the keys the tap route table reads for this topic (`pushTapRouteDataV1.ts`), so a tap
+ * routes without decrypting.
+ */
 export function splitPushDataForEncryptionV1(data: Readonly<Record<string, unknown>>): Readonly<{
   clear: Record<string, unknown>;
   sealed: Record<string, unknown>;
 }> {
   const clear: Record<string, unknown> = {};
   const sealed: Record<string, unknown> = {};
+  const routeKeys = readPushTapRouteKeysV1(data.topic);
   for (const [key, value] of Object.entries(data)) {
     if (value === undefined) continue;
-    (PUSH_CLEAR_KEYS_V1.has(key) ? clear : sealed)[key] = value;
+    (PUSH_CLEAR_KEYS_V1.has(key) || routeKeys?.has(key) ? clear : sealed)[key] = value;
   }
   return { clear, sealed };
 }

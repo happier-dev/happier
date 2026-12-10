@@ -7,6 +7,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { resetMmkvStoresForTests } from '@/dev/reactNativeMmkvStub';
 import { buildGuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
+import { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, splitPushDataForEncryptionV1 } from '@happier-dev/protocol/push/encryptedPushContentV1';
 import * as React from 'react';
 import { createDeferred, renderScreen, flushHookEffects } from '@/dev/testkit';
 
@@ -462,19 +463,22 @@ describe('machine process Actions through the captured UI Home', () => {
         expect(await executeGuardStopWarningAction(command)).toBeNull();
         expect(rpc.machine.mock.calls.map(call => call[0].method)).toEqual([RPC_METHODS.MACHINES_GUARD_GET]);
         const dismissNotificationAsync = vi.fn(async () => {});
-        const notifications = { dismissNotificationAsync, getPresentedNotificationsAsync: async () => [{ date: 1, request: {
-            identifier: 'os-delivered-id', trigger: null,
-            content: { title: null, subtitle: null, body: null, data, sound: null, categoryIdentifier: null },
-        } }] };
+        // A protected push arrives with only its readable fields, the recipient binding and the sealed field.
+        const protectedData = { ...splitPushDataForEncryptionV1({ ...data, homeServerIdentityId: 'home-identity', registrationId: 'registration' }).clear,
+            [ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1]: { v: 1, key: 'account_notice', envelope: 'sealed', payload: 'sealed' } };
+        const delivered = (identifier: string, payload: unknown) => ({ date: 1, request: { identifier, trigger: null,
+            content: { title: null, subtitle: null, body: null, data: payload, sound: null, categoryIdentifier: null } } });
+        const notifications = { dismissNotificationAsync, getPresentedNotificationsAsync: async () =>
+            [delivered('os-delivered-id', data), delivered('os-protected-id', protectedData)] };
         // Replacing a deadline withdraws only the superseded delivered occurrence.
         await reconcileGuardStopWarningNotifications({ notifications });
-        expect(dismissNotificationAsync.mock.calls).toEqual([['os-delivered-id']]);
+        expect(dismissNotificationAsync.mock.calls).toEqual([['os-delivered-id'], ['os-protected-id']]);
         dismissNotificationAsync.mockClear(); stopAt = 300_000;
         await reconcileGuardStopWarningNotifications({ notifications });
         expect(dismissNotificationAsync).not.toHaveBeenCalled();
         stopAt = undefined;
         await reconcileGuardStopWarningNotifications({ notifications });
-        expect(dismissNotificationAsync.mock.calls).toEqual([['os-delivered-id']]);
+        expect(dismissNotificationAsync.mock.calls).toEqual([['os-delivered-id'], ['os-protected-id']]);
     });
     it.each(['machines.processes.stop', 'machines.processes.kill', 'machines.processes.leftBehind.cleanUp'] as const)
     ('preserves the delayed %s receipt after cancellation and Account retirement', async actionId => {

@@ -2424,6 +2424,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/push/notificationQuestionActions',
     '@happier-dev/protocol/push/pushNotificationActions',
     '@happier-dev/protocol/push/pushNotificationTest',
+    '@happier-dev/protocol/push/pushTapRouteDataV1',
     '@happier-dev/protocol/push/pushTokenRegistration',
     '@happier-dev/protocol/push/readyNotificationContent',
     '@happier-dev/protocol/push/sessionChangedWake',
