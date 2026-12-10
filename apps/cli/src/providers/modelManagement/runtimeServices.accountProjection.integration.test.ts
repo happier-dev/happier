@@ -140,10 +140,18 @@ async function runGuestProviderCase({ agentId, protocol, credentialEnv, mode }: 
     };
     const request = { machineId, agentTargetKey, sourceConnectionId: ProviderConnectionIdSchema.parse('external-a'), mode: 'picker' as const };
     if (flow === 'batch') {
-      const openBatchHttp = vi.fn<PinnedHttpStreamTransport>(async () => {
-        let body: Uint8Array | null = Buffer.from(JSON.stringify({ id: 'batch-fixture', status: 'validating',
-          model: 'openai/gpt-oss-20b', endpoint: '/v1/responses', request_counts: { total: 1, completed: 0, failed: 0 } }));
-        return { status: 202, headers: {}, contentLength: null, cancel() {}, async read() {
+      const openBatchHttp = vi.fn<PinnedHttpStreamTransport>(async ({ method, url }) => {
+        const path = new URL(url).pathname;
+        const cancelling = path.endsWith('/cancel');
+        const unreadable = path.includes('batch-unreadable');
+        if (unreadable && method === 'GET') throw new Error('Vendor status unavailable');
+        const refusalStatus = unreadable ? 403 : 409;
+        const completed = method === 'GET';
+        let body: Uint8Array | null = Buffer.from(JSON.stringify(cancelling
+          ? { error: { code: refusalStatus, message: 'Cancellation was refused' } }
+          : { id: 'batch-fixture', status: completed ? 'completed' : 'validating', model: 'openai/gpt-oss-20b',
+            endpoint: '/v1/responses', request_counts: { total: 1, completed: completed ? 1 : 0, failed: 0 } }));
+        return { status: cancelling ? refusalStatus : completed ? 200 : 202, headers: {}, contentLength: null, cancel() {}, async read() {
           const current = body;
           body = null;
           return current;
@@ -178,6 +186,27 @@ async function runGuestProviderCase({ agentId, protocol, credentialEnv, mode }: 
         error: { code: 'provider_secret_missing', savedSecretReason: 'reference_forbidden' } });
       expect(openBatchHttp).toHaveBeenCalledTimes(1);
       expect(ambientCredentials).not.toHaveBeenCalled();
+      const cancel = (batchId: string) => {
+        const context = createContext();
+        return batchService.batchForAccount({ ...batchRequest, batch: { operation: 'cancel', batchId } },
+          createProviderAccountOperationScope(context), context.signal);
+      };
+      const beforeCancellation = materials.mock.calls.length;
+      const cancellation = await cancel('batch-fixture');
+      expect(cancellation).toMatchObject({ status: 'vendor_refused', httpStatus: 409,
+        error: { code: 409, message: 'Cancellation was refused' },
+        refreshedBatch: { id: 'batch-fixture', state: 'completed', requestCounts: { completed: 1 } },
+      });
+      expect(materials.mock.calls.length - beforeCancellation).toBe(1);
+      expect(openBatchHttp.mock.calls.slice(1).map(([{ method, url, headers }]) => ({
+        method, path: new URL(url).pathname, requesterCredential: headers?.authorization === 'Bearer a-private-probe',
+      }))).toEqual([
+        { method: 'POST', path: '/api/v1/batches/batch-fixture/cancel', requesterCredential: true },
+        { method: 'GET', path: '/api/v1/batches/batch-fixture', requesterCredential: true },
+      ]);
+      await expect(cancel('batch-unreadable')).resolves.toEqual({ status: 'vendor_refused', httpStatus: 403,
+        error: { code: 403, message: 'Cancellation was refused' },
+      });
       return;
     }
     const probe = await services.probeForAccount({ connectionId: request.sourceConnectionId, machineId: request.machineId }, createContext());

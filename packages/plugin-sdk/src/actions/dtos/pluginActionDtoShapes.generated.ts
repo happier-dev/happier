@@ -13964,13 +13964,6 @@ export type ActionDtoShape_3b9d4fd8faf12435 = [
         allowProviderIdentityChange?: boolean | undefined;
     }
 ][0];
-export type ActionDtoShape_3b9e35053bc9ae04 = [
-    {
-        status: 'vendor_refused';
-        httpStatus: number;
-        error?: ActionDtoShape_41c32bffeae137e9;
-    }
-][0];
 export type ActionDtoShape_3ba16c887b2d957e = [
     {
         kind: 'billed';
@@ -15909,9 +15902,6 @@ export type ActionDtoShape_448ebf5923b383f6 = [
         kind: 'configured' | 'pending';
         changeId?: string | undefined;
     }
-][0];
-export type ActionDtoShape_4493b487dca91ba1 = [
-    ActionDtoShape_1d4f00f4d862c63b | ActionDtoShape_f42d8591b6f51540 | ActionDtoShape_572136b883320f20 | ActionDtoShape_3b9e35053bc9ae04
 ][0];
 export type ActionDtoShape_4495b0883c64a186 = [
     undefined | ActionDtoShape_e138d874faa0b9b1[]
@@ -21292,6 +21282,9 @@ export type ActionDtoShape_5b9dea1c96221b02 = [
         requiredFacts?: ActionDtoShape_96c45db62f01ff0c;
         review?: ActionDtoShape_b3f991d747f9b23e;
     }
+][0];
+export type ActionDtoShape_5ba2fd4ec98ecfab = [
+    undefined | ActionDtoShape_2237ab54c6166942
 ][0];
 export type ActionDtoShape_5bb23ae4bee11915 = [
     undefined | ActionDtoShape_2984156a065010bd | ActionDtoShape_90cba93f270fbecf | ActionDtoShape_9a53502bd2828c47 | ActionDtoShape_a15bd8e5d6b7f7c5 | ActionDtoShape_8340404106b4d504 | ActionDtoShape_07cf7febdec961ca | ActionDtoShape_048be26aaadd1425 | {
@@ -49252,6 +49245,9 @@ export type ActionDtoShape_d665a2944ece4175 = [
 export type ActionDtoShape_d669cea5a930806a = [
     undefined | ActionDtoShape_69a60e0fd21a5e00
 ][0];
+export type ActionDtoShape_d669f022ffdf242d = [
+    ActionDtoShape_1d4f00f4d862c63b | ActionDtoShape_f42d8591b6f51540 | ActionDtoShape_572136b883320f20 | ActionDtoShape_f146bc3a1ef55f1e
+][0];
 export type ActionDtoShape_d66efe1347360ea2 = [
     undefined | ActionDtoShape_ef0d00950dc43670
 ][0];
@@ -54898,6 +54894,14 @@ export type ActionDtoShape_f146556d950d4a61 = [
         occurrenceId?: string | undefined;
         sourceCustody?: ActionDtoShape_fde7701004131297;
         materialization?: ActionDtoShape_5e4da86f0e94a150;
+    }
+][0];
+export type ActionDtoShape_f146bc3a1ef55f1e = [
+    {
+        status: 'vendor_refused';
+        httpStatus: number;
+        error?: ActionDtoShape_41c32bffeae137e9;
+        refreshedBatch?: ActionDtoShape_5ba2fd4ec98ecfab;
     }
 ][0];
 export type ActionDtoShape_f1562e8eddc6a6a2 = [

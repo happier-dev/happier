@@ -572,11 +572,18 @@ export type ProviderUsageParser = (body: unknown) => ProviderUsageParseResult;
  * The host owns request correlation, completion, accounting and deduplication. */
 export type ProviderRequestCostParser = (usage: unknown) => number | null;
 
-/** A Provider Batch codec may send only through the host's admitted Connection. */
+type ProviderBatchRefusal = Extract<ProviderBatchResultV1, { status: 'vendor_refused' }>;
+type ProviderBatchHandlerResult =
+    | Exclude<ProviderBatchResultV1, ProviderBatchRefusal>
+    | (Omit<ProviderBatchRefusal, 'refreshedBatch'> & Readonly<{ cancellationStatusUnconfirmed?: true }>);
+
+/** A Provider Batch codec may send only through the host's admitted Connection.
+ * The host reads current job status when the vendor's cancel refusal leaves it unconfirmed.
+ */
 export type ProviderBatchHandler = (operation: ProviderBatchOperationV1, context: Readonly<{
     signal: AbortSignal;
     request(input: Readonly<{ method: 'GET' | 'POST'; path: string; body?: JsonValue }>): Promise<Response>;
-}>) => Promise<ProviderBatchResultV1>;
+}>) => Promise<ProviderBatchHandlerResult>;
 
 export interface ProvidersRegistrationApi {
     registerBatch(localId: ProviderLocalId, batch: ProviderBatchHandler): void;

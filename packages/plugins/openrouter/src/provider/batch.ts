@@ -15,7 +15,12 @@ export const runOpenRouterBatch: ProviderBatchHandler = async (operation, { requ
       ...(typeof error?.message === 'string' && error.message !== '' ? { error: {
         message: error.message, ...((typeof error.code === 'string' || typeof error.code === 'number') ? { code: error.code } : {}),
       } } : {}) });
-    return failure.success ? failure.data : { status: 'vendor_refused', httpStatus: response.status };
+    const refusal = failure.success && failure.data.status === 'vendor_refused'
+      ? failure.data
+      : { status: 'vendor_refused' as const, httpStatus: response.status };
+    return operation.operation === 'cancel' && (response.status === 403 || response.status === 409)
+      ? { ...refusal, cancellationStatusUnconfirmed: true }
+      : refusal;
   }
   if (!isRecord(value)) return invalidResponse;
   if (operation.operation === 'results') return readResults(value);

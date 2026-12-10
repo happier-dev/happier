@@ -3785,11 +3785,10 @@ describe('ProviderConnectionDetailScreen', () => {
             provider: 'OpenAI', cancelAvailable: true as const, requestCounts: { total: 1, completed: 0, failed: 0 } };
         providerHarness.enqueueResponse(RPC_METHODS.DAEMON_PROVIDERS_BATCH, { status: 'success', batch: running });
         providerHarness.enqueueResponse(RPC_METHODS.DAEMON_PROVIDERS_BATCH, { status: 'vendor_refused', httpStatus: 409,
-            error: { message: 'This batch has already finished' } });
-        providerHarness.enqueueResponse(RPC_METHODS.DAEMON_PROVIDERS_BATCH, { status: 'success', batch: {
-            id: running.id, model: running.model, endpoint: running.endpoint, state: 'completed',
-            provider: 'OpenAI', requestCounts: { total: 1, completed: 1, failed: 0 },
-        } });
+            error: { message: 'This batch has already finished' }, refreshedBatch: {
+                id: running.id, model: running.model, endpoint: running.endpoint, state: 'completed',
+                provider: 'OpenAI', requestCounts: { total: 1, completed: 1, failed: 0 },
+            } });
 
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('provider-batch-status')).not.toBeNull());
@@ -3812,7 +3811,7 @@ describe('ProviderConnectionDetailScreen', () => {
             expect(screen.getTextContent()).toContain('This batch has already finished');
         });
         const requests = providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_BATCH);
-        expect(requests.map(request => request.payload)).toEqual((['status', 'cancel', 'status'] as const).map(operation => ({
+        expect(requests.map(request => request.payload)).toEqual((['status', 'cancel'] as const).map(operation => ({
             connectionId: saved.id, machineId: 'machine-a', batch: { operation, batchId: running.id },
         })));
     });

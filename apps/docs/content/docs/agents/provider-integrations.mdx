@@ -97,6 +97,7 @@ In unreleased 0.3 development source, you can manage Provider connections, Accou
 - The OpenRouter connection's endpoint settings offer optional response-cache headers for Chat Completions, Responses, and Messages. Set `x-openrouter-cache` to `true` to let OpenRouter cache matching responses, and optionally set `x-openrouter-cache-ttl` in seconds. OpenRouter applies any rules on your saved preset. [Response caching](https://openrouter.ai/docs/guides/features/response-caching)
 - The Session model picker offers synchronous OpenRouter routes. OpenRouter reserves model IDs ending in `:batch` for its Batch API. [Batch model catalog](https://openrouter.ai/docs/guides/features/batch-api)
 - In 0.3 development, open a direct OpenRouter connection and select a computer to submit an asynchronous batch, check its status, page through results, or cancel a running batch when the provider supports cancellation. Use one regular model ID and one endpoint for the whole batch. Enter requests as a JSON array with a unique `customId` and a request `body` for each entry. Save the batch ID to check it again later. [OpenRouter Batch quickstart](https://openrouter.ai/docs/batch-quickstart)
+- If a cancellation is forbidden or conflicts with the current batch state, Happier shows the vendor's refusal and the latest status when it can read it.
 
 ## Credits and account usage in 0.3 development
 

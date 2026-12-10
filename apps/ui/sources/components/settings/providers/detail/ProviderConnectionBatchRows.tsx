@@ -38,13 +38,12 @@ export function ProviderConnectionBatchRows({ connectionId, machineId, serverId,
     const execute = async (input: BatchInput): Promise<Result | null> => {
         const signal = mounted.current?.signal;
         if (!signal || signal.aborted || inFlight.current) return null;
-        const invoke = (operation: BatchInput) => runBatch({ serverId, input: { machineId, connectionId, batch: operation } },
-            operation.operation === 'status' || operation.operation === 'results' ? { signal } : undefined);
         inFlight.current = true;
         setPending(true);
         setFailure(null);
         try {
-            const result = await invoke(input);
+            const result = await runBatch({ serverId, input: { machineId, connectionId, batch: input } },
+                input.operation === 'status' || input.operation === 'results' ? { signal } : undefined);
             if (signal.aborted) return null;
             if (result.status === 'success') {
                 if ('batch' in result) {
@@ -53,11 +52,7 @@ export function ProviderConnectionBatchRows({ connectionId, machineId, serverId,
                 } else setResults(result.results);
             } else if (result.status === 'vendor_refused') {
                 setFailure({ vendor: result });
-                if (input.operation === 'cancel' && (result.httpStatus === 403 || result.httpStatus === 409)) {
-                    // The vendor owns cancellation readiness. Keep its refusal beside the refreshed state.
-                    const latest = await invoke({ operation: 'status', batchId: input.batchId });
-                    if (!signal.aborted && latest.status === 'success' && 'batch' in latest) setBatch(latest.batch);
-                }
+                if (result.refreshedBatch) setBatch(result.refreshedBatch);
             } else setFailure({ error: result.error });
             return result;
         } catch (error) {

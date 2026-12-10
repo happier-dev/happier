@@ -68,7 +68,8 @@ export type ProviderBatchResultsV1 = z.output<typeof ProviderBatchResultsV1Schem
 export const ProviderBatchResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('success'), batch: ProviderBatchJobV1Schema }),
   z.strictObject({ status: z.literal('success'), results: ProviderBatchResultsV1Schema }),
-  z.strictObject({ status: z.literal('vendor_refused'), httpStatus: z.int(), error: z.optional(vendorFailure) }),
+  z.strictObject({ status: z.literal('vendor_refused'), httpStatus: z.int(), error: z.optional(vendorFailure),
+    refreshedBatch: z.optional(ProviderBatchJobV1Schema) }),
   z.strictObject({ status: z.literal('error'), error: ProviderErrorV1Schema }),
 ]));
 export type ProviderBatchResultV1 = z.output<typeof ProviderBatchResultV1Schema>;

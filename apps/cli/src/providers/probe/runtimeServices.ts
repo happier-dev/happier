@@ -1399,7 +1399,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       });
       if (!access) return refuse('provider_endpoint_unavailable');
       try {
-        return await batch.run(request.batch, {
+        const batchContext: Parameters<typeof batch.run>[1] = {
           signal,
           async request({ method, path, body }) {
             const response = await access.access.request({ method, pathAndQuery: path, signal,
@@ -1412,7 +1412,19 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
             return new Response([204, 205, 304].includes(response.status) ? null : response.body,
               { status: response.status, headers: response.headers });
           },
-        });
+        };
+        const result = await batch.run(request.batch, batchContext);
+        if (result.status !== 'vendor_refused') return result;
+        const { cancellationStatusUnconfirmed, ...refusal } = result;
+        if (request.batch.operation !== 'cancel' || !cancellationStatusUnconfirmed) return refusal;
+        try {
+          const current = await batch.run({ operation: 'status', batchId: request.batch.batchId }, batchContext);
+          if (current.status === 'success' && 'batch' in current) return { ...refusal, refreshedBatch: current.batch };
+        } catch (error) {
+          signal.throwIfAborted();
+          logProviderUnexpectedFailure('batch', error);
+        }
+        return refusal;
       } finally {
         await access.retire().catch(error => logProviderUnexpectedFailure('batch', error));
       }
