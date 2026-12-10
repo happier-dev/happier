@@ -350,23 +350,30 @@ function WorkflowStarterRoute(props: React.ComponentProps<typeof WorkflowEditorH
 }>) {
     const focusedLifetime = useActiveServerAccountScopeLifetime();
     const accountLifetime = props.accountLifetime === undefined ? focusedLifetime : props.accountLifetime;
+    // The starter is resolved once per verified Account, not per credential lifetime: a same-Account
+    // recheck withdraws the lifetime but keeps the mounted draft, and only another Account resolves again.
+    const scopeKey = accountLifetime ? serverAccountScopeKeySuffix(accountLifetime.scope) : null;
     const [resolved, setResolved] = React.useState<Readonly<{
-        lifetime: typeof accountLifetime;
+        scopeKey: string | null;
         result: Awaited<ReturnType<typeof resolveWorkflowStarter>> | null;
         error?: unknown;
     }> | null>(null);
     const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
     const key = props.starter.key;
+    const resolvedRef = React.useRef(resolved);
+    resolvedRef.current = resolved;
     React.useEffect(() => {
+        if (accountLifetime?.isCurrent() === false) return;
+        if (resolvedRef.current?.scopeKey === scopeKey && resolvedRef.current.result !== null) return;
         const controller = new AbortController();
         void resolveWorkflowStarter({ key, timezone: readDeviceTimeZone(), accountLifetime, signal: controller.signal }).then(result => {
-            if (!controller.signal.aborted) setResolved({ lifetime: accountLifetime, result });
+            if (!controller.signal.aborted) setResolved({ scopeKey, result });
         }, error => {
-            if (!controller.signal.aborted) setResolved({ lifetime: accountLifetime, result: null, error });
+            if (!controller.signal.aborted) setResolved({ scopeKey, result: null, error });
         });
         return () => controller.abort();
-    }, [key, accountLifetime, attempt]);
-    const current = resolved?.lifetime === accountLifetime && accountLifetime?.isCurrent() !== false ? resolved : null;
+    }, [key, accountLifetime, attempt, scopeKey]);
+    const current = resolved?.scopeKey === scopeKey ? resolved : null;
     if (current === null) return <SurfaceStateCard testID="workflow-editor-loading" kind="loading"
         title={t('workflows.editor.loadingTitle')} accessibilitySemantics="status" />;
     if (current.result === null) {

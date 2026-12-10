@@ -324,6 +324,66 @@ describe('retired Automation routes', () => {
         expect(homes.requests.filter(request => request.path.includes(`/v1/artifacts/${workflowId}`)
             && request.input !== null)).toEqual([]);
     });
+    /** Holds the Home's credential read open after a genuine same-Account publication, so the recheck stays observable. */
+    async function openSameAccountRecheck() {
+        const credentialsRead = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+        const credentials = await credentialsRead('https://other-automation.test', { serverId: serverB });
+        if (!credentials) throw new Error('Expected the synthetic B Home credential');
+        const recheck = createDeferred<void>();
+        let rechecking = false;
+        const boundary = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url, options) => {
+            if (url === 'https://other-automation.test') { rechecking = true; await recheck.promise; }
+            return credentialsRead(url, options);
+        });
+        await act(async () => {
+            expect(await TokenStorage.setCredentialsForServerUrl('https://other-automation.test', { serverId: serverB }, credentials)).toBe(true);
+        });
+        await waitForHomeGovernance(() => expect(rechecking).toBe(true));
+        return { settle: () => { recheck.resolve(); boundary.mockRestore(); } };
+    }
+    it('keeps an unsaved addressed starter draft through a same-Account recheck', async () => {
+        homes.answer(serverB, '/v1/features', { body: createRootLayoutFeaturesResponse({ features: {
+            workflows: { enabled: true }, automations: { enabled: true },
+        } }) });
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        await getServerFeaturesSnapshot({ serverId: serverB, force: true });
+        const { WorkflowEditorHostScreen } = await import('@/components/workflows/screens/WorkflowEditorHostScreen');
+        const { WorkflowEditorBody } = await import('@/components/workflows/screens/WorkflowEditorBody');
+        const { useServerCredentialAccountScopeDisplayBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        function StarterEditor() {
+            const { displayBinding } = useServerCredentialAccountScopeDisplayBinding(serverB);
+            return displayBinding ? <WorkflowEditorHostScreen source={{ kind: 'new', exampleKey: 'morning-digest' }} accountLifetime={displayBinding} /> : null;
+        }
+        const screen = await renderRoute(<StarterEditor />);
+        const body = (): React.ComponentProps<typeof WorkflowEditorBody> | undefined =>
+            screen.findAllByType<typeof WorkflowEditorBody>(WorkflowEditorBody)[0]?.props;
+        await waitForHomeGovernance(() => expect(body()?.draftStore.get().name).toBeTruthy());
+        await act(async () => { body()!.onChange({ ...body()!.draftStore.get(), name: 'My morning digest' }, 'rename', true); });
+        const recheck = await openSameAccountRecheck();
+        expect(body()?.draftStore.get().name).toBe('My morning digest');
+        await act(async () => { recheck.settle(); });
+        await waitForHomeGovernance(() => expect(screen.findAllByType(WorkflowEditorHostScreen)[0]?.props.accountLifetime?.isCurrent()).toBe(true));
+        expect(body()?.draftStore.get().name).toBe('My morning digest');
+        expect(homes.requests.filter(request => request.input !== null && request.path.includes('/v1/artifacts'))).toEqual([]);
+    });
+    it('says nothing of failure while an addressed Triggers list rechecks the same Account', async () => {
+        homes.answer(serverB, '/v1/features', { body: createRootLayoutFeaturesResponse({ features: {
+            workflows: { enabled: true }, automations: { enabled: true },
+        } }) });
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        await getServerFeaturesSnapshot({ serverId: serverB, force: true });
+        homes.answer(serverB, '/v3/automations', { body: { automations: [], nextCursor: null } });
+        route.params = { serverId: serverB };
+        const { AccountTriggersSection } = await import('@/components/workflows/triggers/AccountTriggersSection');
+        const screen = await renderRoute(<AccountTriggersSection first />);
+        await waitForHomeGovernance(() => expect(homes.requests.some(request => request.serverId === serverB && request.path.startsWith('/v3/automations'))).toBe(true));
+        const failed = () => screen.findByTestId('account-triggers-read-retry') !== null;
+        expect(failed()).toBe(false);
+        const recheck = await openSameAccountRecheck();
+        try {
+            expect(failed()).toBe(false);
+        } finally { recheck.settle(); }
+    });
     it('a reviewed B Plan never offers report-back from A same-id owned Session', async () => {
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
         const { WorkflowEditorHostScreen } = await import('@/components/workflows/screens/WorkflowEditorHostScreen');

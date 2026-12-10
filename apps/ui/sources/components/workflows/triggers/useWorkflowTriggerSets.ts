@@ -118,7 +118,9 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
     const context = options?.context;
     const unavailableAccount = options?.unavailableAccount;
     const activeLifetime = useActiveServerAccountScopeLifetime();
-    const lifetime = addressed ? accountLifetime ?? null : activeLifetime;
+    // A withdrawn addressed lifetime (its Account is being rechecked) holds no read authority:
+    // like an absent one it reads as loading, never as a retirement failure, until the settled lifetime arrives.
+    const lifetime = addressed ? accountLifetime?.isCurrent() ? accountLifetime : null : activeLifetime;
     const scope = lifetime?.scope ?? null;
     const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : null;
     const workflow = request && 'workflow' in request ? request.workflow : null;
