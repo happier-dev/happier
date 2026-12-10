@@ -1,0 +1,411 @@
+// @vitest-environment jsdom
+/// <reference types="vite/client" />
+import * as React from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterAll, expect, it, vi } from 'vitest';
+import type { RedirectProps } from 'expo-router';
+import { resolveHref } from 'expo-router/build/link/href';
+import { createWorkspaceRouteMatcher } from '@/components/appShell/workspace/workspaceRouteMatch';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
+import { installWebLayoutBridge } from '@/dev/testkit/render/measureWebLayout';
+import { installDemoBrowserStorage } from './demoStorage';
+
+const navigation = vi.hoisted(() => ({
+    pathname: '/',
+    screen: 'index',
+    segments: [] as string[],
+    params: {} as Record<string, string>,
+    redirect: null as string | null,
+}));
+const RouteOutlet = React.createContext<React.ReactNode>(null);
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
+    const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
+    const layoutKey = 'demo-qa-layout';
+    return {
+        ...createReactNavigationNativeMock({ renderInitialNavigatorScreen: true }),
+        useRoute: () => ({ key: layoutKey, name: navigation.pathname, params: { screen: navigation.screen } }),
+        useNavigationState: (select: (state: { routes: readonly { key: string }[] }) => unknown) =>
+            select({ routes: [{ key: layoutKey }] }),
+    };
+});
+vi.mock('expo-router', async () => {
+    const harness = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+        pathname: () => navigation.pathname,
+        params: () => navigation.params,
+        segments: () => navigation.segments,
+        router: {
+            canGoBack: () => false,
+            canDismiss: () => false,
+            replace: href => { navigation.redirect = resolveHref(href as RedirectProps['href']); },
+        },
+    });
+    const Outlet = () => React.useContext(RouteOutlet);
+    return {
+        ...harness.module,
+        resetTestRouteParams: harness.resetParams,
+        Stack: Object.assign(Outlet, { Screen: harness.module.Stack.Screen }),
+        Slot: Outlet,
+        Redirect({ href }: RedirectProps) {
+            React.useEffect(() => { navigation.redirect = resolveHref(href); }, [href]);
+            return null;
+        },
+    };
+});
+vi.mock('react-native', async () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
+vi.mock('react-native-gesture-handler', async () => {
+    const { createGestureHandlerMock } = await import('@/dev/testkit/mocks/gestureHandler');
+    const { View } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+    return { ...createGestureHandlerMock(), GestureHandlerRootView: View };
+});
+vi.mock('reanimated-color-picker', async () => {
+    // The package's CommonJS entry bypasses Vite's gesture-handler shim.
+    const { createReanimatedColorPickerMock } = await import('@/dev/testkit/mocks/reanimatedColorPicker');
+    return createReanimatedColorPickerMock();
+});
+vi.mock('@/sync/runtime/getSyncSingleton', async () => {
+    // Metro's lazy CommonJS edge and the Vite module graph must reach the same real Sync binding.
+    const runtime = await import('@/sync/sync');
+    return { getSyncSingleton: () => runtime.sync };
+});
+
+const discovered = import.meta.glob<{ default: React.ComponentType }>('../../app/**/*.tsx');
+const appRoot = '../../app/';
+const missingRecordId = 'demo-missing-record';
+const routes = Object.entries(discovered)
+    .filter(([file]) => !file.includes('/dev/')
+        && !/\/_layout(?:\.web)?\.tsx$/.test(file)
+        && !/\/\+[^/]+\.tsx$/.test(file)
+        && !/\.(?:test|spec|native|android|ios)\.tsx$/.test(file))
+    .filter(([file]) => !discovered[file.replace(/\.tsx$/, '.web.tsx')])
+    .sort(([a], [b]) => a.localeCompare(b));
+expect(routes.length, 'non-dev web route entries').toBeGreaterThan(0);
+
+function fileSegments(file: string): string[] {
+    return file.slice(appRoot.length).replace(/(?:\.web)?\.tsx$/, '').split('/');
+}
+
+function routeKey(file: string): string {
+    return fileSegments(file)
+        .filter(part => !part.startsWith('(')).join('/').replace(/(^|\/)index$/, '');
+}
+const routeModules = new Map(routes.map(([file, load]) => [routeKey(file), { file, load }]));
+expect(routeModules.size, 'distinct web route patterns').toBe(routes.length);
+const matchRoute = createWorkspaceRouteMatcher([...routeModules.keys()]);
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+// Boot explicitly as the entry point would. The literal Metro requires in
+// the surrounding chrome are exercised against the exported browser build.
+installDemoBrowserStorage();
+installWebLayoutBridge();
+const restoreBrowserLocks = installBrowserStorageLockBoundary();
+const startUrl = window.location.href;
+afterAll(() => {
+    restoreBrowserLocks();
+    window.history.replaceState(null, '', startUrl);
+});
+const { bootDemoRuntime } = await import('./demoBoot');
+const { storage } = await import('@/sync/domains/state/storage');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { story, scope } = await bootDemoRuntime(new URL('?capture', startUrl));
+const { AppPaneModalProvider } = await import('@/components/appShell/providers/AppPaneModalProvider');
+const { GlassNavigationThemeProvider } = await import('@/components/ui/glass/GlassNavigationThemeProvider');
+const { SafeAreaProvider, initialWindowMetrics } = await import('react-native-safe-area-context');
+const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
+const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
+const { CommandPaletteProvider } = await import('@/components/appShell/commandPalette/CommandPaletteProvider');
+const { AuthenticatedTeamSetupPlanProvider } = await import('@/components/teams/setup/TeamSetupPlanProvider');
+const { RootLayoutRedirectGate } = await import('@/components/navigation/root/RootLayoutRedirectGate');
+const { EmbedSessionRuntimeProvider } = await import('@/embed/runtime/EmbedSessionRuntimeProvider');
+const { t } = await import('@/text');
+const { flattenSettingsPageCatalog, SETTINGS_PAGE_CATALOG } = await import('@/components/settings/catalog/pageCatalog');
+const { resetTestRouteParams } = await import('expo-router') as typeof import('expo-router') & { resetTestRouteParams(): void };
+const artifacts = Object.values(storage.getState().artifacts);
+const settingsPages = flattenSettingsPageCatalog(SETTINGS_PAGE_CATALOG);
+
+async function withRouteLayouts(file: string, outlet: React.ReactNode): Promise<React.ReactNode> {
+    let folder = file.slice(0, file.lastIndexOf('/'));
+    while (folder.startsWith(appRoot) && folder !== appRoot + '(app)') {
+        const load = discovered[`${folder}/_layout.web.tsx`] ?? discovered[`${folder}/_layout.tsx`];
+        if (load) {
+            const { default: Layout } = await load();
+            outlet = <RouteOutlet.Provider value={outlet}><Layout /></RouteOutlet.Provider>;
+        }
+        folder = folder.slice(0, folder.lastIndexOf('/'));
+    }
+    return file.startsWith(appRoot + 'embed/')
+        ? <EmbedSessionRuntimeProvider endpointUrl={window.location.origin}>{outlet}</EmbedSessionRuntimeProvider>
+        : outlet;
+}
+
+function resolveRoute(file: string): { pathname: string; params: Record<string, string> } {
+    const key = routeKey(file);
+    const segments = key.split('/');
+    const root = segments[0] ?? '';
+    const scopeQualified = ['automations', 'deployments', 'machines', 'projects', 'session', 'teams', 'workflows'].includes(root)
+        || (root === 'settings' && ['machines', 'teams'].includes(segments[1]));
+    const params: Record<string, string> = scopeQualified ? { serverId: scope.serverId } : {};
+    if (key === 'projects/setup') {
+        const [source] = story.projects.sources;
+        const homeTarget = getServerProfileById(scope.serverId)?.serverIdentityId;
+        if (!source || !homeTarget) throw new Error('The Demo setup link requires a saved Source and a Home identity');
+        params.source = source.id;
+        params.target = homeTarget;
+    }
+    if (root === 'session') {
+        switch (segments[2]) {
+            case 'file': params.path = story.checkout.diff.path; break;
+            case 'commit': params.sha = 'HEAD'; break;
+            case 'follow-people': params.direction = 'followers'; break;
+            case 'follow-source': params.source = story.sessions[1].id; break;
+        }
+    }
+    const [checkout] = story.projects.rows.flatMap(row => row.key.kind === 'workspace-ref' ? [row.key] : []);
+    const promptKind = segments[2] === 'docs' ? 'prompt_doc.v2'
+        : segments[2] === 'memory' ? 'memory_doc.v1' : undefined;
+    const routeIds: Record<string, string | undefined> = {
+        serverId: key === 'settings/mcp/[serverId]' ? missingRecordId : scope.serverId,
+        homeId: scope.serverId,
+        sessionId: story.featuredSessionId,
+        messageId: story.featuredTurn[0]?.id,
+        page: root === 'machines' || segments[1] === 'machines' ? 'vitals' : undefined,
+        machineId: story.machines[0]?.id,
+        poolId: story.machinePools[0]?.pool.id,
+        workspaceRefId: checkout?.id,
+        projectSourceId: story.projects.sources[0]?.id,
+        environmentId: story.deployment.environment.environment.id,
+        discussionId: story.discussion.summary.id,
+        runId: story.workflow.runSteps.at(-1)?.run.id,
+        boardId: story.board.id,
+        teamId: story.team.summary.id,
+        pluginId: story.plugins.items[0]?.summary.itemId,
+        agentId: 'claude',
+        id: ({
+            session: story.featuredSessionId,
+            machines: story.machines[0]?.id,
+            machine: story.machines[0]?.id,
+            automations: story.workflow.id,
+            workflows: story.workflow.id,
+            artifacts: story.artifacts[0]?.id,
+            boards: story.board.id,
+            teams: story.team.summary.id,
+            prompts: promptKind ? artifacts.find(row => row.rawHeader?.kind === promptKind)?.id : undefined,
+        } as Record<string, string | undefined>)[root === 'settings' ? segments[1] : root],
+    };
+    const parts = segments.map(segment => {
+        const key = /^\[(?:\.\.\.)?([^\]]+)\]$/.exec(segment)?.[1];
+        if (!key) return segment;
+        params[key] = routeIds[key] ?? missingRecordId;
+        return encodeURIComponent(params[key]);
+    });
+    return { pathname: '/' + parts.join('/'), params };
+}
+
+const storyCopy = [
+    ...story.sessionSpec.map(({ name }) => name),
+    story.cast.maya.name,
+    story.cast.team.name,
+    story.board.name,
+    story.workflow.title,
+    story.discussion.summary.title,
+    'Northstar Store', 'Northstar launch notes', 'Release Notes', 'Preview Review',
+    'Storefront', 'Payments API', 'Release docs', 'workstation-dev', 'Maya’s MacBook Pro',
+    'Northstar build workstation', 'Make checkout work on a phone', 'OrderSummary.tsx',
+    ...artifacts.flatMap(row => row.title ? [row.title] : []),
+];
+const forbidden = /sign in to continue|authentication required|not authenticated|failed to fetch|could not connect|workspace-account-restoring/i;
+
+function usesSignedOutEntry(route: string): boolean {
+    return route.startsWith('auth/email/verify/') || route.startsWith('auth/password/')
+        || route === 'restore' || route.startsWith('restore/');
+}
+
+function rendersRouteControls(route: string, body: Element, content: string): boolean {
+    const has = (testId: string) => body.querySelector(`[data-testid="${testId}"]`) !== null;
+    switch (route) {
+        case 'direct/browse':
+        case 'external/browse':
+            return (has('external-sessions-browse-route-gate-unavailable')
+                    && content.includes(t('externalSessions.browseRouteUnavailableSubtitle'))
+                    && content.includes(t('common.close')))
+                || (has('external-sessions-browse-close') && has('external-sessions-search-target:metadata')
+                    && content.includes(t('externalSessions.browseConversations')));
+        case 'session/[id]/follow':
+        case 'session/[id]/follow-people':
+        case 'session/[id]/follow-source':
+            return has('session-follow-unavailable') && has('session-follow-unavailable.back')
+                && content.includes(t('session.follow.unavailableDescription'));
+        case 'session/[id]/automations':
+        case 'session/[id]/automations/new':
+        case 'session/[id]/automations/when-turn-finishes':
+        case 'session/[id]/triggers':
+            return has('review-habit-choice') && content.includes(t('workflows.triggers.section.info'));
+        case 'auth/email/verify/[token]':
+            return has('native-auth-verify-invalid') && has('native-auth-verify-return');
+        case 'auth/password/reset/[token]':
+            return has('native-auth-reset-invalid') && has('native-auth-reset-return');
+        case 'auth/password/recover':
+            return has('e2ee-password-recovery-target-state')
+                && content.includes(t('settingsAccount.nativePassword.serverUnavailable'));
+        case 'restore':
+            return has('restore-wizard') && has('unauth-shell-route-restore');
+        case 'restore/lost-access':
+            return has('restore-lost-access-wizard') && has('unauth-shell-restore-lost-access-wizard');
+        case 'restore/manual':
+            return has('restore-manual-wizard') && body.querySelector('input') !== null;
+        case 'restore/show-qr':
+            return has('restore-show-qr') && has('restore-route-content');
+        case 'scan/account':
+            return has('scan-account-wizard') && has('scan-account-enter-url');
+        case 'scan/terminal':
+            return has('scan-terminal-wizard') && has('scan-terminal-enter-url');
+        default:
+            return false;
+    }
+}
+
+const webPortalTestIds: Readonly<Partial<Record<string, string>>> = {
+    'scan/account': 'scan-account-wizard-card',
+    'scan/terminal': 'scan-terminal-wizard-card',
+    'auth/password/recover': 'e2ee-password-recovery-card',
+    'direct/browse': 'external-sessions-browse:modal',
+    'external/browse': 'external-sessions-browse:modal',
+};
+
+function findRouteBody(route: string, root: HTMLElement): Element | null {
+    // These full-page dialogs can render in a web portal outside the route outlet.
+    const portalId = webPortalTestIds[route];
+    return (portalId ? document.body.querySelector(`[data-testid="${portalId}"]`) : null)
+        ?? root.querySelector('[data-demo-qa-route-body]');
+}
+
+function rendersSettingsControls(route: string, body: Element, content: string): boolean {
+    const page = settingsPages.find(candidate => candidate.route === `/${route}`);
+    if (!page?.titleKey || !page.subtitleKey) return false;
+    if (!content.includes(t(page.titleKey)) || !content.includes(t(page.subtitleKey))) return false;
+    const navigationLabels = [t('common.back'), t('common.close'), t('common.cancel'), t('common.retry')];
+    return Array.from(body.querySelectorAll('input, select, textarea, button, [role="switch"], [role="combobox"], [role="radio"], [role="checkbox"], [role="button"]'))
+        .some(control => {
+            if (control.matches(':disabled, [aria-disabled="true"]') || control.closest('[role="alert"]')) return false;
+            const label = control.getAttribute('aria-label') ?? control.textContent?.trim();
+            return Boolean(label && !navigationLabels.includes(label));
+        });
+}
+
+function rendersExpectedMissingRecord(route: string, params: Readonly<Record<string, string>>, body: Element, content: string) {
+    switch (route) {
+        case 'settings/actions/[actionId]':
+        case 'settings/actions/profiles/[profileId]/[actionId]':
+            return params.actionId === missingRecordId
+                && content.includes(t('settingsActions.invalidActionTitle'))
+                && content.includes(t('settingsActions.invalidActionSubtitle'));
+        case 'settings/actions/profiles/[profileId]':
+            return params.profileId === missingRecordId
+                && content.includes(t('workflows.triggers.guided.profile.notFoundTitle'))
+                && content.includes(t('workflows.triggers.guided.profile.notFoundDescription'));
+        case 'settings/server/groups/[groupId]':
+            return params.groupId === missingRecordId
+                && body.querySelector('[data-testid="settings.homes.group.missing"]') !== null
+                && content.includes(t('addFlows.groupMissingTitle'));
+        case 'settings/agents/custom/[backendId]':
+            return params.backendId === missingRecordId
+                && body.querySelector('[data-testid="settings.acpCatalog.backendEditor.header"]') !== null
+                && content.includes(t('settingsAgents.customAcp.notFound'));
+        case 'settings/mcp/[serverId]':
+            return params.serverId === missingRecordId
+                && body.querySelector('[data-testid="mcp.server.editor.header"]') !== null
+                && content.includes(t('settings.mcpServersServerNotFound'));
+        default:
+            return false;
+    }
+}
+
+it.each(routes)('%s renders a story record or a deliberate refusal', async (file, load) => {
+    Object.assign(navigation, resolveRoute(file));
+    resetTestRouteParams();
+    let route = { file, load };
+    const node = document.createElement('div');
+    // JSDOM does not measure its DOM. Supply the narrow viewport at the platform
+    // boundary and let the actual collection geometry select and render its layout.
+    const viewportWidth = 390;
+    const offsetWidth = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+        return node.contains(this) ? viewportWidth : 0;
+    });
+    document.body.append(node);
+    const root = createRoot(node);
+    const visited = new Set<string>();
+    try {
+        for (;;) {
+            navigation.segments = fileSegments(route.file);
+            const sessionSegment = navigation.segments.indexOf('session');
+            navigation.screen = sessionSegment === -1
+                ? navigation.segments.at(-1)!
+                : navigation.segments.slice(sessionSegment + 2).join('/') || 'index';
+            const location = navigation.pathname + '?' + new URLSearchParams(navigation.params);
+            expect(visited.has(location), `Redirect cycle at ${location}`).toBe(false);
+            visited.add(location);
+            window.history.replaceState(null, '', location);
+            navigation.redirect = null;
+            const { default: Screen } = await route.load();
+            const outlet = await withRouteLayouts(route.file, <Screen />);
+            const key = routeKey(route.file);
+            await React.act(async () => {
+                root.render(
+                    <InjectedAuthProvider credentials={null} authenticatedDisplay={!usesSignedOutEntry(key)}>
+                        <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+                            <GlassNavigationThemeProvider>
+                                <AppPaneModalProvider>
+                                    <AuthenticatedTeamSetupPlanProvider>
+                                        <MainAppTabStateProvider>
+                                            <InboxSummaryProvider>
+                                                <CommandPaletteProvider>
+                                                    <div data-demo-qa-route-body>
+                                                        <RootLayoutRedirectGate>{outlet}</RootLayoutRedirectGate>
+                                                    </div>
+                                                </CommandPaletteProvider>
+                                            </InboxSummaryProvider>
+                                        </MainAppTabStateProvider>
+                                    </AuthenticatedTeamSetupPlanProvider>
+                                </AppPaneModalProvider>
+                            </GlassNavigationThemeProvider>
+                        </SafeAreaProvider>
+                    </InjectedAuthProvider>,
+                );
+            });
+            const redirect = await vi.waitFor(async () => {
+                // Route-owned Suspense children and redirect effects can settle after the initial render.
+                await React.act(async () => {});
+                if (navigation.redirect) return navigation.redirect;
+                const body = findRouteBody(key, node);
+                const content = body?.textContent?.trim() ?? '';
+                expect(content).not.toMatch(forbidden);
+                expect(node.querySelector('[data-testid="workspace-account-restoring"], [data-testid="workspace-route-hydrating"]')).toBeNull();
+                expect(
+                    storyCopy.some(name => content.includes(name))
+                    || (content.includes('Not in the demo') && content.includes('Get Happier'))
+                    || (body !== null && (rendersRouteControls(key, body, content) || rendersSettingsControls(key, body, content)
+                        || rendersExpectedMissingRecord(key, navigation.params, body, content))),
+                    `Route body rendered: ${content.slice(0, 350) || '<blank>'}. Controls: ${
+                        Array.from(body?.querySelectorAll('[data-testid]') ?? [])
+                            .slice(0, 12).map(element => element.getAttribute('data-testid')).join(', ')}`,
+                ).toBe(true);
+                return null;
+            }, { timeout: 1000 });
+            if (!redirect) break;
+            const url = new URL(redirect, window.location.href);
+            const pathname = url.pathname.replace(/\/\([^/]+\)/g, '') || '/';
+            const match = matchRoute(pathname);
+            if (!match) throw new Error(`Redirect to ${url.pathname} needs a route in the sweep`);
+            // Retire the source scene while its route params still name that scene.
+            // The test router exposes the next URL through shared getters.
+            await React.act(async () => root.render(null));
+            Object.assign(navigation, { pathname, params: { ...Object.fromEntries(url.searchParams), ...match.params } });
+            resetTestRouteParams();
+            route = routeModules.get(match.routeKey)!;
+        }
+    } finally {
+        await React.act(async () => root.unmount());
+        node.remove();
+        offsetWidth.mockRestore();
+    }
+});

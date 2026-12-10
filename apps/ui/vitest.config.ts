@@ -146,6 +146,7 @@ export default defineConfig({
                 // React Navigation carries a nested React Native peer in this Yarn v1 layout.
                 // Inline it so Vite applies the node-safe React Native alias instead of asking
                 // Node to parse the peer's untransformed Flow entrypoint.
+                // The standalone Session navigator also needs its core hooks on Vite's deduped React.
                 // `@react-navigation/elements` (reached from `native-stack`, which the Plugin UI
                 // same-realm host module map provides) additionally imports a `.png`
                 // Node's ESM loader cannot open; inlining lets Vite resolve it as an asset.
@@ -159,7 +160,7 @@ export default defineConfig({
                 // The enriched Markdown emitted web renderer also reaches React Native's
                 // color/platform boundary; keep that boundary on the same node-safe alias.
                 // Keep Expo Crypto's JavaScript real so its platform adapter can test the native boundary.
-                inline: [/expo-router/, ...vitestWorkletsInlineDependencies, /@react-navigation\/native/, /@react-navigation\/elements/, /@react-navigation\/bottom-tabs/, /@legendapp\/list/, /react-native-svg/, /react-native-enriched-markdown/, /expo-crypto/,
+                inline: [/expo-router/, ...vitestWorkletsInlineDependencies, /@react-navigation\/core/, /@react-navigation\/native/, /@react-navigation\/elements/, /@react-navigation\/bottom-tabs/, /@legendapp\/list/, /react-native-svg/, /react-native-enriched-markdown/, /expo-crypto/,
                     /expo-linking/, /expo-status-bar/,
                     ...(useNativePlatform ? [/expo-secure-store/, /react-native-quick-base64/] : [])],
             },

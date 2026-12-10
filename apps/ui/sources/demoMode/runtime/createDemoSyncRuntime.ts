@@ -153,6 +153,7 @@ export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typ
         },
         acquirePeripheralFeed: subscribeStatic,
         acquireAccountInventories: subscribeStatic,
+        retainOfflineMachineDaemonState: subscribeStatic,
         prepareAuthoringMemory: noRefresh,
         acquirePluginAccountAvailability: subscribeStatic,
         ensurePluginAccountAvailability: async () => {},
