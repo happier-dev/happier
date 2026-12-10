@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+  <cloud-backup>
+    <include domain="sharedpref" path="." />
+    <exclude domain="sharedpref" path="SecureStore" />
+    <exclude domain="file" path="happier-activity-alert-context-v1.json" />
+    <exclude domain="file" path="happier-activity-alert-context-v1.json.staging" />
+  </cloud-backup>
+  <device-transfer>
+    <include domain="sharedpref" path="." />
+    <exclude domain="sharedpref" path="SecureStore" />
+    <exclude domain="file" path="happier-activity-alert-context-v1.json" />
+    <exclude domain="file" path="happier-activity-alert-context-v1.json.staging" />
+  </device-transfer>
+</data-extraction-rules>

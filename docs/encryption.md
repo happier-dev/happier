@@ -4341,6 +4341,12 @@ sender keeps today's payloads byte for byte.
   native reader checks Account currentness and fetches the key envelope through the
   authenticated Home's existing Session access projection. Both readers enforce the
   device preview ceiling and restore answer data only with a full preview.
+- **Prepared context backups (0.3 source).** iOS marks the App Group context
+  for backup exclusion after each write, including rewrites that remove one
+  Home. It uses Class B file protection. If the device is locked and the
+  extension cannot open the context, the generic notification is used.
+  Android's cloud and device-transfer rules exclude the context and its staging
+  file while preserving the SecureStore exclusion.
 - **Live Activities.** ActivityKit cannot decrypt, so by default remote updates send
   plaintext state to the Home, as before. With `encryptedContentOnly`, the update uses the
   background wake. Its `contentState` is the status-only projection, and

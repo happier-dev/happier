@@ -114,9 +114,8 @@ enum ActivityPreparedContext {
     homes.removeAll { $0.serverId == prepared.serverId && $0.accountId == prepared.accountId }
     homes.append(prepared)
     homes.sort { ($0.serverId, $0.accountId) < ($1.serverId, $1.accountId) }
-    let encoded = try JSONSerialization.data(withJSONObject: ["v": 1, "homes": homes.map(jsonObject)])
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    try encoded.write(to: root.appendingPathComponent(fileName), options: [.atomic, .completeFileProtectionUnlessOpen])
+    try save(homes, to: root.appendingPathComponent(fileName))
     return true
   }
 
@@ -136,14 +135,28 @@ enum ActivityPreparedContext {
       if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
       return true
     }
-    let encoded = try JSONSerialization.data(withJSONObject: ["v": 1, "homes": homes.map(jsonObject)])
-    try encoded.write(to: destination, options: [.atomic, .completeFileProtectionUnlessOpen])
+    try save(homes, to: destination)
     return true
   }
 
   static func remove(root: URL) throws {
     let url = root.appendingPathComponent(fileName)
     if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+  }
+
+  private static func save(_ homes: [ActivityPreparedHomeContext], to destination: URL) throws {
+    let encoded = try JSONSerialization.data(withJSONObject: ["v": 1, "homes": homes.map(jsonObject)])
+    var file = destination
+    try encoded.write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
+    // Atomic replacement can reset backup metadata, so mark the new file after each save.
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    do {
+      try file.setResourceValues(values)
+    } catch {
+      try FileManager.default.removeItem(at: file)
+      throw error
+    }
   }
 
   private static func jsonObject(_ home: ActivityPreparedHomeContext) -> [String: Any] {

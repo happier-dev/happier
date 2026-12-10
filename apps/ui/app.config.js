@@ -576,7 +576,8 @@ const baseExpoConfig = {
             // The extension's accent is ink, so the configuration picker is not tinted system blue.
             "./plugins/withWidgetAccentColor.js",
             "expo-mail-composer",
-            "expo-secure-store",
+            // Activity notifications own the Android rules, including the SecureStore exclusion.
+            ["expo-secure-store", { configureAndroidBackup: false }],
             "expo-web-browser",
             "react-native-vision-camera",
             "@more-tech/react-native-libsodium",

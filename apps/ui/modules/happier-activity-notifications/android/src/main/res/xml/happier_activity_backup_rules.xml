@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+  <include domain="sharedpref" path="." />
+  <exclude domain="sharedpref" path="SecureStore" />
+  <exclude domain="file" path="happier-activity-alert-context-v1.json" />
+  <exclude domain="file" path="happier-activity-alert-context-v1.json.staging" />
+</full-backup-content>

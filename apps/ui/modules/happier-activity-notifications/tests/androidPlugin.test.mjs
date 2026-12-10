@@ -6,8 +6,31 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+const { XML } = require('@expo/config-plugins');
 const { configureManifest, configureApplication } = require('../withActivityNotificationsAndroid.js');
 const moduleRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+
+test('Android backup and device transfer exclude prepared credentials and their staging copy', async () => {
+  const manifest = configureManifest({ manifest: { application: [{ $: {} }] } });
+  const attributes = manifest.manifest.application[0].$;
+  async function readRules(attribute) {
+    const resource = attributes[attribute];
+    assert.match(resource, /^@xml\/\w+$/);
+    const file = join(moduleRoot, 'android', 'src', 'main', 'res', 'xml', resource.slice(5) + '.xml');
+    return XML.parseXMLAsync(readFileSync(file, 'utf8'));
+  }
+
+  const legacy = await readRules('android:fullBackupContent');
+  const modern = (await readRules('android:dataExtractionRules'))['data-extraction-rules'];
+  for (const rules of [legacy['full-backup-content'], modern['cloud-backup'][0], modern['device-transfer'][0]]) {
+    assert.deepEqual(rules.include, [{ $: { domain: 'sharedpref', path: '.' } }]);
+    const exclusions = rules.exclude.map(({ $ }) => $);
+    assert.ok(exclusions.some(({ domain, path }) => domain === 'sharedpref' && path === 'SecureStore'));
+    for (const path of ['happier-activity-alert-context-v1.json', 'happier-activity-alert-context-v1.json.staging']) {
+      assert.ok(exclusions.some((entry) => entry.domain === 'file' && entry.path === path), `Missing exclusion for ${path}`);
+    }
+  }
+});
 
 test('Android native alert enrichment consumes the existing crypto worker instead of copying crypto', () => {
   const gradle = readFileSync(join(moduleRoot, 'android', 'build.gradle'), 'utf8');

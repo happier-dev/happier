@@ -9,6 +9,11 @@ function configureManifest(manifest, storageScope) {
   const application = manifest.manifest.application?.[0];
   if (!application) throw new Error('Activity notifications require an Android application.');
   manifest.manifest.$ = { ...manifest.manifest.$, 'xmlns:tools': 'http://schemas.android.com/tools' };
+  application.$ = {
+    ...application.$,
+    'android:fullBackupContent': '@xml/happier_activity_backup_rules',
+    'android:dataExtractionRules': '@xml/happier_activity_data_extraction_rules',
+  };
   application.service = (application.service || []).filter((row) => ![SERVICE, EXPO_SERVICE].includes(row.$['android:name']));
   application.service.push(
     { $: { 'android:name': EXPO_SERVICE, 'tools:node': 'remove' } },

@@ -25,7 +25,7 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
 }
 
 @main struct NotificationServiceTests {
-  static func main() {
+  static func main() throws {
     var stalled = readyAlert
     stalled["event"] = ["type": "source_unavailable", "stalledOccurrence": ["turnId": "turn-a", "publisherFence": 123]]
     precondition(ActivityRemoteAlert(remoteUserInfo: ["body": stalled])?.eventIdentity == "stalled:turn-a:123",
@@ -164,6 +164,24 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
     """
     precondition(ActivityPreparedContext.parse(Data(preparedSelf.utf8))?.first?.sessionSelfWrappingKey == preparedSelfKey)
     precondition(ActivityPreparedContext.parse(Data(preparedSelf.replacingOccurrences(of: preparedSelfKey, with: "PA==").utf8)) == nil)
+
+    let preparedRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: preparedRoot) }
+    let preparedFile = preparedRoot.appendingPathComponent(ActivityPreparedContext.fileName)
+    func expectBackupExclusion() throws {
+      let values = try preparedFile.resourceValues(forKeys: [.isExcludedFromBackupKey])
+      precondition(values.isExcludedFromBackup == true, "the current prepared credentials can enter a device backup")
+    }
+    let firstWrite = try ActivityPreparedContext.write(preparedSelf, root: preparedRoot)
+    precondition(firstWrite)
+    try expectBackupExclusion()
+    let secondHome = preparedSelf.replacingOccurrences(of: "home-1", with: "home-2")
+    let secondWrite = try ActivityPreparedContext.write(secondHome, root: preparedRoot)
+    precondition(secondWrite && ActivityPreparedContext.load(root: preparedRoot)?.count == 2)
+    try expectBackupExclusion()
+    let filtered = try ActivityPreparedContext.remove(root: preparedRoot, serverId: "home-1", accountId: nil, registrationId: nil)
+    precondition(filtered && ActivityPreparedContext.load(root: preparedRoot)?.map(\.serverId) == ["home-2"])
+    try expectBackupExclusion()
 
     let currentOnly = preparedSelf.replacingOccurrences(of: #""machineKey":"machine-key","#, with: "")
     guard let rotatedPrepared = ActivityPreparedContext.parse(Data(currentOnly.utf8))?.first else {
