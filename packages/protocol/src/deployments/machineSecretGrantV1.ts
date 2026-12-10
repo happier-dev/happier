@@ -366,6 +366,19 @@ export async function signRestrictedArmingDelegationV1(input: Readonly<{
     return { ...scope, accountSignature: encodeCanonicalBase64Url(signature) };
 }
 
+/** Authenticate the Account statement at arming, before a Run or installation exists. */
+export async function verifyRestrictedArmingDelegationV1(input: Readonly<{
+    delegation: unknown;
+    accountMlDsa65Pk: string;
+}>): Promise<boolean> {
+    const parsed = RestrictedArmingDelegationV1Schema.safeParse(input.delegation);
+    if (!parsed.success) return false;
+    const { accountSignature, ...scope } = parsed.data;
+    const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+    const signature = decodeCanonicalBase64UrlFixedLength(accountSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
+    return !!accountKey && !!signature && await verifyAccountMlDsa65(restrictedArmingDelegationSigningInput(scope), signature, accountKey);
+}
+
 function delegatedProofSigningInput(
     delegation: RestrictedArmingDelegationV1,
     { runId, managedId }: Pick<HostedRestrictedRunGrantOriginScopeV1, 'runId' | 'managedId'>,
@@ -423,15 +436,12 @@ export async function verifyRestrictedArmingDelegateProofV2(input: Readonly<{
         || currentArm.armingGrantId !== delegation.armingGrantId
         || createCanonicalJsonSigningInput(currentArm.resources) !== createCanonicalJsonSigningInput(delegation.resources)
         || createCanonicalJsonSigningInput(proof.delegation) !== createCanonicalJsonSigningInput(delegation)) return false;
-    const { accountSignature, ...signedScope } = delegation;
-    const { mlDsa65Pk, ...selector } = signedScope.delegate;
+    const { mlDsa65Pk, ...selector } = delegation.delegate;
     if (createCanonicalJsonSigningInput(context.delegate) !== createCanonicalJsonSigningInput(selector)) return false;
-    const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
     const delegateKey = decodeCanonicalBase64UrlFixedLength(mlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
-    const statementSignature = decodeCanonicalBase64UrlFixedLength(accountSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
     const delegateSignature = decodeCanonicalBase64UrlFixedLength(proof.delegateSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
-    if (!accountKey || !delegateKey || !statementSignature || !delegateSignature) return false;
-    return await verifyAccountMlDsa65(restrictedArmingDelegationSigningInput(signedScope), statementSignature, accountKey)
+    if (!delegateKey || !delegateSignature) return false;
+    return await verifyRestrictedArmingDelegationV1({ delegation, accountMlDsa65Pk: input.accountMlDsa65Pk })
         && await verifyAccountMlDsa65(delegatedProofSigningInput(delegation, scope.data, message), delegateSignature, delegateKey);
 }
 

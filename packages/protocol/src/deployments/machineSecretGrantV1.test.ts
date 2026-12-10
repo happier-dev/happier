@@ -188,6 +188,14 @@ describe('hosted Restricted Run grant origin', () => {
             signingInput({ domain: 'happier:restricted-arming-delegation:v1', scope: signedScope }),
             input.recoverySecret, randomBytes,
         )) };
+        const accountStatement = { delegation, accountMlDsa65Pk: input.accountMlDsa65Pk };
+        expect(await contract.verifyRestrictedArmingDelegationV1(accountStatement)).toBe(true);
+        expect(await contract.verifyRestrictedArmingDelegationV1({ ...accountStatement,
+            delegation: { ...delegation, presetId: 'another-preset' },
+        })).toBe(false);
+        expect(await contract.verifyRestrictedArmingDelegationV1({ ...accountStatement,
+            accountMlDsa65Pk: signedScope.delegate.mlDsa65Pk,
+        })).toBe(false);
         const signForPlacement = async (message: Uint8Array) => ({
             v: 2 as const, delegation,
             delegateSignature: key(await signAccountMlDsa65(signingInput({
