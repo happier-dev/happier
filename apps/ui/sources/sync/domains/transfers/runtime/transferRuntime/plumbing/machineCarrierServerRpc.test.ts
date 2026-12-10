@@ -136,9 +136,11 @@ async function preferredBrowserRoute() {
     homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: row } });
     homes.answer(serverId, '/v1/machines', { body: [row] });
     homes.answer(serverId, '/v1/machines?includeRevoked=true', { body: [row] });
-    homes.answer(serverId, '/v1/features', { body: FeaturesResponseSchema.parse({ features: {
+    const featuresResponse = FeaturesResponseSchema.parse({ features: {
         machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: true } }, peerMediation: { enabled: true } },
-    }, capabilities: {} }) });
+    }, capabilities: { serverIdentity: { serverIdentityId: 'srv_prepared_transfer' } } });
+    homes.answer(serverId, '/v1/features', { body: featuresResponse });
+    homes.answer(serverId, '/v1/features/authenticated', { body: featuresResponse });
     const { getReadyServerFeatures } = await import('@/sync/api/capabilities/getReadyServerFeatures');
     await getReadyServerFeatures({ serverId, force: true });
     storage.getState().applyMachines([{ ...current, daemonState, operationProtocolCapabilities, operationProtocolCapabilitiesRevision: 1 }]);
@@ -161,9 +163,12 @@ beforeEach(async context => {
     await loadSyncSingletonForTests();
     serverId = await homes.addHome({ name: 'Prepared transfer Home', serverUrl: 'https://prepared-transfer.test', accountId: 'account-a',
         serverIdentityId: 'srv_prepared_transfer', currentAccount: true });
-    homes.answer(serverId, '/v1/features', { body: FeaturesResponseSchema.parse({ features: {
-        machines: { enabled: true, transfer: { enabled: true } },
-    }, capabilities: {} }) });
+    const featuresResponse = FeaturesResponseSchema.parse({
+        features: { machines: { enabled: true, transfer: { enabled: true } } },
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_prepared_transfer' } },
+    });
+    homes.answer(serverId, '/v1/features', { body: featuresResponse });
+    homes.answer(serverId, '/v1/features/authenticated', { body: featuresResponse });
     const daemonState = MachinePublishedDaemonStateV1Schema.parse({ status: 'running', transfer: { supported: { import: true, export: true }, listenerClasses: {
         loopback_http: { enabled: false, configured: false, active: false },
         tailscale_serve_https: { enabled: false, configured: false, active: false },
@@ -268,7 +273,7 @@ describe('prepared transfer Home RPC carrier', () => {
     ] as const)('reads a multi-megabyte Artifact or rejects invalid bytes through bounded encrypted Home phases ($artifactFamily/$payloadKind)', async ({ artifactFamily, payloadKind }) => {
         const { DaemonPluginUiArtifactBytesReadResponseSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const { createPluginArtifactDaemonSource } = await import('@/sync/domains/plugins/availability/artifactDaemonSource');
-        const { createEncryptedTransferChunkEnvelope } = await import('./transferChunkEncryption');
+        const { startFiniteTransfer } = await import('./transferChunkEncryption');
         const { createTransferManifestHasher } = await import('./transferManifestHasher');
         const expectsFiles = payloadKind === 'valid' || payloadKind === 'native_home';
         const fileBytes = new Uint8Array(expectsFiles || payloadKind === 'cancelled' ? 4 * 1024 * 1024 : 1).fill(97);
@@ -293,7 +298,7 @@ describe('prepared transfer Home RPC carrier', () => {
         const preferredBoundary = artifactFamily === 'reactNative' && payloadKind === 'valid'
             ? installUnavailableBrowserEndpointBoundary() : null;
         if (preferredBoundary) await preferredBrowserRoute();
-        let recipientPublicKeyBase64 = '';
+        let sender: Awaited<ReturnType<typeof startFiniteTransfer>> | undefined;
         const phaseBodies: number[] = [];
         respond = async request => {
             if (request.method === `${machineId}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`) {
@@ -309,12 +314,17 @@ describe('prepared transfer Home RPC carrier', () => {
             expect(phase.authorizationToken).toBe('artifact-token');
             let body: unknown;
             if (phase.path.endsWith('/open')) {
-                recipientPublicKeyBase64 = phase.recipientPublicKeyBase64!;
-                body = { transferId, totalChunks: Math.ceil(payload.length / chunkBytes), sizeBytes: payload.length, manifestHash };
+                sender = await startFiniteTransfer({
+                    context: { homeId: 'srv_prepared_transfer', accountId: 'account-a', grantId: transferId, transferId, direction: 'download' },
+                    manifest: { transferId, totalChunks: Math.ceil(payload.length / chunkBytes), sizeBytes: payload.length, manifestHash },
+                    recipientPublicKeyBase64: phase.recipientPublicKeyBase64!,
+                });
+                body = sender.manifest;
             } else if (phase.path.includes('/chunks/')) {
                 const sequence = Number(phase.path.split('/').at(-1));
-                body = { transferId, kind: 'chunk', sequence, ...await createEncryptedTransferChunkEnvelope({ transferId,
-                    sequence, payload: payload.subarray(sequence * chunkBytes, (sequence + 1) * chunkBytes), recipientPublicKeyBase64 }) };
+                if (!sender) throw new Error('Expected the finite export to be open');
+                body = { transferId, kind: 'chunk', sequence,
+                    payloadBase64: await sender.sealChunk(sequence, payload.subarray(sequence * chunkBytes, (sequence + 1) * chunkBytes)) };
                 phaseBodies.push(new TextEncoder().encode(JSON.stringify(body)).byteLength);
                 if (payloadKind === 'cancelled') controller.abort();
             } else {
@@ -397,8 +407,8 @@ describe('prepared transfer Home RPC carrier', () => {
         const transferId = 'export / unicode-λ';
         const manifestHash = `sha256:${Buffer.from(await crypto.subtle.digest('SHA-256', bytes.buffer)).toString('hex')}`;
         let closed = false;
-        let recipientPublicKeyBase64 = '';
-        const { createEncryptedTransferChunkEnvelope } = await import('./transferChunkEncryption');
+        let sender: Awaited<ReturnType<typeof startFiniteTransfer>> | undefined;
+        const { startFiniteTransfer } = await import('./transferChunkEncryption');
         respond = async request => {
             if (request.method === `${machineId}:${RPC_METHODS.STAT_FILE}`) {
                 return { ok: true, result: { success: true, exists: true, kind: 'file', sizeBytes: bytes.length } };
@@ -418,12 +428,15 @@ describe('prepared transfer Home RPC carrier', () => {
             expect(phase.authorizationToken).toBe('prepared-export-token');
             let body: unknown;
             if (phase.path.endsWith('/open')) {
-                recipientPublicKeyBase64 = phase.recipientPublicKeyBase64!;
-                body = { transferId, totalChunks: 1, sizeBytes: bytes.length, manifestHash };
+                sender = await startFiniteTransfer({
+                    context: { homeId: 'srv_prepared_transfer', accountId: 'account-a', grantId: transferId, transferId, direction: 'download' },
+                    manifest: { transferId, totalChunks: 1, sizeBytes: bytes.length, manifestHash },
+                    recipientPublicKeyBase64: phase.recipientPublicKeyBase64!,
+                });
+                body = sender.manifest;
             } else if (phase.path.endsWith('/chunks/0')) {
-                body = { transferId, kind: 'chunk', sequence: 0, ...await createEncryptedTransferChunkEnvelope({
-                    transferId, sequence: 0, payload: bytes, recipientPublicKeyBase64,
-                }) };
+                if (!sender) throw new Error('Expected the finite export to be open');
+                body = { transferId, kind: 'chunk', sequence: 0, payloadBase64: await sender.sealChunk(0, bytes) };
             } else {
                 if (downloading) expect(closed).toBe(true);
                 expect(phase.body).toMatchObject({ success: true, sizeBytes: bytes.length, manifestHash });
