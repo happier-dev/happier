@@ -38,7 +38,7 @@ import { WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_RESUME_ACTION
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { ActionExecuteFailureSchema, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, type ActionExecuteFailure, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -204,6 +204,9 @@ export type UiWorkflowAction = WorkflowActionExecute
     actionAutomationChecks: ReturnType<typeof createWorkflowActorConsentPortV1> & Required<Pick<ActionAutomationPortV1, 'wait' | 'cancel'>>;
     prepareTriggerMutation: NonNullable<WorkflowActionExecute['prepareTriggerMutation']>;
     checkRetryApproval: NonNullable<WorkflowActionExecute['checkRetryApproval']>;
+    /** The start's effective target, including a Project inherited from the origin Session. */
+    resolveStartContext: (args: WorkflowActionExecuteArgs<'workflow.run.start'>) =>
+        Promise<WorkflowActionExecuteArgs['context'] | ActionExecuteFailure>;
 }>;
 
 type UiWorkflowActionInput = Readonly<{
@@ -235,7 +238,8 @@ export function createUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflo
     const actionAutomationChecks = deferUiWorkflowActionAutomationChecks(() => read().actionAutomationChecks);
     const prepareTriggerMutation: UiWorkflowAction['prepareTriggerMutation'] = args => read().prepareTriggerMutation(args);
     const checkRetryApproval: UiWorkflowAction['checkRetryApproval'] = args => read().checkRetryApproval(args);
-    return Object.assign(execute, { actionAutomationChecks, prepareTriggerMutation, checkRetryApproval });
+    const resolveStartContext: UiWorkflowAction['resolveStartContext'] = args => read().resolveStartContext(args);
+    return Object.assign(execute, { actionAutomationChecks, prepareTriggerMutation, checkRetryApproval, resolveStartContext });
 }
 
 function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction {
@@ -742,6 +746,18 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             || (isWorkflowHostAdmittedChildActionIdV1(args.actionId) && args.context.authority !== 'present_user');
         return { accountOperation: ordinaryAccountCredential && !restrictedResource && !machineOrHostOperation, recoveryRunId, directMachineInvocationGet };
     };
+    // The one owner of a start's effective target: an omitted Project comes from the admitted origin
+    // Session, resolved before review so the requester review, its confirmation and the relay share it.
+    const resolveStartContext = async (args: WorkflowActionExecuteArgs<'workflow.run.start'>):
+        Promise<WorkflowActionExecuteArgs['context'] | ActionExecuteFailure> => {
+        const target = args.context.externalActionTarget;
+        if (target && (target.kind !== 'machine' || target.project)) return args.context;
+        const project = args.context.workflowStartProject ?? (ordinaryAccountCredential ? await resolveOriginSessionProject(args) : undefined);
+        if (!project) return args.context;
+        const projected = ExternalActionTargetV1Schema.safeParse({ ...(target ?? { kind: 'machine', machineId: project.machineId }), project });
+        if (!projected.success) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+        return { ...args.context, externalActionTarget: projected.data };
+    };
     const execute = async (rawArgs: WorkflowActionExecuteArgs,
         confirmation?: WorkflowStartConfirmation): ReturnType<WorkflowActionExecute> => {
         const context = normalizeAccountCallerContext(rawArgs.context);
@@ -762,19 +778,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             if (ordinaryAccountCredential && !accountOperation && !await isWorkflowFeatureEnabled()) return unavailable;
             let relayArgs = args;
             if (startingRun) {
-                const target = args.context.externalActionTarget;
-                let startContext = args.context;
-                if (!target || (target.kind === 'machine' && !target.project)) {
-                    // Resolve an omitted Project from the admitted origin before binding confirmation and signing.
-                    const project = args.context.workflowStartProject ?? (ordinaryAccountCredential ? await resolveOriginSessionProject(args) : undefined);
-                    if (project) {
-                        const projected = ExternalActionTargetV1Schema.safeParse({
-                            ...(target ?? { kind: 'machine', machineId: project.machineId }), project,
-                        });
-                        if (!projected.success) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-                        startContext = { ...args.context, externalActionTarget: projected.data };
-                    }
-                }
+                let startContext = await resolveStartContext(args);
+                if ('ok' in startContext) return startContext;
                 if (confirmation) startContext = bindPresentUserActionConfirmation(args.actionId, args.input, startContext, confirmation.reviewDigest);
                 if (startContext !== args.context) relayArgs = { ...args, context: startContext };
             }
@@ -947,6 +952,13 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         },
     };
     return Object.assign(execute, { actionAutomationChecks,
+        resolveStartContext: async (rawArgs: WorkflowActionExecuteArgs<'workflow.run.start'>) => {
+            const context = normalizeAccountCallerContext(rawArgs.context);
+            const resolved = context ? await resolveStartContext({ ...rawArgs, context }) : context;
+            // Only the target is decided here; the caller's own context passes through otherwise.
+            if (!resolved || resolved === context) return rawArgs.context;
+            return 'ok' in resolved ? resolved : { ...rawArgs.context, externalActionTarget: resolved.externalActionTarget };
+        },
         checkRetryApproval: async (rawArgs: Parameters<UiWorkflowAction['checkRetryApproval']>[0]) => {
             const context = normalizeAccountCallerContext(rawArgs.context);
             if (!context || !ordinaryAccountCredential

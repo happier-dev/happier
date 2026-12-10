@@ -16,7 +16,7 @@ import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spaw
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createExistingSessionDirectoryPreflightResult, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createExistingSessionDirectoryPreflightResult, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -286,9 +286,16 @@ describe('requester credential disclosure at the human Action front door', () =>
     });
 
     // P03 14:32Z Option 1: one requester review with the disclosure; only the confirmed start relays.
-    it('relays a Workflow start on another person\'s Machine only after one requester review', async () => {
+    // The target is the effective one: named by the caller, or inherited from the origin Session.
+    it.each(['explicit target', 'origin Session'] as const)('relays a Workflow start on another person\'s Machine only after one requester review (%s)', async targetFrom => {
         const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow requester Home', serverUrl: 'https://workflow-confirmed.test',
             serverIdentityId: 'srv_workflow_confirmed', accountId: 'bob', currentAccount: true });
+        const originSessionId = 'alice-machine-origin';
+        harness.answer(serverId, 'POST /v2/sessions/read-batch', { body: { results: [{ sessionId: originSessionId, detail: { status: 200, body: {
+            session: createPlainSessionCurrentProjectionRecordFixture({ id: originSessionId, metadata: { host: 'host', homeDir: '/home',
+                machineId: 'alice-machine', path: '/agent/repo', sessionWorkspaceLocationV1: { v: 1, machineId: 'alice-machine',
+                    agentPath: '/agent/repo', machinePath: '/host/repo' } } }),
+        } } }] } });
         await harness.requireUiApproval(serverId, 'workflow.run.start');
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
         const custodian = { accountId: 'alice', displayName: 'Alice' };
@@ -327,14 +334,20 @@ describe('requester credential disclosure at the human Action front door', () =>
         await createFrontDoorActionExecute(executor)('workflow.run.start', {
             runId: '44444444-4444-4444-8444-444444444444', source: { kind: 'inline', definition },
         }, { surface: 'ui', serverId, actionRequestId: 'confirmed-workflow-start',
-            externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } });
+            ...(targetFrom === 'origin Session' ? { defaultSessionId: originSessionId }
+                : { externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } as const }) });
         // The receiving daemon's acceptance of the bound confirmation belongs to MACHINE-CRED-GUARDS; this side
         // owns one requester prompt, carrying the disclosure, before the first mint.
         expect(prompts, JSON.stringify(prompts)).toHaveLength(1);
         expect(prompts[0]).toMatchObject({ mintsBefore: 0, preview: { requesterCredentialDisclosure: {
             disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine',
         } } });
-        expect(harness.requestsFor(mintPath).length).toBeGreaterThanOrEqual(1);
+        const mints = harness.requestsFor(mintPath);
+        expect(mints.length).toBeGreaterThanOrEqual(1);
+        // The confirmed relay goes to the reviewed Machine, with the Project the origin Session supplied.
+        expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(mints[0]!.input).envelope.target).toMatchObject({
+            kind: 'machine', machineId: 'alice-machine',
+            ...(targetFrom === 'origin Session' ? { project: { machineId: 'alice-machine', directory: '/host/repo' } } : {}) });
     });
 
     // Neighbour of the shared-Machine case: no requester sign-in leaves for the person's own Machine,

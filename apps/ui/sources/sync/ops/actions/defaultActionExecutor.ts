@@ -5990,6 +5990,23 @@ function deferActionPort<T>(create: () => T): () => T {
     return serverId ? { ...request, serverId } : input;
   };
 
+  // The Workflow owner decides a start's effective target once, before placement and review read it,
+  // so a Machine inherited from the origin Session gets the same requester review as a named one.
+  const resolveWorkflowStartTarget = async (actionId: ActionId, input: unknown, context: ActionExecutorContext):
+    Promise<ActionExecutorContext | ActionExecuteFailure> => {
+    if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || opts?.workflowAction || !readOwnedWorkflowAction) return context;
+    const start = WorkflowRunStartRequestV1Schema.safeParse(input);
+    if (!start.success) return context;
+    try {
+      return await readOwnedWorkflowAction().resolveStartContext({ actionId, input: start.data, context,
+        ...(context.signal ? { signal: context.signal } : {}) });
+    } catch (error) {
+      const failure = parseActionExecuteFailure(error);
+      if (failure) return failure;
+      throw error;
+    }
+  };
+
   // The effective-class owner decides whose Machine this is; an unconfirmed start never reaches it first.
   const isRequesterWorkflowStartTarget = async (context: ActionExecutorContext): Promise<boolean> => {
     const target = context.externalActionTarget;
@@ -6021,7 +6038,7 @@ function deferActionPort<T>(create: () => T): () => T {
 
   const executeAction = async (actionId: ActionId, input: unknown, context?: ActionExecutorContext, confirmInFlow = false) => {
     input = normalizeTerminalHomeInput(actionId, input);
-    const resolved = resolveContext(context, input, actionId);
+    let resolved = resolveContext(context, input, actionId);
     if (opts?.admittedClientActionId !== actionId && !isSessionSpawnNewActionIdV1(actionId)) {
       const unavailable = await readNewWorkFeatureAdmission(actionId, input, resolved, accountContext?.serverId ?? resolved.serverId ?? undefined,
         readAccountSettingsSnapshot);
@@ -6030,6 +6047,9 @@ function deferActionPort<T>(create: () => T): () => T {
     if (opts?.admittedClientActionId === actionId) {
       return await executor.executeAdmittedClientAction(actionId, input, resolved);
     }
+    const targeted = await resolveWorkflowStartTarget(actionId, input, resolved);
+    if ('ok' in targeted) return targeted;
+    resolved = targeted;
     const machineContext = await resolveMachineAdmissionContext(actionId, input, resolved);
     if (machineContext && 'ok' in machineContext) return machineContext;
     const result = machineContext
@@ -6086,13 +6106,16 @@ function deferActionPort<T>(create: () => T): () => T {
       readWidgetEntityMovementAdmission(readWidgetActionDeps(), ref, surface, resolveContext(context, { ref })),
     prepare: async (actionId, input, context, options) => {
       input = normalizeTerminalHomeInput(actionId, input);
-      const resolved = resolveContext(context, input, actionId);
+      let resolved = resolveContext(context, input, actionId);
       const project = (result: ActionExecuteResult) => projectVoiceApprovalGuidance(resolved, actionId, result);
       if (opts?.admittedClientActionId !== actionId && !isSessionSpawnNewActionIdV1(actionId)) {
         const unavailable = await readNewWorkFeatureAdmission(actionId, input, resolved, accountContext?.serverId ?? resolved.serverId ?? undefined,
           readAccountSettingsSnapshot);
         if (unavailable) return { kind: 'settled', result: unavailable };
       }
+      const targeted = await resolveWorkflowStartTarget(actionId, input, resolved);
+      if ('ok' in targeted) return { kind: 'settled', result: project(targeted) };
+      resolved = targeted;
       // The daemon owns implicit and explicit review for its admitted Actions.
       // Preparation must not create an app-local approval before that owner runs.
       const machineContext = await resolveMachineAdmissionContext(actionId, input, resolved);
