@@ -10296,6 +10296,7 @@ export type ActionDtoShape_2b6097e919629674 = [
         kind: 'schedule';
         schedule: ActionDtoShape_304c1cfeaced2337;
         triggerDefinitionEnvelope: null;
+        advanceRevision?: true | undefined;
         remainingOccurrences?: null | number | undefined;
         defaultApprovalProfileId?: null | string | undefined;
         overlapPolicy?: 'allow_concurrent' | 'keep_latest' | 'queue_all' | 'skip_duplicate' | undefined;
@@ -17999,6 +18000,7 @@ export type ActionDtoShape_4dc3616aa5fe9bc4 = [
     {
         kind: 'schedule';
         schedule: ActionDtoShape_304c1cfeaced2337;
+        advanceRevision?: true | undefined;
         defaultApprovalProfileId?: null | string | undefined;
         overlapPolicy?: 'allow_concurrent' | 'keep_latest' | 'queue_all' | 'skip_duplicate' | undefined;
         preflightFilter?: ActionDtoShape_0eba9cdce4f22d1a;
@@ -47474,6 +47476,7 @@ export type ActionDtoShape_cd4237a2e4d5c43b = [
         kind: 'schedule';
         schedule: ActionDtoShape_304c1cfeaced2337;
         enabled: boolean;
+        advanceRevision?: true | undefined;
         defaultApprovalProfileId?: null | string | undefined;
         overlapPolicy?: 'allow_concurrent' | 'keep_latest' | 'queue_all' | 'skip_duplicate' | undefined;
         preflightFilter?: ActionDtoShape_0eba9cdce4f22d1a;

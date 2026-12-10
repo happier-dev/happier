@@ -407,9 +407,18 @@ describe("automationCrudService (integration)", () => {
             expect(WorkflowTriggerListResultV1Schema.parse(listed.result).sets).toEqual([receipt.set]);
             expect(receipt.set).toMatchObject({ project, destinations: { targetSessionIds: [sessionA.id] },
                 context: { inlineDefinition: { defaults: { conversation: destination }, blocks: [{ execution: { conversation: destination } }] } } });
+            const copyRevision = await boundary.execute("workflow.trigger.update", {
+                automationId: receipt.set.automationId, triggerId: receipt.triggerId,
+                expectedRevision: receipt.set.revision, patch: { trigger: {
+                    kind: "schedule", schedule: request.trigger.schedule, advanceRevision: true,
+                } },
+            }, caller);
+            expect(copyRevision).toMatchObject({ ok: true, result: { triggerRevision: 1 } });
+            if (!copyRevision.ok) throw new Error(JSON.stringify(copyRevision));
+            const copyReceipt = WorkflowTriggerWriteResultV1Schema.parse(copyRevision.result);
             const subject = { kind: "session", serverId: await getOrCreateServerIdentityId(), sessionId: sessionB.id } as const;
             const updated = await boundary.execute("workflow.trigger.update", { automationId: receipt.set.automationId, triggerId: receipt.triggerId,
-                expectedRevision: receipt.set.revision, patch: { trigger: { kind: "sessionLifecycle", subject,
+                expectedRevision: copyReceipt.set.revision, patch: { trigger: { kind: "sessionLifecycle", subject,
                     events: ["parentTurnCompleted"], policy: { kind: "everyMatch" } } } }, caller);
             if (!updated.ok) throw new Error(JSON.stringify(updated));
             expect(updated).toMatchObject({ ok: true, result: { set: { project, destinations: { targetSessionIds: [sessionA.id] },

@@ -12,7 +12,7 @@ import { hashContent } from './postHash.js';
 import {
     campaignFields, cloudCredential, closed, collection, historyError, jsonValue, parts, postRefs, recordedPosts,
     recordPublication, retainedScheduledPublication, scheduledPosts, scheduledProject, scheduledPublicationClaim,
-    selectedScheduledDraft, providerOperand, selection, sha256, text, timestamp,
+    selectedScheduledDraft, selectedScheduledOutcome, providerOperand, selection, sha256, text, timestamp,
 } from './postRecords.js';
 import type { ProviderOperand } from './posting.js';
 import { provider, publish as publishImmediate, selectedAccount } from './posting.js';
@@ -329,9 +329,7 @@ async function sendSaved(
     const { signal, invokedAtMs, store } = execution;
     const activeDraft = draftRevision === undefined || row.activeDraftRevision === undefined
         || row.activeDraftRevision === draftRevision;
-    const initialOutcome = draftRevision !== undefined && row.approvedDrafts
-        ? row.approvedDrafts.find(draft => draft.triggerRevision === draftRevision)?.outcome ?? (activeDraft ? row.outcome : null)
-        : row.outcome;
+    const initialOutcome = selectedScheduledOutcome(row, draftRevision);
     const resume = retainedScheduledPublication(initialOutcome);
     let stored = row;
     let revision = saved.revision;
@@ -426,7 +424,7 @@ export async function executeHostedScheduledPost(
     if (due.triggerRevision !== undefined && !approvedDraft) throw refusal('scheduled_occurrence_mismatch');
     const selected = approvedDraft ?? row;
     if (!due.manual && execution.invokedAtMs < selected.scheduledAt) throw refusal('not_due');
-    const selectedOutcome = approvedDraft && 'outcome' in approvedDraft ? approvedDraft.outcome : row.outcome;
+    const selectedOutcome = selectedScheduledOutcome(row, due.triggerRevision);
     const resume = retainedScheduledPublication(selectedOutcome);
     const outcome = asObject(selectedOutcome);
     const canPublishRest = due.manual && (outcome.status === 'partial' || outcome.status === 'failed')
@@ -450,7 +448,7 @@ export async function fire(request: ReturnType<typeof fireInput.parse>, context:
     const approvedDraft = selectedScheduledDraft(row, caller.cause.triggerRevision);
     if (!approvedDraft) throw refusal('scheduled_occurrence_mismatch');
     if (invokedAtMs < approvedDraft.scheduledAt) throw refusal('not_due');
-    const selectedOutcome = 'outcome' in approvedDraft ? approvedDraft.outcome : row.outcome;
+    const selectedOutcome = selectedScheduledOutcome(row, caller.cause.triggerRevision);
     if (selectedOutcome != null && !retainedScheduledPublication(selectedOutcome)) {
         throw refusal('already_settled');
     }
@@ -651,6 +649,7 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
             ...(next.contentHash ? { contentHash: next.contentHash } : {}),
             ...(next.cloudCredential ? { cloudCredential: next.cloudCredential } : {}) }];
         updated = await store.put({ ...row, outcome: null, approvedDrafts }, saved.revision);
+        let activatedTriggerRevision: number | undefined;
         try {
             const nextScheduledAt = next.scheduledAt;
             const mediaHandoffs = row.siteId === undefined ? undefined : await prepareCloudMediaHandoffs(
@@ -660,12 +659,13 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
             const result = await services.actions.execute('workflow.trigger.update', {
                 automationId: automation.automationId, triggerId: trigger.id, expectedRevision: automation.revision,
                 patch: { enabled: true,
-                    ...(scheduledAt === undefined ? {} : { trigger: { kind: 'schedule' as const, schedule: { kind: 'once' as const, scheduledAt } } }),
+                    trigger: { kind: 'schedule' as const, schedule: { kind: 'once' as const, scheduledAt: nextScheduledAt }, advanceRevision: true as const },
                     ...(row.siteId === undefined ? {} : { cloudGrowth: { siteId: row.siteId, teamId: row.teamId ?? null,
                         jobKind: 'social_publish' as const, scheduledPostId, mediaHandoffs } }),
                 },
             }, { signal });
             if (isPluginActionApprovalRequestCreated(result)) throw refusal('approval_required');
+            activatedTriggerRevision = result.triggerRevision;
         } catch (error) {
             if (signal.aborted || !isPluginError(error) || isActionOutcomeUnknownErrorCodeV1(error.code)) throw error;
             try {
@@ -675,8 +675,9 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
             }
             throw error;
         }
+        if (activatedTriggerRevision !== nextTriggerRevision) throw refusal('scheduled_post_revision_conflict');
         // The trigger is already active. Keep the staged draft if this projection write fails.
-        updated = await store.put({ ...next, approvedDrafts, activeDraftRevision: nextTriggerRevision }, updated.revision);
+        updated = await store.put({ ...next, approvedDrafts, activeDraftRevision: activatedTriggerRevision }, updated.revision);
     } else {
         updated = await store.put(next, saved.revision);
     }
@@ -696,16 +697,10 @@ export async function cancelScheduled({ scheduledPostId }: { scheduledPostId: st
     const store = postStore(context, row);
     if (row.automationId === null) {
         await store.delete(saved.rowId, saved.revision);
-    } else if (row.siteId !== undefined) {
-        if (await disableAutomation(row.automationId, context)) throw refusal('approval_required');
-        if (row.outcome === null) await store.put({ ...row, outcome: { status: 'cancelled' } }, saved.revision);
     } else {
-        if (row.outcome === null) await store.put({ ...row, outcome: { status: 'cancelled' } }, saved.revision);
-        try {
-            if (await disableAutomation(row.automationId, context)) throw refusal('approval_required');
-        } catch (error) {
-            return jsonValue.parse({ scheduledPostId, cancelled: true, automationError: historyError(error) });
-        }
+        if (await disableAutomation(row.automationId, context)) throw refusal('approval_required');
+        const current = await savedPost(scheduledPostId, context);
+        if (current.value.outcome === null) await store.put({ ...current.value, outcome: { status: 'cancelled' } }, current.revision);
     }
     return { scheduledPostId, cancelled: true };
 }

@@ -1002,6 +1002,7 @@ function automationTriggerInputMatches(params: Readonly<{
     ) return false;
 
     if (requested.trigger.kind === "schedule") {
+        if (requested.trigger.advanceRevision) return false;
         const schedule = resolveTriggerDefinitionScheduleDbFields(
             requested.trigger.schedule,
         );

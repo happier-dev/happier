@@ -64,6 +64,8 @@ export const AutomationScheduleTriggerSchema = lazyZodSchema(() => z.strictObjec
   defaultApprovalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   overlapPolicy: z.optional(AutomationOverlapPolicyV1Schema),
   preflightFilter: z.optional(z.nullable(AutomationEventFilterV1Schema)),
+  /** Request a new admitted revision when a schedule's approved effect changes at the same time. */
+  advanceRevision: z.optional(z.literal(true)),
 }));
 export type AutomationScheduleTrigger = z.infer<typeof AutomationScheduleTriggerSchema>;
 

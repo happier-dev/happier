@@ -116,10 +116,18 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
             if (!current || current.revision !== input.expectedRevision) throw new PluginError({ code: 'automation_revision_conflict' });
             const set = { ...current, revision: current.revision + 1, enabled: input.patch.enabled ?? current.enabled,
                 triggers: current.triggers.map(item => item.id === input.triggerId
-                    ? { ...item, revision: item.revision + 1 } : item) };
+                    ? (() => {
+                        const nextTrigger = input.patch.trigger;
+                        const changed = nextTrigger !== undefined &&
+                            (JSON.stringify(item.schedule) !== JSON.stringify(nextTrigger.kind === 'schedule' ? nextTrigger.schedule : undefined)
+                                || (nextTrigger.kind === 'schedule' && nextTrigger.advanceRevision === true));
+                        return { ...item, ...(nextTrigger ?? {}),
+                            revision: item.revision + (changed || (input.patch.enabled !== undefined && input.patch.enabled !== item.enabled) ? 1 : 0),
+                            enabled: input.patch.enabled ?? item.enabled };
+                    })() : item) };
             automations.set(set.automationId, set);
             if (input.patch.enabled === false) activeCloudRun = false;
-            return { set };
+            return { set, triggerRevision: set.triggers.find(item => item.id === input.triggerId)?.revision };
         }
         if (id === 'workflow.trigger.run_now') {
             const input = getActionSpec(id).inputSchema.parse(raw);
@@ -372,7 +380,7 @@ describe('Social scheduled publication', () => {
         expect(fixture.calls).toHaveLength(1);
     });
 
-    it('sends a due Cloud occurrence through the saved post claim and receipt', async () => {
+    it('sends an admitted Cloud occurrence after future scheduling is cancelled', async () => {
         const fixture = harness();
         const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({ account, project, siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
             parts: [{ text: 'Ready to ship' }], scheduledAt: 2000,
@@ -401,12 +409,50 @@ describe('Social scheduled publication', () => {
         await expect(executeHostedScheduledPost({ scheduledPostId, automationId, siteId: 'site-1', scheduledFor: 2000,
             occurrenceKey: scheduledCause.occurrenceKey, teamId: 'other-team' }, execution))
             .rejects.toMatchObject({ code: 'connected_account_not_authorized' });
+        await social.actions[SOCIAL_ACTIONS.scheduledCancel].run({ scheduledPostId }, fixture.context(1999));
         await expect(executeHostedScheduledPost({ scheduledPostId, automationId, siteId: 'site-1', scheduledFor: 2000,
-            occurrenceKey: scheduledCause.occurrenceKey, teamId: null }, execution)).resolves.toMatchObject({ status: 'published' });
+            occurrenceKey: scheduledCause.occurrenceKey, teamId: null, triggerRevision: 0 }, execution)).resolves.toMatchObject({ status: 'published' });
         expect(fixture.cloudPosts.get(scheduledPostId)?.value.outcome).toMatchObject({ status: 'published' });
         await expect(executeHostedScheduledPost({ scheduledPostId, automationId, siteId: 'site-1', scheduledFor: 2000,
-            occurrenceKey: scheduledCause.occurrenceKey, teamId: null }, execution)).rejects.toMatchObject({ code: 'already_settled' });
+            occurrenceKey: scheduledCause.occurrenceKey, teamId: null, triggerRevision: 0 }, execution)).rejects.toMatchObject({ code: 'already_settled' });
         expect(fixture.calls).toHaveLength(1);
+    });
+    it('keeps an older hosted draft independent of a newer published receipt', async () => {
+        const fixture = harness();
+        const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({ account, project,
+            siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+            parts: [{ text: 'Approved A' }], scheduledAt: 2000,
+        }, fixture.context(1000));
+        const saved = fixture.cloudPosts.get(scheduledPostId)!;
+        fixture.cloudPosts.set(scheduledPostId, { revision: saved.revision + 1, value: {
+            ...saved.value, parts: [{ text: 'Approved B' }], activeDraftRevision: 1,
+            approvedDrafts: [
+                { triggerRevision: 0, parts: saved.value.parts, scheduledAt: 2000 },
+                { triggerRevision: 1, parts: [{ text: 'Approved B' }], scheduledAt: 2000,
+                    outcome: { status: 'published' } },
+            ], outcome: { status: 'published' },
+        } });
+        const execution = {
+            store: {
+                read: async (id: string) => {
+                    const row = fixture.cloudPosts.get(id);
+                    return row ? { rowId: id, ...row } : null;
+                },
+                put: async (value: Parameters<typeof fixture.store.put>[0], revision: number) => {
+                    const row = fixture.cloudPosts.get(value.id);
+                    if (!row || row.revision !== revision) throw new PluginError({ code: 'plugin_collection_conflict' });
+                    fixture.cloudPosts.set(value.id, { value, revision: revision + 1 });
+                    return { revision: revision + 1 };
+                },
+            }, signal: new AbortController().signal, invokedAtMs: 2000,
+            prepareParts: async (parts: readonly { text: string }[]) => parts.map(part => ({ text: part.text })),
+            acquireProvider: (selected: typeof account) => provider(fixture.context(2000, true), selected),
+        };
+        await expect(executeHostedScheduledPost({ scheduledPostId, automationId, siteId: 'site-1',
+            scheduledFor: 2000, occurrenceKey: scheduledCause.occurrenceKey, teamId: null, triggerRevision: 0 }, execution))
+            .resolves.toMatchObject({ status: 'published' });
+        expect(JSON.parse(String(fixture.calls.find(call => call.url.endsWith('/tweets'))?.body))).toMatchObject({ text: 'Approved A' });
+        expect(fixture.cloudPosts.get(scheduledPostId)?.value.outcome).toMatchObject({ status: 'published' });
     });
     it('settles a checkpointed Facebook video only from definitive provider evidence', async () => {
       for (const observed of [
@@ -683,19 +729,34 @@ describe('Social scheduled publication', () => {
         expect((await fixture.store.get(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
     });
 
-    it('cancels the row before disabling its trigger so an admitted occurrence cannot send', async () => {
+    it('lets an admitted occurrence finish while disabling future scheduling', async () => {
         const fixture = harness();
         const { scheduledPostId } = await schedulePost(fixture);
+        const admittedRun = fixture.context(2000, true);
         const execute = fixture.trigger.getMockImplementation()!;
         fixture.trigger.mockImplementation(async (...args) => {
             if (args[0] === 'workflow.trigger.update') {
-                await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, fixture.context(2000, true)))
-                    .rejects.toMatchObject({ code: 'already_settled' });
+                await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, admittedRun))
+                    .resolves.toMatchObject({ status: 'published' });
             }
             return execute(...args);
         });
+        await expect(social.actions['scheduled-cancel'].run({ scheduledPostId }, fixture.context(1999)))
+            .resolves.toEqual({ scheduledPostId, cancelled: true });
+        expect(fixture.calls).toHaveLength(1);
+        expect((await fixture.store.get(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
+    });
+
+    it('preserves an admitted draft that reaches Social after future scheduling is cancelled', async () => {
+        const fixture = harness();
+        const { scheduledPostId } = await schedulePost(fixture);
+        const admittedRun = fixture.context(2000, true);
         await social.actions['scheduled-cancel'].run({ scheduledPostId }, fixture.context(1999));
-        expect(fixture.calls).toHaveLength(0);
+        expect((await fixture.store.get(scheduledPostId))?.value.outcome).toMatchObject({ status: 'cancelled' });
+
+        await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, admittedRun))
+            .resolves.toMatchObject({ status: 'published' });
+        expect(fixture.calls).toHaveLength(1);
     });
 
     it('updates the same pending row and preserves the draft of an already admitted old occurrence', async () => {
@@ -707,7 +768,7 @@ describe('Social scheduled publication', () => {
             await host.invokeAction('scheduled-update', { scheduledPostId, account, parts: [{ text: 'Edited' }], scheduledAt }, fixture.context(3000));
             expect((await fixture.store.get(scheduledPostId))?.value).toMatchObject({ scheduledAt, automationId, parts: [{ text: 'Edited' }] });
             expect(fixture.trigger).toHaveBeenLastCalledWith('workflow.trigger.update', expect.objectContaining({
-                automationId, triggerId: 'schedule-trigger', patch: { enabled: true, trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt } } },
+                automationId, triggerId: 'schedule-trigger', patch: { enabled: true, trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt }, advanceRevision: true } },
             }), expect.anything());
             await social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, fixture.context(scheduledAt + 1, true));
             expect(JSON.parse(String(fixture.calls[0]?.body))).toMatchObject({ text: 'Ready to ship' });
@@ -788,15 +849,39 @@ describe('Social scheduled publication', () => {
 
     it('publishes the draft selected by an admitted schedule after a later copy edit', async () => {
         const fixture = harness();
-        const { scheduledPostId } = await schedulePost(fixture);
+        const { scheduledPostId, automationId } = await schedulePost(fixture);
         const admittedRun = fixture.context(2000, true);
         await social.actions[SOCIAL_ACTIONS.scheduledUpdate].run({ account, scheduledPostId,
             parts: [{ text: 'Edited after admission' }],
         }, fixture.context(1500));
+        const activeRevision = (await fixture.store.get(scheduledPostId))!.value.activeDraftRevision;
+        expect(activeRevision).toBe(fixture.automations.get(automationId)?.triggers[0]?.revision);
+        expect(activeRevision).toBe(1);
         await social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, admittedRun);
         const sent = fixture.calls.find(request => request.url.endsWith('/tweets'));
         expect(sent).toBeDefined();
         expect(JSON.parse(Buffer.from(sent!.body!).toString())).toMatchObject({ text: 'Ready to ship' });
+    });
+
+    it('keeps an older admitted draft independent when the newer draft publishes first', async () => {
+        const fixture = harness(() => ({ data: { id: String(fixture.calls.length) } }));
+        const { scheduledPostId } = await schedulePost(fixture);
+        await social.actions[SOCIAL_ACTIONS.scheduledUpdate].run({ account, scheduledPostId,
+            parts: [{ text: 'New approved copy' }],
+        }, fixture.context(1500));
+
+        await social.actions['post-scheduled-publish'].run({ scheduledPostId, account },
+            fixture.context(2000, true, 1, 2000));
+        await social.actions['post-scheduled-publish'].run({ scheduledPostId, account },
+            fixture.context(2001, true, 0, 2000));
+
+        const sent = fixture.calls.filter(request => request.url.endsWith('/tweets'));
+        expect(sent.map(request => JSON.parse(Buffer.from(request.body!).toString()).text))
+            .toEqual(['New approved copy', 'Ready to ship']);
+        const row = (await fixture.store.get(scheduledPostId))!.value;
+        expect(row.approvedDrafts?.map(draft => ({ revision: draft.triggerRevision,
+            status: (draft.outcome as { status?: string } | undefined)?.status })))
+            .toEqual([{ revision: 0, status: 'published' }, { revision: 1, status: 'published' }]);
     });
 
     it('posts only the remainder as replies to the original thread and merges the receipts', async () => {

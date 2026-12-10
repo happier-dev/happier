@@ -88,6 +88,15 @@ export function selectedScheduledDraft(value: ReturnType<typeof scheduledPosts.s
     return revisions.find(draft => draft.triggerRevision === triggerRevision) ?? null;
 }
 
+export function selectedScheduledOutcome(value: ReturnType<typeof scheduledPosts.schema.parse>, triggerRevision?: number) {
+    if (triggerRevision === undefined) return value.outcome;
+    if (!value.approvedDrafts) return asObject(value.outcome).status === 'cancelled' ? null : value.outcome;
+    const draft = value.approvedDrafts.find(item => item.triggerRevision === triggerRevision);
+    const outcome = draft?.outcome ?? (value.activeDraftRevision === undefined || value.activeDraftRevision === triggerRevision
+        ? value.outcome : null);
+    return asObject(outcome).status === 'cancelled' ? null : outcome;
+}
+
 export function collection(context: PluginInvocationContext) {
     return requireAccountStorage(context, {
         code: 'social_storage_unavailable', message: 'Social post history is unavailable.',

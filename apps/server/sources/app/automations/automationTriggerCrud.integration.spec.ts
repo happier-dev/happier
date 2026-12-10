@@ -298,6 +298,29 @@ describe("automation trigger-set CRUD", () => {
         });
     });
 
+    it("advances a scheduled trigger when its approved source revision changes at the same time", async () => {
+        const account = await db.account.create({
+            data: { id: `account-${randomUUID()}`, encryptionMode: "plain" },
+            select: { id: true },
+        });
+        const triggerId = automationTriggerId();
+        const original = intervalDefinition(60_000);
+        const created = await createAutomation({ accountId: account.id, input: {
+            automationId: randomUUID(), name: "Versioned publication", enabled: false,
+            executionRecipe: executionRecipe(1),
+            triggers: [{ triggerId, trigger: { ...original, enabled: true } }],
+        } });
+        const unchanged = await updateAutomationTrigger({ accountId: account.id,
+            automationId: created.id, triggerId, expectedRevision: 0, trigger: original });
+        expect(unchanged?.triggers.find(item => item.id === triggerId)?.revision).toBe(0);
+
+        const revised = await updateAutomationTrigger({ accountId: account.id,
+            automationId: created.id, triggerId, expectedRevision: 0,
+            trigger: { ...original, advanceRevision: true },
+        });
+        expect(revised?.triggers.find(item => item.id === triggerId)?.revision).toBe(1);
+    });
+
     it("rolls back the whole visible Save when a later trigger row is invalid", async () => {
         const account = await db.account.create({
             data: { id: `account-${randomUUID()}`, encryptionMode: "plain" },

@@ -83,8 +83,12 @@ revision. The identity migration keeps older rows readable without changing
 their content. An edit stages the prior and next drafts on the existing post
 row, then activates the next draft with the existing trigger update. A Run
 already admitted against the prior revision publishes that revision's draft.
+Copy edits request a new trigger revision even when the scheduled time is unchanged;
+the Social row activates only the revision returned by the Automation owner.
 Each revision has its own provider publication key and retained receipt, so
 settling an earlier Run does not consume a later approved schedule.
+Cancelling future scheduling does not replace the receipt of a Run already
+admitted against an approved draft.
 Cloud workers receive the admitted trigger revision with the existing claim;
 manual Cloud Runs use the currently selected post. Load matching 0.3 Social,
 Automation and Growth worker code before writing version 3 rows. The inspected
