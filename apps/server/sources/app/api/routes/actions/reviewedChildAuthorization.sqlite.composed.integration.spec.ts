@@ -409,6 +409,9 @@ describe('public roots through real reviewed-child packet producers', () => {
         const holder = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const f = await deploymentFixture({ machineCustodianAccountId: holder.id });
         try {
+            const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+            const outsiderToken = await auth.createToken(outsider.id, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
             const root = await f.root('deployments.deploy', f.deployInput);
             const receiptData = { environmentId: f.environment.id, targetLinkId: f.link.id,
                 operation: 'deploy', requestedByAccountId: f.account.id };
@@ -441,6 +444,14 @@ describe('public roots through real reviewed-child packet producers', () => {
                 context: f.context(root), reviewAdmitted: true, plan: { children: [{ action, role }] },
                 policies: [{ action, role, surface: 'cli' }],
                 execute: async (_input, context) => {
+                    const reviewedHeaders = await f.headers(context.externalActionExecutionAuthorization!, {
+                        effectActionId: action, method: 'POST', path, body });
+                    const outsiderAttempt = await f.resourceApp.inject({ method: 'POST', url: path, payload: body,
+                        headers: { ...reviewedHeaders, authorization: `Bearer ${outsiderToken}` } });
+                    expect(outsiderAttempt.statusCode).toBe(403);
+                    expect(await db.deployment.findUnique({ where: {
+                        environmentId_requestKey: { environmentId: f.environment.id, requestKey: input.requestKey },
+                    } })).toBeNull();
                     for (const payload of [{ ...body, restoreBackupId: crypto.randomUUID() },
                         { ...body, requestKey: `${role}:${retained.id}` },
                         { ...body, deploymentId: failed.id }]) {
