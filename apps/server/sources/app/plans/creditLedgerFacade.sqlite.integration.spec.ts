@@ -69,10 +69,30 @@ it('dates reconciled voice grants from purchase and keeps a late refund on its o
     await inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [
         { id: 'old-order', grantSeconds: 60, purchasedAt: new Date('2027-01-10T00:00:00Z'), refund: 'full' },
     ]));
-    await db.voicePackCreditEntry.update({ where: { key: 'polar:voice-pack:old-order:revoke:60' },
+    await db.voicePackCreditEntry.updateMany({ where: { polarOrderId: 'old-order', seconds: -60 },
         data: { createdAt: new Date('2027-06-02T00:00:00Z') } });
     expect(await inTx(tx => readPrepaidBalanceInTx(tx, {
         meter: 'voice_seconds', accountId: account.id }, new Date('2028-01-09T23:59:59Z')))).toBe(90);
     expect(await inTx(tx => readPrepaidBalanceInTx(tx, {
         meter: 'voice_seconds', accountId: account.id }, new Date('2028-06-01T00:00:00Z')))).toBe(0);
+});
+
+it.each([false, true])('restores a Voice purchase first seen fully refunded (legacy zero grant: %s)', async (legacy) => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const id = randomUUID();
+    const purchasedAt = new Date();
+    if (legacy) {
+        await db.voicePackCreditEntry.create({
+            data: { key: `polar:voice-pack:${id}`, accountId: account.id, polarOrderId: id, seconds: 0, createdAt: purchasedAt },
+        });
+    }
+    const reconcile = (refund: 'full' | null) => inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id,
+        [{ id, grantSeconds: 60, purchasedAt, refund }]));
+    const balance = () => inTx(tx => readPrepaidBalanceInTx(tx, { meter: 'voice_seconds', accountId: account.id }));
+    await reconcile('full');
+    expect(await balance()).toBe(0);
+    await reconcile(null);
+    expect(await balance()).toBe(60);
+    expect(await reconcile(null)).toBe(false);
+    expect(await balance()).toBe(60);
 });

@@ -20,10 +20,11 @@ export async function readKnownVoicePackOrderIds(accountId: string): Promise<rea
 export async function readVoicePackBalanceInTx(tx: Tx, accountId: string, now: Date = new Date(),
     reservations: readonly Readonly<{ seconds: number; admittedAt: Date }>[] = []) {
     const entries = await tx.voicePackCreditEntry.findMany({ where: { accountId },
-        select: { seconds: true, createdAt: true, polarOrderId: true } });
+        select: { key: true, seconds: true, createdAt: true, polarOrderId: true } });
     return prepaidLotBalance([
         ...entries.map(entry => ({ amount: entry.seconds, createdAt: entry.createdAt,
-            orderId: entry.polarOrderId })),
+            orderId: entry.polarOrderId,
+            refundAdjustment: entry.polarOrderId !== null && entry.key !== `polar:voice-pack:${entry.polarOrderId}` })),
         ...reservations.map(reservation => ({ amount: -reservation.seconds, createdAt: reservation.admittedAt,
             orderId: null })),
     ], now);
@@ -42,15 +43,15 @@ function readRevokedSeconds(grant: number, refund: NonNullable<PolarVoicePackOrd
     return Number((BigInt(grant) * BigInt(refund.refundedMinor) + amount - 1n) / amount);
 }
 
-/** Use the lifetime grant and largest verified reversal. Each immutable delta can be replayed safely. */
+/** Keep the original lot and reconcile signed deltas to the provider's current refunded principal. */
 export async function reconcileVoicePackOrdersInTx(tx: Tx, accountId: string, orders: readonly PolarVoicePackOrder[]): Promise<boolean> {
     if (orders.length === 0) return false;
     const orderIds = [...new Set(orders.map(order => order.id))];
-    const existing: Array<{ key: string; polarOrderId: string | null; seconds: number }> = [];
+    const existing: Array<{ key: string; polarOrderId: string | null; seconds: number; createdAt: Date }> = [];
     for (const chunk of portableQueryChunks({ values: orderIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         existing.push(...await tx.voicePackCreditEntry.findMany({
             where: { accountId, polarOrderId: { in: [...chunk] } },
-            select: { key: true, polarOrderId: true, seconds: true },
+            select: { key: true, polarOrderId: true, seconds: true, createdAt: true },
         }));
     }
     const recorded = new Map<string, typeof existing>();
@@ -65,20 +66,26 @@ export async function reconcileVoicePackOrdersInTx(tx: Tx, accountId: string, or
         const entries = recorded.get(order.id) ?? [];
         const key = `polar:voice-pack:${order.id}`;
         const priorGrant = entries.find(entry => entry.key === key);
-        const grant = priorGrant?.seconds ?? order.grantSeconds;
-        if (grant === null) continue;
+        const grant = priorGrant?.seconds || order.grantSeconds;
+        if (!grant) continue;
 
+        const purchaseDate = priorGrant?.createdAt ?? order.purchasedAt ?? new Date();
         if (!priorGrant) {
-            // A full reversal before the first grant seals the order against stale paid reads.
-            entriesToWrite.push({ key, accountId, polarOrderId: order.id, seconds: order.refund === "full" ? 0 : grant,
-                ...(order.purchasedAt ? { createdAt: order.purchasedAt } : {}) });
+            entriesToWrite.push({ key, accountId, polarOrderId: order.id, seconds: grant, createdAt: purchaseDate });
+        } else if (priorGrant.seconds === 0) {
+            if (order.refund === "full") continue;
+            // Legacy fully refunded purchases stored a zero grant. Reconstruct their
+            // original lot with its refund in place until the current restoring event.
+            await tx.voicePackCreditEntry.update({ where: { key }, data: { seconds: grant } });
+            entriesToWrite.push({ key: `${key}:legacy-refund`, accountId, polarOrderId: order.id,
+                seconds: -grant, createdAt: purchaseDate });
         }
-        if (order.refund !== null && (priorGrant || order.refund !== "full")) {
-            const alreadyRevoked = entries.reduce((sum, entry) => sum + Math.max(0, -entry.seconds), 0);
-            const revoked = readRevokedSeconds(grant, order.refund);
-            if (revoked > alreadyRevoked) {
-                entriesToWrite.push({ key: `${key}:revoke:${revoked}`, accountId, polarOrderId: order.id, seconds: alreadyRevoked - revoked });
-            }
+        const recordedSeconds = priorGrant ? entries.reduce((sum, entry) => sum + entry.seconds, 0) : grant;
+        const revoked = order.refund === null ? 0 : readRevokedSeconds(grant, order.refund);
+        const delta = grant - revoked - recordedSeconds;
+        if (delta !== 0) {
+            entriesToWrite.push({ key: `${key}:correction:${entries.length}`, accountId, polarOrderId: order.id,
+                seconds: delta, createdAt: !priorGrant && order.refund === "full" ? purchaseDate : new Date() });
         }
     }
     if (entriesToWrite.length === 0) return false;

@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { readVoicePackBalanceInTx, recordVoicePackDebitInTx } from "@/app/voice/voicePackLedger";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { billingRoutes } from "./registerBillingRoutes";
 
@@ -22,7 +24,8 @@ describe("Voice Pack verified Polar ingestion", () => {
             HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({ v: 1, packs: [{ minutes: 200, amountMinor: 1200, currency: "usd", polarProductId: productId }] }),
         };
         const order = {
-            id: randomUUID(), status: "paid", paid: true, product_id: productId, created_at: new Date().toISOString(), billing_reason: "purchase",
+            id: randomUUID(), status: "paid", paid: true, product_id: productId,
+            created_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(), billing_reason: "purchase",
             net_amount: 1199, applied_balance_amount: 0, refunded_amount: 0,
             metadata: { reference_id: account.id }, customer: { external_id: account.id },
         };
@@ -31,7 +34,7 @@ describe("Voice Pack verified Polar ingestion", () => {
             const url = new URL(String(input));
             if (url.pathname === `/v1/orders/${order.id}`) return Response.json(order);
             if (url.pathname === '/v1/events/') return Response.json({ items: [{
-                name: 'order.paid', source: 'system', timestamp: new Date().toISOString(), metadata: { order_id: order.id },
+                name: 'order.paid', source: 'system', timestamp: order.created_at, metadata: { order_id: order.id },
             }], pagination: { max_page: 1, total_count: 1 } });
             const items = url.pathname === "/v1/orders/" ? [order]
                 : url.pathname === "/v1/disputes/" ? [{ id: "dispute-1", order_id: order.id, status: disputeStatus }]
@@ -41,11 +44,13 @@ describe("Voice Pack verified Polar ingestion", () => {
         const app = createAuthenticatedTestApp();
         billingRoutes(app, { env, fetchImpl });
         await app.ready();
-        const balance = async () => (await db.voicePackCreditEntry.aggregate({ where: { accountId: account.id }, _sum: { seconds: true } }))._sum.seconds ?? 0;
+        const readBalance = () => inReadSnapshot(tx => readVoicePackBalanceInTx(tx, account.id));
+        const balance = async () => (await readBalance()).balance;
         const deliver = async (type: string, metadata: Record<string, unknown>, valid = true) => {
             // Deliberately stale/spoofed payment and dispute claims: only the current provider read may decide.
-            const body = JSON.stringify({ type, data: { id: order.id, order_id: order.id, status: "lost", metadata,
-                customer: { external_id: other.id } } });
+            const data = type.startsWith("refund.") ? { ...metadata, order_id: order.id }
+                : { id: order.id, order_id: order.id, status: "lost", metadata, customer: { external_id: other.id } };
+            const body = JSON.stringify({ type, data });
             const id = "event-1";
             const timestamp = String(Math.floor(Date.now() / 1000));
             const signature = createHmac("sha256", signingKey).update(`${id}.${timestamp}.${body}`).digest("base64");
@@ -58,19 +63,37 @@ describe("Voice Pack verified Polar ingestion", () => {
             expect(fetchImpl).not.toHaveBeenCalled();
             expect((await deliver("order.paid", order.metadata)).statusCode).toBe(200);
             expect(await balance()).toBe(12000);
+            const originalExpiry = (await readBalance()).nextExpiry?.at;
+            expect(originalExpiry).toBeInstanceOf(Date);
             expect((await deliver("order.paid", order.metadata)).statusCode).toBe(200);
             expect(await db.voicePackCreditEntry.count({ where: { accountId: account.id } })).toBe(1);
+            await inTx(tx => recordVoicePackDebitInTx(tx, account.id, randomUUID(), 1200,
+                new Date(new Date(order.created_at).getTime() + 60 * 60 * 1000)));
 
             order.status = "partially_refunded";
             order.refunded_amount = 301;
             expect((await deliver("order.refunded", order.metadata)).statusCode).toBe(200);
-            expect(await balance()).toBe(8987);
+            expect(await balance()).toBe(7787);
+            order.refunded_amount = 100;
+            expect((await deliver("order.refunded", order.metadata)).statusCode).toBe(200);
+            expect(await balance()).toBe(9799);
+            order.status = "refunded";
+            order.refunded_amount = 1199;
+            const refund = { id: randomUUID(), amount: 1199, currency: "usd", created_at: new Date().toISOString() };
+            expect((await deliver("refund.created", { ...refund, status: "succeeded" })).statusCode).toBe(200);
+            expect(await balance()).toBe(0);
+            order.status = "paid";
+            order.refunded_amount = 0;
+            for (let delivery = 0; delivery < 2; delivery++) {
+                expect((await deliver("refund.updated", { ...refund, status: "failed", modified_at: new Date().toISOString() })).statusCode).toBe(200);
+                expect(await readBalance()).toEqual({ balance: 10800, nextExpiry: { at: originalExpiry, amount: 10800 } });
+            }
             delete env.HAPPIER_VOICE_PACKS__CONFIG;
             disputeStatus = "lost";
             expect((await deliver("dispute.updated", {})).statusCode).toBe(200);
             expect(await balance()).toBe(0);
             expect((await deliver("dispute.updated", {})).statusCode).toBe(200);
-            expect(await db.voicePackCreditEntry.count({ where: { accountId: account.id } })).toBe(3);
+            expect(await balance()).toBe(0);
             expect(await db.voicePackCreditEntry.count({ where: { accountId: other.id } })).toBe(0);
         } finally { await app.close(); }
     });

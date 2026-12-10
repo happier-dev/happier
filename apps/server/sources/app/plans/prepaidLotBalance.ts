@@ -5,9 +5,10 @@ export interface PrepaidMovement {
     amount: number;
     createdAt: Date;
     orderId?: string | null;
+    refundAdjustment?: boolean;
 }
 
-type Lot = { remaining: number; expiresAt: Date };
+type Lot = { remaining: number; expiresAt: Date; index: number };
 type LotQueue = { lots: Lot[]; next: number };
 
 function expiryFor(purchasedAt: Date): Date {
@@ -24,9 +25,19 @@ export function prepaidLotBalance(entries: readonly PrepaidMovement[], now: Date
     const all: LotQueue = { lots: [], next: 0 };
     const byOrder = new Map<string, LotQueue>();
     for (const entry of [...entries].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()
-        || Number(b.amount > 0) - Number(a.amount > 0))) {
+        || Number(b.amount > 0 && !b.refundAdjustment) - Number(a.amount > 0 && !a.refundAdjustment))) {
+        if (entry.refundAdjustment && entry.orderId) {
+            const lot = byOrder.get(entry.orderId)?.lots[0];
+            if (lot && lot.expiresAt > entry.createdAt) {
+                // Refunds reduce the purchase itself, including any portion already spent.
+                // Restoring that purchase must leave its earlier usage and expiry in place.
+                lot.remaining += entry.amount;
+                if (lot.remaining > 0) all.next = Math.min(all.next, lot.index);
+            }
+            continue;
+        }
         if (entry.amount > 0) {
-            const lot = { remaining: entry.amount, expiresAt: expiryFor(entry.createdAt) };
+            const lot = { remaining: entry.amount, expiresAt: expiryFor(entry.createdAt), index: all.lots.length };
             all.lots.push(lot);
             if (entry.orderId) {
                 const order = byOrder.get(entry.orderId) ?? { lots: [], next: 0 };
@@ -40,7 +51,7 @@ export function prepaidLotBalance(entries: readonly PrepaidMovement[], now: Date
         let debit = -entry.amount;
         while (debit > 0 && queue.next < queue.lots.length) {
             const lot = queue.lots[queue.next]!;
-            if (lot.remaining === 0 || lot.expiresAt <= entry.createdAt) {
+            if (lot.remaining <= 0 || lot.expiresAt <= entry.createdAt) {
                 queue.next++;
                 continue;
             }
@@ -52,7 +63,7 @@ export function prepaidLotBalance(entries: readonly PrepaidMovement[], now: Date
     let balance = 0;
     let nextExpiry: { at: Date; amount: number } | null = null;
     for (const { remaining, expiresAt } of all.lots) {
-        if (remaining === 0 || expiresAt <= now) continue;
+        if (remaining <= 0 || expiresAt <= now) continue;
         balance += remaining;
         if (!nextExpiry || expiresAt < nextExpiry.at) nextExpiry = { at: expiresAt, amount: remaining };
         else if (expiresAt.getTime() === nextExpiry.at.getTime()) nextExpiry.amount += remaining;

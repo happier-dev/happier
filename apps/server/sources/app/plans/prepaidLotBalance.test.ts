@@ -32,6 +32,22 @@ it('finds the earliest expiration when leap day is clamped into February 28', ()
     });
 });
 
+it('restores a refunded lot without changing which credits were consumed while it was unavailable', () => {
+    const at = (day: number) => new Date(Date.UTC(2027, 0, day));
+    const entries: PrepaidMovement[] = [
+        { amount: 10, createdAt: at(1), orderId: 'refunded' },
+        { amount: 20, createdAt: at(2), orderId: 'other' },
+        { amount: -3, createdAt: at(3) },
+        { amount: -10, createdAt: at(4), orderId: 'refunded', refundAdjustment: true },
+        { amount: -4, createdAt: at(5) },
+        { amount: 10, createdAt: at(6), orderId: 'refunded', refundAdjustment: true },
+        { amount: -5, createdAt: at(7) },
+    ];
+    expect(prepaidLotBalance(entries, at(7))).toEqual({
+        balance: 18, nextExpiry: { at: new Date('2028-01-01T00:00:00Z'), amount: 2 },
+    });
+});
+
 it('compares lot expiry only a linear number of times across repeated debits', () => {
     const size = 1_000;
     const start = Date.UTC(2027, 0, 1);
