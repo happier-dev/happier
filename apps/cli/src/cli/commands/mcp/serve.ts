@@ -1,13 +1,14 @@
 import { assertResolvedHomeTargetIdentity } from '@happier-dev/cli-common/homeTarget';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 
-import { readFlagValue } from '@/cli/commands/shared/argvFlags';
+import { argvBeforeOptionTerminator, hasFlagValue, readFlagValue } from '@/cli/commands/shared/argvFlags';
 import { reloadConfiguration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { enableMcpStdioConsolePatch } from '@/mcp/server/mcpStdioConsolePatch';
 import {
   applyResolvedServerSelection,
+  resolveServerSelectionFromArgs,
   type EphemeralResolvedServerSelection,
 } from '@/server/serverSelection';
 
@@ -30,9 +31,19 @@ export async function runMcpServeCommand(
 
   clearServerSelectionEnvOverrides();
   reloadConfiguration();
-  if (explicitServerSelection) {
-    const target = explicitServerSelection.homeTarget;
-    await applyResolvedServerSelection(explicitServerSelection);
+  const options = argvBeforeOptionTerminator(argv);
+  let serverSelection = explicitServerSelection;
+  if (hasFlagValue(options, '--server-url')) {
+    if (serverSelection) throw new Error('Specify the MCP Home server only once');
+    const resolved = await resolveServerSelectionFromArgs([...options, '--no-persist']);
+    if (resolved.selection?.application.kind !== 'ephemeralEnv') {
+      throw new Error('--server-url requires a URL');
+    }
+    serverSelection = { ...resolved.selection, application: resolved.selection.application };
+  }
+  if (serverSelection) {
+    const target = serverSelection.homeTarget;
+    await applyResolvedServerSelection(serverSelection);
     if (target.homeServerIdentityId) {
       const snapshot = await (deps.observeServerFeaturesSnapshot ?? observeServerFeaturesSnapshot)({
         serverUrl: resolveServerHttpBaseUrl(),
@@ -47,7 +58,7 @@ export async function runMcpServeCommand(
     }
   }
 
-  const defaultSessionId = readFlagValue(argv, '--session');
+  const defaultSessionId = readFlagValue(options, '--session');
   const credentials = await deps.readStoredCredentials();
   if (!credentials) {
     throw new Error('not_authenticated');
@@ -73,12 +84,12 @@ export async function runMcpServeCommand(
         })
       : Promise.resolve(undefined),
     (async () => {
-      const target = explicitServerSelection
+      const target = serverSelection
         ? await deps.resolveLiveDaemonControlTargetForServer?.(
-            explicitServerSelection.activeServerId,
+            serverSelection.activeServerId,
           ).catch(() => null) ?? null
         : undefined;
-      const catalog = explicitServerSelection && !target
+      const catalog = serverSelection && !target
         ? { kind: 'unavailable' as const, code: 'daemon_unavailable' }
         : await deps.readDaemonPluginCatalog?.(
             { selection: 'tools', ...(target ? { target } : {}) },
@@ -100,7 +111,7 @@ export async function runMcpServeCommand(
       ? daemonCatalog.tools
       : Object.freeze([]),
     ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
-    ...(explicitServerSelection ? { daemonControlTarget } : {}),
+    ...(serverSelection ? { daemonControlTarget } : {}),
   });
 
   await deps.connectMcpStdio(mcp);

@@ -576,6 +576,39 @@ describe('happier mcp serve (env hardening)', () => {
     });
   });
 
+  it('starts a PAT server on an explicit URL with an empty CLI home', async () => {
+    await withTempDir('happier-cli-mcp-empty-pat-home-', async homeDir => {
+      process.env.HAPPIER_HOME_DIR = homeDir;
+      const serverUrl = 'http://127.0.0.1:53288';
+      const token = 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43);
+      let connected = false;
+      const fetchServerFeaturesSnapshot = vi.fn(async () => ({ status: 'unsupported', reason: 'endpoint_missing' } as const));
+      try {
+        await withCliApiToken(token, () => runMcpServeCommand(['serve', '--server-url', serverUrl], {
+          readStoredCredentials,
+          ensureMachineIdForCredentials: async () => ({ machineId: 'machine_1' }),
+          bootstrapAccountSettingsContext: async () => ({
+            source: 'none',
+            settings: accountSettingsParse({}),
+            settingsVersion: 0,
+            loadedAtMs: 0,
+            settingsSecretsReadKeys: [],
+            whenRefreshed: null,
+          }),
+          fetchServerFeaturesSnapshot,
+          connectMcpStdio: async () => { connected = true; },
+        }));
+        expect(connected).toBe(true);
+        expect(fetchServerFeaturesSnapshot).toHaveBeenCalledWith({ serverUrl, token });
+        await expect(readFile(join(homeDir, 'settings.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        disableMcpStdioConsolePatch();
+        process.env = { ...env };
+        reloadConfiguration();
+      }
+    });
+  });
+
   it('clears env server-selection overrides before fetching account settings', async () => {
     process.env.HAPPIER_SERVER_URL = 'http://attacker.example.test';
     process.env.HAPPIER_LOCAL_SERVER_URL = 'http://attacker-local.example.test';
