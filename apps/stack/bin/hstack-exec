@@ -2219,7 +2219,8 @@ EOF
         mac_test_class=0
         { [ "$heavyweight_placement_class" = validation ] || heavyweight_focused_test_class "$heavyweight_placement_class"; } && mac_test_class=1
         case "$mac_test_class:$command_class:$policy_kind" in
-          1:targeted-validation:runtime|1:full-validation:runtime|1:validation:runtime)
+          1:targeted-validation:runtime|1:full-validation:runtime|1:validation:runtime|\
+          1:targeted-validation:source-test|1:full-validation:source-test|1:validation:source-test)
             if awk -v floor="$minimum_memory_capacity_kib" -v active="$candidate_active" \
               '{memory=($17 ~ /^[0-9]+$/ ? $17 : $7); exit !($2 < $1 && memory - active * floor >= floor)}' \
               "$cache_dir/$candidate_name.telemetry" 2>/dev/null; then

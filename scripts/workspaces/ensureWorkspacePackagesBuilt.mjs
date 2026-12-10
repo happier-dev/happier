@@ -1364,9 +1364,16 @@ async function captureWorkspacePackage({ monorepoRoot, packageDir, dependencyDir
 
 
 // A workspace package receipt covers the compiler view. The host store also
-// keys on runtime dependency output identities, which can change independently.
-function sourcePackageOutputStorePath(env, { inputFingerprint, builtDependencies }) {
-  const key = createHash('sha256').update(JSON.stringify([inputFingerprint, builtDependencies])).digest('hex');
+// keys on runtime dependency output identities and normalized build mode
+// ('strict' vs 'qa-runtime'; 'source-dev' compiles identically to 'qa-runtime').
+function sharedOutputCacheBuildMode(buildMode) {
+  return buildMode === 'strict' ? 'strict' : 'qa-runtime';
+}
+
+function sourcePackageOutputStorePath(env, { inputFingerprint, builtDependencies, buildMode }) {
+  const key = createHash('sha256')
+    .update(JSON.stringify([inputFingerprint, builtDependencies, sharedOutputCacheBuildMode(buildMode)]))
+    .digest('hex');
   return join(getCanonicalHomeDirFromEnv(env), 'cache', 'workspace-package-output', key);
 }
 
@@ -1411,69 +1418,113 @@ export async function reclaimWorkspacePackageOutputs({ cacheDir, apply = false, 
   return result;
 }
 
-async function copySharedPackageOutput(source, staging, publishing, record) {
-  const parent = dirname(publishing);
-  const candidates = await readdir(parent, { withFileTypes: true });
-  const recent = [];
-  const cutoff = Date.now() - WORKSPACE_PACKAGE_OUTPUT_RETENTION_MS;
-  for (const candidate of candidates) {
-    if (!candidate.isDirectory() || !/^[a-f0-9]{64}$/.test(candidate.name) || candidate.name === basename(publishing)) continue;
-    const path = join(parent, candidate.name);
-    const info = await lstat(path).catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-      return null;
-    });
-    if (info?.isDirectory() && info.mtimeMs > cutoff) recent.push({ path, usedAt: info.mtimeMs });
+const SHARED_PACKAGE_OUTPUT_LATEST_DIR = '_latest';
+
+function sharedPackageOutputLatestPointerPath(cacheDir, packageName) {
+  const key = createHash('sha256').update(String(packageName)).digest('hex');
+  return join(cacheDir, SHARED_PACKAGE_OUTPUT_LATEST_DIR, `${key}.json`);
+}
+
+export async function readSharedPackageOutputLatestEntry(cacheDir, packageName) {
+  if (!packageName) return null;
+  const pointer = await readJson(sharedPackageOutputLatestPointerPath(cacheDir, packageName)).catch(error => {
+    if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+    return null;
+  });
+  if (pointer?.version !== 1 || pointer.packageName !== packageName
+    || typeof pointer.entry !== 'string' || !/^[a-f0-9]{64}$/.test(pointer.entry)) {
+    return null;
   }
-  recent.sort((a, b) => b.usedAt - a.usedAt);
+  return pointer.entry;
+}
+
+async function writeSharedPackageOutputLatestPointer(publishing, packageName) {
+  const entry = basename(publishing);
+  if (!packageName || !/^[a-f0-9]{64}$/.test(entry)) return;
+  await writeJsonAtomic(sharedPackageOutputLatestPointerPath(dirname(publishing), packageName), {
+    version: 1,
+    packageName,
+    entry,
+  });
+}
+
+export async function copySharedPackageOutput(source, staging, publishing, record) {
+  const parent = dirname(publishing);
   const copy = () => cp(source, staging, { recursive: true, verbatimSymlinks: true });
+  const latestEntry = await readSharedPackageOutputLatestEntry(parent, record.packageName);
+  if (!latestEntry || latestEntry === basename(publishing)) {
+    await copy();
+    return;
+  }
+  const path = join(parent, latestEntry);
+  const info = await lstat(path).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  const cutoff = Date.now() - WORKSPACE_PACKAGE_OUTPUT_RETENTION_MS;
+  if (!info?.isDirectory() || info.mtimeMs <= cutoff) {
+    await copy();
+    return;
+  }
+  const readReceipt = () => readJson(join(path, BUILD_INPUT_RECORD)).catch(error => {
+    if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+    return null;
+  });
+  if ((await readReceipt())?.packageName !== record.packageName) {
+    await copy();
+    return;
+  }
   const digests = new Map(record.outputs.map(({ path, digest }) => [path, digest]));
-  for (const { path } of recent) {
-    const readReceipt = () => readJson(join(path, BUILD_INPUT_RECORD)).catch(error => {
-      if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
-      return null;
-    });
-    if ((await readReceipt())?.packageName !== record.packageName) continue;
-    try {
-      const shared = await withWorkspaceBundleLock(async ({ assertOwned }) => {
-        const previous = await readReceipt();
-        if (previous?.packageName !== record.packageName || !Array.isArray(previous.outputs)) return false;
-        const priorDigests = new Map(previous.outputs.map(({ path, digest }) => [path, digest]));
-        let linkUnavailable = false;
-        await cp(source, staging, {
-          recursive: true,
-          verbatimSymlinks: true,
-          filter: async (from, to) => {
-            const name = relative(source, from).split(sep).join('/');
-            const digest = digests.get(name);
-            if (linkUnavailable || !digest || priorDigests.get(name) !== digest) return true;
-            const prior = join(path, name);
-            const [fromInfo, priorInfo] = await Promise.all([lstat(from), lstat(prior).catch(error => {
-              if (error.code !== 'ENOENT') throw error;
-              return null;
-            })]);
-            if (!fromInfo.isFile() || !priorInfo?.isFile() || fromInfo.mode !== priorInfo.mode
-              || readWorkspaceBuildFileDigest(prior) !== digest) return true;
-            assertOwned();
-            try {
-              await link(prior, to);
-              return false;
-            } catch (error) {
-              if (!['EXDEV', 'EPERM', 'ENOSYS', 'ENOTSUP', 'EMLINK'].includes(error.code)) throw error;
-              linkUnavailable = true;
-              process.stderr.write(`[workspace-build] package output deduplication unavailable for ${record.packageName}: ${error.code}; copying remaining output\n`);
-              return true;
-            }
-          },
-        });
-        return true;
-      }, { lockPath: path + '.lock', wait: false, env: {} });
-      if (shared) return;
-    } catch (error) {
-      if (error.code !== WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) throw error;
-    }
+  try {
+    const shared = await withWorkspaceBundleLock(async ({ assertOwned }) => {
+      const previous = await readReceipt();
+      if (previous?.packageName !== record.packageName || !Array.isArray(previous.outputs)) return false;
+      const priorDigests = new Map(previous.outputs.map(({ path, digest }) => [path, digest]));
+      let linkUnavailable = false;
+      await cp(source, staging, {
+        recursive: true,
+        verbatimSymlinks: true,
+        filter: async (from, to) => {
+          const name = relative(source, from).split(sep).join('/');
+          const digest = digests.get(name);
+          if (linkUnavailable || !digest || priorDigests.get(name) !== digest) return true;
+          const prior = join(path, name);
+          const [fromInfo, priorInfo] = await Promise.all([lstat(from), lstat(prior).catch(error => {
+            if (error.code !== 'ENOENT') throw error;
+            return null;
+          })]);
+          if (!fromInfo.isFile() || !priorInfo?.isFile() || fromInfo.mode !== priorInfo.mode
+            || readWorkspaceBuildFileDigest(prior) !== digest) return true;
+          assertOwned();
+          try {
+            await link(prior, to);
+            return false;
+          } catch (error) {
+            if (!['EXDEV', 'EPERM', 'ENOSYS', 'ENOTSUP', 'EMLINK'].includes(error.code)) throw error;
+            linkUnavailable = true;
+            process.stderr.write(`[workspace-build] package output deduplication unavailable for ${record.packageName}: ${error.code}; copying remaining output\n`);
+            return true;
+          }
+        },
+      });
+      return true;
+    }, { lockPath: path + '.lock', wait: false, env: {} });
+    if (shared) return;
+  } catch (error) {
+    if (error.code !== WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) throw error;
   }
   await copy();
+}
+
+export async function publishSharedPackageOutput(source, publishing, record, {
+  buildIntoTempThenReplaceImpl = buildIntoTempThenReplace,
+} = {}) {
+  await buildIntoTempThenReplaceImpl(publishing, staging =>
+    copySharedPackageOutput(source, staging, publishing, record), {
+    reclaimRetiredEntry: name => reclaimRetiredPackageOutput(publishing, name),
+  });
+  // Advance the O(1) latest pointer only after atomic materialization succeeds.
+  await writeSharedPackageOutputLatestPointer(publishing, record.packageName);
 }
 
 async function publishWorkspacePackageDist(distDir, build, { publicationMode = 'live', fingerprint, buildMode, packageName }) {
@@ -1558,7 +1609,7 @@ async function consumeWorkspacePackageBuildInputs({
     };
   }
 
-  if (sharedOutput && sourcePackageOutputStorePath(env, { inputFingerprint, builtDependencies }) === sharedOutput) {
+  if (sharedOutput && sourcePackageOutputStorePath(env, { inputFingerprint, builtDependencies, buildMode }) === sharedOutput) {
     const cached = await inspectWorkspacePackageOutput(packageDir, initialPackageJson, {
       env, inputFingerprint, builtDependencies, outputDir: sharedOutput, publicationMode: 'artifact', requireCompleteDigests: true,
     });
@@ -1609,7 +1660,7 @@ async function consumeWorkspacePackageBuildInputs({
   const capture = await captureWorkspacePackage({
     monorepoRoot, packageDir, dependencyDirs, includePriorOwnDist: refreshOnly || checkOnly, env,
   });
-  const shareCapturedOutput = sharedOutput && sourcePackageOutputStorePath(env, capture) === sharedOutput;
+  const shareCapturedOutput = sharedOutput && sourcePackageOutputStorePath(env, { ...capture, buildMode }) === sharedOutput;
   if (sharedOutput && !shareCapturedOutput) {
     process.stderr.write(`[workspace-build] building captured inputs for ${initialPackageJson.name} without shared output reuse\n`);
   }
@@ -1726,10 +1777,7 @@ async function consumeWorkspacePackageBuildInputs({
     await writeJsonAtomic(join(tmpDistDir, BUILD_INPUT_RECORD), record);
     publishedRecord = record;
     if (shareCapturedOutput && tmpDistDir !== distDir) {
-      await buildIntoTempThenReplace(sharedOutput, staging =>
-        copySharedPackageOutput(tmpDistDir, staging, sharedOutput, record), {
-        reclaimRetiredEntry: name => reclaimRetiredPackageOutput(sharedOutput, name),
-      });
+      await publishSharedPackageOutput(tmpDistDir, sharedOutput, record);
     }
   };
   try {
@@ -1841,9 +1889,9 @@ async function ensureWorkspacePackageBuilt(packageDir, {
   const workspaceBundleLockPath = hasBundledWorkspaceDependencies(packageJson)
     ? resolveWorkspaceBundleLockPath(monorepoRoot)
     : null;
-  const sharedOutput = buildMode === 'source-dev' && publicationMode === 'live' && !force
+  const sharedOutput = publicationMode === 'live' && !force
     && !workspaceBundleLockPath && !packageJson.scripts?.['build:ui'] && !initial.compileComplete
-    ? sourcePackageOutputStorePath(env, initial) : null;
+    ? sourcePackageOutputStorePath(env, { ...initial, buildMode }) : null;
   const locks = [...(workspaceBundleLockPath ? [workspaceBundleLockPath] : []), lockPath,
     ...(sharedOutput ? [`${sharedOutput}.lock`] : [])];
   const resources = { locks: locks.map(path => ({ path })), env, signal };
