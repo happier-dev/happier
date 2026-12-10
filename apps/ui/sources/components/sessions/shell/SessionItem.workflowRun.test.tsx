@@ -128,13 +128,14 @@ describe('SessionItem workflow body', () => {
     });
     it('does not retain another Run when a hidden recycled cell changes identity', async () => {
         const previous = storage.getState();
+        const scope = { serverId: 'server-a', accountId: 'account-a' };
         try {
-            storage.setState({ profileScope: { serverId: 'server-a', accountId: 'account-a' } });
+            storage.setState({ profileScope: scope });
             for (const [id, title] of [['run-first', 'First Run'], ['run-second', 'Second Run']]) {
                 storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
                     createWorkflowRunSummaryFixture({ id, startedBy: 'user' }),
                     { kind: 'available', value: { title } },
-                )]);
+                )], scope);
             }
             const row = (id: string) => <SessionItem kind="workflow_run" runId={id} serverId="server-a" dataActive={false} />;
             const screen = await renderScreen(row('run-first'));
@@ -147,13 +148,15 @@ describe('SessionItem workflow body', () => {
 
     it('opens its Run and freezes its exact reader while inactive, then resumes current progress', async () => {
         const previous = storage.getState();
+        const scope = { serverId: 'server-a', accountId: 'account-a' };
         const seed = (completed: number) => storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
             createWorkflowRunSummaryFixture({ id: 'run-row', state: 'failed', startedBy: 'trigger',
+                origin: { kind: 'automation', automationId: 'auto-release' },
                 revision: completed + 1, stepProgress: { completed, total: 5 } }),
             { kind: 'available', value: { title: 'Prepare the release' } },
-        )]);
+        )], scope);
         try {
-            storage.setState({ profileScope: { serverId: 'server-a', accountId: 'account-a' } });
+            storage.setState({ profileScope: scope });
             seed(2);
             // The new kind is the missing observable row behavior, not a mocked row.
             const row = (active: boolean) => <SessionItem kind="workflow_run" runId="run-row" serverId="server-a" dataActive={active} density="default" />;
@@ -161,7 +164,7 @@ describe('SessionItem workflow body', () => {
             expect(screen.findByTestId('workflow-run-row:run-row')?.props.accessibilityLabel).toContain('Prepare the release');
             expect(screen.findByTestId('workflow-run-row:run-row')?.props.accessibilityLabel).toContain('workflows.runState.failed');
             await screen.pressByTestIdAsync('workflow-run-row:run-row');
-            expect(push).toHaveBeenCalledWith('/workflows/runs/run-row?serverId=server-a');
+            expect(push).toHaveBeenCalledWith('/workflows/runs/run-row?target=occurrence&automationId=auto-release&serverId=server-a');
             const before = screen.findByTestId('workflow-run-row:run-row')!.props.accessibilityLabel;
             await act(async () => screen.tree.update(row(false)));
             act(() => seed(3));
