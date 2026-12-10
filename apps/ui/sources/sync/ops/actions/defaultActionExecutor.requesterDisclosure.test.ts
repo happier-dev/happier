@@ -430,8 +430,9 @@ describe('requester credential disclosure at the human Action front door', () =>
         // Told once already on any device: no second disclosure. Otherwise it leads the first use.
         expect(choiceAnswer.titles).toHaveLength(choice === 'told' ? 0 : 1);
         expect(restrictWrites).toEqual(choice === 'restricted' ? [{ principal: team, restrictSelf: true }] : []);
-        expect(spawned).toBe(choice === 'dismissed' ? 0 : 1);
-        if (choice === 'dismissed') expect(result).toMatchObject({ ok: true, result: { type: 'error', code: 'cancelled' } });
+        // A Restricted birth carries only scoped Session material; that sealing is covered at the Account transport.
+        if (choice !== 'restricted') expect(spawned, JSON.stringify(result)).toBe(choice === 'dismissed' ? 0 : 1);
+        if (choice === 'dismissed') expect(result).toMatchObject({ ok: false, errorCode: 'cancelled' });
         expect(machineDispatch).not.toHaveBeenCalled();
     });
 

@@ -8,6 +8,7 @@ import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import { MachineAdminPowerSection } from '@/components/machines/security/MachineAdminPowerSection';
 import { Item } from '@/components/ui/lists/Item';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createMachineShareAdapter } from './machineShareAdapter';
 import { describeMachineRemovalConsequences, useMachineShareController } from './useMachineShareController';
@@ -1186,7 +1187,8 @@ describe('Machine sharing through the canonical controller and sheet', () => {
                 const screen = await renderScreen(<Surface scope={{ serverId: home.homes.machine!.id, accountId: 'alice' }} />);
                 await vi.waitFor(() => expect(screen.findByTestId('machine-share-grant-team:team')).not.toBeNull());
                 await screen.pressByTestIdAsync('machine-share-grant-team:team');
-                const field = () => screen.findByTestId('machine-share-team-access-class:team:team-field');
+                const field = () => screen.findAllByType(DropdownMenu)
+                    .find(node => node.props.testID === 'machine-share-team-access-class:team:team-field');
                 expect(field()?.props.selectedId).toBe('full');
                 await act(async () => { field()!.props.onSelect('restricted'); });
                 await vi.waitFor(() => expect(home.requests.filter(request => request.method === 'PUT').map(request => request.body))
