@@ -284,6 +284,11 @@ describe("Team seats and checkout (SQLite integration)", () => {
         const { reconcileTeamBilling } = await import("./reconcileTeamBilling");
         await reconcileTeamBilling(team.id, { env, polar });
         expect(providerUnits).toBe(2);
+        const ownerChanges = () => db.accountChange.findMany({ where: { accountId: owner.id }, orderBy: { cursor: "asc" } });
+        const beforeReplay = await ownerChanges();
+        await reconcileTeamBilling(team.id, { env, polar });
+        expect(await ownerChanges()).toEqual(beforeReplay);
+        await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 1 });
 
         losePatchResponse = false;
         if (decision === "decline") {

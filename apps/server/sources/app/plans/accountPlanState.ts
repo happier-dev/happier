@@ -29,20 +29,23 @@ function sameDate(left: Date | null, right: Date | null): boolean {
 export async function writeTeamPlanStateInTx(
     tx: Tx,
     teamId: string,
-    next: Readonly<{ paidSeats: number; planEndsAt: Date | null; planVoiceBillingBlocked: boolean; planCancellationScheduled?: boolean }>,
+    next: Readonly<{ paidSeats?: number; planEndsAt: Date | null; planVoiceBillingBlocked: boolean; planCancellationScheduled?: boolean }>,
 ): Promise<void> {
     const current = await tx.team.findUnique({
         where: { id: teamId }, select: { paidSeats: true, planEndsAt: true, planVoiceBillingBlocked: true, planCancellationScheduled: true },
     });
-    if (!current || (current.paidSeats === next.paidSeats && sameDate(current.planEndsAt, next.planEndsAt)
-        && current.planVoiceBillingBlocked === next.planVoiceBillingBlocked
-        && (next.planCancellationScheduled === undefined || current.planCancellationScheduled === next.planCancellationScheduled))) return;
+    if (!current) return;
+    // A provider projection may leave seats with the pending admission owner.
+    const changedEntitlement = (next.paidSeats !== undefined && next.paidSeats !== current.paidSeats)
+        || !sameDate(next.planEndsAt, current.planEndsAt);
+    const changedBillingBlocked = next.planVoiceBillingBlocked !== current.planVoiceBillingBlocked;
+    const changedCancellation = next.planCancellationScheduled !== undefined
+        && next.planCancellationScheduled !== current.planCancellationScheduled;
+    if (!changedEntitlement && !changedBillingBlocked && !changedCancellation) return;
     const accounts = await tx.teamMembership.findMany({
         where: { teamId, status: "active" }, select: { accountId: true },
     });
     const accountIds = accounts.map(({ accountId }) => accountId);
-    const changedEntitlement = next.paidSeats !== current.paidSeats || !sameDate(next.planEndsAt, current.planEndsAt);
-    const changedBillingBlocked = next.planVoiceBillingBlocked !== current.planVoiceBillingBlocked;
     if (changedEntitlement) await lockAlwaysOnCapacityInTx(tx, accountIds);
     await tx.team.update({ where: { id: teamId }, data: next, select: { id: true } });
     if (changedEntitlement) await resumeParkedHomeMonitorsInTx(tx, accountIds);
