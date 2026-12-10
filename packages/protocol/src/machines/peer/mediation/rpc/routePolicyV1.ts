@@ -25,7 +25,7 @@ import { ACTION_INVOKE_ACTION_ID_V1, isExecutionRunStartActionIdV1, isMachineAge
 import { MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1, type ActionId } from '../../../../actions/actionIds.js';
 import { AGENT_SIGN_IN_PREPARE_RPC_METHOD, AGENT_SIGN_IN_STATUS_RPC_METHOD } from '../../../../daemon/agentSignInMethods.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../../../../rpc/methods.js';
-import { CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from '../../../../connect/configurationActionIdsV1.js';
+import { CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1, CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from '../../../../connect/configurationActionIdsV1.js';
 import { isApprovalDecisionReviewerBindingV1 } from '../../../../actions/externalActionBindingAuthority.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../../../bots/templates/botTemplateActionIdsV1.js';
 import { isProviderActionIdV1, readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcEffectV1 } from '../../../../providers/providerActionIdsV1.js';
@@ -1261,8 +1261,9 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
       && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)
       ? binding.actionId : null;
   }
-  if (method === CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD && binding?.actionId === CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1) {
-    // The catalog Action emits describeService on the custodian-only control carrier.
+  if (method === CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD
+    && (binding?.actionId === CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 || binding?.actionId === CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1)) {
+    // Both roots describe the service here. Revoke reuses this carrier after approval.
     return binding.accountId === binding.custodianAccountId
       && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
       && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)

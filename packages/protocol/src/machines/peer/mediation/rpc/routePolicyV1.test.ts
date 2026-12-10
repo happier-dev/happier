@@ -25,6 +25,28 @@ async function importRpcPolicy() {
 }
 
 describe('MachineRpcRoutePolicyV1', () => {
+  it('retains the connected account Revoke root only on the owned control carrier', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'revoke-root', binding: {
+      accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+      actionId: 'connectedServices.accounts.revoke', requestId: 'revoke', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+      sessionActionSource: { machineId: 'machine', installationId: 'installation' },
+      sessionActionOrigin: { v: 1, requestId: 'revoke', caller: { kind: 'session', sessionId: 'session', starterDepth: 1, turnDepth: 2 },
+        sourceTurnId: 'turn', callerPermissionMode: 'default',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } },
+    } }).binding;
+    const method = CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD;
+    const target = { machineId: 'machine', installationId: 'installation' };
+    expect(resolve(method, { ...binding, accountId: 'foreign' }, target)).toBeNull();
+    expect(resolve(method, binding, { ...target, machineId: 'another-machine' })).toBeNull();
+    expect(resolve(method, binding, { ...target, installationId: 'another-installation' })).toBeNull();
+    expect(resolve(method, { ...binding, target: { kind: 'machine', machineId: 'another-machine' } }, target)).toBeNull();
+    expect(resolve(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, binding, target)).toBeNull();
+    expect(resolve(method, { ...binding, actionId: 'connectedServices.catalog.list' }, target)).toBe('connectedServices.catalog.list');
+    expect(resolve(method, binding, target)).toBe(binding.actionId);
+  });
   it('keeps Provider preparation and verification under their exact admitted root and installation', async () => {
     const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
     const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'provider-root', binding: {

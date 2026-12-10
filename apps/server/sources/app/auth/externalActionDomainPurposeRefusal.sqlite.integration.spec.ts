@@ -10,6 +10,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import {
   MACHINE_PLAIN_DATA_KEY_MARKER,
   ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
   encodePlainMachineStoredContent,
 } from '@happier-dev/protocol';
 import {
@@ -201,6 +202,57 @@ it('admits signed Machine pet Preview preparation and keeps Add behind review', 
       .toBeNull();
     expect(await verifyPhase(`${machine.id}:${PET_DAEMON_RPC_METHODS.IMPORT_ACCOUNT_PACKAGE}`, { packagePath }))
       .toBeNull();
+  } finally {
+    await app.close();
+  }
+});
+
+it('admits the signed Session Revoke revision read only on its exact owned Machine', async () => {
+  const { account, app, homeId, keys, machine } = await createFixture();
+  try {
+    const effect = 'connectedServices.accounts.revoke';
+    const session = await db.session.create({ data: {
+      accountId: account.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain',
+    } });
+    await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: session.id, data: 'source' } });
+    const target = { kind: 'machine' as const, machineId: machine.id };
+    const installationId = machine.installationId!;
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const envelope = ExternalActionRequestEnvelopeV1Schema.parse({
+      v: 1, requestId: crypto.randomUUID(), target,
+      input: { machineId: machine.id, account: { service, accountId: 'work' }, cleanupGroupReferences: true },
+    });
+    const resolveCurrentSessionMachine = async () => machine.id;
+    const root = await auth.mintExternalActionExecutionAuthorization({
+      accountId: account.id, serverIdentityId: homeId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+      actionId: effect, machineId: machine.id, target, requestId: envelope.requestId,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      sessionActionOrigin: SessionActionRpcOriginV1Schema.parse({
+        v: 1, requestId: envelope.requestId, caller: { kind: 'session', sessionId: session.id, starterDepth: 1, turnDepth: 1 },
+        sourceTurnId: 'revoke-turn', callerPermissionMode: 'default',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      }),
+      sessionActionSource: { machineId: machine.id, installationId },
+    }, { resolveCurrentSessionMachine });
+    const params = { v: 1, machineId: machine.id, command: { operation: 'describeService', service, requiredOperation: 'credential_delete' } };
+    const method = `${machine.id}:${CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD}`;
+    const verify = async (rpcMethod: string, privateKey: Uint8Array) => {
+      const requestId = crypto.randomUUID();
+      const machineSignature = signExternalActionMachineRpcRequestV1({
+        authorizationToken: root.token, effectActionId: effect, target, installationId,
+        method: rpcMethod, requestId, params, privateKey,
+      });
+      return verifyExternalActionMachineRpcExecution(
+        { v: 1, authorization: root, effectActionId: effect, target, installationId, machineSignature },
+        { method: rpcMethod, requestId, params, resolveCurrentSessionMachine },
+      );
+    };
+    expect(await verify(`${crypto.randomUUID()}:${CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD}`, keys.secretKey)).toBeNull();
+    expect(await verify(method, tweetnacl.sign.keyPair().secretKey)).toBeNull();
+    expect(await verify(method, keys.secretKey)).toMatchObject({
+      effectActionId: effect, principal: { accountId: account.id }, target,
+      binding: { sessionActionOrigin: { caller: { kind: 'session', sessionId: session.id } } },
+    });
   } finally {
     await app.close();
   }

@@ -14,6 +14,7 @@ export const CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION = {
 export const CONNECTED_SUBSCRIPTION_PRICE_SET_ACTION_ID_V1 = 'connectedServices.subscription.price.set' as const;
 export const CONNECTED_SERVICES_SAVE_CREDENTIALS_ACTION_ID_V1 = 'connectedServices.accounts.credentials.save' as const;
 export const CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1 = 'connectedServices.accounts.list' as const;
+export const CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1 = 'connectedServices.accounts.revoke' as const;
 
 export const CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 = 'connectedServices.quota.get' as const;
 export const CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1 = 'connectedServices.quota.refresh' as const;
@@ -32,7 +33,7 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1 = [
   CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1,
   'connectedServices.accounts.testConnection',
   'connectedServices.accounts.rename',
-  'connectedServices.accounts.revoke',
+  CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1,
   'connectedServices.accounts.default.set',
   'connectedServices.accounts.purposeDefault.set',
   'connectedServices.purposes.default.set',
