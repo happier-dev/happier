@@ -155,8 +155,9 @@ describe('submitSessionDraft', () => {
         const machine = createHydratedPlainMachineFixture({ id: 'machine_1', accountId: 'alice', machine: {
             active: false, presenceProtocolVersion: 1, managedMachineRef: ref, managedInputRuntime: runtime,
         } });
-        storage.setState({ machines: { ...storage.getState().machines, [machine.id]: machine },
-            machineListByServerId: { ...storage.getState().machineListByServerId, [serverId]: [machine] } });
+        // The Machine's input runtime reaches Sync through the store's own apply path, which also feeds the
+        // per-Home records the Send Action's Machine resolver reads (a bare setState left stale records).
+        storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
         const session = installSessionActionFixture({ homes, storage, serverId, session: {
             id: sessionId, active: false, pendingVersion: 2,
             metadata: { machineId: machine.id, path: '/repo', host: 'devbox', flavor: 'claude', claudeSessionId: 'retained-session' },

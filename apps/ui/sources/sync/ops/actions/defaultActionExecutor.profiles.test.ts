@@ -431,7 +431,10 @@ describe('UI Profile Action front door', () => {
             await vi.waitFor(() => expect(settled).toMatchObject({ ok: true, result: { status: 'updated', revision: 5 } }));
             expect(f.profileMutations[0]?.settingsCleanup).toBeDefined();
             expect(f.profileRows()[0]).toMatchObject({ revision: 5, content: null });
-            expect(getStorage().getState().settingsVersion).toBe(1);
+            // The Action's own awaited cleanup read already published the cleaned Settings (version 2); only the
+            // separate post-ACK refresh read is still held, and the Action settled without waiting for it.
+            expect(getStorage().getState().settingsVersion).toBe(2);
+            expect(f.settingsAfterWrite.release).toBeDefined();
         } finally {
             f.settingsAfterWrite.pending = false;
             f.settingsAfterWrite.release?.();
@@ -499,8 +502,10 @@ describe('UI Profile Action front door', () => {
         const running = f.executor.execute('launch_profiles.save', { id: 'editable', expectedRevision: 4,
             profile: { ...definition.profile, name: 'Saved while cleaning' } }, f.context).then(result => { settled = result; });
         try {
-            await vi.waitFor(() => expect(f.historyCleanup.pending).toBe(true));
             await vi.waitFor(() => expect(settled).toMatchObject({ ok: true, result: { status: 'updated', revision: 5 } }));
+            // Only the Settings history screen reads Settings history now, so a Profile save never waits on (or even
+            // issues) that maintenance read, whatever the Home would do with it.
+            expect(f.historyCleanup.pending).toBe(false);
         } finally {
             f.historyCleanup.active = false;
             f.historyCleanup.release?.();

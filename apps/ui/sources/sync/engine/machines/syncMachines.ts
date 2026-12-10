@@ -564,6 +564,11 @@ export async function fetchAndApplyMachines(params: {
                 : readBasis;
             const merged = {
                 ...machine,
+                // The Home's Machine rows do not carry the managed input runtime; only socket updates do. A census
+                // read must not erase what a socket update already published (the retained-field rule the socket
+                // update path applies).
+                ...(machine.managedInputRuntime === undefined && presence.managedInputRuntime !== undefined
+                    ? { managedInputRuntime: presence.managedInputRuntime } : {}),
                 ...(hydratingPublishedRows ? {
                     updatedAt: Math.max(machine.updatedAt, presence.updatedAt),
                     ...(presence.metadataVersion > machine.metadataVersion
