@@ -9,14 +9,19 @@ import { db } from "@/storage/db";
 
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { enableAuthentication } from "../../utils/enableAuthentication";
+import { enableSchemaValidation } from "../../utils/enableSchemaValidation";
 import { homeGovernanceRoutes } from "./homeGovernanceRoutes";
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
-function createTestApp() {
+function createTestApp(compiler: "upstream" | "production" = "upstream") {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    if (compiler === "production") {
+        enableSchemaValidation(app);
+    } else {
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+    }
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     enableAuthentication(typed);
     homeGovernanceRoutes(typed);
@@ -67,8 +72,8 @@ afterEach(async () => {
 });
 
 describe("Home account detail (home.accounts.get)", () => {
-    it("projects the canonical profile management authority and restriction independently of Account lifecycle", async () => {
-        const app = createTestApp();
+    it.each(["upstream", "production"] as const)("projects profile management authority independently of Account lifecycle with the %s compiler", async (compiler) => {
+        const app = createTestApp(compiler);
         const owner = await createAccount("owner");
         const admin = await createAccount("admin");
         const person = await createAccount("member", "suspended");

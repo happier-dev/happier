@@ -59,7 +59,17 @@ export const AccountDisplayProfileV1BaseSchema = lazyZodSchema(() => z.strictObj
   avatarUrl: z.nullable(z.string()),
 }));
 
-export const AccountDisplayProfileV1Schema = lazyZodSchema(() => z.pipe(AccountDisplayProfileV1BaseSchema, z.transform(profile => ({ ...profile, name: readAccountNameFromLegacyProfileV1(profile) }))));
+export const AccountDisplayProfileV1Schema = lazyZodSchema(() => {
+  const normalize = (profile: z.output<typeof AccountDisplayProfileV1BaseSchema>) => ({
+    ...profile,
+    name: readAccountNameFromLegacyProfileV1(profile),
+  });
+  return z.codec(
+    AccountDisplayProfileV1BaseSchema,
+    z.extend(AccountDisplayProfileV1BaseSchema, { name: z.nullable(z.string()) }),
+    { decode: normalize, encode: normalize },
+  );
+});
 
 export type AccountDisplayProfileV1 = z.infer<typeof AccountDisplayProfileV1Schema>;
 

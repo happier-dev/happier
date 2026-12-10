@@ -8,6 +8,26 @@ import { admitResponse, enableSchemaValidation } from './enableSchemaValidation'
 import { asServerProtocolZod } from './protocolComposableZodAdapter';
 
 describe('API schema admission', () => {
+    it('projects a one-way transform nested in an optional response list', async () => {
+        const entry = lazyZodSchema(() => z.pipe(
+            z.strictObject({ label: z.string() }),
+            z.transform(({ label }) => ({ label: label.trim() })),
+        ));
+        const response = z.strictObject({ entries: z.optional(z.array(z.nullable(entry))) });
+        const app = fastify();
+        enableSchemaValidation(app);
+        app.get('/entries', { schema: { response: { 200: response } } }, async () => ({
+            entries: [null, { label: ' entry ' }],
+        }));
+        try {
+            const result = await app.inject('/entries');
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toEqual({ entries: [null, { label: 'entry' }] });
+        } finally {
+            await app.close();
+        }
+    });
+
     it('encodes an adapted Protocol response with its canonical projection and rejects invalid output', () => {
         const protocol = z.object({ name: z.string().check(z.trim(), z.minLength(1)) });
         const schema = z.object({ entry: asServerProtocolZod(protocol) });
