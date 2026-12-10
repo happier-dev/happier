@@ -18,13 +18,13 @@ describe('held Session filter facts', () => {
         const row = createSessionFixture({ metadata: { host: 'dev', path: '/repo', branch: { name: 'main' } } });
         expect(buildSessionListRowFilterFacts(row, 'home', { nowMs: 1 })).not.toHaveProperty('branch');
     });
-    it('does not broaden explicit empty Home or starter selections through ordinary-list admission', () => {
+    it('leaves the ordinary list unfiltered when Home or starter selections are empty', () => {
         const row = createSessionListRenderableSessionFixture({ metadata: { path: '/repo' } });
         const base = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' });
-        expect(matchSessionListRowLocalFilter(row, 'home', { ...base, startedBy: [] }, { nowMs: 1 })).toBe('miss');
-        expect(matchSessionListRowLocalFilter(row, 'home', { ...base, homeServerIds: [] }, { nowMs: 1 })).toBe('miss');
+        expect(matchSessionListRowLocalFilter(row, 'home', { ...base, startedBy: [] }, { nowMs: 1 })).toBe('match');
+        expect(matchSessionListRowLocalFilter(row, 'home', { ...base, homeServerIds: [] }, { nowMs: 1 })).toBe('match');
         expect(matchWorkflowRunSessionListFilter(createWorkflowRunSummaryFixture({ attentionRequired: true }), 'home',
-            { ...base, startedBy: [] })).toBe('miss');
+            { ...base, startedBy: [] })).toBe('match');
     });
     it('withholds viewer-private Project refs from keyless recipients and foreign-Home rows while accepting published keys', () => {
         const refs = ['home', 'foreign'].map(serverId => ({ id: 'checkout', serverId, machineId: 'machine',
@@ -127,13 +127,12 @@ describe('held Session filter facts', () => {
         expect(buildWorkflowRunFilterFacts(run, 'home', 'me')).not.toHaveProperty('branch');
     });
 
-    it('matches canonical Session and Run statuses including failure, hold, stopping and offline with exclusions', () => {
+    it('matches canonical Session and Run statuses including failure, hold, cancellation and offline with exclusions', () => {
         const base = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible', startedBy: ['you', 'triggers', 'agents'] });
         const cases = [
             { expected: 'failed', group: 'failed', run: createWorkflowRunSummaryFixture({ startedBy: 'trigger', state: 'failed', failureUnseen: true, attentionRequired: true }) },
             { expected: 'waiting_for_review', group: 'needs_you', run: createWorkflowRunSummaryFixture({ startedBy: 'trigger', state: 'waiting_for_review', attentionRequired: true,
                 invocationAttentionRequired: true }) },
-            { expected: 'stopping', group: 'working', run: createWorkflowRunSummaryFixture({ startedBy: 'trigger', state: 'cancelled', workflowCustodyState: 'pending' }) },
         ] as const;
         for (const { expected, group, run } of cases) {
             expect(buildWorkflowRunFilterFacts(run, 'home').status).toBe(expected);
@@ -143,6 +142,10 @@ describe('held Session filter facts', () => {
             expect(matchWorkflowRunSessionListFilter(run, 'home', { ...base, statuses: { include: statuses, exclude: [] } })).toBe('match');
             expect(matchWorkflowRunSessionListFilter(run, 'home', { ...base, statuses: { include: [], exclude: statuses } })).toBe('miss');
         }
+        const cancelled = createWorkflowRunSummaryFixture({ startedBy: 'trigger', state: 'cancelled', workflowCustodyState: 'pending' });
+        expect(buildWorkflowRunFilterFacts(cancelled, 'home')).toMatchObject({ status: 'cancelled', workStatus: { bucket: 'finished' } });
+        expect(matchWorkflowRunSessionListFilter(cancelled, 'home', { ...base, statuses: { include: ['cancelled'], exclude: [] } })).toBe('match');
+        expect(matchWorkflowRunSessionListFilter(cancelled, 'home', { ...base, statuses: { include: [], exclude: ['cancelled'] } })).toBe('miss');
         expect(matchWorkflowRunSessionListFilter(cases[1].run, 'home', { ...base, statuses: { include: ['permission_required'], exclude: [] } })).toBe('miss');
         const offline = createSessionListRenderableSessionFixture({ active: false, presence: 0, metadata: { path: '/repo' } });
         expect(buildSessionListRowFilterFacts(offline, 'home', { nowMs: 1 }).status).toBe('disconnected');

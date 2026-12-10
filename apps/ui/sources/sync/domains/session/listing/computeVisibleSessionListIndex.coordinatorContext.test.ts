@@ -15,6 +15,7 @@ describe('coordinator query context', () => {
             resolveSessionRow: (_home: string | null | undefined, id: string) => rows.get(id) ?? null,
             viewerAccountIdByServerId: new Map([['home', 'me']]), hideInactiveSessions: false,
             pinnedSessionKeysV1: [], sessionListGroupOrderV1: {}, nowMs: 20,
+            sessionListAttentionPlacementV1: 'inPlace' as const,
             presentation: { enabled: false, presentation: 'grouped' as const },
             workFilter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'],
                 startedBy: ['you', 'triggers', 'agents'], ...(surface === 'work' ? { coordinator: 'coordinator' as const } : {}) }),

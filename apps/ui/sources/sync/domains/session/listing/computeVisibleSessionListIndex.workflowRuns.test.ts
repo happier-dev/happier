@@ -455,10 +455,12 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         ]);
     });
 
-    it('Runs-only keeps their nested step Sessions, and an empty starter selection admits no Runs', () => {
+    it('keeps nested step Sessions in Runs-only and includes all starters when the selection is empty', () => {
         const rows = compute('runs').filter((item) => item.type !== 'header');
         expect(rows.map((item) => item.type === 'session' ? item.sessionId : item.runId)).toEqual(['manual', 'step', 'needs-you']);
-        expect(compute('runs', []).filter((item) => item.type !== 'header')).toEqual([]);
+        const unfiltered = compute('runs', []).filter((item) => item.type !== 'header');
+        expect(unfiltered.map((item) => item.type === 'session' ? item.sessionId : item.runId))
+            .toEqual(['manual', 'step', 'quiet-trigger', 'needs-you']);
     });
 
     it('Runs-only drops Session folders and projects that hold no Run (Workflows › Runs is not the Sessions tree)', () => {

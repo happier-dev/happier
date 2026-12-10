@@ -59,8 +59,9 @@ describe('canonical attention occurrences', () => {
         expect(admitted).toEqual([expect.objectContaining({ sessionId: 'failure', attentionPlacementReason: 'permission_required' })]);
     });
     function attention(id: string, pending = false) {
-        rows.set(id, createRow({ id, latestTurnStatus: undefined, hasUnreadMessages: !pending,
-            hasPendingPermissionRequests: pending, pendingRequestObservedAt: pending ? nowMs : null,
+        rows.set(id, createRow({ id, latestTurnStatus: undefined,
+            hasPendingPermissionRequests: pending, hasPendingUserActionRequests: !pending,
+            pendingRequestObservedAt: nowMs - 1,
             viewer: createSessionViewerFixture({ attention: {
                 needsAttention: true,
                 reasons: [pending ? 'permission_required' : 'user_action_required'],

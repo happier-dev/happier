@@ -162,7 +162,7 @@ describe('buildSessionListRowViewModels', () => {
         expect(readSessionListRowRefreshAtMs({ session: old, reminderAtMs: null }, now)).toBeNull();
         expect(readSessionListRowRefreshAtMs({ session: old, reminderAtMs: now + 500 }, now)).toBe(now + 500);
         expect(readSessionListRowRefreshAtMs({ session: old, reminderAtMs: null,
-            homeObservation: { phase: 'offline', lastSuccessAt: now - 59_000 } }, now)).toBe(now + 1_000);
+            homeObservation: { phase: 'offline', lastSuccessAt: now - 59_000 } }, now)).toBe(now + 60_000);
         const fresh = { ...old, active: true, presence: 'online' as const, activeAt: now,
             optimisticThinkingAt: now, pendingCount: 1 };
         expect(readSessionListRowRefreshAtMs({ session: fresh, reminderAtMs: null }, now))

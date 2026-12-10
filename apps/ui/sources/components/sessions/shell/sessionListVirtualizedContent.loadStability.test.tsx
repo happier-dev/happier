@@ -162,7 +162,8 @@ describe('SessionListVirtualizedContent load stability', () => {
     expect(estimate?.(SESSION_LIST_SUPPORTING_SECTIONS_NODE, 3)).toBe(0);
     expect(estimate?.(PROJECT_HEADER, 4)).toBe(
       HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingTop +
-        HAPPIER_COLLECTION_LIST_METRICS.groupLabelHeight,
+        HAPPIER_COLLECTION_LIST_METRICS.groupLabelHeight +
+        HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingBottom,
     );
     await screen.unmount();
   });
