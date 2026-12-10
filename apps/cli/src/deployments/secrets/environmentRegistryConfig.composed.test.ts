@@ -1,7 +1,7 @@
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import nacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 import { EnvironmentSecretBindingStoredReadV1Schema, EnvironmentSecretBindingV1Schema, environmentSecretBindingIdentityV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
@@ -14,6 +14,8 @@ import { createDeploymentExecEnvPortForHost } from './deploymentExecEnvPort';
 import { authorizePluginExecLaunchForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { clearDaemonRegistryConfigsAfterLock } from './environmentRegistryConfig';
 
 const seed = new Uint8Array(32).fill(43);
 const registryPassword = 'registry-custody-sentinel-a80d';
@@ -51,6 +53,42 @@ async function buildLaunchInput(baseDir: string) {
 }
 
 describe('current registry grants through operation-private Docker config custody', () => {
+    it('reclaims registry config abandoned by its daemon scope while another scope in the same home uses its own config', async () => {
+        const home = await mkdtemp(join(tmpdir(), 'happier-registry-daemon-lock-'));
+        const input = { ...await launchInput(home), registryConfigBaseDir: undefined };
+        const selectScope = (scope: string) => {
+            vi.stubEnv('HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID', scope);
+            reloadConfiguration();
+            return configuration.daemonLockFile;
+        };
+        try {
+            vi.stubEnv('HAPPIER_HOME_DIR', home);
+            const firstLock = selectScope('registry-scope-first');
+            const abandoned = await prepareEnvironmentSecretBindingsForLaunch(input);
+            const secondLock = selectScope('registry-scope-second');
+            const active = await prepareEnvironmentSecretBindingsForLaunch(input);
+            try {
+                expect(dirname(abandoned.env.DOCKER_CONFIG)).toBe(join(dirname(firstLock), 'deployment-registry'));
+                expect(dirname(active.env.DOCKER_CONFIG)).toBe(join(dirname(secondLock), 'deployment-registry'));
+                const activeConfig = join(active.env.DOCKER_CONFIG, 'config.json');
+                const activeBytes = await readFile(activeConfig, 'utf8');
+
+                // Crash leaves the directory behind without calling the launch disposer.
+                await clearDaemonRegistryConfigsAfterLock(firstLock);
+
+                await expect(stat(abandoned.env.DOCKER_CONFIG)).rejects.toMatchObject({ code: 'ENOENT' });
+                expect(await readFile(activeConfig, 'utf8')).toBe(activeBytes);
+            } finally {
+                active.dispose();
+                abandoned.dispose();
+            }
+        } finally {
+            vi.unstubAllEnvs();
+            reloadConfiguration();
+            await rm(home, { recursive: true, force: true });
+        }
+    });
+
     it.each([
         ['http://127.44.0.2:5000', '127.44.0.2:5000'],
         ['http://localhost:5000', 'localhost:5000'],

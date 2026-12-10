@@ -9,7 +9,7 @@ import { machineSecretGrantSubjectKey, type MachineSecretGrantV1 } from '@happie
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { openMachineSecretGrant, type MachineSecretGrantContentV1 } from './machineSecretGrant';
 import { configuration } from '@/configuration';
-import { createEnvironmentRegistryConfigForHost } from './environmentRegistryConfig';
+import { createEnvironmentRegistryConfigForHost, resolveDaemonRegistryConfigRoot } from './environmentRegistryConfig';
 import { createEnvironmentBackupDestinationConfigForHost } from './environmentBackupDestinationConfig';
 import type { DeploymentReferenceAddressV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { listMissingProjectSecretRequirements, type ProjectSecretReferenceEnvironmentInput } from '@/settings/secrets/secretReferenceOverlay';
@@ -261,7 +261,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
     if (registryConfigRequested) {
         try {
             registryConfig = createEnvironmentRegistryConfigForHost({
-                baseDir: input.registryConfigBaseDir ?? join(configuration.happyHomeDir, 'deployments', 'registry-configs'),
+                baseDir: input.registryConfigBaseDir ?? resolveDaemonRegistryConfigRoot(configuration.daemonLockFile),
                 registries: registryUses.map(use => ({ registryOrigin: use.registryOrigin,
                     credential: operationalValues.get(environmentSecretBindingIdentityV1(use)) ?? missing() })),
             });

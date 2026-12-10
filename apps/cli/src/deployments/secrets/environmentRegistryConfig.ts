@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/mini';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -21,6 +22,15 @@ type RegistryCredential = Readonly<{
     registryOrigin: string;
     credential: string;
 }>;
+
+export function resolveDaemonRegistryConfigRoot(daemonLockFile: string): string {
+    return join(dirname(daemonLockFile), 'deployment-registry');
+}
+
+/** Call once after acquiring the daemon lock, before admitting any registry work. */
+export async function clearDaemonRegistryConfigsAfterLock(daemonLockFile: string): Promise<void> {
+    await rm(resolveDaemonRegistryConfigRoot(daemonLockFile), { recursive: true, force: true });
+}
 
 /**
  * Docker CLI v27.5.1 AuthConfig/configfile contract: only native authentication

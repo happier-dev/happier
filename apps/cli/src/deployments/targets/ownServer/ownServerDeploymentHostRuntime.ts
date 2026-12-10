@@ -32,6 +32,7 @@ import { readPluginExecProcessCustodyForHost } from '@/plugins/runtime/invocatio
 import type { ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { resolveEnvironmentDeploymentFactForHost } from '@/deployments/secrets/deploymentFacts';
+import { resolveDaemonRegistryConfigRoot } from '@/deployments/secrets/environmentRegistryConfig';
 import { preparePreviewDomainFactForHost } from '@/deployments/previewDomainForHost';
 import type { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
 import { readEnvironmentSecretLaunchAdmissionForHost } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
@@ -259,7 +260,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                 if (repoOnlyBackup) {
                     backupRepositoryDirectory = await mkdtemp(join(tmpdir(), 'happier-backup-repo-'));
                 } else {
-                    const registryRoot = join(configuration.happyHomeDir, 'tmp', 'deployment-registry');
+                    const registryRoot = resolveDaemonRegistryConfigRoot(configuration.daemonLockFile);
                     await mkdir(registryRoot, { recursive: true, mode: 0o700 });
                     registryConfigDirectory = await mkdtemp(join(registryRoot, 'native-'));
                 }

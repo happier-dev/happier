@@ -3339,6 +3339,9 @@ loopback hosts (`localhost`, `127.0.0.0/8`, and `::1`). Binding writes and nativ
 Docker credential preparation use the same origin policy. Existing non-loopback
 HTTP bindings can still be read or removed. Native use and new or changed
 bindings for those origins return `invalid_request`.
+Each private Docker config lives under its daemon lifecycle lock's directory.
+At startup the daemon clears abandoned registry configs after acquiring that
+lock. Separate daemon scopes in the same CLI home retain their own configs.
 
 When no eligible recorded registry variant is available, the native owner can
 consume an exact receipt-owned single-platform archive. Its holder is recorded

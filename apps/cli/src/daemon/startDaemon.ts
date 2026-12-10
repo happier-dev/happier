@@ -203,6 +203,7 @@ import { DaemonOwnershipConflictError } from '@/daemon/ownership/DaemonOwnership
 import { resolveDaemonOwnershipConflictExitCode } from '@/daemon/ownership/resolveDaemonOwnershipConflictExitCode';
 import type { startDaemonSessionControlRuntime as StartDaemonSessionControlRuntime } from './startup/startDaemonSessionControlRuntime';
 import { prepareDaemonBootstrapContext } from './startup/prepareDaemonBootstrapContext';
+import { clearDaemonRegistryConfigsAfterLock } from '@/deployments/secrets/environmentRegistryConfig';
 import { createDaemonMachineBootstrapRuntime } from './startup/createDaemonMachineBootstrapRuntime';
 import { LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import { listOwnServerTemporaryDomainRoutesForHost } from '@/deployments/targets/ownServer/ownServerTemporaryDomainRoutes';
@@ -685,6 +686,11 @@ export async function startDaemon(
     const readDaemonHomeServerHttpBaseUrl = captureServerHttpBaseUrl();
     daemonLockHandle = bootstrapContext.daemonLockHandle;
     approvalRecovery = bootstrapContext.approvalRecovery;
+    try {
+      await clearDaemonRegistryConfigsAfterLock(configuration.daemonLockFile);
+    } catch {
+      logger.warn('[DAEMON RUN] Could not clear abandoned deployment registry configs for this daemon');
+    }
     const credentials = bootstrapContext.credentials;
     const api = bootstrapContext.api;
     // Authentication can establish a descriptor for a credential-seeded or
