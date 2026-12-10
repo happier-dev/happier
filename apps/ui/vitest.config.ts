@@ -1,5 +1,6 @@
 import { defineConfig } from 'vitest/config'
 import { createVitestExpoRouterAliases } from '../../scripts/testing/vitestExpoRouterAliases'
+import { createVitestGestureHandlerAliases } from '../../scripts/testing/vitestGestureHandlerAliases'
 import { createVitestWorkletsAliases, vitestWorkletsInlineDependencies } from '../../scripts/testing/vitestWorkletsAliases'
 import { dirname, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -253,8 +254,7 @@ export default defineConfig({
             // Keep composed suites on the real SDK while ordinary units use setup's mock.
             ...createVitestExpoRouterAliases(resolve('./sources/dev'), true),
             // `react-native-gesture-handler` imports React Native internals (Flow syntax) in node.
-            { find: /^react-native-gesture-handler\/ReanimatedSwipeable$/, replacement: resolve('./sources/dev/reactNativeReanimatedSwipeableStub.ts') },
-            { find: 'react-native-gesture-handler', replacement: resolve('./sources/dev/reactNativeGestureHandlerStub.ts') },
+            ...createVitestGestureHandlerAliases(resolve('./sources/dev')),
             // `react-native-webview` depends on RN native modules and internals.
             { find: /^react-native-webview$/, replacement: resolve('./sources/dev/reactNativeWebviewStub.ts') },
             // Some dependencies accidentally pull in `expo` (which expects bundler-only runtime modules).

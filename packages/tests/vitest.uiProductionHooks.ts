@@ -1,5 +1,6 @@
 import { statSync } from 'node:fs';
 import { createVitestExpoRouterAliases } from '../../scripts/testing/vitestExpoRouterAliases';
+import { createVitestGestureHandlerAliases } from '../../scripts/testing/vitestGestureHandlerAliases';
 import { createVitestWorkletsAliases, vitestWorkletsInlineDependencies } from '../../scripts/testing/vitestWorkletsAliases';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -245,7 +246,7 @@ export function createUiProductionHooksVitestConfig(): UserConfig {
         { find: 'expo-localization', replacement: uiDev('expoLocalizationStub.ts') },
         { find: 'expo-video', replacement: uiDev('expoVideoStub.ts') },
         ...createVitestExpoRouterAliases(uiDev('')),
-        { find: 'react-native-gesture-handler', replacement: uiDev('reactNativeGestureHandlerStub.ts') },
+        ...createVitestGestureHandlerAliases(uiDev('')),
         { find: 'react-native-webview', replacement: uiDev('reactNativeWebviewStub.ts') },
         { find: /^expo$/, replacement: uiDev('expoStub.ts') },
         { find: 'expo-notifications', replacement: uiDev('expoNotificationsStub.ts') },
