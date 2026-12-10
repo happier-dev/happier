@@ -672,10 +672,11 @@ export async function retainArtifactBodyRevisionInTx(tx: Tx, input: Readonly<{
         return;
     }
     const retained = await tx.artifactRevision.findMany({ where: { artifactId: input.artifactId },
-        orderBy: { bodyVersion: "desc" }, take: revisionRetentionCount, select: { bodyVersion: true } });
+        orderBy: { bodyVersion: "desc" }, take: revisionRetentionCount + 1, select: { bodyVersion: true } });
+    if (retained.length <= revisionRetentionCount) return;
     await deleteArtifactRevisionsOutsideKeepSetInTx(tx, input.artifactId, [
         ...pinnedBodyVersions,
-        ...retained.map(row => row.bodyVersion),
+        ...retained.slice(0, revisionRetentionCount).map(row => row.bodyVersion),
     ]);
 }
 

@@ -5705,22 +5705,19 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         ...admittedDisplay,
         ...(params.mode === 'shared_editor' && previousDisplay?.owner ? { owner: previousDisplay.owner } : {}),
     }) : null;
+    const metadataChanged = current.metadata !== params.sharedMetadata.ciphertext;
+    const displayProjectionChanged = current.displayProjectionV1 !== nextDisplayProjectionV1;
     const usageTimingV1 = nextSessionUsageTiming({ current: current.usageTimingV1, supplied: params.usageTimingV1,
-        metadataWritten: true, metadataChanged: current.metadata !== params.sharedMetadata.ciphertext || ownerMetadataChanged,
+        metadataWritten: true, metadataChanged: metadataChanged || ownerMetadataChanged,
         agentStateWritten: params.mode !== 'shared_editor', agentStateChanged, sharedEditor: params.mode === 'shared_editor' });
     const updateData = params.mode !== "shared_editor"
         ? {
             usageTimingV1,
-            displayProjectionV1: nextDisplayProjectionV1,
-            metadata: params.sharedMetadata.ciphertext,
+            ...(displayProjectionChanged ? { displayProjectionV1: nextDisplayProjectionV1 } : {}),
+            ...(metadataChanged ? { metadata: params.sharedMetadata.ciphertext } : {}),
             metadataVersion: nextMetadataVersion,
-            ownerMetadata:
-                JSON.stringify(
-                    params.ownerMetadata,
-                ),
-            metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
-            agentState: params.agentState.ciphertext,
-            agentStateVersion: nextAgentStateVersion,
+            ...(ownerMetadataChanged ? { ownerMetadata: JSON.stringify(params.ownerMetadata) } : {}),
+            ...(agentStateChanged ? { agentState: params.agentState.ciphertext, agentStateVersion: nextAgentStateVersion } : {}),
             ...(params.mode === "owner" && params.projectKey !== undefined
                 ? { projectKey: params.projectKey, projectKeyNone: params.projectKey === null } : {}),
             ...(params.mode === "owner" && params.workspaceId !== undefined
@@ -5732,8 +5729,8 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         }
         : {
             usageTimingV1,
-            displayProjectionV1: nextDisplayProjectionV1,
-            metadata: params.sharedMetadata.ciphertext,
+            ...(displayProjectionChanged ? { displayProjectionV1: nextDisplayProjectionV1 } : {}),
+            ...(metadataChanged ? { metadata: params.sharedMetadata.ciphertext } : {}),
             metadataVersion: nextMetadataVersion,
             ...sharedConfirmationSummary,
         };
@@ -5765,9 +5762,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         metadataVersion: nextMetadataVersion,
         metadata: params.sharedMetadata.ciphertext,
         ownerMetadata: params.mode !== "shared_editor"
-            ? JSON.stringify(
-                params.ownerMetadata,
-            )
+            ? (ownerMetadataChanged ? JSON.stringify(params.ownerMetadata) : current.ownerMetadata)
             : current.ownerMetadata,
         agentStateVersion: nextAgentStateVersion,
         agentState: params.mode !== "shared_editor"

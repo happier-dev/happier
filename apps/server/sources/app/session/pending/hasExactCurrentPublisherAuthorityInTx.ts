@@ -1,6 +1,6 @@
 import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
 import type { CurrentSessionPublisherAuthority } from "@/app/presence/sessionPublisherPresence";
-import type { Tx } from "@/storage/inTx";
+import { getTransactionContext, type Tx } from "@/storage/inTx";
 import {
     acquireSessionAccountCursorLocksInTx,
     sessionAccountCursorLocksHoldSessionRows,
@@ -122,8 +122,10 @@ export async function fenceExactCurrentPublisherAuthorityInTx(
         return false;
     }
     // The cursor locks above already hold this Session row where the dialect has row
-    // locks, so the read is the fence. SQLite's guarded update is its writer lock.
-    if (sessionAccountCursorLocksHoldSessionRows()) return true;
+    // locks, so the read is the fence. On SQLite, a write inTx() already opens with
+    // BEGIN IMMEDIATE and owns the single-writer lock without a no-op UPDATE.
+    const txContext = getTransactionContext(tx, { optional: true });
+    if (sessionAccountCursorLocksHoldSessionRows() || (txContext && !txContext.readOnly)) return true;
     const fenced = await tx.session.updateMany({
         where: {
             id: sessionId,

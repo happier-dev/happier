@@ -31,8 +31,12 @@ export async function recordMachineAliveInTx(
     // manufacture a recovery after that wait; future stored facts never regress.
     if (!current || !Number.isFinite(params.timestamp)
         || params.timestamp + resolvePresenceTimeoutConfig().machineTimeoutMs <= Date.now()
-        || params.timestamp < current.lastActiveAt.getTime()
-        || (!current.presencePersisted && await persistMachinePresence(tx, params) !== 1)) return null;
+        || params.timestamp < current.lastActiveAt.getTime()) return null;
+    const presenceAlreadyCurrent = !current.wasOffline
+        && params.timestamp === current.lastActiveAt.getTime()
+        && params.managedActivity === undefined;
+    if (!current.presencePersisted && !presenceAlreadyCurrent
+        && await persistMachinePresence(tx, params) !== 1) return null;
     if (current.wasOffline) await retainMachinePresenceTransitionInTx(tx, {
         machineId: params.machineId, active: true, occurredAt: params.timestamp,
         recipientAccountIds: current.recipientAccountIds,

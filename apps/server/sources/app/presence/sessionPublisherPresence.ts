@@ -19,7 +19,7 @@ import { readCurrentSessionInputMachineTargetInTx, readRetainedCommittedSessionI
 import { readMachineAccessKeySessionBindingsInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { getDbProviderFromEnv } from "@/storage/db";
+import { db, getDbProviderFromEnv } from "@/storage/db";
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { sessionRecipientPublicationResult, type SessionRecipientPublicationResult } from "@/app/session/changeTracking/sessionRecipientPublicationResult";
@@ -87,6 +87,54 @@ type InstalledMachineTerminalCustody = Readonly<{ installationId: string; requir
  * write the row concurrently; MySQL takes its exclusive row lock; SQLite's
  * single writer already serializes the transaction.
  */
+async function touchActiveSessionPublisherFence(params: Readonly<{
+    sessionId: string;
+    expectedFence: Date;
+    publisherGeneration: bigint;
+    committedFence: Date;
+}>): Promise<number> {
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+    if (dialect === "postgres") {
+        const expectedUtc = params.expectedFence.toISOString();
+        const nextUtc = params.committedFence.toISOString();
+        return await db.$executeRaw`
+            UPDATE "Session"
+            SET "lastActiveAt" = CAST(${nextUtc} AS timestamp),
+                "publisherGenerationLastActiveAt" = CAST(${nextUtc} AS timestamp)
+            WHERE "id" = ${params.sessionId}
+                AND "active" = true
+                AND "archivedAt" IS NULL
+                AND "lastActiveAt" = CAST(${expectedUtc} AS timestamp)
+                AND "publisherGeneration" = ${params.publisherGeneration}
+                AND "publisherGenerationLastActiveAt" = CAST(${expectedUtc} AS timestamp)
+        `;
+    }
+    if (dialect === "mysql") {
+        return await db.$executeRaw`
+            UPDATE \`Session\`
+            SET \`lastActiveAt\` = ${params.committedFence},
+                \`publisherGenerationLastActiveAt\` = ${params.committedFence}
+            WHERE \`id\` = ${params.sessionId}
+                AND \`active\` = true
+                AND \`archivedAt\` IS NULL
+                AND \`lastActiveAt\` = ${params.expectedFence}
+                AND \`publisherGeneration\` = ${params.publisherGeneration}
+                AND \`publisherGenerationLastActiveAt\` = ${params.expectedFence}
+        `;
+    }
+    return await db.$executeRaw`
+        UPDATE "Session"
+        SET "lastActiveAt" = ${params.committedFence},
+            "publisherGenerationLastActiveAt" = ${params.committedFence}
+        WHERE "id" = ${params.sessionId}
+            AND "active" = true
+            AND "archivedAt" IS NULL
+            AND "lastActiveAt" = ${params.expectedFence}
+            AND "publisherGeneration" = ${params.publisherGeneration}
+            AND "publisherGenerationLastActiveAt" = ${params.expectedFence}
+    `;
+}
+
 async function lockSessionRowInTx(tx: Tx, sessionId: string): Promise<void> {
     const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
     if (provider === "postgres") {
@@ -948,6 +996,36 @@ export function createSessionPublisherPresence(options: Readonly<{
             if (params.observedAt && params.observedAt.getTime() <= registration.committedFence.getTime()) {
                 return { status: "stale_observation" };
             }
+            const observationTime = (params.observedAt ?? now()).getTime();
+            if (typeof db.$executeRaw === "function") {
+                const fastCommittedFence = new Date(Math.max(observationTime, registration.committedFence.getTime() + 1));
+                const updated = await touchActiveSessionPublisherFence({
+                    sessionId: registration.binding.sessionId,
+                    expectedFence: registration.committedFence,
+                    publisherGeneration: registration.publisherGeneration,
+                    committedFence: fastCommittedFence,
+                });
+                if (updated === 1) {
+                    schedulePresenceDeadline({
+                        kind: "session",
+                        accountId: registration.binding.accountId,
+                        id: registration.binding.sessionId,
+                        activeAt: fastCommittedFence.getTime(),
+                    });
+                    rememberRegistration(params.socket, {
+                        binding: registration.binding,
+                        committedFence: fastCommittedFence,
+                        publisherGeneration: registration.publisherGeneration,
+                    });
+                    return sessionRecipientPublicationResult({
+                        status: "touched",
+                        committedFence: fastCommittedFence,
+                        activeAt: fastCommittedFence,
+                        recipientCursors: [],
+                        badgeAttentionChanged: false,
+                    });
+                }
+            }
             const result = await inTx(async (tx): Promise<PresenceInTxResult<TouchSessionPublisherResult>> => {
                 // The Session row lock precedes the read: the guarded write below
                 // retains the read content clock, so it must be the committed one.
@@ -993,7 +1071,7 @@ export function createSessionPublisherPresence(options: Readonly<{
                 ) {
                     return { status: "superseded" };
                 }
-                const committedFence = new Date(Math.max((params.observedAt ?? now()).getTime(), session.lastActiveAt.getTime() + 1));
+                const committedFence = new Date(Math.max(observationTime, session.lastActiveAt.getTime() + 1));
                 const updated = await tx.session.updateMany({
                     where: {
                         id: registration.binding.sessionId,

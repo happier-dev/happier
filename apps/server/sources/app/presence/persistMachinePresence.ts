@@ -56,7 +56,7 @@ export async function persistMachinePresence(
         // are timestamptz; assigning/comparing them would apply the session zone.
         const utcObservation = lastActiveAt.toISOString();
         return await tx.$executeRaw`
-            UPDATE "Machine" SET "lastActiveAt" = CAST(${utcObservation} AS timestamp), "active" = true
+            UPDATE "Machine" SET "lastActiveAt" = CAST(${utcObservation} AS timestamp)${currentPublisher ? prismaRuntime.empty : prismaRuntime.sql`, "active" = true`}
                 ${presence.managedActivity === undefined ? prismaRuntime.empty : prismaRuntime.sql`,
                     "managedActivityIdleSince" = CASE WHEN ${activityKind} = 'idle'
                         AND "managedActivityKind" = 'idle' AND "managedActivityIdleSince" IS NOT NULL
@@ -71,7 +71,7 @@ export async function persistMachinePresence(
         `;
     } else if (dialect === 'mysql') {
         return await tx.$executeRaw`
-            UPDATE \`Machine\` SET \`lastActiveAt\` = ${lastActiveAt}, \`active\` = true
+            UPDATE \`Machine\` SET \`lastActiveAt\` = ${lastActiveAt}${currentPublisher ? prismaRuntime.empty : prismaRuntime.sql`, \`active\` = true`}
                 ${presence.managedActivity === undefined ? prismaRuntime.empty : prismaRuntime.sql`,
                     \`managedActivityIdleSince\` = CASE WHEN ${activityKind} = 'idle'
                         AND \`managedActivityKind\` = 'idle' AND \`managedActivityIdleSince\` IS NOT NULL
@@ -85,7 +85,7 @@ export async function persistMachinePresence(
         `;
     } else {
         return await tx.$executeRaw`
-            UPDATE "Machine" SET "lastActiveAt" = ${lastActiveAt}, "active" = true
+            UPDATE "Machine" SET "lastActiveAt" = ${lastActiveAt}${currentPublisher ? prismaRuntime.empty : prismaRuntime.sql`, "active" = true`}
                 ${presence.managedActivity === undefined ? prismaRuntime.empty : prismaRuntime.sql`,
                     "managedActivityIdleSince" = CASE WHEN ${activityKind} = 'idle'
                         AND "managedActivityKind" = 'idle' AND "managedActivityIdleSince" IS NOT NULL

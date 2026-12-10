@@ -132,7 +132,7 @@ export async function settleCloudGrowthOccurrenceUsageInTx(
     // The terminal Run keeps this bounded charge receipt for a worker aborted after the last heartbeat.
     if (!crawl) await tx.automationRun.update({ where: { id: runId }, data: {
         cloudGrowthUsageReservation: prismaRuntime.DbNull,
-    } });
+    }, select: { id: true } });
 }
 
 /** Account erasure already holds the exclusive Account fence, ahead of the FK cascade. */
