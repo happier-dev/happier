@@ -144,7 +144,7 @@ it.each(['account', 'approval'])('%s Settings resumes exact Home authentication 
     await screen.pressByTestIdAsync('restore-manual-submit');
     await vi.waitFor(async () => expect(await TokenStorage.getCredentialsForServerUrl(fixture.home.canonicalServerUrl,
         { serverId: fixture.home.homeServerIdentityId })).toEqual({ token: fixture.token, secret: 'A'.repeat(43), custody: 'historical' }));
-    expect(screen.findByTestId('restore-manual-secret-input')).toBeNull();
+    await vi.waitFor(() => expect(screen?.findByTestId('restore-manual-secret-input')).toBeNull());
     expect(getActiveServerId()).toBe(activeHomeA);
     expect(boundary.request.mock.calls.filter(([, path]) => path.includes('/login-assertion'))).toHaveLength(requestsBeforeAuth);
 });
