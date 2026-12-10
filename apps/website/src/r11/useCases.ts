@@ -360,7 +360,7 @@ export const USE_CASES: UseCaseRecord[] = [
         stepsTitle: 'From invite to offboarding.',
         stepsLede: 'Jordan Lee joins the Payments v2 rollout for three weeks. Each grant is separate, so each one comes off on its own.',
         metaTitle: 'Happier for Engineering Teams · Contractor Access',
-        metaDescription: 'Invite a contractor under a Team role, share a session with steer access, grant a credential they can use but not read, approve their requests, and remove each grant when the work ends.',
+        metaDescription: 'Invite a contractor under a Team role, share a session to steer, grant a credential they can use but not read, and remove each grant when the work ends.',
         ogTitle: 'Give a contractor the access a task needs',
         ogDescription: 'Team roles, steer access, brokered credentials, separate approvals, and offboarding recorded in Home Activity.',
         steps: [
@@ -741,7 +741,7 @@ export const USE_CASES: UseCaseRecord[] = [
         stepsTitle: 'From a remote folder to an applied change.',
         stepsLede: 'A training service on a GPU box, worked on from your laptop or any signed-in device.',
         metaTitle: 'Remote Development on SSH, Coder and GPU Boxes · Happier',
-        metaDescription: 'Attach an existing SSH or Coder checkout, choose where the session runs, open the remote service in Happier Browser Preview, and review the diff before applying it.',
+        metaDescription: 'Attach an SSH or Coder checkout, choose where the session runs, open the remote service in Browser Preview, and review the diff before applying it.',
         ogTitle: 'Work on an existing remote checkout',
         ogDescription: 'SSH and Coder checkouts, Machine pools and Dev Containers, Browser Preview, and a review before anything is applied.',
         steps: [
@@ -1059,7 +1059,7 @@ export const USE_CASES: UseCaseRecord[] = [
         stepsTitle: 'From a fresh server to managed access.',
         stepsLede: 'A platform team runs its own Home. Each step is something an operator does once, then checks in Home Activity.',
         metaTitle: 'Self-Hosted Happier · Your Own Home | Happier',
-        metaDescription: 'Run your own MIT-licensed Home with one command or Kubernetes manifests, connect devices, pair with QR, and manage access in Home Activity. Post-quantum by default.',
+        metaDescription: 'Run your own MIT-licensed Home with one command or Kubernetes, pair devices with a QR code, and manage access in Home Activity. Post-quantum by default.',
         ogTitle: 'Connect your own Home and manage access',
         ogDescription: 'An MIT-licensed Home on your servers, end-to-end encrypted and post-quantum by default, with device pairing and Home Activity.',
         steps: [
@@ -1429,7 +1429,7 @@ export const USE_CASES: UseCaseRecord[] = [
         stepsTitle: 'One launch, from the template to the next change.',
         stepsLede: 'Northwind, a coffee roaster, launches its winter blends: the page and its design system, the release, the crawl, the posts, the numbers, and what the next session starts with.',
         metaTitle: 'Happier for Marketing · Launch, Measure and Revise',
-        metaDescription: 'Launch a page using your brand rules, ship it with a coding session, check the crawl after the release, approve posts, and revise from the signup funnel and search results.',
+        metaDescription: 'Launch a page with your brand rules, ship it with a coding session, check the crawl after release, approve posts, and revise from the funnel and search.',
         ogTitle: 'Launch a page and use the evidence to revise it',
         ogDescription: 'Design, ship, crawl, post and measure a launch in one Project. Every post and every fix waits for your approval.',
         steps: [
@@ -1650,7 +1650,7 @@ export const USE_CASES: UseCaseRecord[] = [
         stepsTitle: 'From one running session to a coordinated Project.',
         stepsLede: 'Start from a session that already knows the work. Nothing restarts, and every worker keeps its machine and transcript.',
         metaTitle: 'Make a Session Your Project Coordinator · Happier',
-        metaDescription: 'Make an existing session the coordinator, put workers under it, route routine worker questions through the lead, and keep decisions and tool approvals with you.',
+        metaDescription: 'Make an existing session the coordinator, put workers under it, let the lead answer routine questions, and keep decisions and tool approvals with you.',
         ogTitle: 'Make an existing session your project coordinator',
         ogDescription: 'Make coordinator, Put under and roles: the lead answers routine worker questions while decisions and tool approvals stay with you.',
         steps: [
@@ -1827,7 +1827,7 @@ export const USE_CASES: UseCaseRecord[] = [
         stepsTitle: 'Set it up once. Every session starts from it.',
         stepsLede: 'Associated sessions receive the context you attach and allow. Access, scope and budget decide what each one reads.',
         metaTitle: 'Project Context for Every Coding Session · Happier',
-        metaDescription: 'Save a brand kit, design system, SEO kit and Project Memory once. Every associated coding session starts with the Project Context it can access, in your order and budget.',
+        metaDescription: 'Save a brand kit, design system, SEO kit and Project Memory once. Every associated session starts with the context it can access, in your order and budget.',
         ogTitle: 'Give every associated session a project starting point',
         ogDescription: 'Brand kit, design system, SEO kit and Project Memory saved once, with order, budget and separate document access.',
         steps: [
@@ -2222,7 +2222,7 @@ export const USE_CASES: UseCaseRecord[] = [
         stepsTitle: 'From a Figma file to a reviewed preview.',
         stepsLede: 'Northwind’s winter launch page, from the imported frames to the pull request that ships them.',
         metaTitle: 'Design to Code with Agents · Happier',
-        metaDescription: 'Import a Figma design, choose the responsive layout using your brand rules, hand the frame and design system to a coding session, and review the rendered page before you publish.',
+        metaDescription: 'Import a Figma design, pick the layout with your brand rules, hand the frame and design system to a coding session, and review the page before you publish.',
         ogTitle: 'Turn a design into a verified responsive PR',
         ogDescription: 'Import, choose the responsive layout using your brand rules, hand off to a coding session, and check the rendered page before the preview ships.',
         steps: [
@@ -2387,7 +2387,7 @@ export const USE_CASES: UseCaseRecord[] = [
         stepsTitle: 'One round of client feedback.',
         stepsLede: 'Northwind’s launch page and its content process, from the saved revision to the refreshed link.',
         metaTitle: 'Client Review Without Sign-up · Happier',
-        metaDescription: 'Publish frozen revisions of designs, Markdown documents and Workflow maps. Clients comment without an account; you apply the change and refresh the same link.',
+        metaDescription: 'Publish frozen revisions of designs, documents and Workflow maps. Clients comment without an account; you apply the change and refresh the same link.',
         ogTitle: 'Get client feedback without making them sign up',
         ogDescription: 'Frozen links for designs, documents and Workflow maps, with comments that come back to your Inbox.',
         steps: [
