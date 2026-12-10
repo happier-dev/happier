@@ -87,10 +87,10 @@ export function NativeCloudControllerReadiness(props: AgentCloudControllerProps 
                         : t(`newSession.codexCloud.${status}`);
     return (
         <View testID={props.testID} style={styles.section}>
-            <Text variant="meta" accessibilityLiveRegion="polite">{statusLabel}</Text>
-            {props.payerLabel ? <Text variant="meta">{props.payerLabel}</Text> : null}
+            <Text variant="meta" style={styles.copy} accessibilityLiveRegion="polite">{statusLabel}</Text>
+            {props.payerLabel ? <Text variant="meta" style={styles.copy}>{props.payerLabel}</Text> : null}
             {outcome && props.payerScopeLabel
-                ? <Text variant="meta" accessibilityLiveRegion="polite">{props.payerScopeLabel(outcome.item?.cloudPayerScope)}</Text>
+                ? <Text variant="meta" style={styles.copy} accessibilityLiveRegion="polite">{props.payerScopeLabel(outcome.item?.cloudPayerScope)}</Text>
                 : null}
             {fixable ? <RoundButton size="small" display="inverted" title={t('newSession.codexCloud.openAgentSetup')}
                 onPress={props.openAgentSetup} /> : null}
@@ -101,5 +101,6 @@ export function NativeCloudControllerReadiness(props: AgentCloudControllerProps 
 }
 
 const styles = StyleSheet.create(theme => ({
+    copy: { color: theme.colors.text.secondary },
     section: { paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s8, gap: theme.space.s8 },
 }));

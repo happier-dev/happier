@@ -62,13 +62,13 @@ export function AgentCloudEnvironmentFields({ environment, savedId, object, onSe
             {environment.fields.map(field => {
                 const label = translate(choice?.fieldLabelKey ?? field.labelKey);
                 return <React.Fragment key={field.key}>
-                    <Text variant="label">{label}</Text>
+                    <Text variant="label" style={styles.label}>{label}</Text>
                     <FieldTextInput testID={field.testId} accessibilityLabel={label} placeholder={field.placeholder}
                         value={values[field.key] ?? ''} autoCapitalize="none" autoCorrect={false} monospace
                         onChangeText={value => changeField(field.key, value)} />
                 </React.Fragment>;
             })}
-            {environment.helpKey ? <Text variant="meta">{translate(environment.helpKey)}</Text> : null}
+            {environment.helpKey ? <Text variant="meta" style={styles.copy}>{translate(environment.helpKey)}</Text> : null}
             {environment.helpLink ? <RoundButton size="small" display="inverted" title={translate(environment.helpLink.labelKey)}
                 onPress={() => { if (environment.helpLink) void requestOpenExternalUrl(environment.helpLink.url); }} /> : null}
         </View>
@@ -76,5 +76,7 @@ export function AgentCloudEnvironmentFields({ environment, savedId, object, onSe
 }
 
 const styles = StyleSheet.create(theme => ({
+    label: { color: theme.colors.text.primary },
+    copy: { color: theme.colors.text.secondary },
     section: { paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s8, gap: theme.space.s8 },
 }));

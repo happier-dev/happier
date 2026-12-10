@@ -58,7 +58,7 @@ export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, 
     }, [accountId, machineId, purpose, serverId, target]);
 
     if (!readiness) return <View style={styles.section}>
-        <Text variant="meta">{t('newSession.cloudWhere.unavailable')}</Text>
+        <Text variant="meta" style={styles.copy}>{t('newSession.cloudWhere.unavailable')}</Text>
     </View>;
     if (readiness.kind === 'native') {
         const scopes = declaration?.payer.scopes;
@@ -76,7 +76,7 @@ export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, 
 
     if (awaitingPreparation || awaitingWake) return null;
     if (controller === 'missing') return <View style={styles.section}>
-        <Text variant="meta">{t('newSession.cloudWhere.controllerRequired')}</Text>
+        <Text variant="meta" style={styles.copy}>{t('newSession.cloudWhere.controllerRequired')}</Text>
     </View>;
     const outcome = target !== null && settled?.key === target ? settled.readiness : null;
     const personal = outcome?.status === 'observed' && outcome.fact.kind === 'personal' ? outcome.fact : null;
@@ -84,8 +84,8 @@ export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, 
         : target !== null && (outcome === null || outcome.status === 'checking') ? readiness.checkingKey
             : readiness.unavailableKey;
     return key || payerLabel ? <View style={styles.section} testID={readiness.testId}>
-        {key ? <Text variant="meta" accessibilityLiveRegion="polite">{translate(key)}</Text> : null}
-        {payerLabel ? <Text variant="meta">{payerLabel}</Text> : null}
+        {key ? <Text variant="meta" style={styles.copy} accessibilityLiveRegion="polite">{translate(key)}</Text> : null}
+        {payerLabel ? <Text variant="meta" style={styles.copy}>{payerLabel}</Text> : null}
         {personal?.usable === false && readiness.recovery === 'connectedAccounts' ? (
             <RoundButton size="small" display="inverted" title={t('settings.connectedServices')}
                 onPress={() => router.push(SETTINGS_ROUTES.connectedServices as never)} />
@@ -94,5 +94,6 @@ export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, 
 }
 
 const styles = StyleSheet.create(theme => ({
+    copy: { color: theme.colors.text.secondary },
     section: { paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s8, gap: theme.space.s8 },
 }));

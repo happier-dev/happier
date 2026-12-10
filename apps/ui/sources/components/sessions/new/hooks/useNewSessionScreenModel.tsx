@@ -5059,7 +5059,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         {input?.composerBottomContent}
         {automationAvailability === 'cloud_unavailable' ? (
             <ComposerAuxiliaryFrame>
-                <Text testID="new-session-cloud-automation-unavailable" variant="meta" accessibilityLiveRegion="polite">
+                <Text testID="new-session-cloud-automation-unavailable" variant="meta" accessibilityLiveRegion="polite"
+                    style={{ color: theme.colors.text.secondary }}>
                     {t('newSession.cloudAutomationUnavailable')}
                 </Text>
             </ComposerAuxiliaryFrame>
@@ -5075,7 +5076,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     </>, [authoringExecution.executeValue, automationAvailability, buildCurrentPersistedDraft, checkoutCreationDraft, cloudSelected, draftId, draftScope,
         hasActionDefault, input?.composerBottomContent, managedMachineSelection, managedPlacementPreset, managedWake,
         repoScmSnapshot, selectedMachine?.metadata?.platform, selectedMachineHomeDir, selectedMachineId, selectedPath,
-        setSelectedProfileId, targetServerId]);
+        setSelectedProfileId, targetServerId, theme.colors.text.secondary]);
 
     const suppliedComposerTopContent = executionTarget?.kind === 'machine' ? <>
         {input?.composerTopContent}
