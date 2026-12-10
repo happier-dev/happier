@@ -263,9 +263,15 @@ function customHTML(s: AnyRec, F: AnyRec) {
     return `${open}${s.html || ''}</div></section>`;
 }
 
-/** Spotlights: one idea each, words then picture. Exported for pages that compose their own sections (/enterprise). */
+/** Spotlights: one idea each, words then picture, the picture side alternating on wide screens. Exported for pages that
+ *  compose their own sections (/enterprise, every use case).
+ *  `ordered: true` draws the same spotlights as a how-to: a titled section (`title`, `eyebrow`, `lede`) over one ordered
+ *  list, each item a numbered step (its heading leads with "Step N") and its link a quiet "feature →" line. On phones the
+ *  heading and words sit directly above the picture, as every spotlight does. */
 export function spotlightsHTML(s: AnyRec, F: AnyRec) {
     const id = s.id || 'spotlights';
+    const ordered = s.ordered === true;
+    const tag = ordered ? 'li' : 'article';
     const items = s.items
         .map((it: AnyRec, i: number) => {
             const flip = it.flip === true || (it.flip !== false && i % 2 === 1);
@@ -273,16 +279,22 @@ export function spotlightsHTML(s: AnyRec, F: AnyRec) {
             const pts = it.points?.length ? `<ul class="ed-spot__pts">${it.points.map((t: string) => `<li>${t}</li>`).join('')}</ul>` : '';
             const marks = it.marks?.length ? `<ul class="ed-spot__marks">${it.marks.map((m: AnyRec) => `<li>${mark(m.mark, 22)}<span>${esc(m.label)}</span></li>`).join('')}</ul>` : '';
             const fact = it.fact ? `<p class="ed-spot__fact">${it.fact}</p>` : '';
-            const more = it.link ? `<a class="ed-quiet" href="${esc(rewriteHref(it.link.href))}">${esc(it.link.label)}</a>` : '';
-            return `<article class="ed-spot${flip ? ' ed-spot--flip' : ''}"${it.id ? ` id="${esc(it.id)}"` : ''}>
-      <div class="ed-spot__text" data-quiet>${eyebrowHTML(it.eyebrow)}<h3>${it.title}</h3><p>${it.text}</p>${pts}${marks}${fact}${more}</div>
+            const more = it.link
+                ? `<a class="ed-quiet${ordered ? ' ed-howto__link' : ''}" href="${esc(rewriteHref(it.link.href))}">${esc(it.link.label)}${ordered ? ` ${ARROW}` : ''}</a>`
+                : '';
+            const n = ordered ? `<span class="ed-howto__n">Step ${i + 1}</span>` : '';
+            return `<${tag} class="ed-spot${ordered ? ' ed-howto__step' : ''}${flip ? ' ed-spot--flip' : ''}"${it.id ? ` id="${esc(it.id)}"` : ''}>
+      <div class="ed-spot__text" data-quiet>${eyebrowHTML(it.eyebrow)}<h3>${n}${it.title}</h3><p>${it.text}</p>${pts}${marks}${fact}${more}</div>
       <figure class="ed-spot__fig">
         <div class="ed-plate ed-spot__stage" ${plateAttrs(it.palette || F.palette, it.disc || '0.5,0.2,1')}>${art}<div class="ed-spot__pic">${fitted(pic)}</div></div>
         ${it.cap ? `<figcaption class="ed-cap"><span>${esc(it.cap)}</span>${labTag(it.pic)}</figcaption>` : ''}
       </figure>
-    </article>`;
+    </${tag}>`;
         })
         .join('');
+    if (ordered) {
+        return `${secOpen({ ...s, id }, F, 'ed-sec--spots ed-sec--howto')}<ol class="ed-spots ed-howto">${items}</ol></div></section>`;
+    }
     return `<section class="ed-sec ed-sec--spots" id="${esc(id)}" data-sky="${esc(s.sky || F.sky)}" aria-label="${esc(
         s.label || s.title || 'Highlights',
     )}"><div class="wrap"><div class="ed-spots">${items}</div></div></section>`;

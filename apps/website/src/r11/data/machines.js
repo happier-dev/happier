@@ -1037,7 +1037,7 @@ export default {
       type: 'tabs',
       id: 'fleet-tabs',
       eyebrow: 'FLEET, HANDOFF & MACHINE HEALTH',
-      title: 'Everything that keeps local boxes and cloud fleets dependable',
+      title: 'Keep every machine ready and healthy',
       railLabel: 'Fleet, handoff, and machine health',
       items: [
         {
@@ -1045,7 +1045,7 @@ export default {
           label: 'Project files & modes',
           icon: 'folder',
           title: 'Choose how your files reach the sandbox: copy once, Git clone or sync',
-          text: 'Choose a saved Project, repository and branch in Code when starting a session on a cloud Machine. A connected GitHub account or Home or Team App installation can supply the repository; Copy once carries a local folder when you need its uncommitted edits. Presets still set the default file mode for recurring work.',
+          text: 'Pick a saved Project, repository and branch when you start a session on a cloud Machine. Git clone uses your connected GitHub account; Copy once carries a local folder with its uncommitted edits.',
           pic: {
             ...FILESPLACE_OPEN,
             alt: 'Preset Project files mode picker with Copy once, Git clone, and opt-in sync options.',
@@ -1056,7 +1056,7 @@ export default {
           label: 'Prepared presets',
           icon: 'rocket',
           title: 'Keep a warm image ready, so new machines skip install and setup',
-          text: 'Save any working machine as an encrypted preset and, where the provider supports it, keep an image ready with Happier and the preset’s setup inside. Fresh Lima sandboxes start cold on first use and use the prepared image when it is ready. Turn off Keep an image ready in the preset to opt out. The preset shows storage cost and estimated startup savings where available. When Happier updates, pick Update at start (a few seconds more per start) or Rebuild automatically (a build after each update).',
+          text: 'Save any working machine as an encrypted preset and, where the provider supports it, keep an image ready with Happier and the preset’s setup inside. New sandboxes start from it once it is ready. The preset shows the storage cost and startup savings, and after a Happier update you choose Update at start or Rebuild automatically.',
           pic: {
             ...PRESET_READY,
             alt: 'The Boat · Node 22 preset: its setup, then Prepare ahead with Keep an image ready on, Image ready built 10:45 from revision 7 with Rebuild, a cost of about $0.11 a month, and new machines starting in about 20 s instead of 2 min.',
@@ -1090,19 +1090,18 @@ export default {
           label: 'Machine health',
           icon: 'pulse',
           title: 'Catch runaway processes and memory pressure before your box locks up',
-          text: 'Every machine in one table with its work, CPU, memory and disk. Open one to see live vitals and a week of history, clean up processes left behind in one tap, free storage with a 7-day trash and undo, and turn on Guard to stop idle work when memory runs short. Guard never touches working sessions, plain terminals or anything that isn’t Happier’s.',
+          text: 'Every machine in one table with its work, CPU, memory and disk. Open one for live vitals and a week of history, clean up leftover processes, and free storage with a 7-day trash. Guard stops idle work when memory runs short and never touches working sessions or anything that isn’t Happier’s.',
           pic: {
             ...MACHINES_HEALTH,
             alt: 'The Machines page: Mac Studio and MacBook Pro with work, CPU, memory and disk, and the Machine health card with vitals and Guard.',
           },
-          cap: 'The Machines page in the 0.3 app: every machine at a glance, then health for the one you pick.',
         },
         {
           id: 're-pair',
           label: 'Re-pair',
           icon: 'key',
           title: 'Re-pair a machine and keep its identity',
-          text: 'Signed out or reinstalled? Run one command on the machine and approve the pairing for the same account. It comes back as itself, with its sessions, vitals history and Guard settings.',
+          text: 'Signed out or reinstalled? Run one command on the machine and approve the pairing. It comes back as itself, with its sessions, vitals history and Guard settings.',
           pic: { html: rePairHTML, ar: 1.3, w: 460 },
         },
       ],
