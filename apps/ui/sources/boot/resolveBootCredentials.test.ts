@@ -216,11 +216,11 @@ describe('resolveBootCredentials', () => {
     });
 
     it('prefers server-scoped credentials when the web URL selects a saved Home', async () => {
-        stubWebRuntime('http://happier.example.test/?server=http%3A%2F%2Flocalhost%3A24731');
         const retained = { token: 'other-token' };
         await retainHome('https://other.example.test', retained);
         const target = await saveHomeCredentials('http://localhost:24731', { token: 'stack-token', secret: legacySecret });
         const deviceDefaultBefore = getDeviceDefaultServerId();
+        stubWebRuntime('http://happier.example.test/?server=http%3A%2F%2Flocalhost%3A24731');
         await expect(resolveBootCredentials('web')).resolves.toEqual({ token: 'stack-token', secret: legacySecret });
         expect(getActiveServerSnapshot().serverId).toBe(target.id);
         expect(getServerUrl()).toBe('http://localhost:24731');
@@ -246,26 +246,29 @@ describe('resolveBootCredentials', () => {
     });
 
     it('leaves an unknown web Home address pending without restoring the retained Home credentials', async () => {
-        stubWebRuntime('https://app.example.test/?server=https%3A%2F%2Fnew.example.test');
         const credentials = { token: 'retained-token' };
         const retained = await retainHome('https://retained.example.test', credentials);
+        stubWebRuntime('https://app.example.test/?server=https%3A%2F%2Fnew.example.test');
         await expect(resolveBootCredentials('web')).resolves.toBeNull();
-        expect(getActiveServerSnapshot().serverId).toBe(retained.serverId);
-        expect(getServerUrl()).toBe('https://retained.example.test');
+        expect(getActiveServerSnapshot()).toMatchObject({ serverId: '', serverUrl: '' });
+        expect(getDeviceDefaultServerId()).toBe(retained.serverId);
         expect(listServerProfiles().some((profile) => profile.serverUrl === 'https://new.example.test')).toBe(false);
         expect(runtime.window.location.search).toContain('new.example.test');
         await expect(TokenStorage.getCredentialsForServerUrl(retained.serverUrl, { serverId: retained.serverId })).resolves.toEqual(credentials);
+        stubWebRuntime('https://app.example.test/');
+        expect(getServerUrl()).toBe('https://retained.example.test');
     });
 
     it('preserves current custody without restoring another Home while a web override is pending', async () => {
-        stubWebRuntime('http://happier.example.test/?server=http%3A%2F%2Flocalhost%3A24731');
         const retained = await retainHome('https://retained.example.test', { token: 'retained-token' });
         await saveHomeCredentials('http://localhost:24731', { token: 'target-token' });
         const pending = await markFirstKeyCustody(retained);
+        stubWebRuntime('http://happier.example.test/?server=http%3A%2F%2Flocalhost%3A24731');
         await expect(resolveBootCredentials('web')).resolves.toBeNull();
-        expect(getActiveServerSnapshot().serverId).toBe(retained.serverId);
+        expect(getActiveServerSnapshot()).toMatchObject({ serverId: '', serverUrl: '' });
+        expect(getDeviceDefaultServerId()).toBe(retained.serverId);
         await expectStoredCredentials('http://localhost:24731', { token: 'target-token' });
-        expect((await TokenStorage.readPendingExternalAuthState()).value).toEqual(pending);
+        expect((await TokenStorage.readPendingExternalAuthStateForServerUrl(retained.serverUrl, { serverId: retained.serverId })).value).toEqual(pending);
     });
 
     it('falls back to default credentials when no terminal-connect boot override exists for the current route', async () => {
