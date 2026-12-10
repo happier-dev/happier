@@ -25,10 +25,11 @@ import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerCli
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { startHttpRequestRecordingProxy, type HttpRequestRecordingProxy, type RecordedHttpProxyRequest } from '../../src/testkit/httpRequestRecordingProxy';
-import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
+import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { sleep } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -315,14 +316,23 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
 
         const turnProxy = proxy;
         runTurns = async () => {
+            // Resolve the spawned Session's content key before starting the per-Turn census.
+            const { selectedSecret, selectedUsesDataKeyVariant } = await readDecryptedSessionMetadataV2({
+                baseUrl: turnProxy.baseUrl, token: auth.token, sessionId,
+                machineKeys: [auth.accountMachineKey],
+                accountEncryptionMaterials: [{ type: 'legacy', secret: auth.accountSigningSeed }],
+            });
+            if (!selectedSecret || !selectedUsesDataKeyVariant) {
+                throw new Error('Expected the spawned Session to have its own content key');
+            }
             // F1: steady Turns on Session 2 (the first Turn's birth metadata writes are measured too).
             for (let turn = 0; turn < TURNS; turn += 1) {
                 const resultsBefore = await turnResults();
                 turnProxy.clear();
                 const localId = randomUUID();
-                const ciphertext = encryptLegacyBase64({
+                const ciphertext = encryptDataKeyBase64({
                     role: 'user', content: { type: 'text', text: `p03redesign-f1-${turn}` }, localId, meta: { source: 'ui', sentFrom: 'e2e' },
-                }, auth.accountSigningSeed);
+                }, selectedSecret);
                 const enqueued = await enqueuePendingQueueV2({
                     baseUrl: turnProxy.baseUrl, token: auth.token, sessionId, localId, ciphertext, messageRole: 'user',
                     requestedAction: { v: 1, kind: 'send_now' },
