@@ -23,7 +23,7 @@ it('issues one Account-bound reset token to an owner, stores only its hash, and 
         homeGovernanceRoutes(app);
         registerAccountPlanRoute(app);
     }, async app => {
-        const payload = { accountId: target.id, meter: 'voice_seconds', amount: 120, reason: 'One-time reset' };
+        const payload = { accountId: target.id, meter: 'hosted_ingress_events', amount: 120, reason: 'One-time reset' };
         const issue = (actorId: string) => app.inject({ method: 'POST', url: '/v1/home/billing/reset/token/issue',
             headers: { 'x-test-user-id': actorId }, payload });
         const denied = await issue(member.id);
@@ -40,18 +40,25 @@ it('issues one Account-bound reset token to an owner, stores only its hash, and 
         expect(body.claimExpiresAt).toBeLessThanOrEqual(after + 90 * 86_400_000);
         const grant = await db.usageGrant.findUniqueOrThrow({ where: { id: body.grantId } });
         expect(grant).toMatchObject({ accountId: target.id, ownerId: target.id, ownerKind: 'account',
-            status: 'unredeemed', meter: 'voice_seconds', amount: 120,
+            status: 'unredeemed', meter: 'hosted_ingress_events', amount: 120,
             tokenHash: createHash('sha256').update(body.token).digest('hex') });
         expect(grant.expiresAt?.getTime()).toBe(body.claimExpiresAt);
         const audit = await db.homeAdministrationEvent.findMany({ where: { action: 'billing.reset.token.issue' } });
         expect(audit).toHaveLength(1);
         expect(audit[0]).toMatchObject({ actorAccountId: owner.id, targetId: target.id,
-            summary: { grantId: body.grantId, meter: 'voice_seconds', amount: 120, reason: 'One-time reset' } });
+            summary: { grantId: body.grantId, meter: 'hosted_ingress_events', amount: 120, reason: 'One-time reset' } });
         expect(JSON.stringify(grant) + JSON.stringify(audit)).not.toContain(body.token);
+        const team = await db.team.create({ data: { name: 'Paid Team', paidSeats: 2 } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: target.id, role: 'member' } });
         const redeem = (accountId: string) => app.inject({ method: 'POST', url: '/v1/account/plan/resets/redeem',
             headers: { 'x-test-user-id': accountId }, payload: { token: body.token } });
         expect((await redeem(unrelated.id)).statusCode).toBe(404);
-        expect((await redeem(target.id)).statusCode).toBe(200);
+        const receipt = await redeem(target.id);
+        expect(receipt.statusCode).toBe(200);
+        expect((await redeem(target.id)).json()).toEqual(receipt.json());
+        expect(await db.usageGrant.findUniqueOrThrow({ where: { id: body.grantId } })).toMatchObject({
+            status: 'redeemed', ownerKind: 'account', ownerId: target.id, teamId: null,
+        });
         const withoutNote = await app.inject({ method: 'POST', url: '/v1/home/billing/reset/token/issue',
             headers: { 'x-test-user-id': owner.id },
             payload: { accountId: target.id, meter: 'voice_seconds', amount: 60 },

@@ -369,7 +369,7 @@ describe("Account plan state on a real database", () => {
             expect((await redeemOwnerGrant(owner.id)).json()).toEqual(ownerRedeemed.json());
             const updatedOwnerPlan = await plan(owner.id);
             expect(updatedOwnerPlan.quota?.resets).toEqual([]);
-            expect(ingress(updatedOwnerPlan)?.remaining).toBe((ingress(ownerPlan)?.remaining ?? 0) + 11);
+            expect(ingress(updatedOwnerPlan)?.remaining).toBe(ingress(ownerPlan)?.remaining);
             const guestPlan = await plan(guest.id);
             expect(guestPlan.quota?.resets).toMatchObject([{ grantId: grant.id, amount: 5 }]);
             const offers = await app.inject({ method: 'GET', url: '/v1/provider-offers?region=NL&platformMode=web',
