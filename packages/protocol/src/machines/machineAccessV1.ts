@@ -69,7 +69,12 @@ export const MachineAccessGrantV1Schema = lazyZodSchema(() => z.strictObject({ m
 export const MachineAccessGrantStoredReadV1Schema = createStoredReadSchema(MachineAccessGrantV1Schema);
 export type MachineAccessGrantV1 = z.infer<typeof MachineAccessGrantV1Schema>;
 export const MachineAccessGrantsListInputV1Schema = MachineTargetV1Schema;
-export const MachineAccessGrantSetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineTargetV1Schema, { principal: PrincipalRefV1Schema, level: MachineAccessLevelV1Schema })));
+const grantSetShape = { principal: PrincipalRefV1Schema, level: MachineAccessLevelV1Schema };
+export const MachineAccessGrantSetBodyV1Schema = lazyZodSchema(() => z.strictObject(grantSetShape));
+export const MachineAccessGrantSetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...MachineTargetV1Schema.shape,
+  ...grantSetShape,
+}));
 export const MachineAccessGrantRemoveInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineTargetV1Schema, { principal: PrincipalRefV1Schema })));
 export const MachineAccessLeaveInputV1Schema = MachineTargetV1Schema;
 export const MachineAccessPrepareKeysInputV1Schema = MachineTargetV1Schema;

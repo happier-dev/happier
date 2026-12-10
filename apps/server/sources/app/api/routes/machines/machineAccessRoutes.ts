@@ -1,6 +1,6 @@
 import { z } from 'zod/mini';
 import { omit } from 'zod/mini';
-import { MachineAccessGrantSetInputV1Schema, MachineAccessGrantRemoveInputV1Schema, MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema, MachineAccessRecipientCensusResponseV1Schema, MachineAccessRefusalV1Schema, MachineRecipientKeyEnvelopeCommitInputV1Schema, MachineRecipientKeyEnvelopeCommitResponseV1Schema, MachineRecipientKeyEnvelopePageQueryV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantSetBodyV1Schema, MachineAccessGrantRemoveInputV1Schema, MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema, MachineAccessRecipientCensusResponseV1Schema, MachineAccessRefusalV1Schema, MachineRecipientKeyEnvelopeCommitInputV1Schema, MachineRecipientKeyEnvelopeCommitResponseV1Schema, MachineRecipientKeyEnvelopePageQueryV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import {
     commitMachineRecipientKeyEnvelopesInTx,
     listMachineAccessGrantsInTx,
@@ -15,7 +15,6 @@ import { MachinePresenceReadResultV1Schema } from '@happier-dev/protocol/machine
 import { readMachinePresenceForAccountInTx } from '@/app/presence/machinePresenceTransitions';
 
 const params = z.strictObject({ id: z.string().check(z.minLength(1)) });
-const setBody = omit(MachineAccessGrantSetInputV1Schema, { serverId: true, machineId: true });
 const removeBody = z.union([
     omit(MachineAccessGrantRemoveInputV1Schema, { serverId: true, machineId: true }),
     z.strictObject({}),
@@ -38,7 +37,7 @@ export function registerMachineAccessRoutes(app: Fastify) {
 
     app.put('/v1/machines/:id/access', {
         preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
-        schema: { params, body: setBody, response: { 200: MachineAccessMutationResultV1Schema, 403: PresentUserRequiredResponseSchema } },
+        schema: { params, body: MachineAccessGrantSetBodyV1Schema, response: { 200: MachineAccessMutationResultV1Schema, 403: PresentUserRequiredResponseSchema } },
     }, async (request) => inTx((tx) => setMachineAccessGrantInTx(tx, {
         actorAccountId: request.userId, machineId: request.params.id, ...request.body,
     })));
