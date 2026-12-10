@@ -1160,6 +1160,7 @@ export function registerExternalActionRoutes(
                         ? { ...mintInput, authentication: mintInput.authentication }
                         : { ...mintInput, authentication: mintInput.authentication }
                     : mintInput, { ...(workflowAdmission ? { workflowAdmission } : {}),
+                    workflowRequesterConfirmation: body.data.workflowRequesterConfirmation,
                     ...(continuation?.admission ? { managedCreationAdmission: continuation.admission } : {}),
                     ...('managedCreationRecovery' in admission && admission.managedCreationRecovery === true
                         ? { managedCreationRecovery: true } : {}),
@@ -1227,7 +1228,8 @@ export function registerExternalActionRoutes(
             } catch (error) {
                 if (error instanceof ApiTokenOperationError && (error.code === "credential_scope_denied" || error.code === "invalid_token"
                     || error.code === "target_unavailable" || error.code === "source_changed" || error.code === "source_access_denied"
-                    || error.code === "invalid_envelope")) {
+                    || error.code === "invalid_envelope" || error.code === "workflow_requester_confirmation_required"
+                    || error.code === "approval_stale")) {
                     if (error.code === 'credential_scope_denied' && error.details !== undefined) {
                         const projected = projectExternalActionHttpError(error.code);
                         return sendExternalActionJson(reply, projected.statusCode, { ...projected.payload,

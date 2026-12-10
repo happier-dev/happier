@@ -36,6 +36,8 @@ const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
   'target_not_local',
   'target_unavailable',
   'requester_account_material_unavailable',
+  'workflow_requester_confirmation_required',
+  'approval_stale',
   'session_input_target_update_required',
   // The owner's typed cap refusal: the requester was admitted to ask, and the answer is about their own Preset.
   'preset_limit_reached',
@@ -198,7 +200,8 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
   const failure: ActionExecuteFailure = code === 'action_not_admitted' || code === 'action_outcome_unknown'
     ? projectUnexpectedActionFailureV1(code === 'action_not_admitted' ? false : null, requestId)
     : { ok: false, errorCode: code, error: code,
-        ...(code === 'requester_account_material_unavailable' ? { effectAttempted: false } : {}) };
+        ...(code === 'requester_account_material_unavailable' || code === 'workflow_requester_confirmation_required'
+            || code === 'approval_stale' ? { effectAttempted: false } : {}) };
   const details = 'details' in refusal && refusal.details !== undefined ? refusal.details
     : code === 'target_unavailable' && 'diagnostic' in refusal && refusal.diagnostic !== undefined && !('managedAdmission' in refusal)
       ? refusal.diagnostic
@@ -232,6 +235,8 @@ function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 |
     || code === 'target_not_local'
     || code === 'target_unavailable'
     || code === 'requester_account_material_unavailable'
+    || code === 'workflow_requester_confirmation_required'
+    || code === 'approval_stale'
     || code === 'session_input_target_update_required'
     || code === 'preset_limit_reached'
   ) return 409;

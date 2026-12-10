@@ -1,3 +1,4 @@
+import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import { TriageEntryRefV1Schema, TriageIdentifierV1ProtocolSchema, TriageSourceInstanceIdV1Schema } from '../tasks/entryRefV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -231,6 +232,15 @@ export const WorkflowRunStartRequestV1Schema = lazyZodSchema(() => z.strictObjec
     addressingMessageId: DiscussionMessageIdSchema })),
   onComplete: z.optional(WorkflowRunOnCompleteV1Schema),
 }));
+export function matchesWorkflowRequesterConfirmationInputV1(
+  confirmation: Readonly<{ runId: string; inputDigest: string }>,
+  input: unknown,
+): boolean {
+  const parsed = WorkflowRunStartRequestV1Schema.safeParse(input);
+  return parsed.success && parsed.data.runId === confirmation.runId
+    && computeActionInputApprovalDigestV1('workflow.run.start', parsed.data) === confirmation.inputDigest;
+}
+
 export const WorkflowRunStartResultV1Schema = lazyZodSchema(() => z.strictObject({
   run: WorkflowRunSummaryV1Schema,
   admission: z.enum(['created', 'existing']),

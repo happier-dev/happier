@@ -3157,18 +3157,20 @@ describe("external Action execution authorization", () => {
                     modelId: 'fixture-brokered-model', deliveryMode: 'brokered',
                 },
             });
+            const runId = crypto.randomUUID();
             const input = actionId === 'execution.run.start' ? start : getActionSpec('workflow.run.start').inputSchema.parse({
-                runId: crypto.randomUUID(), source: { kind: 'inline', definition: { version: 1, defaults: {}, inputs: [],
+                runId, source: { kind: 'inline', definition: { version: 1, defaults: {}, inputs: [],
                     blocks: [{ kind: 'action', id: 'start-detached', actionId: 'execution.run.start',
                         input: Object.fromEntries(Object.entries(start).map(([key, value]) => [key, { kind: 'literal', value }])) }],
                 } },
             });
             const { app } = await createApp(fixture.team.id);
-            const post = async (accountId: string, action: string, args: unknown) => {
+            const post = async (accountId: string, action: string, args: unknown, workflowRequesterConfirmation?: unknown) => {
                 const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 return app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(action),
                     headers: { authorization: `Bearer ${token}` },
-                    payload: { v: 1, machineId: fixture.machine.id, envelope: {
+                    payload: { v: 1, machineId: fixture.machine.id,
+                        ...(workflowRequesterConfirmation === undefined ? {} : { workflowRequesterConfirmation }), envelope: {
                         ...fixture.envelope, requestId: crypto.randomUUID(), input: args,
                     } } });
             };
@@ -3185,12 +3187,35 @@ describe("external Action execution authorization", () => {
                 expect(denied.statusCode).toBe(409);
                 expect(denied.json()).toMatchObject({ code: 'target_unavailable' });
 
-                const admitted = await post(guest.id, actionId, input);
+                let confirmation;
+                if (actionId === 'workflow.run.start') {
+                    const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
+                    confirmation = { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+                        requesterDisclosure: { custodianAccountId: fixture.account.id, effectiveAccessClass: 'full' } };
+                    const missing = await post(guest.id, actionId, input);
+                    expect(missing.statusCode).toBe(409);
+                    expect(missing.json()).toMatchObject({ code: 'workflow_requester_confirmation_required' });
+                    const wrongClass = await post(guest.id, actionId, input, { ...confirmation, requesterDisclosure: {
+                        ...confirmation.requesterDisclosure, effectiveAccessClass: 'restricted',
+                    } });
+                    expect(wrongClass.json()).toMatchObject({ code: 'approval_stale' });
+                    expect(wrongClass.statusCode).toBe(409);
+                    const wrongInput = await post(guest.id, actionId, input, { ...confirmation, inputDigest: 'a'.repeat(43) });
+                    expect(wrongInput.json()).toMatchObject({ code: 'approval_stale' });
+                    expect(wrongInput.statusCode).toBe(409);
+                    const wrongRun = await post(guest.id, actionId, input, { ...confirmation, runId: crypto.randomUUID() });
+                    expect(wrongRun.json()).toMatchObject({ code: 'approval_stale' });
+                }
+                const admitted = await post(guest.id, actionId, input, confirmation);
                 expect(admitted.statusCode, admitted.statusCode === 200 ? undefined : admitted.body).toBe(200);
                 expect(ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json()).binding).toMatchObject({
                     actionId, accountId: guest.id, custodianAccountId: fixture.account.id, admittedMachineRole: 'use',
                     machineId: fixture.machine.id, installationId: fixture.machine.installationId,
                 });
+                if (confirmation) {
+                    const proof = await auth.verifyExternalActionExecutionAuthorization(admitted.json().token);
+                    expect(proof?.workflowRequesterConfirmation).toEqual(confirmation);
+                }
                 if (actionId === 'execution.run.start') {
                     expect(await resolveMachineAdmission({ actorAccountId: guest.id, machineId: fixture.machine.id,
                         rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_START })).toMatchObject({ kind: 'denied', code: 'custodian_only' });

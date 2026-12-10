@@ -26,7 +26,8 @@ import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1 } from '../sessions/organization/batch.js';
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
-import { AccessibleMachineAccessV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema } from '../machines/machineAccessV1.js';
+import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema } from '../machines/machineAccessV1.js';
+import { WorkflowDirectRunAdmissionIdV1Schema } from '../workflows/workflowIdsV1.js';
 export { MachineNpmProfileAdmissionResponseV1Schema as ExternalActionMachineNpmProfileAdmissionResponseV1Schema } from '../machines/machineAccessV1.js';
 import { ManagedMachineRefReadV1Schema } from '../machines/managed/managedMachineV1.js';
 import { WorkspaceSyncAdmissionInputV1Schema, WorkspaceSyncAdmissionV1Schema } from '../workspaces/workspaceSyncAdmissionV1.js';
@@ -1718,6 +1719,23 @@ export const DeploymentReviewedChildPlanEntryV1Schema = lazyZodSchema(() => z.st
 export type DeploymentReviewedChildPlanEntryV1 = z.infer<typeof DeploymentReviewedChildPlanEntryV1Schema>;
 
 /** Home-authenticated invocation facts. The selected daemon owns plaintext transformation. */
+const WorkflowRequesterConfirmationV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: WorkflowDirectRunAdmissionIdV1Schema,
+  inputDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+  requesterDisclosure: z.strictObject({
+    custodianAccountId: ExternalActionTargetIdV1Schema,
+    effectiveAccessClass: MachineAccessClassV1Schema,
+  }),
+}));
+
+export function requiresWorkflowRequesterConfirmationV1(binding: Readonly<{
+  actionId: string; accountId: string; custodianAccountId: string;
+  sessionActionOrigin?: unknown; workflowActionOrigin?: unknown; managedContinuation?: unknown;
+}>): boolean {
+  return binding.actionId === 'workflow.run.start' && binding.accountId !== binding.custodianAccountId
+    && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.managedContinuation;
+}
+
 const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     serverIdentityId: ExternalActionServerPrincipalIdV1Schema,
     machineId: ExternalActionTargetIdV1Schema,
@@ -1780,6 +1798,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     sessionActionOrigin: z.optional(SessionActionRpcOriginV1Schema),
     sessionActionSource: z.optional(ExternalActionSessionSourceV1Schema),
     workflowActionOrigin: z.optional(ExternalActionWorkflowOriginV1Schema),
+    workflowRequesterConfirmation: z.optional(WorkflowRequesterConfirmationV1Schema),
     pendingResetStartAdmission: z.optional(ExternalActionPendingResetStartAdmissionV1Schema),
     approvalDecisionAdmission: z.optional(ExternalActionApprovalDecisionAdmissionV1Schema),
     deploymentReadAdmission: z.optional(DeploymentReadAdmissionV1Schema),
@@ -1826,6 +1845,12 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.sessionPresetAcquisition || value.nativeCredentialSpawnChild || value.handoffAdmission
     || value.handoffContinuation || value.handoffPreflight)) {
     context.addIssue({ code: 'custom', path: ['restrictedSessionSpawnCodec'], message: 'Restricted birth requires an exact foreign E2EE Account spawn' });
+  }
+  if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value)
+    || !('authentication' in value) || value.authentication.kind !== 'account'
+    || value.workflowRequesterConfirmation.requesterDisclosure.custodianAccountId !== value.custodianAccountId
+    || value.workflowRequesterConfirmation.requesterDisclosure.effectiveAccessClass !== (value.restrictedTarget ? 'restricted' : 'full'))) {
+    context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation'], message: 'Requester confirmation binds only the disclosed foreign Workflow Start.' });
   }
   if (value.teamCredentialResourceId !== undefined && value.actionId !== CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1) {
     context.addIssue({ code: 'custom', path: ['teamCredentialResourceId'], message: 'A share selector binds only a quota read' });
@@ -2310,6 +2335,7 @@ type ExternalActionExecutionAuthorizationRequestShapeV1 = {
   sessionActionOrigin: z.ZodMiniOptional<typeof SessionActionRpcOriginV1Schema>;
   sessionActionSource: z.ZodMiniOptional<typeof ExternalActionSessionSourceV1Schema>;
   workflowActionOrigin: z.ZodMiniOptional<typeof ExternalActionWorkflowOriginV1Schema>;
+  workflowRequesterConfirmation: z.ZodMiniOptional<typeof WorkflowRequesterConfirmationV1Schema>;
   installationProof: z.ZodMiniOptional<typeof MachineInstallationProofV1Schema>;
   managedContinuation: z.ZodMiniOptional<z.ZodMiniObject<Pick<typeof ExternalActionManagedContinuationV1Schema.shape,
     'managedId' | 'creationRequestId' | 'expectedIntentRevision'>, z.core.$strict>>;
@@ -2337,6 +2363,7 @@ function externalActionExecutionAuthorizationRequestSchemaV1(actionId?: 'session
   sessionActionOrigin: z.optional(SessionActionRpcOriginV1Schema),
   sessionActionSource: z.optional(ExternalActionSessionSourceV1Schema),
   workflowActionOrigin: z.optional(ExternalActionWorkflowOriginV1Schema),
+  workflowRequesterConfirmation: z.optional(WorkflowRequesterConfirmationV1Schema),
   installationProof: z.optional(MachineInstallationProofV1Schema),
   managedContinuation: lazyZodSchema(() => z.optional(z.pick(ExternalActionManagedContinuationV1Schema, {
     managedId: true, creationRequestId: true, expectedIntentRevision: true,
@@ -2351,7 +2378,7 @@ function externalActionExecutionAuthorizationRequestSchemaV1(actionId?: 'session
   if (value.executionAuthorization && (value.sessionActionOrigin || value.sessionActionSource
     || value.workflowActionOrigin && !value.installationProof || value.installationProof && !value.workflowActionOrigin
     || value.managedContinuation || value.handoffContinuation || value.handoffPreflight
-    || value.nativeCredentialSpawnChild || value.deploymentReview)) {
+    || value.nativeCredentialSpawnChild || value.deploymentReview || value.workflowRequesterConfirmation)) {
     context.addIssue({ code: 'custom', path: ['executionAuthorization'], message: 'An admitted relay cannot author fresh origin or continuation claims' });
   }
   if (value.nativeCredentialSpawnChild && (value.sessionActionOrigin || value.sessionActionSource || value.workflowActionOrigin

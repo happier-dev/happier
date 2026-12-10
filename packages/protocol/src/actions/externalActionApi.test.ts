@@ -49,6 +49,40 @@ it('preserves the optional Home-admitted Machine role in the closed signed-root 
   }
   expect(schema.safeParse({ ...binding, admittedMachineRole: 'owner' }).success).toBe(false);
 });
+
+it('binds the confirmed foreign Workflow Start to its exact Run without an independent timeout', () => {
+  const target = { kind: 'machine', machineId: 'controller' };
+  const runId = '11111111-1111-4111-8111-111111111111';
+  const envelope = { v: 1, requestId: 'approved-start', target, input: { runId } };
+  const workflowRequesterConfirmation = {
+    runId, inputDigest: 'a'.repeat(43),
+    requesterDisclosure: { custodianAccountId: 'owner', effectiveAccessClass: 'full' },
+  };
+  const binding = {
+    serverIdentityId: 'home', accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
+    machineId: target.machineId, installationId: 'installed', custodianAccountId: 'owner',
+    actionId: 'workflow.run.start', requestId: envelope.requestId, target,
+    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(
+      externalActionApi.ExternalActionRequestEnvelopeSchema.parse(envelope)),
+    workflowRequesterConfirmation,
+  };
+  const mint = { v: 1, machineId: target.machineId, envelope, workflowRequesterConfirmation };
+  const request = externalActionApi.ExternalActionExecutionAuthorizationRequestV1Schema;
+  expect(request.parse(mint)).toEqual(mint);
+  const signedRoot = externalActionApi.ExternalActionExecutionAuthorizationBindingV1Schema;
+  expect(signedRoot.parse(binding)).toEqual(binding);
+  expect(signedRoot.safeParse({ ...binding, actionId: 'session.spawn_new' }).success).toBe(false);
+  expect(request.safeParse({ ...mint, executionAuthorization: { v: 1, token: 'signed', binding } }).success).toBe(false);
+  expect(signedRoot.safeParse({ ...binding,
+    workflowRequesterConfirmation: { ...workflowRequesterConfirmation, expiresAtMs: Number.MAX_SAFE_INTEGER },
+  }).success).toBe(false);
+  for (const code of ['workflow_requester_confirmation_required', 'approval_stale'] as const) {
+    const refusal = externalActionApi.projectExternalActionHttpError(code, envelope.requestId);
+    expect(refusal.statusCode).toBe(409);
+    expect(externalActionApi.projectExternalActionHttpFailureV1(refusal.payload))
+      .toMatchObject({ errorCode: code, effectAttempted: false });
+  }
+});
 import { WorkflowApprovedOperationV1Schema } from './approvedOperationV1.js';
 import { getActionSpec } from './actionSpecs.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
