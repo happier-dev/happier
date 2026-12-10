@@ -132,6 +132,11 @@ export async function startProjectDaemonFixture(params: Readonly<{
   const daemons: StartedDaemon[] = [];
   const temporaryWorkspaceDirs: string[] = [];
   const accountObservers: ReturnType<typeof observeSessionSocketEvents>[] = [];
+  const enrolledMachines = new Map<string, Readonly<{
+    homeDir: string;
+    cliServerId: string;
+    target: Readonly<{ serverId: string; machineId: string }>;
+  }>>();
   try {
     if (!requestProxy && (params.observeActionRequests || params.beforeHttpRequest || params.requestObservation)) {
       requestProxy = await startHttpRequestRecordingProxy({ ...requestObservation, targetBaseUrl: server.baseUrl });
@@ -257,6 +262,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
             },
           };
         }
+        const cliActionsByToken = new Map<string, Promise<Awaited<ReturnType<typeof createCliActions>>>>();
         const account = { name, auth, terminal, credentials,
           ...await createCliActions(credentials),
           uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: 'dataKey' }),
@@ -271,7 +277,15 @@ export async function startProjectDaemonFixture(params: Readonly<{
             if (!cliCredentials || readAccountIdFromToken(cliCredentials.token) !== accountId) {
               throw new Error('Enrolled CLI credentials unavailable for this Account');
             }
-            return await createCliActions(cliCredentials);
+            let actions = cliActionsByToken.get(cliCredentials.token);
+            if (!actions) {
+              actions = createCliActions(cliCredentials).catch(error => {
+                cliActionsByToken.delete(cliCredentials.token);
+                throw error;
+              });
+              cliActionsByToken.set(cliCredentials.token, actions);
+            }
+            return await actions;
           },
           async readProjectOrganizationRevision(project: Omit<Extract<ProjectAccountRowKeyV1, { kind: 'project-organization' }>, 'kind'>) {
             const key = { kind: 'project-organization' as const, ...project };
@@ -336,7 +350,30 @@ export async function startProjectDaemonFixture(params: Readonly<{
         throw error;
       }
     }
+    async function resolveSessionControlExecute(
+      account: Awaited<ReturnType<typeof createAccount>>,
+      machine: Readonly<{ target: Readonly<{ serverId: string; machineId: string }>; homeDir?: string; cliServerId?: string }>,
+    ): Promise<Awaited<ReturnType<typeof createAccount>>['execute']> {
+      const enrolled = (machine.homeDir && machine.cliServerId
+        ? { homeDir: machine.homeDir, cliServerId: machine.cliServerId, target: machine.target }
+        : undefined) ?? enrolledMachines.get(`${readAccountIdFromToken(account.auth.token) ?? ''}:${machine.target.machineId}`);
+      if (enrolled && enrolled.target.serverId === serverId) {
+        try {
+          return (await account.actionsFromEnrolledCli(enrolled)).execute;
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== 'Enrolled CLI credentials unavailable for this Account') {
+            throw error;
+          }
+        }
+      }
+      // An Account without an enrolled CLI on this Machine (for example a shared
+      // member) drives Session control through its unbound person sign-in rather
+      // than an unbound terminal credential.
+      return (actionId, input, context) => account.withPersonActionClient(
+        execute => execute(actionId, input, context), { surface: 'coreAction' });
+    }
     return { server, serverId, sourceOptions, actionServerApiUrl, personActionConnection, requestProxy, createAccount,
+      resolveSessionControlExecute,
       // Public fixture CA only; native guests install it through ordinary OS trust.
       guestHomeCaCertificatePath: tls?.caCertificatePath,
       takeRequestObservations() {
@@ -346,7 +383,8 @@ export async function startProjectDaemonFixture(params: Readonly<{
         return observations;
       },
       async assertKnownGoodSessionControl(account: Awaited<ReturnType<typeof createAccount>>,
-      machine: Readonly<{ target: Readonly<{ serverId: string; machineId: string }>; workspaceDir: string }>,
+      machine: Readonly<{ target: Readonly<{ serverId: string; machineId: string }>; workspaceDir: string;
+        homeDir?: string; cliServerId?: string }>,
       options: Readonly<{
         agentTarget?: AgentExecutionTargetV1;
         permissionMode?: SessionPermissionMode;
@@ -354,7 +392,8 @@ export async function startProjectDaemonFixture(params: Readonly<{
       }> = {}) {
       const { agentTarget, permissionMode = 'read-only' } = options;
       const updatedAtMs = Date.now();
-      const result = await account.execute('session.spawn_new', {
+      const execute = await resolveSessionControlExecute(account, machine);
+      const result = await execute('session.spawn_new', {
         executionTarget: machine.target,
         directory: { kind: 'path', path: machine.workspaceDir },
         agentTarget: agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
@@ -434,6 +473,12 @@ export async function startProjectDaemonFixture(params: Readonly<{
         const launch = () => startTestDaemon({ ...daemonOptions,
           ...(beforeDaemonSpawn ? { __beforeSpawn: () => beforeDaemonSpawn(homeDir) } : {}) });
         let daemon = await launch();
+        const enrolledAccountId = readAccountIdFromToken(account.auth.token);
+        if (enrolledAccountId) {
+          enrolledMachines.set(`${enrolledAccountId}:${enrollment.machineId}`, {
+            homeDir, cliServerId: enrollment.serverId, target: { serverId, machineId: enrollment.machineId },
+          });
+        }
         const daemonIndex = daemons.push(daemon) - 1;
         return { get daemon() { return daemon; }, homeDir, workspaceDir, cliServerId: enrollment.serverId, target: { serverId, machineId: enrollment.machineId },
           async restart() {

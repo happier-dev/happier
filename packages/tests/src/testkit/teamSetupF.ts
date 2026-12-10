@@ -153,7 +153,8 @@ export async function startTeamSetupFFixture(params: Readonly<{
           agentTarget: options?.target, permissionMode: options?.permissionMode,
           useApprovalProfileDefaults: options?.useApprovalProfileDefaults,
         });
-        const sent = await account.execute('session.message.send', {
+        const execute = await core.resolveSessionControlExecute(account, machine);
+        const sent = await execute('session.message.send', {
           sessionId: control.sessionId, message: options?.prompt ?? 'Confirm the Team setup F control reaches its enrolled Agent.', reply: 'none',
         });
         if (!sent.ok) throw new Error(`F baseline Agent turn refused (${sent.errorCode})`);
