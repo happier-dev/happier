@@ -9,6 +9,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createAccountTokenForTests } from '../harness/homeGovernanceHarness';
 import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
+import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 
 /** Native fixture installer; the same HTTP response owner is consumed by real source browser journeys. */
 export async function installWorkflowActionHttpBoundary(params: Readonly<{
@@ -17,6 +18,7 @@ export async function installWorkflowActionHttpBoundary(params: Readonly<{
     automationDefinitions?: (url: URL, init?: RequestInit) => Promise<Response | undefined>;
     automationRuns?: (url: URL, init?: RequestInit) => Promise<Response>;
     machineRows?: () => readonly FetchedMachineRow[];
+    sessionRows?: (accountId: string) => readonly V2SessionRecord[];
 }>) {
     const restoreExecutorLoader = await installRealActionExecutorModuleLoader();
     const accountId = params.accountId ?? (() => storage.getState().profileScope?.accountId ?? 'account-a');

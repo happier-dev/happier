@@ -27,6 +27,8 @@ import { createEmptyAccountBootstrapHttpResponse } from './accountBootstrapHttpB
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, type ArtifactStoreBoundary } from '../harness/artifactStoreBoundary';
 import { deriveArtifactKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createPlainMachineReadHttpResponseFixture } from './machineFixtures';
+import { V2SessionListResponseSchema, type V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
+import { createCompactSessionListRowFixture, createSessionReadBatchFetchBoundary } from '../harness/sessionReadBatchHttpBoundary';
 
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
 function record(value: unknown): Record<string, unknown> {
@@ -42,6 +44,7 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
     automationDefinitions?: (url: URL, init?: RequestInit) => Promise<Response | undefined>;
     automationRuns?: (url: URL, init?: RequestInit) => Promise<Response>;
     machineRows?: () => readonly FetchedMachineRow[];
+    sessionRows?: (accountId: string) => readonly V2SessionRecord[];
 }>) {
     const base = createRootLayoutFeaturesResponse();
     const features = FeaturesResponseSchema.parse({ ...base,
@@ -68,6 +71,21 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
         let requestAccountId: string | null = null;
         try { requestAccountId = authorization?.startsWith('Bearer ') ? parseToken(authorization.slice(7)) : null; } catch { /* Invalid bearer remains unauthenticated. */ }
         if (!requestAccountId) return json({ error: 'Not authenticated' }, 401);
+        if (params.sessionRows && (init?.method ?? 'GET') === 'GET') {
+            const sessions = params.sessionRows(requestAccountId);
+            if (target.pathname === '/v2/sessions' || target.pathname === '/v2/sessions/active') {
+                return json(V2SessionListResponseSchema.parse({
+                    sessions: sessions.filter(session => target.pathname !== '/v2/sessions/active' || session.active)
+                        .map(createCompactSessionListRowFixture),
+                    nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+                }));
+            }
+            const sessionMatch = /^\/v2\/sessions\/([^/]+)$/.exec(target.pathname);
+            if (sessionMatch && sessionMatch[1] !== 'metadata-upgrades') {
+                const session = sessions.find(row => row.id === decodeURIComponent(sessionMatch[1]!));
+                return session ? json({ session }) : json({ error: 'not_found' }, 404);
+            }
+        }
         if (target.pathname === '/v1/account/profile') return json(AccountProfileSchema.parse({ id: requestAccountId }));
         if ((init?.method ?? 'GET') === 'GET' && target.pathname === '/v1/push-tokens') {
             return json(target.searchParams.get('projectionVersion') === '2'
@@ -266,5 +284,8 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
             artifacts = [...artifacts.filter(row => row.id !== artifact.id), artifact];
         },
     };
-    return { fetch, features, artifacts: artifactRows };
+    return {
+        fetch: params.sessionRows ? createSessionReadBatchFetchBoundary(fetch) : fetch,
+        features, artifacts: artifactRows,
+    };
 }

@@ -30,6 +30,7 @@ import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/pr
 
 import { createDeferred, createSessionFixture, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowAutomationTriggerDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -169,6 +170,7 @@ let holdAutomationRead: (() => Promise<void>) | undefined;
 let finishRunRead: (() => Promise<void>) | undefined;
 let workflowInventoryReads = 0;
 let fixtureAccountId = 'account-a';
+let fixtureSession: ReturnType<typeof createSessionFixture>;
 let workflowInventory = WorkflowDefinitionListResultV1Schema.parse({ definitions: [] });
 let runListInputs: unknown[] = [];
 let subjectQueries: unknown[] = [];
@@ -294,8 +296,11 @@ beforeEach(async () => {
   subjectQueries = [];
   contextAttachmentsBySession.clear();
   machineRow = createPlainMachineRowFixture({ id: 'machine-a', accountId: fixtureAccountId });
+  fixtureSession = createSessionFixture({ id: 'session-1', serverId: home.serverId, active: true,
+    metadata: { machineId: 'machine-a', path: '/repo', host: 'tester.local' } });
   workflowHttp = await installWorkflowActionHttpBoundary({ accountId: () => fixtureAccountId, automationDefinitions: automationHttp,
     machineRows: () => [machineRow],
+    sessionRows: accountId => accountId === fixtureAccountId ? [createPlainSessionByIdResponseFixture(fixtureSession).session] : [],
     fixtureResponse: async (actionId, input) => {
       if (actionId === 'workflow.definition.list') {
         workflowInventoryReads += 1;
@@ -350,10 +355,8 @@ async function seedSessionMachine(machineActive: boolean) {
   const machine = getStorage().getState().machines['machine-a'];
   if (!machine?.metadata) throw new Error('The Home census must publish the Session Machine');
   expect(isMachineOnline(machine)).toBe(machineActive);
-  const session = createSessionFixture({ id: 'session-1', serverId: home.serverId, active: true,
-    metadata: { machineId: 'machine-a', path: '/repo', host: machine.metadata!.host } });
   act(() => {
-    getStorage().getState().applySessions([session]);
+    getStorage().getState().applySessions([fixtureSession]);
   });
   return machine;
 }
