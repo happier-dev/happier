@@ -76,12 +76,37 @@ describe('W80 Web Cold Bundle P2 cuts (P03-1, P03-2, P03-7)', () => {
         const { exp } = getConfig(UI_DIR);
         const routerPlugin = (exp.plugins ?? []).find((entry: unknown) => Array.isArray(entry) && entry[0] === 'expo-router');
         const configuredRoot = resolve(UI_DIR, String(routerPlugin?.[1]?.root ?? './app'));
-        const expectedMode = getAsyncRoutesFromExpoConfig(exp, 'production', 'web') ? 'lazy' : 'sync';
         const ctxSource = readFileSync(expectedCtxPath, 'utf8');
         const rootLiteral = ctxSource.match(/require\.context\(\s*"([^"]+)"/u)?.[1];
         expect(rootLiteral).toBeDefined();
         expect(resolve(dirname(expectedCtxPath), rootLiteral!)).toBe(configuredRoot);
-        expect(ctxSource).toContain(`"${expectedMode}"`);
+
+        // The replaced ctx must load routes the way the bundle's expo-router runtime renders them.
+        // `expo export` bundles with async routes (lazy); `expo start --no-dev` bundles without (sync).
+        // A fixed "lazy" ctx in a sync bundle hands Router a Promise, so every route renders an
+        // undefined component (React #130) — the 2026-12-10 cold-boot crash.
+        const babel = uiRequire('@babel/core');
+        const transformedImportMode = (asyncRoutes: boolean) => {
+            const result = babel.transformFileSync(expectedCtxPath, {
+                cwd: UI_DIR,
+                root: UI_DIR,
+                babelrc: false,
+                configFile: join(UI_DIR, 'babel.config.js'),
+                caller: {
+                    name: 'metro',
+                    bundler: 'metro',
+                    platform: 'web',
+                    isDev: false,
+                    isServer: false,
+                    asyncRoutes,
+                    routerRoot: './sources/app',
+                    projectRoot: UI_DIR,
+                },
+            });
+            return String(result?.code ?? '').match(/["'](lazy|sync)["']\s*\)/u)?.[1];
+        };
+        expect(transformedImportMode(getAsyncRoutesFromExpoConfig(exp, 'production', 'web'))).toBe('lazy');
+        expect(transformedImportMode(false)).toBe('sync');
 
         // Verify exact regex contract in expoRouterWebProductionCtx.js
         const regexMatch = ctxSource.match(/(\/\^\(\?:\\\.\\\/\).+\/)/);
