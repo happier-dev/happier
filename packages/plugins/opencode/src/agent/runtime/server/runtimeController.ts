@@ -2408,44 +2408,54 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         }
         const checkpoint = readOpenCodeTurnCheckpoint(request.source.providerCheckpoint);
         if (request.source.providerCheckpoint !== undefined && !checkpoint) {
-          throw Object.assign(new Error('OpenCode fork checkpoint is unavailable'), {
+          throw new PluginError({
             code: 'agent_session_fork_unavailable',
+            message: 'OpenCode fork checkpoint is unavailable',
+            effectAttempted: false,
           });
         }
-        let forked: Awaited<ReturnType<OpenCodeServerClient['sessionFork']>>;
-        try {
-          let messageId = checkpoint?.messageId;
-          if (checkpoint?.kind === 'opencode_incoming_message_id') {
-            // OpenCode forks before a message. The next user message is the
-            // exclusive boundary that retains the selected user turn and its reply.
-            const messages = await client.sessionMessages({
-              sessionId: parentProviderSessionId,
-              directory: params.directory,
-            });
-            const userMessages = messages.map(classifyOpenCodeMessageForProjection)
-              .filter(message => message.kind === 'user_transcript' && message.messageId);
-            const selected = userMessages.findIndex(message => message.messageId === checkpoint.messageId);
-            messageId = selected < 0 ? undefined : userMessages[selected + 1]?.messageId;
-            if (!messageId) {
-              // A whole-session fork could include input accepted after this timeline read.
-              throw Object.assign(new Error('OpenCode has no exact exclusive boundary for this historical fork'), {
-                code: 'agent_session_fork_unavailable',
-              });
-            }
-          }
-          forked = await client.sessionFork({
+        let messageId = checkpoint?.messageId;
+        if (checkpoint?.kind === 'opencode_incoming_message_id') {
+          // OpenCode forks before a message. The next user message is the
+          // exclusive boundary that retains the selected user turn and its reply.
+          const messages = await client.sessionMessages({
             sessionId: parentProviderSessionId,
-            ...(messageId ? { messageId } : {}),
+            directory: params.directory,
+          }).catch((error: unknown) => {
+            if (error instanceof OpenCodeServerHttpError && error.status === 404) {
+              throw new PluginError({
+                code: 'agent_session_fork_unavailable',
+                message: 'OpenCode session fork is unavailable',
+                effectAttempted: false,
+              }, { cause: error });
+            }
+            throw error;
           });
-        } catch (error) {
-          // A 404 during source lookup or fork admission stops before creating a child.
+          const userMessages = messages.map(classifyOpenCodeMessageForProjection)
+            .filter(message => message.kind === 'user_transcript' && message.messageId);
+          const selected = userMessages.findIndex(message => message.messageId === checkpoint.messageId);
+          messageId = selected < 0 ? undefined : userMessages[selected + 1]?.messageId;
+          if (!messageId) {
+            // A whole-session fork could include input accepted after this timeline read.
+            throw new PluginError({
+              code: 'agent_session_fork_unavailable',
+              message: 'OpenCode has no exact exclusive boundary for this historical fork',
+              effectAttempted: false,
+            });
+          }
+        }
+        const forked = await client.sessionFork({
+          sessionId: parentProviderSessionId,
+          ...(messageId ? { messageId } : {}),
+        }).catch((error: unknown) => {
+          // The fork POST has been attempted. Preserve the refusal without inferring the effect.
           if (error instanceof OpenCodeServerHttpError && error.status === 404) {
             throw Object.assign(new Error('OpenCode session fork is unavailable', { cause: error }), {
               code: 'agent_session_fork_unavailable',
             });
           }
           throw error;
-        }
+        });
         const childProviderSessionId = readDistinctNativeForkChildSessionId(forked.id, parentProviderSessionId);
         if (!childProviderSessionId) {
           throw new PluginError({

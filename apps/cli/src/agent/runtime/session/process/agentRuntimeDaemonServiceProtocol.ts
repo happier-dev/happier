@@ -149,6 +149,8 @@ const ManagedServiceEndpointProjectionV1Schema =
 const SessionOpenConstructionFailureV1Schema = lazyZodSchema(() => z.strictObject({
   phase: z.literal('agent_runtime_open'),
   code: asHostProtocolZod(SessionSpawnLaunchErrorV1Schema.shape.code),
+  // Only an explicit pre-effect witness can authorize a different fork strategy.
+  effectAttempted: z.optional(z.literal(false)),
   failureCause: z.optional(asHostProtocolZod(SessionRuntimeFailureCauseV1Schema)),
 }));
 

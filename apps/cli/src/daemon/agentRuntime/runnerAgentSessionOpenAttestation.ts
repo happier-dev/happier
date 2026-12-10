@@ -142,6 +142,7 @@ export async function awaitTrackedRunnerAgentSessionOpen(
       expectedTrackedRunner: ExactTrackedRunnerStopWitness;
     }>
   | Readonly<{ status: 'construction_failed';
+      request: AgentSessionOpenRequest;
       expectedTrackedRunner: ExactTrackedRunnerStopWitness;
       failure: NonNullable<AgentRuntimeDaemonServiceSessionOpenAttestationV1['failure']> }>
   | Readonly<{ status: 'timeout' }>
@@ -230,7 +231,8 @@ export async function awaitTrackedRunnerAgentSessionOpen(
             processCommandHash: tracked.processCommandHash,
           });
           if (attestation.failure) return Object.freeze({
-            status: 'construction_failed' as const, failure: attestation.failure, expectedTrackedRunner,
+            status: 'construction_failed' as const, request: attestation.request,
+            failure: attestation.failure, expectedTrackedRunner,
           });
           if (attestation.refusal) return Object.freeze({
             status: 'refused' as const, code: attestation.refusal.code, expectedTrackedRunner,

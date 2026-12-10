@@ -56,27 +56,27 @@ function areNativeForkTargetsEquivalent(
     );
 }
 
-function describeNativeForkOpenMismatch(
-    attestation: Readonly<{ status: 'opened'; request: AgentSessionOpenRequest }>,
+function describeNativeForkRequestMismatch(
+    request: AgentSessionOpenRequest,
     childSessionId: string,
     source: NativeForkSource,
 ): string | null {
-    if (attestation.request.kind !== 'fork') {
+    if (request.kind !== 'fork') {
         return 'Child runtime did not open a native fork request';
     }
-    if (attestation.request.sessionId !== childSessionId) {
+    if (request.sessionId !== childSessionId) {
         return 'Child runtime opened with a different child session identity';
     }
-    if (attestation.request.source.sessionId !== source.sessionId) {
+    if (request.source.sessionId !== source.sessionId) {
         return 'Child runtime opened with a different parent session identity';
     }
-    if (attestation.request.source.providerSessionId !== source.providerSessionId) {
+    if (request.source.providerSessionId !== source.providerSessionId) {
         return 'Child runtime opened with a different parent provider session identity';
     }
-    if (attestation.request.source.cwd !== source.cwd) {
+    if (request.source.cwd !== source.cwd) {
         return 'Child runtime opened with a different parent working directory';
     }
-    if (!areNativeForkTargetsEquivalent(attestation.request.source.target, source.target)) {
+    if (!areNativeForkTargetsEquivalent(request.source.target, source.target)) {
         return 'Child runtime opened with a different native fork target';
     }
     return null;
@@ -209,6 +209,7 @@ export async function attemptNativeForkOpen(params: Readonly<{
     const childSessionId = result.sessionId;
     let expectedTrackedRunner: ExactTrackedRunnerStopWitness | undefined;
     let launchError: SessionSpawnLaunchErrorV1 | undefined;
+    let refusedBeforeEffect = false;
     try {
         if (!params.awaitAgentSessionOpen) {
             throw new Error('Native fork runtime-open attestation is unavailable');
@@ -229,7 +230,11 @@ export async function attemptNativeForkOpen(params: Readonly<{
             };
         }
         if (openAttestation.status === 'runner_exited' || openAttestation.status === 'construction_failed') {
-            if (openAttestation.status === 'construction_failed') expectedTrackedRunner = openAttestation.expectedTrackedRunner;
+            if (openAttestation.status === 'construction_failed') {
+                expectedTrackedRunner = openAttestation.expectedTrackedRunner;
+                refusedBeforeEffect = openAttestation.failure.effectAttempted === false
+                    && describeNativeForkRequestMismatch(openAttestation.request, childSessionId, nativeForkSource) === null;
+            }
             const failure = openAttestation.status === 'construction_failed' ? openAttestation.failure : openAttestation;
             if (failure.code) {
                 const message = readSessionStartupFailurePreview(failure.code,
@@ -249,8 +254,8 @@ export async function attemptNativeForkOpen(params: Readonly<{
             launchError = { kind: 'launch_error', code, message: code };
             throw new Error(launchError.message);
         }
-        const openMismatch = describeNativeForkOpenMismatch(
-            openAttestation,
+        const openMismatch = describeNativeForkRequestMismatch(
+            openAttestation.request,
             childSessionId,
             nativeForkSource,
         );
@@ -285,6 +290,7 @@ export async function attemptNativeForkOpen(params: Readonly<{
         return {
             ok: false,
             errorCode: launchError?.code ?? SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+            ...(refusedBeforeEffect ? { effectAttempted: false } : {}),
             ...(launchError ? { errorDetail: launchError } : {}),
             errorMessage: error instanceof Error
                 ? error.message

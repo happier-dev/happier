@@ -1,3 +1,4 @@
+import { AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { readMachineRegistration, updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
 import { describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
@@ -10862,18 +10863,26 @@ describe('native Agent session host adapter', () => {
         ));
     });
 
-    it('verifies a declared fork continuation before passing the canonical child source to native sessions.open', async () => {
+    it.each(['opened', 'pre-effect-refusal', 'effect-unknown'] as const)(
+        'attests a declared fork continuation with the exact source and outcome (%s)', async outcome => {
+        const refusedOpen: unknown[] = [];
         let durableChildIdentity: string | null = null;
         const committedOpenIdentities: Array<string | null> = [];
         const deferredOpen: { complete?: () => Promise<void> } = {};
         const verify = vi.fn<AgentSessionContinuationControl['verify']>(async () => ({
             status: 'reachable' as const,
         }));
-        const open = vi.fn<AgentSessionRuntimeFactory['open']>(async () => ({
-            send: vi.fn(async () => ({ status: 'admitted' as const })),
-            watch: () => ({ dispose: () => undefined }),
-            dispose: vi.fn(),
-        }));
+        const open = vi.fn<AgentSessionRuntimeFactory['open']>(async () => {
+            if (outcome !== 'opened') throw new PluginError({
+                code: 'agent_session_fork_unavailable',
+                ...(outcome === 'pre-effect-refusal' ? { effectAttempted: false } : {}),
+            });
+            return {
+                send: vi.fn(async () => ({ status: 'admitted' as const })),
+                watch: () => ({ dispose: () => undefined }),
+                dispose: vi.fn(),
+            };
+        });
         const agentId = 'acme-native-fork-agent';
         const contributions = createExternalContributionFixtures(agentId);
         const forkAgent: ResolvedAgentContribution = {
@@ -10902,8 +10911,13 @@ describe('native Agent session host adapter', () => {
             backend: contributions.backend,
             agent: forkAgent,
             createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
-            attestSessionOpen: async ({ phase }) => {
+            attestSessionOpen: async ({ phase, request, providerSessionId, failure }) => {
                 if (phase === 'commit') committedOpenIdentities.push(durableChildIdentity);
+                if (phase === 'refused') refusedOpen.push(
+                    AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema.parse(JSON.parse(
+                        JSON.stringify({ request, providerSessionId, failure }),
+                    )).failure,
+                );
             },
             sessionInput: buildPluginSessionBindingInput({
                 credentials,
@@ -10920,7 +10934,7 @@ describe('native Agent session host adapter', () => {
             }),
         });
         if (!plan.config.createSessionRuntime) throw new Error('expected a session runtime factory');
-        const created = await plan.config.createSessionRuntime({
+        const opened = plan.config.createSessionRuntime({
             directory: '/tmp/acme-native-fork-agent',
             metadata: {},
             machineId: 'machine-1',
@@ -10937,6 +10951,19 @@ describe('native Agent session host adapter', () => {
             },
         } as never);
 
+        if (outcome !== 'opened') {
+            await expect(opened).rejects.toBeDefined();
+            expect(refusedOpen).toEqual([expect.objectContaining({ code: 'agent_session_fork_unavailable' })]);
+            if (outcome === 'pre-effect-refusal') {
+                expect(refusedOpen[0]).toHaveProperty('effectAttempted', false);
+            } else {
+                expect(refusedOpen[0]).not.toHaveProperty('effectAttempted');
+            }
+            expect(committedOpenIdentities).toEqual([]);
+            return;
+        }
+
+        const created = await opened;
         expect(open).toHaveBeenCalledWith(expect.objectContaining({
             kind: 'fork',
             sessionId: 'host-child',

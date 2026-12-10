@@ -3552,7 +3552,13 @@ lease details never become the public error message.
 
 In 0.3 development source, a rejected native Session construction before its
 factory returns records its classified failure code, construction phase and optional existing
-`failureCause` through the runner-open attestation. The original startup operation
+`failureCause` through the runner-open attestation. For a native Fork, the runner also preserves exact adapter evidence
+that the vendor fork effect was never attempted. The lifecycle applies that
+evidence only to the same parent Session, native identity and checkpoint.
+Auto can use Replay after a typed unavailable refusal with that evidence.
+Explicit Native returns the typed refusal. An older attestation without the
+evidence leaves the outcome uncertain. The new proof uses matching 0.3 runner
+and daemon source on the same Machine. The original startup operation
 settles as failed even while its controller stays available for recovery. Generic
 construction errors remain `agent_session_error`; this evidence does not establish
 a quota or authentication cause. Native error bodies are excluded. Generation

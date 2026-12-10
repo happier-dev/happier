@@ -6709,11 +6709,15 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                                 ...internalException, phase: 'session.launch.client_start', errorCode: issue.code,
                             } } : actionCause && 'reasoningEffort' in actionCause && actionCause.reasoningEffort ? { actionCause } : {}),
                         };
+                        const forkRefusedBeforeEffect = request.kind === 'fork'
+                            && isPluginError(failure)
+                            && failure.data.effectAttempted === false;
                         const report = async () => {
                             try {
                                 await attestSessionOpen({ phase: 'refused', request,
                                     providerSessionId: request.kind === 'resume' ? request.providerSessionId : null,
                                     failure: { phase: 'agent_runtime_open', code: issue.code,
+                                        ...(forkRefusedBeforeEffect ? { effectAttempted: false } : {}),
                                         ...(failureCause ? { failureCause } : {}) },
                                     signal: params.generationSignal ?? new AbortController().signal });
                             } catch {

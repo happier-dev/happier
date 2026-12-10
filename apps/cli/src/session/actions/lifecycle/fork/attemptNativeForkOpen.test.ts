@@ -4,6 +4,10 @@ import { projectCurrentAgentSessionView } from '@happier-dev/agents';
 import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import { resolveSessionForkBackendTarget } from '@/session/fork/backendTarget';
 import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
+import { AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { awaitTrackedRunnerAgentSessionOpen } from '@/daemon/agentRuntime/runnerAgentSessionOpenAttestation';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import type { TrackedSession } from '@/daemon/types';
 
 const mocks = vi.hoisted(() => ({
     fetchSessionTurnsProjection: vi.fn(),
@@ -483,6 +487,39 @@ describe('attemptNativeForkOpen', () => {
         expect(mocks.fetchForkChildSessionOrThrow).not.toHaveBeenCalled();
         expect(mocks.cleanupForkChildBestEffort).not.toHaveBeenCalled();
         expect(mocks.archiveSessionBestEffort).not.toHaveBeenCalled();
+    });
+
+    it.each(['exact', 'older-runner', 'other-source'] as const)(
+        'uses pre-effect evidence only from the refused open of this native fork (%s)', async witness => {
+        const tracked: TrackedSession = {
+            startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(4321), pid: 4321,
+            happySessionId: 'host-child',
+            agentRuntimeDaemonServiceAuthorityFilePath: '/private/current-authority.json',
+            agentRuntimeDaemonServiceSessionOpenAttestation: AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema.parse({
+                request: { kind: 'fork', sessionId: 'host-child', cwd: '/source', source: {
+                    sessionId: 'host-parent', cwd: '/source',
+                    providerSessionId: witness === 'other-source' ? 'different-provider-parent' : 'provider-parent',
+                } },
+                providerSessionId: null,
+                failure: { phase: 'agent_runtime_open', code: 'agent_session_fork_unavailable',
+                    ...(witness === 'older-runner' ? {} : { effectAttempted: false }) },
+            }),
+        };
+        const result = await attemptNativeForkOpen({
+            credentials, parentSessionId: 'host-parent', parentMetadata, directory: '/source',
+            forkPoint: { type: 'latest' }, effectiveCutoffSeqInclusive: 12, spawnNonce: 'fork:attested-refusal',
+            forkBackendResolution, inheritedForkOverrides: { spawn: {}, metadata: {} },
+            spawnSession: async () => ({ type: 'success', sessionId: 'host-child' }),
+            stopSession: vi.fn(),
+            awaitAgentSessionOpen: input => awaitTrackedRunnerAgentSessionOpen({
+                ...input, getTrackedSessions: () => [tracked], subscribeChanges: () => () => undefined,
+            }),
+        });
+
+        expect(result).toMatchObject({ ok: false, errorCode: 'agent_session_fork_unavailable' });
+        if (witness === 'exact') expect(result).toHaveProperty('effectAttempted', false);
+        else expect(result).not.toHaveProperty('effectAttempted');
+        expect(mocks.archiveSessionBestEffort).toHaveBeenCalledWith('token', 'host-child');
     });
 
     it('treats a runner exit before native-fork attestation as a terminal failure', async () => {

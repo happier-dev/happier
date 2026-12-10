@@ -1039,7 +1039,7 @@ describe('createOpenCodeServerRuntime', () => {
           messageId: 'msg-user-selected',
         },
       },
-    })).rejects.toMatchObject({ code: 'agent_session_fork_unavailable' });
+    })).rejects.toMatchObject({ code: 'agent_session_fork_unavailable', data: { effectAttempted: false } });
 
     expect(client.sessionFork).not.toHaveBeenCalled();
   });
@@ -1082,7 +1082,7 @@ describe('createOpenCodeServerRuntime', () => {
           messageId: 'msg-user-selected',
         },
       },
-    })).rejects.toMatchObject({ code });
+    })).rejects.toMatchObject({ code, ...(status === 404 ? { data: { effectAttempted: false } } : {}) });
 
     expect(request.mock.calls).toEqual([[expect.objectContaining({
       method: 'GET',
@@ -7320,7 +7320,7 @@ describe('OpenCode provider-minted session identity', () => {
     expect(client.sessionFork).not.toHaveBeenCalled();
   });
 
-  it.each([404, 401, 403, 500])('classifies fork HTTP %i before opening a child', async status => {
+  it.each([404, 401, 403, 500])('preserves the typed fork HTTP %i refusal with uncertain effect', async status => {
     const { ctx } = createContextFixture();
     const client = createClientFixture();
     const refusal = new OpenCodeServerHttpError({ message: 'OpenCode fork failed', operation: 'fork', status });
@@ -7332,6 +7332,7 @@ describe('OpenCode provider-minted session identity', () => {
     const opening = runtime.openSession({ kind: 'fork', source: { providerSessionId: PROVIDER_MINTED_PARENT_SESSION_ID } });
     if (status === 404) await expect(opening).rejects.toMatchObject({ code: 'agent_session_fork_unavailable' });
     else await expect(opening).rejects.toBe(refusal);
+    await expect(opening).rejects.not.toHaveProperty('data.effectAttempted');
     expect(client.sessionUpdatePermissions).not.toHaveBeenCalled();
   });
 
