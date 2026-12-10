@@ -8,6 +8,7 @@ import {
     BACKUP_VAULT_CHECKOUT_RETURN_PARAM,
     BackupVaultCheckoutEmailV1Schema,
     BackupVaultCheckoutIdV1Schema,
+    PlanCapacityReachedV1Schema,
 } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import type { Fastify } from "@/app/api/types";
@@ -22,7 +23,7 @@ import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
 import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
-import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
+import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
 import { changePolarAccountPlanSubscription, estimatePolarAccountPlanSwitch } from "./accountPlanSubscription";
@@ -32,6 +33,8 @@ import { resolvePolarSupporterProduct } from "./supporterCheckout";
 import { readAccountReferral } from './accountReferralAttribution';
 import { preparePolarCustomerReferralCredit } from './customerReferralRewards';
 import { preparePolarCustomerFirstMonthDiscount } from './customerReferralEligibility';
+
+import { readSubscriberIntakeInTx } from "./subscriberIntake";
 
 const checkoutRequest = z.strictObject({
     product: z.string().check(z.minLength(1)),
@@ -59,7 +62,7 @@ function resolveMonthlyPlanPrice(config: PlansConfigV1, product: string) {
     const match = /^plan:(.+):month$/.exec(selector);
     const plan = match ? config.plans.find(({ id }) => id === match[1]) : undefined;
     const price = plan?.prices.find(({ interval }) => interval === 'month');
-    return { productId: price?.polarProductId, isPlan: Boolean(plan), price };
+    return { productId: price?.polarProductId, isPlan: Boolean(plan), price, plan };
 }
 
 async function readActiveStorePlan(accountId: string, now: Date) {
@@ -189,6 +192,7 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
             409: z.union([
                 z.object({ error: z.literal("store_subscription_active"), store: z.enum(["app_store", "play_store"]) }),
                 z.object({ error: z.literal("polar_subscription_active") }),
+                PlanCapacityReachedV1Schema,
             ]),
         } },
     }, async (request, reply) => {
@@ -204,6 +208,7 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         let plansConfig: PlansConfigV1 | null = null;
         let vaultOffer: { config: BackupVaultConfig; tier: BackupVaultTier } | undefined;
         let price: PlanPriceV1 | undefined;
+        let plan: PlansConfigV1["plans"][number] | undefined;
         const isVoicePack = product.startsWith("voice_pack:");
         const isBackupVault = product.startsWith("backup_vault:");
         if (isVoicePack) {
@@ -225,7 +230,7 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
             const selected = resolveCheckoutProduct(config.config, product);
             ({ productId, isPlan } = selected);
             if ('minimumMinor' in selected) minimumMinor = selected.minimumMinor;
-            if ('price' in selected) price = selected.price;
+            if ('price' in selected) ({ price, plan } = selected);
         }
         if (!productId) return reply.code(404).send({ error: "checkout_unavailable" });
         if (amountCents !== undefined && (minimumMinor === undefined || amountCents < minimumMinor)) {
@@ -255,7 +260,33 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
             let affonsoReferral: string | null = null;
             let discountId: string | undefined;
             if (isPlan && plansConfig) {
-                const existing = await changePolarAccountPlanSubscription(polar, request.userId, plansConfig, productId, requestEnv);
+                const selected = plan;
+                const orderedPlans = plansConfig.plans;
+                const admitIntake = selected && typeof selected.maxActiveSubscribers === "number"
+                    ? async (currentProductId: string | undefined) => {
+                        const currentRank = orderedPlans.findIndex(item =>
+                            currentProductId !== undefined && item.prices.some(price => price.polarProductId === currentProductId));
+                        const targetRank = orderedPlans.indexOf(selected);
+                        if (currentRank >= targetRank) return true;
+                        return inReadSnapshot(async tx => {
+                            const effective = readPlansConfig(await readHomeEffectiveEnv({ env, tx }));
+                            if (!effective.ok || !effective.config) {
+                                throw new PolarRequestError("Plan intake policy unavailable", null);
+                            }
+                            const currentOffer = effective.config.plans.find(item => item.id === selected.id);
+                            if (!currentOffer?.prices.some(item => item.polarProductId === productId)) {
+                                throw new PolarRequestError("Plan offer changed during admission", null);
+                            }
+                            const availability = await readSubscriberIntakeInTx(tx, [{
+                                kind: "account", planId: currentOffer.id, cap: currentOffer.maxActiveSubscribers,
+                            }], new Date());
+                            return availability.account(currentOffer.id) !== true;
+                        });
+                    } : undefined;
+                const existing = await changePolarAccountPlanSubscription(
+                    polar, request.userId, plansConfig, productId, requestEnv, 'now', admitIntake,
+                );
+                if (existing.status === 'capacity_reached') return reply.code(409).send({ error: 'plan_capacity_reached' });
                 if (existing.status === "unrecognized") return reply.code(409).send({ error: "polar_subscription_active" });
                 if (existing.status === 'ambiguous') return reply.code(503).send({ error: 'provider_unavailable' });
                 if (existing.status === 'changed' || existing.status === 'unchanged') {

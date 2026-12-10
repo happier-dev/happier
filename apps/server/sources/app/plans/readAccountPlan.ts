@@ -4,6 +4,7 @@ import { SERVER_MONITOR_ADD_ON_PACK_SIZE } from "@happier-dev/protocol/plans/acc
 
 import { readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageService";
 import { countAccountManagedServersInTx, countAccountServerMonitorsInTx, readAccountManagedServerEnrollmentsInTx, readAccountPlanEntitlementInTx, readAlwaysOnCapacityInTx, resolveHostedAccountLimits, withAlwaysOnLimits } from "./accountPlanEntitlement";
+import { readSubscriberOffersInTx } from "@/app/billing/subscriberIntake";
 import { readBillingConfig } from "@/app/billing/readBillingConfig";
 import { resolvePolarSupporterProduct } from "@/app/billing/supporterCheckout";
 import { hasCustomerReferralPrice } from "@/app/billing/customerReferralEligibility";
@@ -83,12 +84,13 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             vaultConfig || includeQuota ? readBackupVaultGenerationStartInTx(tx, params.accountId) : null,
         ]);
     const managedServers = enrolledMachines?.length ?? managedServerCount;
-    const [backupVaultReplacement, quota] = await Promise.all([
+    const [backupVaultReplacement, quota, availability] = await Promise.all([
         vaultConfig ? readBackupVaultReplacementInTx(tx, params.accountId, vaultConfig, vaultGenerationStart) : undefined,
         includeQuota ? readAccountQuotaSnapshotInTx(tx, { accountId: params.accountId, env: params.env, now, vaultGenerationStart,
             ...(table.ok && { entitlement: resolveHostedAccountLimits(table, entitlement,
                 table.config?.alwaysOn ? alwaysOnCapacity : null) }),
             ...(alwaysOnCapacity && { extraAlwaysOnServers: alwaysOnCapacity.managedServers.addOnUnits }) }) : null,
+        params.bits.plans ? readSubscriberOffersInTx(tx, config, now) : null,
     ]);
     const plans = params.bits.plans ? config?.plans ?? [] : [];
     const supporter = params.bits.supporter ? config?.supporter ?? defaultSupporterOffer() : null;
@@ -135,10 +137,11 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             plans: plans.map((plan) => {
                 const monthly = plan.prices.filter((price) => price.interval === "month");
                 const publicPrices = monthly.map(({ polarProductId: _productId, ...price }) => price);
-                return { ...plan, prices: revenueCat ? publicPrices : publicPrices.map(withoutStorePrice) };
+                return { id: plan.id, name: plan.name, limits: plan.limits, full: availability?.account(plan.id),
+                    prices: revenueCat ? publicPrices : publicPrices.map(withoutStorePrice) };
             }),
             teams: params.bits.plans && config?.teams
-                ? { freeSeats: config.teams.freeSeats, seatPrices: config.teams.seatPrices.filter((price) => price.interval === "month").map(withoutStorePrice) } : null,
+                ? { freeSeats: config.teams.freeSeats, full: availability?.team, seatPrices: config.teams.seatPrices.filter((price) => price.interval === "month").map(withoutStorePrice) } : null,
             supporter: supporter && {
                 ...(revenueCat ? supporter : withoutStoreSupporter(supporter)),
                 ...(billingReference === "account" && { accountCheckoutAvailable: {

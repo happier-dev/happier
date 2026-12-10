@@ -4,12 +4,15 @@ import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happ
 
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createPolarClient } from "@/app/billing/polarClient";
+import { reconcileBillingForRef } from "@/app/billing/reconcileBilling";
 import { registerPolarSessions } from "@/app/billing/registerPolarSessions";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { assertCloudBillingStartup, verifyCloudPolarPrices } from "./assertCloudBillingStartup";
 import { readPlansConfig } from "./plansConfig";
+import { registerPublicPlansRoute } from "./registerPublicPlansRoute";
+import { registerAccountPlanRoute } from "./registerAccountPlanRoute";
 
 const catalog = HAPPIER_CLOUD_PLANS_CATALOG_V1;
 const productId = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
@@ -106,6 +109,36 @@ describe("Cloud deployment product mappings", () => {
         expect(readPlansConfig({ HAPPIER_PLANS__PROVIDER_PRODUCTS: "ignored" })).toEqual({ ok: true, config: null });
     });
 
+    it("admits finite and closed subscriber intake policy at Cloud startup without changing allowance protection", () => {
+        const baseline = {
+            HAPPIER_PLANS__CONFIG: "cloud",
+            POLAR_ACCESS_TOKEN: "fixture-token",
+            POLAR_WEBHOOK_SECRET: "fixture-webhook",
+            HAPPIER_PLANS__PROVIDER_PRODUCTS: JSON.stringify({ polar }),
+        };
+        const subscriberCaps = { plans: { lite: 0, plus: 30, pro: null }, team: 2 };
+        const overrideEnv = (overrides: object) => ({
+            ...baseline,
+            HAPPIER_PLANS__OVERRIDES: JSON.stringify({ v: 1, active: {}, subscriberCaps, ...overrides }),
+        });
+        expect(() => assertCloudBillingStartup(overrideEnv({}))).not.toThrow();
+        expect(readPlansConfig(overrideEnv({}))).toMatchObject({
+            ok: true, config: {
+                plans: expect.arrayContaining([expect.objectContaining({
+                    id: "lite", maxActiveSubscribers: 0,
+                    prices: expect.arrayContaining([expect.objectContaining({ polarProductId: polar.planPrices[0].productId })]),
+                })]),
+                teams: { polarProductId: polar.teamSeat, maxActiveSubscribers: 2 },
+            },
+        });
+        for (const invalid of [{ plans: { missing: 2 } }, { plans: { lite: -1 } }, { team: 0.1 }]) {
+            expect(() => assertCloudBillingStartup(overrideEnv({ subscriberCaps: invalid })))
+                .toThrow(expect.objectContaining({ code: "invalid_plans_overrides" }));
+        }
+        expect(() => assertCloudBillingStartup(overrideEnv({ active: { graceDays: 0 } })))
+            .toThrow(expect.objectContaining({ code: "plan_lowering_notice_required" }));
+    });
+
     it("refuses live Cloud startup without Polar even when a store mapping is present", () => {
         expect(() => assertCloudBillingStartup({
             HAPPIER_PLANS__CONFIG: "cloud",
@@ -197,6 +230,91 @@ describe("Cloud deployment product mappings at checkout", () => {
         });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it("projects reconciled payer occupancy and refuses only new intake when full", async () => {
+        harness.resetEnv();
+        const env = {
+            HAPPIER_PLANS__CONFIG: "cloud",
+            POLAR_ACCESS_TOKEN: "fixture-token",
+            POLAR_WEBHOOK_SECRET: "fixture-webhook",
+            HAPPIER_PLANS__PROVIDER_PRODUCTS: JSON.stringify({ polar }),
+            HAPPIER_FEATURE_PLANS__ENABLED: "true",
+            HAPPIER_PLANS__OVERRIDES: JSON.stringify({ v: 1, active: {}, subscriberCaps: { plans: { lite: 1, plus: 0 }, team: 0 } }),
+        };
+        Object.assign(process.env, env);
+        const [subscriber, applicant] = await Promise.all([
+            db.account.create({ data: { encryptionMode: "plain" } }),
+            db.account.create({ data: { encryptionMode: "plain" } }),
+        ]);
+        const lite = polar.planPrices.find(price => price.planId === "lite")!;
+        const periodEnd = new Date(Date.now() + 86400000).toISOString();
+        let status: string | null = null;
+        let created = 0;
+        const provider = createPolarClient({
+            accessToken: "fixture-token", baseUrl: "https://api.polar.sh", webhookSecret: null,
+        }, async input => {
+            const url = new URL(String(input));
+            if (url.pathname === "/v1/subscriptions/") {
+                const items = status && url.searchParams.get("metadata[reference_id]") === subscriber.id
+                    ? [{ id: "lite-sub", status, product_id: lite.productId, recurring_interval: "month",
+                        current_period_end: periodEnd, cancel_at_period_end: true }] : [];
+                return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+            }
+            if (url.pathname === "/v1/orders/") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
+            expect(url.pathname).toBe("/v1/checkouts/");
+            created += 1;
+            return Response.json({ url: "https://buy.polar.sh/demo" });
+        });
+        try {
+            await withAuthenticatedTestApp(app => {
+                registerPolarSessions(app, env, provider);
+                registerPublicPlansRoute(app);
+                registerAccountPlanRoute(app);
+            }, async app => {
+                const checkout = (accountId: string, planId: string) => app.inject({
+                    method: "POST", url: "/v1/billing/checkout", headers: { "x-test-user-id": accountId },
+                    payload: { product: `plan:${planId}:month` },
+                });
+                expect((await checkout(applicant.id, "lite")).statusCode).toBe(200);
+                expect((await checkout(applicant.id, "lite")).statusCode).toBe(200);
+                status = "trialing";
+                await reconcileBillingForRef(subscriber.id, { env, polar: provider });
+                const normal = await app.inject("/v1/plans");
+                expect(normal.headers["cache-control"]).toContain("max-age=3600");
+                expect(normal.json().plans[0]).not.toHaveProperty("full");
+                const availability = await app.inject("/v1/plans?availability=true");
+                expect(availability.headers["cache-control"]).toBe("no-store");
+                expect(availability.json().plans).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ id: "lite", full: true }),
+                ]));
+                const signedIn = await app.inject({
+                    method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": applicant.id },
+                });
+                expect(signedIn.statusCode).toBe(200);
+                expect(signedIn.json().offers).toMatchObject({
+                    plans: expect.arrayContaining([expect.objectContaining({ id: "lite", full: true })]),
+                    teams: { full: true },
+                });
+                expect(signedIn.json().offers.plans.find((offer: { id: string }) => offer.id === "lite"))
+                    .not.toHaveProperty("maxActiveSubscribers");
+                const refused = await checkout(applicant.id, "lite");
+                expect(refused.statusCode).toBe(409);
+                expect(refused.json()).toEqual({ error: "plan_capacity_reached" });
+                const upgrade = await checkout(subscriber.id, "plus");
+                expect(upgrade.statusCode).toBe(409);
+                expect(upgrade.json()).toEqual({ error: "plan_capacity_reached" });
+                expect((await checkout(subscriber.id, "lite")).statusCode).toBe(200);
+                expect(created).toBe(2);
+
+                status = "past_due";
+                await reconcileBillingForRef(subscriber.id, { env, polar: provider });
+                expect((await checkout(applicant.id, "lite")).statusCode).toBe(200);
+                expect(created).toBe(3);
+            });
+        } finally {
+            harness.resetEnv();
+        }
+    });
 
     it("only sends the deployment's configured product to Polar checkout", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });

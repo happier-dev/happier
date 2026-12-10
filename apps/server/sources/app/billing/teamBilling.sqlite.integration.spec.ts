@@ -435,10 +435,12 @@ describe("Team seats and checkout (SQLite integration)", () => {
     it("refuses a reserved seat until the owner buys it and a verified webhook reconciles the Team", async () => {
         const team = await db.team.create({ data: { name: "Team billing" } });
         const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
-        const [owner, teammate] = await Promise.all([account(), account()]);
+        const [owner, teammate, applicant] = await Promise.all([account(), account(), account()]);
+        const applicantTeam = await db.team.create({ data: { name: "Team applying after the cap fills" } });
         await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: owner.id, role: "owner" },
             { teamId: team.id, accountId: teammate.id, role: "member" },
+            { teamId: applicantTeam.id, accountId: applicant.id, role: "owner" },
         ] });
 
         const app = createAuthenticatedTestApp();
@@ -448,7 +450,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
             HAPPIER_PLANS__CONFIG: JSON.stringify({
                 v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
                 teams: {
-                    freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId,
+                    freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, maxActiveSubscribers: 1,
                     seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }],
                 },
             }),
@@ -547,6 +549,13 @@ describe("Team seats and checkout (SQLite integration)", () => {
             expect((await deliver()).statusCode).toBe(200);
             await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 2, planEndsAt: periodEnd });
             expect((await seats(owner.id)).json()).toMatchObject({ freeSeats: 0, paidSeats: 2, checkoutAvailable: false });
+            const full = await app.inject({
+                method: "POST", url: `/v1/teams/${applicantTeam.id}/billing/checkout`,
+                headers: { "x-test-user-id": applicant.id },
+            });
+            expect(full.statusCode).toBe(409);
+            expect(full.json()).toEqual({ error: "plan_capacity_reached" });
+            expect(checkoutMetadata).toHaveLength(3);
             await expect(createInvite(requestKey)).resolves.toMatchObject({ ok: true });
             const patches = () => fetchImpl.mock.calls.filter(([, init]) => init?.method === "PATCH").length;
             expect(patches()).toBe(0);

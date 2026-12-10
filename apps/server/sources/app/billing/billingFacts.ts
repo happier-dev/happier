@@ -3,6 +3,7 @@ import { isSandboxPlanSource } from "@/app/plans/accountPlanState";
 import type { DerivedBillingFacts, DerivedPlanFacts } from "./reconcileBilling";
 import type { PolarSubscription } from "./polarClient";
 import type { RevenueCatSubscriber } from "./revenueCatClient";
+import type { SubscriberTerm } from "./subscriberIntake";
 
 /** Past due retains non-Voice access until Polar ends the subscription. */
 export const LIVE_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(["active", "trialing", "past_due"]);
@@ -51,8 +52,9 @@ export function qualifiesForSupporterPack(kind: string | null, planOrder: readon
 const YEARLY_PRODUCT_IDENTIFIER = /(?:^|[._-])(?:year|yearly|annual)(?:$|[._-])/i;
 
 /** Entitlement ids identify Happier products. Only production purchases earn a permanent number. */
-export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, planOrder: readonly string[], now: Date): DerivedBillingFacts {
+export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, planOrder: readonly string[], now: Date): DerivedBillingFacts & { subscriberTerms: readonly SubscriberTerm[] } {
     const facts: DerivedBillingFacts[] = [];
+    const subscriberTerms: SubscriberTerm[] = [];
     for (const [kind, entitlement] of Object.entries(subscriber?.entitlements ?? {})) {
         const isPlan = planOrder.includes(kind);
         if (!isPlan && kind !== "supporter") continue;
@@ -70,8 +72,13 @@ export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, p
         const productionSubscription = qualifies && subscription && !sandbox ? subscription : null;
         const dates = purchases.map((item) => Date.parse(item.purchase_date));
         if (productionSubscription) dates.push(Date.parse(productionSubscription.purchase_date));
+        const currentPlan = isPlan && live && !YEARLY_PRODUCT_IDENTIFIER.test(entitlement.product_identifier);
+        if (currentPlan && !sandbox && subscription?.ownership_type?.toLowerCase() !== "family_shared"
+            && (expiry === null || expiry > now)) {
+            subscriberTerms.push({ planId: kind, endsAt: expiry });
+        }
         facts.push({
-            plan: isPlan && live && !YEARLY_PRODUCT_IDENTIFIER.test(entitlement.product_identifier) ? {
+            plan: currentPlan ? {
                 planId: kind,
                 source: sandbox ? `${store}_sandbox` : store,
                 endsAt,
@@ -88,5 +95,5 @@ export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, p
             },
         });
     }
-    return combineBillingFacts(facts, planOrder);
+    return { ...combineBillingFacts(facts, planOrder), subscriberTerms };
 }

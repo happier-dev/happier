@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 
+import { preparePlanEditorChange, readPlanEditorState } from './planEditor';
 import { readPlansConfig } from './plansConfig';
 
 it('layers a saved limit and grace override over the Cloud catalog without changing prices', () => {
@@ -39,4 +40,53 @@ it('refuses an override that changes a plan identity or price', () => {
         HAPPIER_PLANS__OVERRIDES: JSON.stringify({ v: 1, active: { plans: { pro: { prices: [] } } } }),
     });
     expect(result.ok).toBe(false);
+});
+
+it('preserves intake policy when the Cloud editor rebases and resets allowance overrides', () => {
+    const now = new Date('2027-01-01T00:00:00.000Z');
+    const effectiveAt = '2027-02-15T00:00:00.000Z';
+    const subscriberCaps = { plans: { lite: 0, plus: null }, team: 18 };
+    const env = {
+        HAPPIER_PLANS__CONFIG: 'cloud',
+        HAPPIER_PLANS__OVERRIDES: JSON.stringify({
+            v: 1, active: { graceDays: 2 },
+            scheduled: { effectiveAt, values: { graceDays: 1 } }, subscriberCaps,
+        }),
+    };
+    const read = readPlanEditorState(env, now);
+    expect(read).toMatchObject({ ok: true });
+    if (!read.ok) throw new Error(read.error);
+    expect(read.state.effective.plans.find(plan => plan.id === 'lite')?.maxActiveSubscribers).toBe(0);
+    expect(read.state.effective.plans.find(plan => plan.id === 'plus')?.maxActiveSubscribers).toBeNull();
+    expect(read.state.effective.plans.find(plan => plan.id === 'pro')?.maxActiveSubscribers).toBeUndefined();
+    expect(read.state.effective.teams?.maxActiveSubscribers).toBe(18);
+    const changed = preparePlanEditorChange(read.state, { changes: [
+        { path: 'plans.pro.limits.includedManagedServers', value: 10 },
+    ], resetAll: true }, now);
+    expect(changed).toMatchObject({ ok: true, document: { subscriberCaps, scheduled: {
+        effectiveAt, values: { graceDays: 1, plans: { pro: { includedManagedServers: 10 } } },
+    } } });
+    if (!changed.ok) throw new Error(changed.error);
+    const after = readPlansConfig({ ...env, HAPPIER_PLANS__OVERRIDES: JSON.stringify(changed.document) }, new Date(effectiveAt));
+    expect(after).toMatchObject({ ok: true, config: { graceDays: 1, teams: { maxActiveSubscribers: 18 } } });
+    if (!after.ok || !after.config) throw new Error('Missing effective catalog');
+    expect(after.config.plans.map(({ prices }) => prices)).toEqual(HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map(({ prices }) => prices));
+    expect(after.config.plans.find(plan => plan.id === 'lite')?.maxActiveSubscribers).toBe(0);
+});
+
+it('inherits inline caps unless the sparse override supplies an explicit null', () => {
+    const baseline = HAPPIER_CLOUD_PLANS_CONFIG_V1;
+    const env = {
+        HAPPIER_PLANS__CONFIG: JSON.stringify({
+            ...baseline,
+            plans: baseline.plans.map(plan => ({ ...plan, maxActiveSubscribers: 5 })),
+            teams: { ...baseline.teams, maxActiveSubscribers: 6 },
+        }),
+        HAPPIER_PLANS__OVERRIDES: JSON.stringify({ v: 1, active: {}, subscriberCaps: { plans: { lite: null }, team: null } }),
+    };
+    const read = readPlansConfig(env);
+    expect(read).toMatchObject({ ok: true, config: { teams: { maxActiveSubscribers: null } } });
+    if (!read.ok || !read.config) throw new Error('Missing effective catalog');
+    expect(read.config.plans.find(plan => plan.id === 'lite')?.maxActiveSubscribers).toBeNull();
+    expect(read.config.plans.find(plan => plan.id === 'plus')?.maxActiveSubscribers).toBe(5);
 });

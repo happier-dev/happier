@@ -1,3 +1,5 @@
+import { PlanSubscriberCapV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
+import { z } from "zod/mini";
 import { AccountLimitsV1Schema, PlansConfigV1Schema, type PlansConfigV1, type SupporterOfferV1 } from "@happier-dev/protocol";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
@@ -14,9 +16,16 @@ export type PlansOverrideValues = Readonly<{
     graceDays?: number;
     plans?: Readonly<Record<string, Readonly<Record<string, number | null>>>>;
 }>;
+const SubscriberCapsSchema = z.strictObject({
+    plans: z.optional(z.record(z.string(), PlanSubscriberCapV1Schema)),
+    team: z.optional(PlanSubscriberCapV1Schema),
+});
+type SubscriberCaps = z.infer<typeof SubscriberCapsSchema>;
+
 export type PlansOverrideDocument = Readonly<{
     v: 1;
     active: PlansOverrideValues;
+    subscriberCaps?: SubscriberCaps;
     scheduled?: Readonly<{ effectiveAt: string; values: PlansOverrideValues }>;
 }>;
 
@@ -26,12 +35,18 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const onlyKeys = (value: Record<string, unknown>, keys: ReadonlySet<string>) =>
     Object.keys(value).every(key => keys.has(key));
 
-export function applyPlansOverrideValues(base: PlansConfigV1, values: PlansOverrideValues): PlansConfigV1 {
+export function applyPlansOverrideValues(
+    base: PlansConfigV1, values: PlansOverrideValues, subscriberCaps?: SubscriberCaps,
+): PlansConfigV1 {
+    const planCaps = subscriberCaps?.plans;
     return { ...base,
         graceDays: values.graceDays ?? base.graceDays,
         plans: base.plans.map(plan => ({ ...plan,
             limits: { ...plan.limits, ...values.plans?.[plan.id] },
+            ...(planCaps && hasOwn(planCaps, plan.id) && { maxActiveSubscribers: planCaps[plan.id] }),
         })),
+        teams: base.teams && subscriberCaps?.team !== undefined
+            ? { ...base.teams, maxActiveSubscribers: subscriberCaps.team } : base.teams,
     };
 }
 
@@ -39,8 +54,15 @@ export function applyPlansOverrideValues(base: PlansConfigV1, values: PlansOverr
 export function parsePlansOverrideDocument(raw: string, base: PlansConfigV1): PlansOverrideDocument | null {
     let value: unknown;
     try { value = JSON.parse(raw); } catch { return null; }
-    if (!isRecord(value) || value.v !== 1 || !onlyKeys(value, new Set(['v', 'active', 'scheduled']))) return null;
+    if (!isRecord(value) || value.v !== 1 || !onlyKeys(value, new Set(['v', 'active', 'scheduled', 'subscriberCaps']))) return null;
     const planIds = new Set(base.plans.map(plan => plan.id));
+    let subscriberCaps: SubscriberCaps | undefined;
+    if (hasOwn(value, 'subscriberCaps')) {
+        const parsed = SubscriberCapsSchema.safeParse(value.subscriberCaps);
+        if (!parsed.success || Object.keys(parsed.data.plans ?? {}).some(id => !planIds.has(id))
+            || (parsed.data.team !== undefined && base.teams === null)) return null;
+        subscriberCaps = parsed.data;
+    }
     const limitKeys = new Set(Object.keys(AccountLimitsV1Schema.shape).filter(key => key !== 'managedServers' && key !== 'serverMonitors'));
     const readValues = (candidate: unknown): PlansOverrideValues | null => {
         if (!isRecord(candidate) || !onlyKeys(candidate, new Set(['graceDays', 'plans']))) return null;
@@ -52,7 +74,7 @@ export function parsePlansOverrideDocument(raw: string, base: PlansConfigV1): Pl
         return candidate as PlansOverrideValues;
     };
     const active = readValues(value.active);
-    if (!active || !PlansConfigV1Schema.safeParse(applyPlansOverrideValues(base, active)).success) return null;
+    if (!active || !PlansConfigV1Schema.safeParse(applyPlansOverrideValues(base, active, subscriberCaps)).success) return null;
     let scheduled: PlansOverrideDocument['scheduled'];
     if (hasOwn(value, 'scheduled')) {
         const entry = value.scheduled;
@@ -60,10 +82,10 @@ export function parsePlansOverrideDocument(raw: string, base: PlansConfigV1): Pl
             || typeof entry.effectiveAt !== 'string' || !Number.isFinite(Date.parse(entry.effectiveAt))
             || new Date(entry.effectiveAt).toISOString() !== entry.effectiveAt) return null;
         const values = readValues(entry.values);
-        if (!values || !PlansConfigV1Schema.safeParse(applyPlansOverrideValues(base, values)).success) return null;
+        if (!values || !PlansConfigV1Schema.safeParse(applyPlansOverrideValues(base, values, subscriberCaps)).success) return null;
         scheduled = { effectiveAt: entry.effectiveAt, values };
     }
-    return { v: 1, active, ...(scheduled && { scheduled }) };
+    return { v: 1, active, ...(subscriberCaps && { subscriberCaps }), ...(scheduled && { scheduled }) };
 }
 
 export const DEFAULT_SUPPORTER_PORTAL_URL = "https://polar.sh/happier/portal";
@@ -143,5 +165,5 @@ export function readPlansConfig(env: NodeJS.ProcessEnv, now: Date = new Date()):
     if (!overrides) return { ok: false, error: 'HAPPIER_PLANS__OVERRIDES is invalid' };
     const values = overrides.scheduled && Date.parse(overrides.scheduled.effectiveAt) <= now.getTime()
         ? overrides.scheduled.values : overrides.active;
-    return { ok: true, config: applyPlansOverrideValues(baseline.config, values) };
+    return { ok: true, config: applyPlansOverrideValues(baseline.config, values, overrides.subscriberCaps) };
 }

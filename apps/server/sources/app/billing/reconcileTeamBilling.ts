@@ -11,6 +11,7 @@ import { acquireTeamMutationAccountAdmissionInTx } from "@/app/teams/memberships
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 
 import { isPolarSubscriptionPastDue } from "./billingFacts";
+import { isOccupyingPolarSubscription, TEAM_SUBSCRIBER_OFFER_ID, writeSubscriberTermsInTx } from "./subscriberIntake";
 import { PolarRequestError, type PolarClient, type PolarReferralDiscountClient, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
 import { schedulePlayReferralCredits, schedulePolarReferralCreditsForRenewal } from './customerReferralRewards';
 import type { RevenueCatClient } from './revenueCatClient';
@@ -230,6 +231,15 @@ export async function reconcileTeamBilling(
     // An active Team that schedules cancellation keeps its paid Voice until that period ends.
     const pastDue = isPolarSubscriptionPastDue(subscription);
     const planEndsAt = periodEnd ?? (pastDue ? new Date() : null);
-    await applyProjection(tx => writeTeamPlanStateInTx(tx, teamId, { ...(paidSeats !== undefined && { paidSeats }), planEndsAt,
-        planVoiceBillingBlocked: pastDue, planCancellationScheduled: subscription.cancel_at_period_end === true }));
+    const subscriberTerms = subscriptions.flatMap(candidate => {
+        if (candidate.product_id !== offer.polarProductId || !isLivePolarTeamSubscription(candidate, teamId)
+            || !isOccupyingPolarSubscription(candidate.status)) return [];
+        const endsAt = candidate.current_period_end ? new Date(candidate.current_period_end) : null;
+        return endsAt && !Number.isFinite(endsAt.getTime()) ? [] : [{ planId: TEAM_SUBSCRIBER_OFFER_ID, endsAt }];
+    });
+    await applyProjection(async tx => {
+        await writeSubscriberTermsInTx(tx, "team", teamId, subscriberTerms);
+        await writeTeamPlanStateInTx(tx, teamId, { ...(paidSeats !== undefined && { paidSeats }), planEndsAt,
+            planVoiceBillingBlocked: pastDue, planCancellationScheduled: subscription.cancel_at_period_end === true });
+    });
 }

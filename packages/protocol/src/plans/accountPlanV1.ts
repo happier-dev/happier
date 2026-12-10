@@ -181,7 +181,13 @@ export const PlanDefinitionV1Schema = lazyZodSchema(() => z.object({
   name: z.string().check(z.minLength(1)),
   limits: AccountLimitsV1Schema,
   prices: z.array(PlanPriceV1Schema),
+  full: z.optional(z.boolean()),
 }));
+/** Shared 409 refusal for paid Account and Team checkout. */
+export const PlanCapacityReachedV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('plan_capacity_reached'),
+}));
+
 export type PlanDefinitionV1 = z.infer<typeof PlanDefinitionV1Schema>;
 
 export const SupporterOfferV1Schema = lazyZodSchema(() => z.object({
@@ -283,6 +289,9 @@ export const AlwaysOnOfferV1Schema = lazyZodSchema(() => {
 });
 export type AlwaysOnOfferV1 = z.infer<typeof AlwaysOnOfferV1Schema>;
 
+/** A finite intake ceiling for a paid plan. Null clears an inherited cap. */
+export const PlanSubscriberCapV1Schema = lazyZodSchema(() => z.nullable(z.int().check(z.minimum(0))));
+
 /**
  * The value of `HAPPIER_PLANS__CONFIG`. Closed: an operator's typo must surface.
  *
@@ -297,12 +306,14 @@ export const PlansConfigV1Schema = lazyZodSchema(() => z.strictObject({
     name: z.string().check(z.minLength(1)),
     limits: z.strictObject(z.omit(AccountLimitsV1Schema, { managedServers: true, serverMonitors: true }).shape),
     prices: z.array(z.strictObject({ ...planPriceShape(), polarProductId: z.optional(z.uuid()) })),
+    maxActiveSubscribers: z.optional(PlanSubscriberCapV1Schema),
   })),
   teams: z.nullable(z.strictObject({
     freeSeats: z.int().check(z.minimum(0)),
     limitsFromPlanId: z.string().check(z.minLength(1)),
     hostedAnalyticsEventsPerMonthPooled: z.optional(z.int().check(z.minimum(0))),
     seatPrices: z.array(StrictPlanPriceV1Schema),
+    maxActiveSubscribers: z.optional(PlanSubscriberCapV1Schema),
     polarProductId: z.optional(z.uuid()),
   })),
   supporter: z.nullable(z.strictObject({
@@ -325,6 +336,9 @@ export const PlansConfigV1Schema = lazyZodSchema(() => z.strictObject({
       ctx.addIssue({ code: 'custom', path: ['plans', index, 'id'], message: `duplicate plan id "${plan.id}"` });
     }
     seen.add(plan.id);
+    if (plan.maxActiveSubscribers !== undefined && !plan.prices.some(price => price.amountMinor > 0)) {
+      ctx.addIssue({ code: 'custom', path: ['plans', index, 'maxActiveSubscribers'], message: 'subscriber caps require a paid offer' });
+    }
     for (const key of SPEND_BEARING_HOSTED_LIMIT_KEYS_V1) {
       if (plan.limits[key] === null) {
         ctx.addIssue({
@@ -335,6 +349,9 @@ export const PlansConfigV1Schema = lazyZodSchema(() => z.strictObject({
       }
     }
   });
+  if (config.teams?.maxActiveSubscribers !== undefined && !config.teams.seatPrices.some(price => price.amountMinor > 0)) {
+    ctx.addIssue({ code: 'custom', path: ['teams', 'maxActiveSubscribers'], message: 'subscriber caps require a paid offer' });
+  }
   if (config.teams && !seen.has(config.teams.limitsFromPlanId)) {
     ctx.addIssue({ code: 'custom', path: ['teams', 'limitsFromPlanId'], message: 'must name a configured plan' });
   }
@@ -495,6 +512,7 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     teams: z.nullable(z.object({
       freeSeats: z.int().check(z.minimum(0)),
       seatPrices: z.array(PlanPriceV1Schema),
+      full: z.optional(z.boolean()),
     })),
     supporter: z.nullable(SupporterOfferV1Schema),
     portalUrl: z.nullable(z.string()),

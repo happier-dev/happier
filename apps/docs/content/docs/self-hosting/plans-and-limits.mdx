@@ -22,6 +22,14 @@ On a 0.3 development Home with Plans enabled, set the catalog and prices in the 
 
 When a Home uses the Cloud catalog, the Plans editor requires at least 30 days before a reduction takes effect. An immediate increase preserves scheduled edits. If the increase would turn a scheduled change into a new reduction, that reduction also needs 30 days' notice. Homes with a custom catalog can choose when changes take effect.
 
+### Paid-plan subscriber caps in 0.3 development
+
+Keep `HAPPIER_PLANS__CONFIG=cloud` to retain Cloud product bindings. Set `subscriberCaps` in `HAPPIER_PLANS__OVERRIDES` to cap new paid subscriptions. For example, a version 1 override can contain `"subscriberCaps": { "plans": { "lite": 100 }, "team": 20 }`. Omitted entries inherit the catalog value. Use `null` to clear a cap or `0` to close new intake.
+
+Before enabling a cap, let Billing reconcile existing paid subscriptions. Active and trialing Accounts and separately billed Teams count once per offer. Unpaid checkouts consume no places. Previously opened checkouts can still complete, so the reconciled total can exceed the cap. Renewals, downgrades and Team seat changes can continue when an offer is full.
+
+Deploy a version that supports subscriber caps across the serving pool before setting them. Before rolling back, remove the override map and any inline `maxActiveSubscribers` fields from your deployment catalog.
+
 ## Backup Vault in 0.3 development
 
 To buy Cloud Backup Vault in 0.3 development, open Plans & Supporter on the web or in the desktop app and choose a storage tier under Add-ons. Checkout is available without a verified Happier email. After checkout, the app offers to use the receipt address if your Account has no verified email. Continue to Account Security to verify it through the usual email flow, or dismiss the offer and keep using Backup Vault.

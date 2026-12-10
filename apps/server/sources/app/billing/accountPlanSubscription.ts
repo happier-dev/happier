@@ -90,11 +90,18 @@ export async function changePolarAccountPlanSubscription(
     productId: string,
     env: NodeJS.ProcessEnv,
     effectiveAt: 'now' | 'renewal' = 'now',
+    admitIntake?: (currentProductId: string | undefined) => Promise<boolean>,
 ): Promise<PolarPlanRefusal
+    | Readonly<{ status: 'capacity_reached' }>
     | Readonly<{ status: 'changed'; subscriptionId: string }> | Readonly<{ status: 'unchanged'; subscriptionId: string }>> {
     const found = await readPolarAccountPlanSubscription(polar, accountId, config, env);
-    if (found.status !== 'single') return found;
-    if (found.subscription.product_id === productId) return { status: 'unchanged', subscriptionId: found.subscription.id };
+    if (found.status === 'ambiguous' || found.status === 'unrecognized') return found;
+    if (found.status === 'single' && found.subscription.product_id === productId) {
+        return { status: 'unchanged', subscriptionId: found.subscription.id };
+    }
+    const currentProductId = found.status === 'single' ? found.subscription.product_id : undefined;
+    if (admitIntake && !await admitIntake(currentProductId)) return { status: 'capacity_reached' };
+    if (found.status === 'none') return found;
     await polar.changeSubscriptionProduct(found.subscription.id, productId, effectiveAt);
     return { status: 'changed', subscriptionId: found.subscription.id };
 }

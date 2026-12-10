@@ -33,6 +33,7 @@ import {
     settlePolarCustomerReferralCreditsInTx,
 } from './customerReferralRewards';
 import { combineBillingFacts, deriveRevenueCatFacts, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickBillingPlan, qualifiesForSupporterPack } from "./billingFacts";
+import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberIntake";
 import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
     type QueueProviderFacts, type QueueProviderHealth } from "./providerPlanCandidates";
 
@@ -160,7 +161,7 @@ export function deriveBillingFacts(input: Readonly<{
     subscriptions: readonly PolarSubscription[];
     orders: readonly PolarOrder[];
     plans: readonly Pick<PlansConfigV1['plans'][number], 'id' | 'prices'>[];
-}>): DerivedBillingFacts {
+}>): DerivedBillingFacts & { subscriberTerms: readonly SubscriberTerm[] } {
     const planOrder = input.plans.map(plan => plan.id);
     const isPlanKind = (kind: string | null) => kind !== null && planOrder.includes(kind);
     const isSupportKind = (kind: string | null) => qualifiesForSupporterPack(kind, planOrder);
@@ -168,10 +169,14 @@ export function deriveBillingFacts(input: Readonly<{
     const orders = input.orders.map(item => ({ item, kind: resolvePolarBillingProductKind(item, input.plans) }));
 
     const livePlans: DerivedPlanFacts[] = [];
+    const subscriberTerms: SubscriberTerm[] = [];
     for (const { item: subscription, kind } of subscriptions) {
         if (!kind || !isPlanKind(kind) || !LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) continue;
         if (!isMonthlySubscription(subscription)) continue;
         const endsAt = toDate(subscription.current_period_end);
+        if (isOccupyingPolarSubscription(subscription.status) && (endsAt !== null || !subscription.current_period_end)) {
+            subscriberTerms.push({ planId: kind, endsAt });
+        }
         livePlans.push({ planId: kind, source: "polar", endsAt, renews: subscription.cancel_at_period_end !== true,
             voiceBillingBlocked: isPolarSubscriptionPastDue(subscription) });
     }
@@ -197,6 +202,7 @@ export function deriveBillingFacts(input: Readonly<{
 
     return {
         plan: pickBillingPlan(livePlans, planOrder),
+        subscriberTerms,
         supporter: {
             earned: paidOrders.length > 0 || liveSupportSubscriptions.length > 0,
             revoked: refundedOrders.length > 0 && paidOrders.length === 0 && liveSupportSubscriptions.length === 0,
@@ -382,7 +388,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const providerPlans = [polar.plan, revenueCat.plan].filter((plan): plan is DerivedPlanFacts => plan !== null);
         const queue = deriveQueueProviderFacts({ subscriptions, subscriber, plans, planOrder: table.planOrder,
             polarVerifiedAt: polarRead?.verifiedAt ?? null, revenueCatVerifiedAt: storeRead?.verifiedAt ?? null });
-        return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, queue,
+        const subscriberTerms = [...polar.subscriberTerms, ...revenueCat.subscriberTerms];
+        return { id, revenueCat, subscriberTerms, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, queue,
             addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber };
     };
     const [first, ...rest] = refs;
@@ -448,7 +455,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             }
             let changed = movedFrom !== null;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
-            for (const { id, facts, providerPlans, queue, addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber } of freshEntries) {
+            for (const { id, facts, providerPlans, subscriberTerms, queue, addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber } of freshEntries) {
                 const account = isAccountIdForStorageKey(id)
                     ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
                     : null;
@@ -465,7 +472,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     await rememberTeamGraceInTx(tx, account.id, { planId: account.plan, endsAt: account.planEndsAt,
                         voiceBillingBlocked: false });
                 }
-                await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue);
+                await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue, subscriberTerms);
                 await recordVerifiedPolarOrdersInTx(tx, orders, account.id, deps.env);
                 if (table.config) {
                     await settlePolarCustomerReferralCreditsInTx(tx, account.id, orders, now);

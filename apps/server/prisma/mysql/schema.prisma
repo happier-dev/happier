@@ -1621,6 +1621,17 @@ model AlwaysOnAddOnChange {
     @@index([phase, accountId])
 }
 
+/// Provider-verified paid subscriber terms. Pending checkouts create no rows.
+model PlanSubscriberOccupancy {
+    subjectKind String
+    subjectId   String
+    planId      String
+    endsAt      DateTime?
+
+    @@id([subjectKind, subjectId, planId])
+    @@index([planId, endsAt])
+}
+
 model PlanGrant {
     id        String   @id @default(cuid())
     accountId String

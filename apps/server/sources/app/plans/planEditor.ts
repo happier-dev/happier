@@ -25,8 +25,10 @@ type Field = HomePlansEditorReadV1['fields'][number];
 const hasOwn = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
 const CLOUD_PLAN_LOWERING_NOTICE_MS = 30 * 24 * 60 * 60 * 1000;
 
-function projectEffectivePlanConfig(base: PlansConfigV1, values: PlansOverrideValues): PlansConfigV1 {
-    const config = applyPlansOverrideValues(base, values);
+function projectEffectivePlanConfig(
+    base: PlansConfigV1, values: PlansOverrideValues, subscriberCaps: PlansOverrideDocument['subscriberCaps'],
+): PlansConfigV1 {
+    const config = applyPlansOverrideValues(base, values, subscriberCaps);
     return { ...config, plans: config.plans.map(plan => ({
         ...plan, limits: { ...plan.limits, pinnedSessions: capPinLimit(plan.limits.pinnedSessions) },
     })) };
@@ -44,7 +46,7 @@ export function readPlanEditorState(env: NodeJS.ProcessEnv, now: Date): ReadResu
     const activeValues = matured?.values ?? document.active;
     return { ok: true, state: {
         cloud: isCloudPlansCatalog(env), baseline: baseline.config, document, activeValues,
-        effective: projectEffectivePlanConfig(baseline.config, activeValues), scheduled: matured ? undefined : scheduled,
+        effective: projectEffectivePlanConfig(baseline.config, activeValues, document.subscriberCaps), scheduled: matured ? undefined : scheduled,
     } };
 }
 
@@ -71,7 +73,7 @@ function fieldsFor(base: PlansConfigV1, effective: PlansConfigV1, values: PlansO
 
 export function projectPlanEditor(state: PlanEditorState, revision: number): HomePlansEditorReadV1 {
     const scheduledConfig = state.scheduled
-        ? projectEffectivePlanConfig(state.baseline, state.scheduled.values) : null;
+        ? projectEffectivePlanConfig(state.baseline, state.scheduled.values, state.document.subscriberCaps) : null;
     return { revision, catalog: state.baseline, effective: state.effective,
         fields: fieldsFor(state.baseline, state.effective, state.activeValues),
         scheduled: state.scheduled && scheduledConfig ? {
@@ -87,7 +89,7 @@ export function readScheduledPlanLowering(env: NodeJS.ProcessEnv, now: Date, pla
     if (!read.ok) return null;
     const { baseline, scheduled } = read.state;
     if (!scheduled) return null;
-    const scheduledConfig = projectEffectivePlanConfig(baseline, scheduled.values);
+    const scheduledConfig = projectEffectivePlanConfig(baseline, scheduled.values, read.state.document.subscriberCaps);
     const prefix = `plans.${planId}.limits.`;
     const changes = findPlanReductions(read.state.effective, scheduledConfig).filter(({ path }) => {
         if (path === 'graceDays') return true;
@@ -148,13 +150,17 @@ export function preparePlanEditorChange(state: PlanEditorState, input: EditorCha
     const rebased = future === null && pending
         ? { effectiveAt: pending.effectiveAt, values: rebaseScheduledValues(state.activeValues, pending.values, next) }
         : undefined;
-    const document: PlansOverrideDocument = future === null
-        ? { v: 1, active: next, ...(rebased && { scheduled: rebased }) }
-        : { v: 1, active: state.activeValues, scheduled: { effectiveAt: input.effectiveAt!, values: next } };
+    const { subscriberCaps } = state.document;
+    const document: PlansOverrideDocument = {
+        v: 1, ...(subscriberCaps && { subscriberCaps }),
+        ...(future === null
+            ? { active: next, ...(rebased && { scheduled: rebased }) }
+            : { active: state.activeValues, scheduled: { effectiveAt: input.effectiveAt!, values: next } }),
+    };
     if (!parsePlansOverrideDocument(JSON.stringify(document), state.baseline)) {
         return { ok: false, error: 'invalid_plan_limit' };
     }
-    const candidate = projectEffectivePlanConfig(state.baseline, next);
+    const candidate = projectEffectivePlanConfig(state.baseline, next, subscriberCaps);
     // An undated preview only counts the impact. Applying or previewing a particular date checks the notice.
     if (state.cloud && (future !== null || 'expectedRevision' in input)) {
         const minEffectiveAt = now.getTime() + CLOUD_PLAN_LOWERING_NOTICE_MS;
@@ -162,10 +168,10 @@ export function preparePlanEditorChange(state: PlanEditorState, input: EditorCha
             return { ok: false, error: 'plan_lowering_notice_required' };
         }
         if (pending && rebased && Date.parse(rebased.effectiveAt) < minEffectiveAt) {
-            const noticed = new Set(findPlanReductions(state.effective, projectEffectivePlanConfig(state.baseline, pending.values))
+            const noticed = new Set(findPlanReductions(state.effective, projectEffectivePlanConfig(state.baseline, pending.values, subscriberCaps))
                 .map(({ path }) => path));
             const lowerings = findPlanReductions(candidate,
-                projectEffectivePlanConfig(state.baseline, rebased.values));
+                projectEffectivePlanConfig(state.baseline, rebased.values, subscriberCaps));
             if (lowerings.some(({ path }) => !noticed.has(path))) return { ok: false, error: 'plan_lowering_notice_required' };
         }
     }

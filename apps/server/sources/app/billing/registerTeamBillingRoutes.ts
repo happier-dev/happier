@@ -1,3 +1,4 @@
+import { PlanCapacityReachedV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 import {
     TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_BILLING_CHECKOUT_PATH, TEAM_BILLING_PORTAL_PATH,
     TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1,
@@ -33,6 +34,7 @@ import { readAccountReferral } from "./accountReferralAttribution";
 import { preparePolarCustomerFirstMonthDiscount, type PolarCustomerFirstMonthClient } from './customerReferralEligibility';
 import { confirmPendingTeamSeatRequest } from "./reconcileTeamBilling";
 import { enqueueTeamBillingCancellationInTx, processTeamBillingCancellation, readPendingTeamBillingCancellation } from "./teamBillingCancellation";
+import { readSubscriberIntakeInTx, TEAM_SUBSCRIBER_OFFER_ID } from "./subscriberIntake";
 import { countActiveTeamSeats, isTeamOfferConfiguredForCheckout, resolveTeamSubscriptionUnits, scheduleTeamSeatSyncInTx } from "./teamSeats";
 
 const TEAM_BILLING_FAILURES = {
@@ -250,7 +252,7 @@ export function registerTeamBillingRoutes(
             response: {
                 200: TeamBillingCheckoutV1Schema,
                 ...TEAM_BILLING_FAILURES,
-                409: z.union([TeamErrorV1Schema, z.strictObject({ error: z.literal("checkout_unavailable") })]),
+                409: z.union([TeamErrorV1Schema, z.strictObject({ error: z.literal("checkout_unavailable") }), PlanCapacityReachedV1Schema]),
                 502: z.strictObject({ error: z.literal("provider_unavailable") }),
             },
         },
@@ -264,15 +266,21 @@ export function registerTeamBillingRoutes(
             });
             if (!qualified.ok) return qualified;
             if (!input.canVerifyCheckout) return null;
-            const billing = await readTeamBillingOfferInTx(tx, qualified.team, env);
+            const snapshotEnv = await readHomeEffectiveEnv({ env: input.env, tx });
+            const billing = await readTeamBillingOfferInTx(tx, qualified.team, snapshotEnv);
             if (!billing?.checkoutAvailable) return null;
             if (await readPendingTeamBillingCancellation(tx, teamId)) return null;
+            const availability = await readSubscriberIntakeInTx(tx, [{
+                kind: "team", planId: TEAM_SUBSCRIBER_OFFER_ID, cap: billing.offer.maxActiveSubscribers,
+            }], new Date());
+            if (availability.team) return { error: "plan_capacity_reached" } as const;
             const activeSeats = await countActiveTeamSeats(tx, teamId);
             const price = billing.offer.seatPrices.find(price => price.interval === "month");
             return { productId: billing.offer.polarProductId, units: resolveTeamSubscriptionUnits(activeSeats), price };
         });
         if (!admission) return reply.code(409).send({ error: "checkout_unavailable" });
         if ("error" in admission) {
+            if (admission.error === "plan_capacity_reached") return reply.code(409).send({ error: admission.error });
             const status = teamErrorHttpStatusV1(admission.error);
             return reply.code(status).send({ error: admission.error });
         }

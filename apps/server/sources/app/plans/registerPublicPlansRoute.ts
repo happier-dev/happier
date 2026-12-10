@@ -1,6 +1,8 @@
 import { AccountLimitsV1Schema, PlanDefinitionV1Schema, PlanPriceV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { z } from 'zod/mini';
+import { readSubscriberOffersInTx } from "@/app/billing/subscriberIntake";
+import { inReadSnapshot } from "@/storage/inTx";
 import type { Fastify } from '@/app/api/types';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
@@ -23,6 +25,7 @@ const PublicPlansResponseSchema = z.object({
         limits: AccountLimitsV1Schema,
         hostedAnalyticsEventsPerMonthPooled: z.optional(z.number()),
         seatPrices: z.array(PlanPriceV1Schema),
+        full: z.optional(z.boolean()),
     })),
     addOns: z.nullable(z.object({
         extraManagedServer: z.nullable(PublicPackOfferSchema),
@@ -35,17 +38,24 @@ const PublicPlansResponseSchema = z.object({
 /** The Home's published prices and current limits for anonymous callers. */
 export function registerPublicPlansRoute(app: Fastify): void {
     app.get('/v1/plans', {
-        schema: { response: { 200: PublicPlansResponseSchema, 404: z.object({ error: z.literal('not_found') }) } },
+        schema: {
+            querystring: z.object({ availability: z.optional(z.literal('true')) }),
+            response: { 200: PublicPlansResponseSchema, 404: z.object({ error: z.literal('not_found') }) },
+        },
     }, async (request, reply) => {
         const env = await readRequestHomeEnv(request);
         if (!isServerFeatureEnabledForRequest('plans', env)) return reply.code(404).send({ error: 'not_found' });
         const limits = resolveLimitTable(env);
         if (!limits.ok) return reply.code(404).send({ error: 'not_found' });
+        const includeAvailability = request.query.availability === 'true';
+        const availability = includeAvailability
+            ? await inReadSnapshot(tx => readSubscriberOffersInTx(tx, limits.config, new Date()), { singleStatementRead: true })
+            : undefined;
         const monthlyPrices = (prices: readonly { interval: string; amountMinor: number; currency: string }[]) => prices
             .filter(({ interval }) => interval === 'month')
             .map(({ amountMinor, currency }) => ({ interval: 'month' as const, amountMinor, currency }));
         const plans = [...limits.plans.values()].map(({ id, name, limits: planLimits, prices }) =>
-            ({ id, name, limits: planLimits, prices: monthlyPrices(prices) }));
+            ({ id, name, limits: planLimits, prices: monthlyPrices(prices), full: availability?.account(id) }));
         const teamConfig = limits.config?.teams;
         const teams = teamConfig && limits.teamPlan ? {
             freeSeats: teamConfig.freeSeats,
@@ -53,6 +63,7 @@ export function registerPublicPlansRoute(app: Fastify): void {
             limits: limits.teamPlan.limits,
             hostedAnalyticsEventsPerMonthPooled: teamConfig.hostedAnalyticsEventsPerMonthPooled,
             seatPrices: monthlyPrices(teamConfig.seatPrices),
+            full: availability?.team,
         } : null;
         const voiceConfig = readVoicePacksConfig(env);
         const vaultConfig = readBackupVaultCheckoutCatalog(env);
@@ -71,7 +82,7 @@ export function registerPublicPlansRoute(app: Fastify): void {
             ? catalogAddOns.extraServerMonitors : null;
         const addOns = extraManagedServer || extraServerMonitors || voicePack || backupVault.length > 0
             ? { extraManagedServer, extraServerMonitors, voicePack, backupVault } : null;
-        reply.header('Cache-Control', 'public, max-age=3600, stale-while-revalidate=3600');
+        reply.header('Cache-Control', includeAvailability ? 'no-store' : 'public, max-age=3600, stale-while-revalidate=3600');
         return reply.send({ v: 1, baseLimits: limits.base, graceDays: limits.graceDays, plans, teams, addOns });
     });
 }

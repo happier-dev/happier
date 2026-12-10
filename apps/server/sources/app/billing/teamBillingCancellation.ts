@@ -7,6 +7,7 @@ import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { warn } from "@/utils/logging/log";
 
 import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
+import { writeSubscriberTermsInTx } from "./subscriberIntake";
 import { createPolarClient, PolarRequestError, readPolarConfig, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
 
 type CancellationClient = Pick<PolarTeamClient, "listSubscriptionsForTeam" | "revokeSubscription" | "cancelSubscriptionAtPeriodEnd">;
@@ -60,6 +61,7 @@ export async function enqueueEndingTeamBillingInTx(
 
 /** End paid access via the same projection writer used by provider reconciliation. */
 export async function endTeamPlanInTx(tx: Tx, teamId: string, now: Date): Promise<void> {
+    await writeSubscriberTermsInTx(tx, "team", teamId, []);
     const team = await tx.team.findUnique({ where: { id: teamId }, select: { paidSeats: true, planEndsAt: true } });
     if (!team || team.paidSeats === 0) return;
     await writeTeamPlanStateInTx(tx, teamId, {

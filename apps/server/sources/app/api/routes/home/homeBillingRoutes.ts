@@ -284,7 +284,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 }
                 throw error;
             }
-            if (mutation.status === 'none' || mutation.status === 'ambiguous' || mutation.status === 'unrecognized') {
+            if (mutation.status === 'none' || mutation.status === 'ambiguous' || mutation.status === 'unrecognized' || mutation.status === 'capacity_reached') {
                 return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
             }
             let providerRecoveryNeeded = false;

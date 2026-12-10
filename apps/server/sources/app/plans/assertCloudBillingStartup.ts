@@ -1,3 +1,4 @@
+import type { PlansConfigV1 } from "@happier-dev/protocol/plans/accountPlanV1";
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
 import { findPlanReductions } from "@happier-dev/protocol/plans/planLowerings";
@@ -17,10 +18,9 @@ function requireValidAddOn<T>(result: { ok: true; config: T } | { ok: false; err
     throw new CloudProviderProductsBootError(invalid);
 }
 
-function assertCloudDeploymentOverrides(deploymentEnv: NodeJS.ProcessEnv): void {
+function assertCloudDeploymentOverrides(deploymentEnv: NodeJS.ProcessEnv, baseline: PlansConfigV1): void {
     const raw = readPlansFeatureEnv(deploymentEnv).plansOverridesRaw;
     if (raw === null) return;
-    const baseline = HAPPIER_CLOUD_PLANS_CATALOG_V1.config;
     const document = parsePlansOverrideDocument(raw, baseline);
     if (!document) {
         throw Object.assign(new Error("HAPPIER_PLANS__OVERRIDES is invalid"), { code: "invalid_plans_overrides" });
@@ -39,9 +39,9 @@ function assertCloudDeploymentOverrides(deploymentEnv: NodeJS.ProcessEnv): void 
 }
 
 export function assertCloudBillingStartup(env: NodeJS.ProcessEnv, deploymentEnv = env) {
-    assertCloudDeploymentOverrides(deploymentEnv);
     const products = readCloudProviderProducts(env, true);
     if (!products.ok) throw new CloudProviderProductsBootError(products);
+    assertCloudDeploymentOverrides(deploymentEnv, products.config ?? HAPPIER_CLOUD_PLANS_CATALOG_V1.config);
 
     const voice = requireValidAddOn(readVoicePacksConfig(env));
     const vault = requireValidAddOn(readBackupVaultConfig(env));

@@ -8,6 +8,7 @@ import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 
 import type { DerivedPlanFacts } from "./reconcileBilling";
+import { writeSubscriberTermsInTx, type SubscriberTerm } from "./subscriberIntake";
 
 export const providerPlanCandidatesKeyPrefix = "billing.provider-plan-candidates.v1:";
 const keyFor = (accountId: string) => `${providerPlanCandidatesKeyPrefix}${accountId}`;
@@ -34,7 +35,7 @@ export type QueueProviderFacts = Readonly<{ polar: QueueProviderHealth | null; r
 const QueueProviderFactsSchema = z.object({ polar: z.nullable(QueueProviderHealthSchema), revenueCat: z.nullable(QueueProviderHealthSchema) });
 
 const SnapshotSchema = z.object({ v: z.literal(1), verified: z.boolean(), candidates: z.array(CandidateSchema),
-    queue: z.optional(QueueProviderFactsSchema) });
+    queue: z.optional(QueueProviderFactsSchema), subscriberOccupancyVerified: z.optional(z.literal(true)) });
 
 function parseProviderPlanSnapshot(value: string | undefined) {
     if (!value) return null;
@@ -111,7 +112,7 @@ async function readDueAccountBillingPage(afterId: string | undefined, nowMs: num
     const accountIds = accounts.filter(({ id, planSource, planEndsAt, planRenews, customerReferralRewards }) => {
         if (planRenews && (planSource === "polar" || planSource === "play") && customerReferralRewards.length) return true;
         const snapshot = parseProviderPlanSnapshot(byKey.get(keyFor(id)));
-        if (!snapshot?.verified) return true;
+        if (!snapshot?.verified || !snapshot.subscriberOccupancyVerified) return true;
         // An expired manual overlay can hide a still-current provider plan.
         if (planSource === "manual" && planEndsAt !== null && planEndsAt.getTime() <= nowMs
             && snapshot.candidates.length > 0) return true;
@@ -183,9 +184,10 @@ export async function* readDueAccountBillingIds(
 
 /** Verified provider candidates are persisted only after their provider snapshot wins Billing's freshness check. */
 export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string, candidates: readonly DerivedPlanFacts[], verified = true,
-    queue?: QueueProviderFacts): Promise<void> {
+    queue?: QueueProviderFacts, subscriberTerms?: readonly SubscriberTerm[]): Promise<void> {
     const key = keyFor(accountId);
-    const value = JSON.stringify({ v: 1, verified, ...(queue ? { queue } : {}), candidates: candidates.map(candidate => ({
+    const value = JSON.stringify({ v: 1, verified, ...(queue ? { queue } : {}),
+        ...(subscriberTerms && { subscriberOccupancyVerified: true }), candidates: candidates.map(candidate => ({
         planId: candidate.planId,
         source: candidate.source,
         endsAtMs: candidate.endsAt?.getTime() ?? null,
@@ -193,6 +195,7 @@ export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string,
         voiceBillingBlocked: candidate.voiceBillingBlocked,
     })) });
     const previous = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
+    if (subscriberTerms) await writeSubscriberTermsInTx(tx, "account", accountId, subscriberTerms);
     if (previous?.value === value) return;
     await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
 }
@@ -260,6 +263,7 @@ export async function readProviderPlanCandidatesInTx(
 }
 
 export async function clearProviderPlanCandidatesInTx(tx: Tx, accountId: string): Promise<void> {
+    await writeSubscriberTermsInTx(tx, "account", accountId, []);
     await tx.simpleCache.deleteMany({ where: { key: { in: [keyFor(accountId), teamGraceKeyFor(accountId)] } } });
 }
 
