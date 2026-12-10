@@ -80,10 +80,14 @@ export type ScopedPluginDaemonSecretReadResult =
     | Readonly<{ status: 'ready'; snapshot: ScopedPluginDaemonSecretSnapshot }>
     | Readonly<{ status: 'unavailable'; reason: 'transport' | 'target-mismatch' }>;
 
+/** The Action owner refused the write with its own typed code; presentation reads it, never a re-derived cause. */
+export type ScopedPluginSettingsRefusedResult = Readonly<{ status: 'refused'; errorCode: string }>;
+
 /** A dispatched daemon-secret mutation is never replayed after acknowledgement loss. */
 export type ScopedPluginDaemonSecretWriteResult =
     | ScopedPluginDaemonSecretReadResult
     | Readonly<{ status: 'declined' }>
+    | ScopedPluginSettingsRefusedResult
     | Readonly<{ status: 'conflict' | 'outcomeUnknown'; snapshot?: ScopedPluginDaemonSecretSnapshot }>;
 
 export type ScopedPluginDaemonSecretAdapter = Readonly<{
@@ -184,6 +188,7 @@ export type ScopedPluginSettingsOutcomeUnknownResult = Readonly<{
 export type ScopedPluginSettingsWriteResult =
     | ScopedPluginSettingsReadResult
     | Readonly<{ status: 'declined' }>
+    | ScopedPluginSettingsRefusedResult
     /** Exact write settlement after its presentation lifetime has retired. */
     | Readonly<{ status: 'applied'; revision: ScopedPluginSettingsRevision }>
     | ScopedPluginSettingsConflictResult

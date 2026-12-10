@@ -1010,6 +1010,29 @@ describe('useScopedPluginSettingsProjection', () => {
         expect(projection!.state.values).toEqual({ endpoint: 'https://mounted.example.test' });
     });
 
+    it('carries the owner\'s typed refusal on the failed field model and leaves a transport failure untyped', async () => {
+        const readMock = vi.fn<ScopedPluginSettingsAdapter['read']>().mockResolvedValue(
+            ready({ endpoint: 'https://before.example.test' }, '7'),
+        );
+        const writeMock = vi.fn<ScopedPluginSettingsAdapter['write']>()
+            .mockResolvedValueOnce({ status: 'refused', errorCode: 'plugin_settings_invalid_value' })
+            .mockResolvedValueOnce({ status: 'unavailable', reason: 'transport' });
+        const adapter: ScopedPluginSettingsAdapter = { read: readMock, write: writeMock };
+        let generic: ScopedPluginSettingsProjection | null = projectionSlot();
+
+        await renderScreen(
+            <GenericSettingsHarness adapter={adapter} onProjection={(next) => { generic = next; }} />,
+        );
+        await flush();
+
+        for (const expectedCode of ['plugin_settings_invalid_value', null]) {
+            let commit: Promise<ScopedPluginSettingsWriteResult | null>;
+            act(() => { commit = generic!.fieldModels[0]!.commit({ draft: 'https://next.example.test' }); });
+            await act(async () => { await commit!; });
+            expect(generic!.fieldModels[0]).toMatchObject({ error: 'failed', errorCode: expectedCode });
+        }
+    });
+
     it('replaces a failed draft when one recovery read returns a newer authoritative revision', async () => {
         const readMock = vi.fn<ScopedPluginSettingsAdapter['read']>()
             .mockResolvedValueOnce(ready({ endpoint: 'https://before.example.test', enabled: true }, '0'))

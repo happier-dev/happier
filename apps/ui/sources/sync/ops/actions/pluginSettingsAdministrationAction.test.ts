@@ -186,7 +186,7 @@ describe('UI plugin Settings Action owner', () => {
             failWrites = true;
             await act(async () => {
                 expect(await hook.getCurrent().fieldModels.find(model => model.field.key === 'endpoint')!.commit())
-                    .toMatchObject({ status: 'unavailable' });
+                    .toEqual({ status: 'refused', errorCode: 'plugin_settings_unavailable' });
             });
             expect(hook.getCurrent().state.error).toBe('failed');
             expect(hook.getCurrent().fieldModels.find(model => model.field.key === 'endpoint')!.error).toBe('failed');
@@ -330,7 +330,7 @@ describe('UI plugin Settings Action owner', () => {
             expect(revision).toBe(7);
             if (changeIntent) current = false;
             decided.resolve();
-            expect(await pending).toMatchObject({ status: changeIntent ? 'unavailable' : 'applied' });
+            expect(await pending).toMatchObject(changeIntent ? { status: 'refused', errorCode: 'plugin_settings_target_not_current' } : { status: 'applied' });
             expect(values).toEqual({ enabled: !changeIntent });
             expect(revision).toBe(changeIntent ? 7 : 8);
         }
@@ -560,7 +560,7 @@ describe('UI plugin Settings Action owner', () => {
         const writeInput = { pluginId: input.pluginId, scope: { kind: 'account' as const }, target,
             fields: [{ key: 'enabled', redacted: false }], fieldId: 'enabled', mutation: { kind: 'set' as const, value: true },
             expectedRevision: { kind: 'account' as const, value: 7 } };
-        expect(await actionAdapter.write(writeInput)).toMatchObject({ status: 'unavailable' });
+        expect(await actionAdapter.write(writeInput)).toEqual({ status: 'refused', errorCode: 'approvals_not_supported' });
         expect(writes).toBe(0);
         expect(await executor.execute('plugins.settings.set', input, context)).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
         expect(writes).toBe(0);

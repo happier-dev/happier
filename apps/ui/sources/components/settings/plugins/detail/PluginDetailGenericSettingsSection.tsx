@@ -30,6 +30,7 @@ import { RowArrivalReveal } from '@/components/settings/shell/SettingRow';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useMountedPluginSettingsActionAdapter } from '@/components/settings/plugins/model/useMountedPluginSettingsActionAdapter';
 import { requiresPluginSettingSetup, type PluginSettingSetupObservation, type PublishPluginSettingSetup } from '../model/pluginSettingSetupObservation';
@@ -156,6 +157,13 @@ function declaredDisabledReason(
     const availability = field.availability;
     if (!availability || !('disabledReason' in availability)) return null;
     return localizedPresentationText(availability.disabledReason) || null;
+}
+
+/** A typed refusal reads through the shared Action-failure copy; any other failed save keeps the generic sentence. */
+function presentPluginSettingSaveFailure(refusalCode: string | null): string {
+    const generic = t('settingsPlugins.genericSettingsSaveError');
+    return refusalCode === null ? generic
+        : resolveActionExecutionFailureMessage({ ok: false, errorCode: refusalCode, error: refusalCode }, generic) ?? generic;
 }
 
 export function PluginSettingTextField(props: Readonly<{
@@ -442,6 +450,7 @@ function PluginSettingAccountSecretField(props: Readonly<{
     const loading = secretSettings.state.loading;
     const [saving, setSaving] = React.useState(false);
     const [saveFailed, setSaveFailed] = React.useState(false);
+    const [saveRefusalCode, setSaveRefusalCode] = React.useState<string | null>(null);
     const [saveOutcomeUnknown, setSaveOutcomeUnknown] = React.useState(false);
     const writePending = secretSettings.state.writePending;
     const mountedRef = React.useRef(true);
@@ -531,6 +540,7 @@ function PluginSettingAccountSecretField(props: Readonly<{
                 // local until the user explicitly chooses to submit again.
                 setSaving(false);
                 setSaveFailed(true);
+                setSaveRefusalCode(null);
                 return;
             }
             if (result?.status === 'outcomeUnknown') {
@@ -538,6 +548,7 @@ function PluginSettingAccountSecretField(props: Readonly<{
                 // establish that this SavedSecret mutation authored it.
                 setSaving(false);
                 setSaveFailed(true);
+                setSaveRefusalCode(null);
                 setSaveOutcomeUnknown(true);
                 return;
             }
@@ -547,6 +558,7 @@ function PluginSettingAccountSecretField(props: Readonly<{
             if (acknowledgedRevision?.kind !== 'account-secret') {
                 setSaving(false);
                 setSaveFailed(result !== null);
+                setSaveRefusalCode(result?.status === 'refused' ? result.errorCode : null);
                 return;
             }
             setSaving(false);
@@ -561,6 +573,7 @@ function PluginSettingAccountSecretField(props: Readonly<{
             ) return;
             setSaving(false);
             setSaveFailed(true);
+            setSaveRefusalCode(null);
             setSaveOutcomeUnknown(false);
         });
     }, [accountScopeIsCurrent, loading, props.enabled, props.field.key, props.lifetimeIdentity, revision, saving, secretSettings, writePending]);
@@ -595,7 +608,7 @@ function PluginSettingAccountSecretField(props: Readonly<{
             onUnbind={configured ? unbindSecret : undefined}
             errorMessage={saveOutcomeUnknown
                 ? t('settingsProviders.errors.mutationOutcomeUnknownDescription')
-                : saveFailed ? t('settingsPlugins.genericSettingsSaveError') : null}
+                : saveFailed ? presentPluginSettingSaveFailure(saveRefusalCode) : null}
         />
     );
 }
@@ -692,6 +705,7 @@ export function PluginSettingDaemonSecretField(props: Readonly<{
     const [dirty, setDirty] = React.useState(false);
     const [saving, setSaving] = React.useState(false);
     const [saveFailed, setSaveFailed] = React.useState(false);
+    const [saveRefusalCode, setSaveRefusalCode] = React.useState<string | null>(null);
     const [saveOutcomeUnknown, setSaveOutcomeUnknown] = React.useState(false);
     const mountedRef = React.useRef(true);
     const operationIdRef = React.useRef(0);
@@ -880,6 +894,7 @@ export function PluginSettingDaemonSecretField(props: Readonly<{
                     });
                 }
                 setSaveFailed(true);
+                setSaveRefusalCode(null);
                 setSaveOutcomeUnknown(true);
                 return;
             }
@@ -887,6 +902,7 @@ export function PluginSettingDaemonSecretField(props: Readonly<{
                 setSaving(false);
                 if (!draftIsCurrent) return;
                 setSaveFailed(true);
+                setSaveRefusalCode(result.status === 'refused' ? result.errorCode : null);
                 return;
             }
             setSaving(false);
@@ -917,6 +933,7 @@ export function PluginSettingDaemonSecretField(props: Readonly<{
             setSaving(false);
             if (draftVersionRef.current !== draftVersion) return;
             setSaveFailed(true);
+            setSaveRefusalCode(null);
             setSaveOutcomeUnknown(false);
         });
     }, [accountScopeIsCurrent, canonicalOrigin, daemonSecretAdapter, draft, endpointSettingsLoading, originIsReady, props.enabled, props.field.key, props.lifetimeIdentity, props.pluginId, props.target, saving, status, targetIsCurrent]);
@@ -975,7 +992,7 @@ export function PluginSettingDaemonSecretField(props: Readonly<{
             errorMessage={saveOutcomeUnknown
                 ? t('settingsProviders.errors.mutationOutcomeUnknownDescription')
                 : saveFailed
-                    ? t('settingsPlugins.genericSettingsSaveError')
+                    ? presentPluginSettingSaveFailure(saveRefusalCode)
                 : hasManagedServiceOrigin && !canonicalOrigin && !endpointSettingsLoading
                     ? t('settingsPlugins.genericSettingsUnavailable')
                     : null}
@@ -1471,10 +1488,12 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
                     const error = fieldModelByKey.get(field.key)?.error;
                     return error === 'failed' || error === 'outcomeUnknown';
                 });
+                const groupRefusalCode = fields.map((field) => fieldModelByKey.get(field.key)?.errorCode ?? null)
+                    .find((code) => code !== null) ?? null;
                 const groupDescription = groupOutcomeUnknown
                     ? t('settingsProviders.errors.mutationOutcomeUnknownDescription')
                     : groupHasSaveError
-                        ? t('settingsPlugins.genericSettingsSaveError')
+                        ? presentPluginSettingSaveFailure(groupRefusalCode)
                         : group.description;
                 const scopeDescription = t(group.scope.kind === 'account'
                     ? 'settingsPlugins.genericSettingsAccountFooter'

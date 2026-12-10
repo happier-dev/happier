@@ -60,10 +60,11 @@ export function createScopedPluginSettingsActionAdapter(params: Readonly<{
             retirement.dispose();
         }
     };
+    // The owner's typed refusal passes through; `transport` is only for a settlement that never arrived.
     const failure = (errorCode: string): ScopedPluginSettingsWriteResult => isActionApprovalDeclinedErrorCode(errorCode)
         ? { status: 'declined' } : errorCode.endsWith('_revision_conflict')
         ? { status: 'conflict' } : errorCode.endsWith('_outcome_unknown') ? { status: 'outcomeUnknown' }
-            : { status: 'unavailable', reason: 'transport' };
+            : { status: 'refused', errorCode };
     const recordFailure = (errorCode: string, details: unknown, input: ScopedPluginSettingsWriteInput,
         lifetime: ActiveServerAccountScopeLifetime): ScopedPluginSettingsWriteResult => {
         const result = failure(errorCode);
@@ -90,7 +91,7 @@ export function createScopedPluginSettingsActionAdapter(params: Readonly<{
         if (isActionApprovalDeclinedErrorCode(errorCode)) return { status: 'declined' };
         const status = errorCode === 'plugin_secret_revision_conflict' ? 'conflict'
             : errorCode === 'plugin_secret_outcome_unknown' ? 'outcomeUnknown' : undefined;
-        if (!status) return { status: 'unavailable', reason: 'transport' };
+        if (!status) return { status: 'refused', errorCode };
         if (!lifetime.isCurrent() || input.signal?.aborted) return { status };
         const parsed = PluginSettingsAdministrationFailureDetailsV1Schema.safeParse(details);
         const snapshot = projectDaemonSecretFailureSnapshot(input, parsed.data);

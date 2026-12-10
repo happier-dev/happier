@@ -43,6 +43,8 @@ type FieldModelError = Readonly<{
     /** A later keystroke must not inherit an older operation's failure. */
     draftVersion: number;
     status: 'failed' | 'outcomeUnknown';
+    /** The write owner's typed refusal, when the failure was one. */
+    errorCode?: string;
 }>;
 
 type FieldModelErrors = Readonly<Record<string, FieldModelError>>;
@@ -99,6 +101,8 @@ export type ScopedPluginSettingsFieldModel = Readonly<{
     pending: boolean;
     /** The current draft was rejected, malformed, or has an ambiguous outcome. */
     error: 'failed' | 'outcomeUnknown' | null;
+    /** The write owner's typed refusal code behind a `failed` error, for the shared Action-failure presenter. */
+    errorCode: string | null;
     setDraft(value: unknown): void;
     /**
      * Omitting `draft` submits the current model draft. Immediate controls can
@@ -1497,6 +1501,7 @@ function useScopedPluginSettingsFieldModels(
                     declarationIdentity: identity,
                     draftVersion: activeDraft.version,
                     status: result.status === 'outcomeUnknown' ? 'outcomeUnknown' : 'failed',
+                    ...(result.status === 'refused' ? { errorCode: result.errorCode } : {}),
                 };
                 const next: FieldModelErrors = { ...previous, [field.key]: entry };
                 return next;
@@ -1517,10 +1522,11 @@ function useScopedPluginSettingsFieldModels(
         const hasDraft = matchesFieldModelEntry(activeDraft, context, identity);
         const draft = hasDraft ? activeDraft!.value : persistedDraft;
         const error = errors[field.key];
-        const currentError = matchesFieldModelEntry(error, context, identity)
+        const currentEntry = matchesFieldModelEntry(error, context, identity)
             && (!hasDraft || error!.draftVersion === activeDraft!.version)
-            ? error!.status
+            ? error!
             : null;
+        const currentError = currentEntry?.status ?? null;
         return Object.freeze({
             field,
             value,
@@ -1528,6 +1534,7 @@ function useScopedPluginSettingsFieldModels(
             dirty: hasDraft && activeDraft!.committable,
             pending: params.state.writePending,
             error: currentError,
+            errorCode: currentEntry?.errorCode ?? null,
             setDraft: (next: unknown) => setFieldDraft(field, identity, next),
             commit: (input?: Readonly<{
                 draft?: unknown;

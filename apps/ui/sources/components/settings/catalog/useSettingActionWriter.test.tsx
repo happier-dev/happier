@@ -570,7 +570,7 @@ describe('declared setting Action writer', () => {
             const disabled = await adapter.read(input);
             if (disabled.status !== 'ready') throw new Error('Acquired secret record is unavailable');
             expect(await adapter.write({ ...input, expectedRevision: disabled.snapshot.revision, mutation: { kind: 'delete' } }))
-                .toMatchObject({ status: 'unavailable' });
+                .toEqual({ status: 'refused', errorCode: 'action_disabled' });
             expect(account.settingsWrites).toHaveLength(writes);
             expect(account.artifacts.list()).toEqual([]);
             account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: { v: 1,
@@ -596,7 +596,7 @@ describe('declared setting Action writer', () => {
             await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(2));
             current = false;
             await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[1]!.id, 'approve');
-            await act(async () => { expect(await pending).toMatchObject({ status: 'unavailable' }); });
+            await act(async () => { expect(await pending).toEqual({ status: 'refused', errorCode: 'plugin_settings_target_not_current' }); });
             expect(await adapter.read(input)).toMatchObject({ status: 'ready', snapshot: { secretStates: { token: 'configured' } } });
             expect(account.settingsWrites).toHaveLength(writes);
         } finally { clearPluginAccountAvailabilityProjection(); standardCleanup(); await account.dispose(); }

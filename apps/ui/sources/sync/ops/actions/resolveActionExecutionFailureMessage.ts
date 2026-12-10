@@ -337,7 +337,10 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'terminal_busy') return t('terminalEmbedded.errors.busy');
     const nativeFailure = describeMachineNativeFailureCode(code, record.details, record.failure);
     if (nativeFailure) return nativeFailure;
-    if (code === 'invalid_setting_value' || code === 'account_settings_mutation_invalid') return t('settings.writeValueRefused');
+    if (code === 'invalid_setting_value' || code === 'account_settings_mutation_invalid'
+        || code === 'plugin_settings_invalid_value') return t('settings.writeValueRefused');
+    // The plugin Settings owner's typed refusals: the declaration or target moved before the write. Its storage-unavailable codes keep the caller's save-failed sentence.
+    if (code === 'plugin_settings_unknown_key' || code === 'plugin_settings_target_not_current') return t('settings.writeContextChanged');
     // A Settings write sets a value, so repeating it after no answer is safe.
     if (code === 'account_settings_mutation_outcome_unknown') return t('errors.tryAgain');
     if (code === 'setting_not_bound' || code === 'action_account_scope_changed'

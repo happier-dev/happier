@@ -497,6 +497,20 @@ describe('Action failure presentation', () => {
         }
     });
 
+    it('presents each typed plugin Settings refusal with its own actionable reason, not the generic save failure', () => {
+        for (const [code, key] of [
+            ['plugin_settings_invalid_value', 'settings.writeValueRefused'],
+            ['plugin_settings_unknown_key', 'settings.writeContextChanged'],
+            ['plugin_settings_target_not_current', 'settings.writeContextChanged'],
+        ] as const) {
+            expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'Fallback')).toBe(t(key));
+        }
+        // A storage-unavailable code is the owner's transport word: the caller's save-failed sentence speaks.
+        for (const code of ['plugin_settings_unavailable', 'plugin_secret_custody_unavailable']) {
+            expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'Fallback')).toBe('Fallback');
+        }
+    });
+
     it('retains distinct actionable Settings refusal reasons for returned and thrown adapters', () => {
         for (const [code, key] of [
             ['invalid_setting_value', 'settings.writeValueRefused'],
