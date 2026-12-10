@@ -358,9 +358,9 @@ const EMPTY_MANAGED_SESSIONS = Object.freeze({
     working: 0,
     needsYou: 0,
     stalled: 0,
-    archived: 0,
     finished: 0,
     attentionPrimary: null,
+    archived: 0,
 });
 
 const POSTGRES_SESSION_DETAIL_BATCH_SQL = `SELECT
@@ -1007,11 +1007,11 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
                     pendingReviewRuns: Number(raw.pending_review_runs),
                     ...(receivedRuleCount !== undefined ? { receivedRuleCount } : {}),
                 };
-            if ('manager' in baseRecord) {
-                delete baseRecord.manager;
-            }
+            const normalizedBaseRecord = 'manager' in baseRecord
+                ? (({ manager: _omitted, ...rest }) => rest)(baseRecord as typeof baseRecord & { manager?: unknown })
+                : baseRecord;
             const payload = {
-                session: assembleProjectedSessionRecord(baseRecord),
+                session: assembleProjectedSessionRecord(normalizedBaseRecord),
             };
             result.set(session.id, { kind: 'found', session: payload.session, observationCursor });
         } catch (error) {

@@ -7,6 +7,7 @@ import { decodePlainMachineStoredContent, machineUpdateMatchesStoredMode } from 
 import { readDaemonStatePublicationMachineInTx, resolveMachineAccessForActorsInTx } from '@/app/machines/machineAccess';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { recordMachineAliveInTx } from '@/app/presence/presenceRecorder';
+import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { readMachineDevcontainerChildInTx } from '@/app/machines/managed/managedRows';
 import { readManagedWakeControllerPublicationAccountIdsInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
@@ -75,17 +76,25 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
                     : { result: 'success', version: current.machine.daemonStateVersion }));
             };
             type AdmittedMachine = Extract<Awaited<ReturnType<typeof readContent>>, { machine: object }>['machine'];
-            const publishContent = async (tx: Tx, recipientAccountIds: string[], machine: AdmittedMachine) => {
+            const publishContent = async (tx: Tx, recipientAccountIds: string[], machine: AdmittedMachine, timestamp: number) => {
+                // Under the held Machine lock, fold monotonic liveness into the same content UPDATE
+                // instead of issuing a second UPDATE "Machine" inside recordMachineAliveInTx.
+                const presencePersisted = Number.isFinite(timestamp)
+                    && timestamp >= machine.lastActiveAt.getTime()
+                    && timestamp + resolvePresenceTimeoutConfig().machineTimeoutMs > Date.now();
                 const { count } = await tx.machine.updateMany({
                     where: {
                         accountId: userId, id: machineId, daemonStateVersion: expectedVersion,
                         dataEncryptionKey: machine.dataEncryptionKey, installationId: machine.installationId,
                         revokedAt: null, replacedByMachineId: null,
                     },
-                    data: encodeMachineStoredContent({
-                        daemonState,
-                        daemonStateVersion: expectedVersion + 1,
-                    }),
+                    data: {
+                        ...encodeMachineStoredContent({
+                            daemonState,
+                            daemonStateVersion: expectedVersion + 1,
+                        }),
+                        ...(presencePersisted ? { active: true, lastActiveAt: new Date(timestamp) } : {}),
+                    },
                 });
 
                 if (count === 0) {
@@ -154,7 +163,7 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
                 }
                 afterTx(tx, () => callback?.({ result: 'success', version: expectedVersion + 1 }));
                 return { recipientAccountIds, wasOffline: !machine.active, lastActiveAt: machine.lastActiveAt,
-                    accountChanges: publications };
+                    accountChanges: publications, ...(presencePersisted ? { presencePersisted: true } : {}) };
             };
             const presence = await inTx(async tx => {
                 // Rejected/stale CAS requests and unchanged content
@@ -179,7 +188,7 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
                 const timestamp = Date.now();
                 const admission = await recordMachineAliveInTx(tx, { accountId: userId, machineId, timestamp },
                     (_, machine) => publishContent(tx, recipientAccountIds, { ...current.machine,
-                        active: machine.active, lastActiveAt: machine.lastActiveAt }), current.machine);
+                        active: machine.active, lastActiveAt: machine.lastActiveAt }, timestamp), current.machine);
                 return admission ? { admission, timestamp } : null;
             }, {
                 isolationLevel: "ReadCommitted",

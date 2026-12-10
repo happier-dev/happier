@@ -15,8 +15,8 @@ import { auth } from '@/app/auth/auth';
 import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { machineDriveReachFields, readEffectiveMachineDriveReachInTx, resolveMachineDriveReach, resolveStoredMachineDriveReach } from '@/app/machines/machineDriveReach';
-import { getActivePrismaRuntime } from '@/storage/db';
-import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { db, getActivePrismaRuntime } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
 import type { Fastify } from '../../types';
 
@@ -32,17 +32,17 @@ export function registerMachineDriveReachRoutes(app: Fastify): void {
         preHandler: app.authenticate,
         schema: { response: { 200: z.strictObject({ rule: MachineReachV1Schema }) } },
     }, async request => ({
-        rule: await inReadSnapshot(async tx => (await readEffectiveMachineDriveReachInTx(tx, request.authMachineId ?? null)).rule),
+        rule: (await readEffectiveMachineDriveReachInTx(db, request.authMachineId ?? null)).rule,
     }));
 
     app.get(homeDomainActionPathForMethod(MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, 'GET'), {
         preHandler: appSignIn,
         schema: { params, response: machineResponses },
     }, async (request, reply) => {
-        const row = await inReadSnapshot(tx => tx.machine.findFirst({
+        const row = await db.machine.findFirst({
             where: { id: request.params.machineId, accountId: request.userId, ...ownership },
             select: machineDriveReachFields,
-        }));
+        });
         if (!row) return reply.code(404).send({ error: 'not_found' });
         return reply.send({
             rule: resolveMachineDriveReach(row),
@@ -82,9 +82,9 @@ export function registerMachineDriveReachRoutes(app: Fastify): void {
         preHandler: appSignIn,
         schema: { response: responses },
     }, async (request, reply) => {
-        const account = await inReadSnapshot(tx => tx.account.findUniqueOrThrow({
+        const account = await db.account.findUniqueOrThrow({
             where: { id: request.userId }, select: { machineDriveReach: true },
-        }));
+        });
         const rule = resolveStoredMachineDriveReach(account.machineDriveReach, null);
         return reply.send({ rule, override: account.machineDriveReach == null ? null : rule });
     });

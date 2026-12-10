@@ -6,6 +6,7 @@ import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverF
 import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { buildAccountConnectedServicesProjection, type AccountConnectedServicesProjection } from "./connectedServicesProjection";
+import { db } from "@/storage/db";
 import { afterTx, inReadSnapshot, inTx, transactionResult, type Tx } from "@/storage/inTx";
 import { prismaRuntime } from "@/storage/prisma";
 import { buildLinkedIdentityManagementProjectionInTx } from "@/app/auth/providers/accountLinkedIdentityManagement";
@@ -185,14 +186,15 @@ export function registerAccountProfileRoute(app: Fastify): void {
     }, async (request, reply) => {
         const userId = request.userId;
         if (request.query.projection === 'self') {
-            const user = await inReadSnapshot(tx => tx.account.findUniqueOrThrow({
+            // Single-row PK lookup: direct statement read avoids interactive RO TX framing.
+            const user = await db.account.findUniqueOrThrow({
                 where: { id: userId },
                 select: {
                     name: true,
                     username: true,
                     avatar: true,
                 },
-            }));
+            });
             return reply.send({
                 id: userId,
                 timestamp: Date.now(),

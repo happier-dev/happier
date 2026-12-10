@@ -57,15 +57,17 @@ type CachedHttpMetricLabels = Readonly<{
 // Bounded by finite registered Fastify route templates × HTTP methods × status codes
 // (unmatched paths share one 'unmatched' route label).
 const MAX_CACHED_HTTP_METRIC_LABELS = 4096;
-const httpMetricLabelsCache = new Map<string, CachedHttpMetricLabels>();
+let httpMetricLabelsCacheCount = 0;
+const httpMetricLabelsByRoute = new Map<string, Map<string, Map<number, CachedHttpMetricLabels>>>();
 const routeHotFamilyCache = new Map<string, string | null>();
 
 function getCachedHttpMetricLabels(method: string, route: string, statusCode: number): CachedHttpMetricLabels {
-    const status = COMMON_HTTP_STATUS_STRINGS[statusCode] ?? String(statusCode);
-    const cacheKey = `${method}\0${route}\0${status}`;
-    const existing = httpMetricLabelsCache.get(cacheKey);
+    let byMethod = httpMetricLabelsByRoute.get(route);
+    let byStatus = byMethod?.get(method);
+    const existing = byStatus?.get(statusCode);
     if (existing !== undefined) return existing;
 
+    const status = COMMON_HTTP_STATUS_STRINGS[statusCode] ?? String(statusCode);
     let family = routeHotFamilyCache.get(route);
     if (family === undefined) {
         family = classifyHotEndpointFamily(route) ?? null;
@@ -78,8 +80,17 @@ function getCachedHttpMetricLabels(method: string, route: string, statusCode: nu
         base,
         hot: family ? { family, method, route, status } : null,
     };
-    if (httpMetricLabelsCache.size < MAX_CACHED_HTTP_METRIC_LABELS) {
-        httpMetricLabelsCache.set(cacheKey, entry);
+    if (httpMetricLabelsCacheCount < MAX_CACHED_HTTP_METRIC_LABELS) {
+        if (byMethod === undefined) {
+            byMethod = new Map<string, Map<number, CachedHttpMetricLabels>>();
+            httpMetricLabelsByRoute.set(route, byMethod);
+        }
+        if (byStatus === undefined) {
+            byStatus = new Map<number, CachedHttpMetricLabels>();
+            byMethod.set(method, byStatus);
+        }
+        byStatus.set(statusCode, entry);
+        httpMetricLabelsCacheCount += 1;
     }
     return entry;
 }

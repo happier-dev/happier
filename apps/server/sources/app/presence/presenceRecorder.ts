@@ -13,6 +13,8 @@ export interface MachineAliveAdmission {
     lastActiveAt: Date;
     /** This Machine's publication already queued by the semantic writer. */
     accountChanges?: readonly AccountChangePublication[];
+    /** Set when the containing semantic writer already persisted active/lastActiveAt atomically under the same lock. */
+    presencePersisted?: boolean;
 }
 
 /** The containing semantic writer may share the same admitted observation. */
@@ -30,7 +32,7 @@ export async function recordMachineAliveInTx(
     if (!current || !Number.isFinite(params.timestamp)
         || params.timestamp + resolvePresenceTimeoutConfig().machineTimeoutMs <= Date.now()
         || params.timestamp < current.lastActiveAt.getTime()
-        || await persistMachinePresence(tx, params) !== 1) return null;
+        || (!current.presencePersisted && await persistMachinePresence(tx, params) !== 1)) return null;
     if (current.wasOffline) await retainMachinePresenceTransitionInTx(tx, {
         machineId: params.machineId, active: true, occurredAt: params.timestamp,
         recipientAccountIds: current.recipientAccountIds,

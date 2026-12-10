@@ -123,6 +123,25 @@ export function settleWebLatencyTransactionAttempt(attempt: WebLatencyTransactio
     } catch { /* Diagnostic only: preserve the transaction's result/failure. */ }
 }
 
+const WEB_LATENCY_UUID_REQUEST_ID_RE = /^(?:new-session-attempt-)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
+
+function isValidWebLatencyRequestId(value: string): boolean {
+    const len = value.length;
+    if (len >= 5
+        && (value.charCodeAt(0) | 32) === 114
+        && (value.charCodeAt(1) | 32) === 101
+        && (value.charCodeAt(2) | 32) === 113
+        && value.charCodeAt(3) === 45) {
+        for (let i = 4; i < len; i += 1) {
+            const c = value.charCodeAt(i);
+            const lower = c | 32;
+            if (!((c >= 48 && c <= 57) || (lower >= 97 && lower <= 122))) return false;
+        }
+        return true;
+    }
+    return (len === 36 || len === 56) && WEB_LATENCY_UUID_REQUEST_ID_RE.test(value);
+}
+
 export function withWebLatencyTrace<T>(requestId: unknown, operation: () => T, sessionId?: string): T {
     // Nested action dispatch keeps the request's identity and span sequence.
     const current = context.getStore();
@@ -130,7 +149,7 @@ export function withWebLatencyTrace<T>(requestId: unknown, operation: () => T, s
         ? context.run({ ...current, sessionId }, operation) : operation();
     // RPC forwards need the existing HTTP root even when detailed phase timing
     // is disabled. Emission and SQL annotation keep their own existing gate.
-    return typeof requestId === 'string' && /^(?:req-[0-9a-z]+|(?:new-session-attempt-)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu.test(requestId)
+    return typeof requestId === 'string' && isValidWebLatencyRequestId(requestId)
         ? context.run({ requestId, ...(sessionId ? { sessionId } : {}), sequence: { next: 0 } }, operation) : operation();
 }
 

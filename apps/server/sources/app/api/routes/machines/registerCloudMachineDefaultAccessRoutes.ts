@@ -6,7 +6,8 @@ import {
 import { auth } from '@/app/auth/auth';
 import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import type { Fastify } from '../../types';
 
 export function registerCloudMachineDefaultAccessRoutes(app: Fastify): void {
@@ -17,10 +18,10 @@ export function registerCloudMachineDefaultAccessRoutes(app: Fastify): void {
         preHandler,
         schema: { response },
     }, async (request, reply) => {
-        const account = await inReadSnapshot(tx => tx.account.findUniqueOrThrow({
+        const account = await db.account.findUniqueOrThrow({
             where: { id: request.userId },
             select: { cloudMachineDefaultAccess: true },
-        }));
+        });
         return reply.send({ cloudMachineDefaultAccess: MachineAccessClassV1Schema.parse(account.cloudMachineDefaultAccess) });
     });
 
