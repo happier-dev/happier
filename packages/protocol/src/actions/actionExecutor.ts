@@ -4213,7 +4213,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (ctx.serverId && !isSameHome(change.serverId, ctx.serverId, ctx)) {
         return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
       }
-      if (change.level === 'view') {
+      if (change.level === 'view' && change.accessClass === undefined) {
         // Read the committed grant through the same scoped transport as the effect;
         // the sheet cannot supply its own approval classification or stale draft.
         const current = await deps.machineAccessAction({ actionId: 'machines.access.grants.list',

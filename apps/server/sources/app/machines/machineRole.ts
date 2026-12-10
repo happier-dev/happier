@@ -1,6 +1,6 @@
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Prisma } from '@prisma/client';
-import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import type { MachineAccessClassV1, MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { projectResourceGrantRows, iterateResourceGrantPrincipalAccountIdsFromFacts } from '@/app/teams/resourceGrantAccess';
 import { machineGrantRelationsSelect } from './machineGrantRelationsSelect';
@@ -16,7 +16,7 @@ type MachineAdmissionFacts = MachineAdmissionStorageFacts & ReturnType<typeof pr
 
 // Bulk role maps need current permission facts, not Machine content or key material.
 export const MACHINE_PERMISSION_FACTS_SELECT = {
-    id: true, kind: true, accountId: true, installationId: true,
+    id: true, kind: true, accountId: true, installationId: true, accessClass: true,
     managedResource: { select: { custodianAccountId: true, controllerMachineId: true } },
     account: { select: { status: true } },
     ...machineGrantRelationsSelect(),
@@ -34,8 +34,8 @@ export async function readMachineRoleGraphForMachinesInTx(tx: Tx, machineIds: re
     const actorAccountId = accountIds.length === 1 ? accountIds[0] : undefined;
     const select = actorAccountId === undefined ? MACHINE_PERMISSION_FACTS_SELECT : buildMachineActorPermissionFactsSelect(actorAccountId);
     // Nine relation-projection bindings, including managedResource;
-    // singleton reads add three actor predicates.
-    for (const ids of portableQueryChunks({ values: [...new Set(machineIds)], bindingsPerValue: 1, fixedBindings: actorAccountId === undefined ? 9 : 12 })) {
+    // singleton reads add actor predicates to grants, membership, and self-restrictions.
+    for (const ids of portableQueryChunks({ values: [...new Set(machineIds)], bindingsPerValue: 1, fixedBindings: actorAccountId === undefined ? 9 : 13 })) {
         const rows = await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: withMachineContentSelect(select) }).then(decodeMachineStoredContent);
         for (const row of rows) byId.set(row.id, { ...row, ...projectResourceGrantRows(row.grants) });
     }
@@ -49,6 +49,7 @@ export type Contribution = Readonly<{
     displayName: string | null;
     /** Opaque stored Group label, projected only by the recipient-facing roster. */
     groupNameSerialized?: string;
+    teamClass?: Readonly<{ accessClass: MachineAccessClassV1; selfRestrictedAccounts: ReadonlySet<string> }>;
     accountIds: readonly string[];
 }>;
 
@@ -58,13 +59,21 @@ export function contributions(row: MachinePermissionFacts | MachineAdmissionFact
             displayName: resolveAccountDisplayLabelV1('name' in grant.account ? grant.account : {}),
             accountIds: [...iterateResourceGrantPrincipalAccountIdsFromFacts({ kind: 'account', accountId: grant.accountId,
                 active: grant.account.status === 'active' })] })),
-        ...row.teamGrants.map(grant => ({ principal: { kind: 'team' as const, teamId: grant.teamId }, level: grant.accessLevel,
-            displayName: 'name' in grant.team ? grant.team.name : null,
-            accountIds: [...iterateResourceGrantPrincipalAccountIdsFromFacts({ kind: 'team', memberships: grant.team.memberships.map(member => ({
-                accountId: member.accountId, role: member.role, effective: isEffectiveTeamMembership({
-                    accountStatus: member.account.status, membershipStatus: member.status, teamArchivedAt: grant.team.archivedAt,
-                }),
-            })) })] })),
+        ...row.teamGrants.map(grant => {
+            const restrictedMembershipIds = new Set(grant.memberRestrictions.map(restriction => restriction.teamMembershipId));
+            return { principal: { kind: 'team' as const, teamId: grant.teamId }, level: grant.accessLevel,
+                displayName: 'name' in grant.team ? grant.team.name : null,
+                teamClass: {
+                    accessClass: grant.accessClass,
+                    selfRestrictedAccounts: new Set(grant.team.memberships.filter(member => restrictedMembershipIds.has(member.id))
+                        .map(member => member.accountId)),
+                },
+                accountIds: [...iterateResourceGrantPrincipalAccountIdsFromFacts({ kind: 'team', memberships: grant.team.memberships.map(member => ({
+                    accountId: member.accountId, role: member.role, effective: isEffectiveTeamMembership({
+                        accountStatus: member.account.status, membershipStatus: member.status, teamArchivedAt: grant.team.archivedAt,
+                    }),
+                })) })] };
+        }),
         ...row.groupGrants.map(grant => ({ principal: { kind: 'group' as const, teamId: grant.teamGroup.teamId, groupId: grant.teamGroupId }, level: grant.accessLevel,
             displayName: null, groupNameSerialized: 'name' in grant.teamGroup ? grant.teamGroup.name : undefined,
             accountIds: [...iterateResourceGrantPrincipalAccountIdsFromFacts({ kind: 'group', memberships: grant.teamGroup.memberships.map(({ teamMembership: member }) => ({
@@ -104,7 +113,7 @@ export async function readMachineRoleGraphInTx(tx: Tx, machines: readonly Machin
         for (const id of ids) visited.add(id);
         pending = [];
         const select = accountIds.length === 1 ? buildMachineActorPermissionFactsSelect(accountIds[0]) : MACHINE_PERMISSION_FACTS_SELECT;
-        for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: accountIds.length === 1 ? 12 : 9 })) {
+        for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: accountIds.length === 1 ? 13 : 9 })) {
             const rows = await tx.machine.findMany({ where: { id: { in: [...chunk] } }, select: withMachineContentSelect(select) }).then(decodeMachineStoredContent);
             for (const row of rows) {
                 graph.set(row.id, { ...row, ...projectResourceGrantRows(row.grants) });
@@ -134,6 +143,39 @@ export function projectMachineRoles(graph: ReadonlyMap<string, MachinePermission
         roles.set(id, machineRoles);
     }
     return inheritMachineRoles(graph, roles, accountIds);
+}
+
+/** Current credential custody follows the same effective grant sources as Machine roles. */
+export function projectEffectiveMachineAccessClasses(
+    graph: ReadonlyMap<string, MachinePermissionFacts>,
+    roles: ReadonlyMap<string, ReadonlyMap<string, MachineAccessRoleV1 | null>>,
+    sources: ReadonlyMap<string, readonly Contribution[]> = new Map([...graph].map(([id, row]) => [id, contributions(row)])),
+): Map<string, Map<string, MachineAccessClassV1>> {
+    const classes = new Map<string, Map<string, MachineAccessClassV1>>();
+    for (const [machineId, row] of graph) {
+        const byAccount = new Map<string, MachineAccessClassV1>();
+        for (const [accountId, role] of roles.get(machineId) ?? []) {
+            if (!role) continue;
+            const visited = new Set<string>();
+            let scope: MachinePermissionFacts | undefined = row;
+            let effective: MachineAccessClassV1 = 'full';
+            while (scope && !visited.has(scope.id)) {
+                visited.add(scope.id);
+                if (scope.accessClass === 'restricted' || (scope.accountId !== accountId
+                    && (sources.get(scope.id) ?? []).some(source => source.teamClass && source.accountIds.includes(accountId)
+                        && (source.teamClass.accessClass === 'restricted' || source.teamClass.selfRestrictedAccounts.has(accountId))))) {
+                    effective = 'restricted';
+                    break;
+                }
+                const controllerId: string | null | undefined = scope.managedResource?.controllerMachineId;
+                scope = scope.accountId !== accountId && scope.kind === 'persistent' && controllerId
+                    && roles.get(controllerId)?.get(accountId) === 'manage' ? graph.get(controllerId) : undefined;
+            }
+            byAccount.set(accountId, effective);
+        }
+        classes.set(machineId, byAccount);
+    }
+    return classes;
 }
 
 /** Workload authority is the Team grant itself, never one member's personal grant. */

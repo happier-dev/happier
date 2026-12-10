@@ -41,12 +41,14 @@ export function machineAccessApprovalDisclosure(actionId: string, input: unknown
   } as const;
 }
 
-/** Only a committed grant reduction avoids new exposure; missing facts keep confirmation. */
+/** A member's own preference and a verified grant reduction apply without the share dialog. */
 export function machineAccessGrantSetRequiresUiConfirmation(input: unknown, committedAccess?: unknown): boolean {
   const change = MachineAccessGrantSetInputV1Schema.safeParse(input);
+  if (change.success && change.data.restrictSelf !== undefined) return false;
   const current = MachineAccessGrantsListResponseV1Schema.safeParse(committedAccess);
   return !(change.success && current.success && current.data.canManage
     && current.data.machineId === change.data.machineId && change.data.level === 'view'
+    && change.data.accessClass === undefined
     && current.data.grants.some(grant => grant.level === 'admin'
       // Both principals were parsed by the same strict schema, including its key order.
       && JSON.stringify(grant.principal) === JSON.stringify(change.data.principal)));

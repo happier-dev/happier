@@ -557,6 +557,7 @@ model GitHubAppInstallation {
 
 /// One immutable membership lifetime. Removal/rejoin creates a new id and horizon.
 model TeamMembership {
+    machineGrantRestrictions MachineGrantMemberRestriction[]
     credentialGrants TeamCredentialMemberGrant[]
     externalApiKeys TeamCredentialExternalApiKey[]
     id                    String               @id @default(cuid())
@@ -3429,6 +3430,8 @@ model MachineGrant {
     teamId             String?
     teamGroupId        String?
     accessLevel        MachineShareAccessLevel
+    accessClass        MachineAccessClass @default(full)
+    memberRestrictions MachineGrantMemberRestriction[]
     createdByAccountId String
     createdAt          DateTime @default(now())
 
@@ -3448,6 +3451,17 @@ model MachineGrant {
 }
 
 
+
+/// Per-member narrowing of an existing Team Machine grant.
+model MachineGrantMemberRestriction {
+    machineGrantId   String
+    teamMembershipId String
+    machineGrant MachineGrant @relation(fields: [machineGrantId], references: [id], onDelete: Cascade, map: "MachineGrantMemberRestriction_grant_fkey")
+    teamMembership TeamMembership @relation(fields: [teamMembershipId], references: [id], onDelete: Cascade, map: "MachineGrantMemberRestriction_member_fkey")
+
+    @@id([machineGrantId, teamMembershipId])
+    @@index([teamMembershipId], map: "MachineGrantMemberRestriction_member_idx")
+}
 
 model MachineKeyEnvelope {
     machineId String

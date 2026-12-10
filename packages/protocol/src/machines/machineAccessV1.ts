@@ -59,22 +59,45 @@ export const MachineCustodianV1Schema = lazyZodSchema(() => z.strictObject({ acc
 export const AccessibleMachineAccessV1Schema = lazyZodSchema(() => z.strictObject({
   custodian: MachineCustodianV1Schema, role: MachineAccessRoleV1Schema,
   resourceMode: z.enum(['plain', 'e2ee']), accessState: MachineAccessReadinessV1Schema,
+  effectiveAccessClass: z.optional(MachineAccessClassV1Schema),
   /** Safe presentation cause; accessState remains the readiness authority. */
   reason: z.optional(MachineAccessRefusalCodeV1Schema),
 }));
 export const AccessibleMachineAccessStoredReadV1Schema = createStoredReadSchema(AccessibleMachineAccessV1Schema);
 export type AccessibleMachineAccessV1 = z.infer<typeof AccessibleMachineAccessV1Schema>;
 
-export const MachineAccessGrantV1Schema = lazyZodSchema(() => z.strictObject({ machineId: z.string().check(z.minLength(1)), principal: PrincipalRefV1Schema, level: MachineAccessLevelV1Schema }));
+export const MachineAccessGrantV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: z.string().check(z.minLength(1)),
+  principal: PrincipalRefV1Schema,
+  level: MachineAccessLevelV1Schema,
+  accessClass: z.optional(MachineAccessClassV1Schema),
+}));
 export const MachineAccessGrantStoredReadV1Schema = createStoredReadSchema(MachineAccessGrantV1Schema);
 export type MachineAccessGrantV1 = z.infer<typeof MachineAccessGrantV1Schema>;
-export const MachineAccessGrantsListInputV1Schema = MachineTargetV1Schema;
+
+export const MachineAccessGrantsListInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...MachineTargetV1Schema.shape,
+  includeAccessClass: z.optional(z.literal(true)),
+}));
+
 const grantSetShape = { principal: PrincipalRefV1Schema, level: MachineAccessLevelV1Schema };
-export const MachineAccessGrantSetBodyV1Schema = lazyZodSchema(() => z.strictObject(grantSetShape));
+const teamGrantSetShape = {
+  ...grantSetShape,
+  level: z.optional(grantSetShape.level),
+  accessClass: z.optional(MachineAccessClassV1Schema),
+  restrictSelf: z.optional(z.boolean()),
+};
+const grantSetFields = z.refine<z.infer<z.ZodMiniObject<typeof teamGrantSetShape>>>(value =>
+  value.restrictSelf !== undefined
+    ? value.principal.kind === 'team' && value.level === undefined && value.accessClass === undefined
+    : value.level !== undefined && (value.accessClass === undefined || value.principal.kind === 'team'),
+  { message: 'A Team member can change only their own restriction without editing the grant role or default.' });
+export const MachineAccessGrantSetBodyV1Schema = lazyZodSchema(() => z.strictObject(teamGrantSetShape).check(grantSetFields));
+export type MachineAccessGrantSetBodyV1 = z.infer<typeof MachineAccessGrantSetBodyV1Schema>;
 export const MachineAccessGrantSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...MachineTargetV1Schema.shape,
-  ...grantSetShape,
-}));
+  ...teamGrantSetShape,
+}).check(grantSetFields));
 export const MachineAccessGrantRemoveInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineTargetV1Schema, { principal: PrincipalRefV1Schema })));
 export const MachineAccessLeaveInputV1Schema = MachineTargetV1Schema;
 export const MachineAccessPrepareKeysInputV1Schema = MachineTargetV1Schema;
@@ -102,6 +125,7 @@ export const MachineAccessGrantRowV1Schema = lazyZodSchema(() => (<T extends z.Z
   audience: z.array(z.strictObject({ accountId: z.string().check(z.minLength(1)), displayName: z.string(),
     readiness: MachineAccessReadinessV1Schema, reason: z.nullable(MachineAccessRefusalCodeV1Schema),
     canPrepareKeys: z.boolean(),
+    effectiveAccessClass: z.optional(MachineAccessClassV1Schema),
   })),
   removal: z.strictObject({ losesAccessAccountIds: z.array(z.string().check(z.minLength(1))) }),
 })));
@@ -110,7 +134,8 @@ export const MachineAccessGrantsListResponseV1Schema = lazyZodSchema(() => z.str
   machineId: z.string().check(z.minLength(1)), custodian: MachineCustodianV1Schema, access: AccessibleMachineAccessV1Schema,
   canManage: z.boolean(), grants: z.array(MachineAccessGrantRowV1Schema), ownDirectGrant: z.boolean(),
   ownAccessSources: z.array(z.strictObject({ principal: PrincipalRefV1Schema, displayName: z.nullable(z.string()),
-    groupName: z.optional(TeamGroupNameProjectionV1Schema) })),
+    groupName: z.optional(TeamGroupNameProjectionV1Schema), accessClass: z.optional(MachineAccessClassV1Schema),
+    selfRestricted: z.optional(z.boolean()) })),
   /** Safe display only; absent for Use recipients and pre-extension responses. */
   currentRequesterDisplayIdentities: z.optional(z.array(MachineCustodianV1Schema)),
 }));

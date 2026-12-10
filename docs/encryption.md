@@ -6238,10 +6238,14 @@ without an installation key requires re-pairing.
   the retained daemon-state date for a legacy row. There is no separate clear
   index, history record, or route.
 - In unreleased 0.3 source, the existing Machine census, exact GET and
-  read-batch projection carry the persisted `accessClass` (`full` or
-  `restricted`) when the reader sends `X-Happier-Machine-Access-Class: 1`.
+  read-batch projection carry the requester's effective `accessClass` (`full`
+  or `restricted`) when the reader sends `X-Happier-Machine-Access-Class: 1`.
   Clients send the header when that Home reports `machines.accessClassRead`
   enabled. Older Homes continue to return their ordinary Machine rows.
+- A sharer sets the default class for members of a Team Machine grant. Existing
+  grants default to Full. A member can restrict their own Team grant or return
+  to the sharer's default.
+  A Restricted Machine or an applicable Restricted grant takes precedence.
 - In unreleased 0.3 source, approving an Account, Terminal, or Home device pairing
   requires an interactive sign-in with present-user authority. A sign-in bound to
   a current Full Machine can approve. A Restricted Machine receives the typed

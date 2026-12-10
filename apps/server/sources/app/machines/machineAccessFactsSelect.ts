@@ -2,7 +2,7 @@ import { ACCOUNT_DISPLAY_PROFILE_SELECT } from '@/app/account/profile/accountDis
 import { machineGrantRelationsSelect } from './machineGrantRelationsSelect';
 
 export const MACHINE_RESOURCE_FACTS_SELECT = {
-    id: true, kind: true, accountId: true, metadata: true, metadataVersion: true,
+    id: true, kind: true, accountId: true, accessClass: true, metadata: true, metadataVersion: true,
     managedResource: { select: { custodianAccountId: true, controllerMachineId: true, observation: true } },
     daemonState: true, daemonStateVersion: true, dataEncryptionKey: true,
     installationId: true, active: true, lastActiveAt: true, revokedAt: true, replacedByMachineId: true,

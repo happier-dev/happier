@@ -506,6 +506,98 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
         });
     });
 
+    it('resolves Team Machine access class per member without changing their role', async () => {
+        const { owner, recipient, other, machine } = await fixture();
+        const team = await db.team.create({ data: { name: 'Team Machine credential access' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: recipient.id, role: 'member' },
+            { teamId: team.id, accountId: other.id, role: 'member' },
+        ] });
+        const principal = { kind: 'team', teamId: team.id };
+        const bearers = new Map(await Promise.all([owner, recipient, other, outsider].map(async ({ id }) =>
+            [id, await auth.createToken(id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' })] as const,
+        )));
+        const actionHeaders = (id: string) => ({ ...headers(id), authorization: `Bearer ${bearers.get(id)}` });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const url = `/v1/machines/${machine.id}/access`;
+            const set = (id: string, change: Record<string, unknown>) => app.inject({
+                method: 'PUT', url, headers: actionHeaders(id), payload: { principal, ...change },
+            });
+            const read = async (id: string) => {
+                const response = await app.inject({ method: 'GET', url: url + '?includeAccessClass=1', headers: actionHeaders(id) });
+                expect(response.statusCode, response.body).toBe(200);
+                return MachineAccessGrantsListResponseV1Schema.parse(response.json());
+            };
+            const created = await set(owner.id, { level: 'view', accessClass: 'full' });
+            expect(created.statusCode, created.body).toBe(200);
+            expect(created.json()).toMatchObject({ kind: 'saved', grant: { accessClass: 'full', level: 'view' } });
+            expect((await read(recipient.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'full' });
+            expect((await set(outsider.id, { restrictSelf: true })).json()).toEqual({ kind: 'refused', code: 'access_denied' });
+            expect((await set(recipient.id, { level: 'admin', accessClass: 'full' })).json()).toEqual({ kind: 'refused', code: 'access_denied' });
+            const readMemberChange = () => db.accountChange.findUniqueOrThrow({ where: { accountId_kind_entityId: {
+                accountId: recipient.id, kind: 'machineRecipientAccess', entityId: machine.id,
+            } } });
+            const previous = await readMemberChange();
+            expect((await set(recipient.id, { restrictSelf: true })).json()).toMatchObject({ kind: 'saved' });
+            const narrowed = await readMemberChange();
+            expect(narrowed.cursor).toBeGreaterThan(previous.cursor);
+            expect((await set(recipient.id, { restrictSelf: true })).json()).toMatchObject({ kind: 'saved' });
+            expect((await readMemberChange()).cursor).toBe(narrowed.cursor);
+            expect((await read(recipient.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'restricted' });
+            expect((await read(other.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'full' });
+            expect((await set(outsider.id, { restrictSelf: false })).json()).toEqual({ kind: 'refused', code: 'access_denied' });
+            const cleared = await set(recipient.id, { restrictSelf: false });
+            expect(cleared.statusCode, cleared.body).toBe(200);
+            expect(cleared.json()).toMatchObject({ kind: 'saved' });
+            expect((await read(recipient.id)).ownAccessSources).toContainEqual(expect.objectContaining({ principal, selfRestricted: false }));
+            expect((await read(recipient.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'full' });
+            const clearedCursor = (await readMemberChange()).cursor;
+            expect(clearedCursor).toBeGreaterThan(narrowed.cursor);
+            expect((await set(recipient.id, { restrictSelf: false })).json()).toMatchObject({ kind: 'saved' });
+            expect((await readMemberChange()).cursor).toBe(clearedCursor);
+            expect((await set(recipient.id, { restrictSelf: true })).json()).toMatchObject({ kind: 'saved' });
+            expect((await read(owner.id)).grants).toContainEqual(expect.objectContaining({ accessClass: 'full', principal }));
+            expect((await set(owner.id, { level: 'view', accessClass: 'restricted' })).json()).toMatchObject({ kind: 'saved' });
+            expect((await read(owner.id)).access).toMatchObject({ role: 'manage', effectiveAccessClass: 'full' });
+            expect((await set(owner.id, { level: 'admin' })).json()).toMatchObject({ kind: 'saved' });
+            expect((await read(other.id)).access).toMatchObject({ role: 'manage', effectiveAccessClass: 'restricted' });
+            expect((await set(recipient.id, { restrictSelf: false })).json()).toMatchObject({ kind: 'saved' });
+            expect((await read(recipient.id)).access).toMatchObject({ role: 'manage', effectiveAccessClass: 'restricted' });
+            expect((await set(recipient.id, { restrictSelf: true })).json()).toMatchObject({ kind: 'saved' });
+            expect((await set(owner.id, { level: 'view', accessClass: 'full' })).json()).toMatchObject({ kind: 'saved' });
+            expect((await read(recipient.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'restricted' });
+            expect((await read(other.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'full' });
+            const overlap = await db.team.create({ data: { name: 'Overlapping Team Machine grant' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: overlap.id, accountId: owner.id, role: 'owner' },
+                { teamId: overlap.id, accountId: other.id, role: 'member' },
+            ] });
+            await db.machineGrant.create({ data: {
+                principalKind: 'team', machineId: machine.id, teamId: overlap.id, accessLevel: 'view', createdByAccountId: owner.id,
+            } });
+            expect((await read(other.id)).access).toMatchObject({ effectiveAccessClass: 'full' });
+            expect((await set(owner.id, { principal: { kind: 'team', teamId: overlap.id }, level: 'view', accessClass: 'restricted' })).json())
+                .toMatchObject({ kind: 'saved' });
+            expect((await read(other.id)).access).toMatchObject({ effectiveAccessClass: 'restricted' });
+            expect((await set(other.id, { restrictSelf: true })).json()).toMatchObject({ kind: 'saved' });
+            expect((await set(other.id, { restrictSelf: false })).json()).toMatchObject({ kind: 'saved' });
+            expect((await read(other.id)).access).toMatchObject({ effectiveAccessClass: 'restricted' });
+            await db.teamMembership.update({
+                where: { teamId_accountId: { teamId: overlap.id, accountId: other.id } }, data: { status: 'suspended' },
+            });
+            expect((await read(other.id)).access).toMatchObject({ effectiveAccessClass: 'full' });
+            await db.machine.update({ where: { id: machine.id }, data: { accessClass: 'restricted' } });
+            expect((await set(recipient.id, { restrictSelf: false })).json()).toMatchObject({ kind: 'saved' });
+            expect((await read(recipient.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'restricted' });
+            expect((await read(other.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'restricted' });
+            const legacy = await app.inject({ method: 'GET', url, headers: actionHeaders(owner.id) });
+            expect(legacy.json().access).not.toHaveProperty('effectiveAccessClass');
+            expect(legacy.json().grants[0]).not.toHaveProperty('accessClass');
+        }, { authentication: 'real' });
+    });
+
     it('sets and removes exact grants, discovers recipients, conceals unrelated reads and stamps leave identity', async () => {
         const { owner, recipient, other, machine } = await fixture();
         const team = await db.team.create({ data: { name: 'Overlapping Machine source' } });

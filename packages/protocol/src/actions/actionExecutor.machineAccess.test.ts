@@ -9,6 +9,7 @@ import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { MachineAccessGrantsListResponseV1Schema } from '../machines/machineAccessV1.js';
+import { bindMachineAccessActionHttpRequestV1 } from './machineAccessActionFamily.js';
 
 const target = { serverId: 'home', machineId: 'machine' };
 const principal = { kind: 'account', accountId: 'bob' } as const;
@@ -103,6 +104,23 @@ describe('Machine access Action front door', () => {
           actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [id]: [surface] } }) }))
           .toEqual({ ok: true, result: output });
       }
+    }
+  });
+
+  it('binds Team class writes and a member’s own setting without accepting role edits', () => {
+    const team = { kind: 'team', teamId: 'team' };
+    const grant = { principal: team, level: 'view', accessClass: 'restricted' };
+    const narrow = { principal: team, restrictSelf: true };
+    expect(bindMachineAccessActionHttpRequestV1('machines.access.grants.list', { ...target, includeAccessClass: true }))
+      .toEqual({ method: 'GET', path: '/v1/machines/machine/access?includeAccessClass=1' });
+    expect(bindMachineAccessActionHttpRequestV1('machines.access.grant.set', { ...target, ...grant })).toMatchObject({ body: grant });
+    expect(bindMachineAccessActionHttpRequestV1('machines.access.grant.set', { ...target, ...narrow })).toMatchObject({ body: narrow });
+    const clear = { principal: team, restrictSelf: false };
+    expect(bindMachineAccessActionHttpRequestV1('machines.access.grant.set', { ...target, ...clear })).toMatchObject({ body: clear });
+    const spec = getActionSpec(ActionIdSchema.parse('machines.access.grant.set'));
+    for (const invalid of [{ ...grant, principal }, { ...narrow, level: 'admin' }, { ...clear, level: 'admin' },
+      { ...narrow, accessClass: 'full' }, { ...narrow, principal }]) {
+      expect(spec.inputSchema.safeParse({ ...target, ...invalid }).success).toBe(false);
     }
   });
 

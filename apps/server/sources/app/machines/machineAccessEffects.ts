@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import type { MachineAccessClassV1, MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '@happier-dev/protocol/changes';
 
@@ -8,7 +8,7 @@ import { eventRouter } from "@/app/events/connectionEventRouter";
 import { afterTx, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { dispatchMachineAccessLossCustody } from "./machineAccessCustody";
-import { contributions, expandMachineIdsWithManagedGuestsInTx, projectMachineRoles, readMachineRoleGraphForMachinesInTx } from './machineRole';
+import { contributions, expandMachineIdsWithManagedGuestsInTx, projectEffectiveMachineAccessClasses, projectMachineRoles, readMachineRoleGraphForMachinesInTx, type Contribution } from './machineRole';
 import { readMachineAudienceAccountIdsForMachinesInTx } from './machineRecipientWork';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import {
@@ -30,17 +30,34 @@ export async function readMachineAccessGrantsForAccountErasureInTx(tx: Tx, accou
 
 interface MachineAccessProjection {
     readonly role: MachineAccessRoleV1 | null;
-    readonly sources: ReadonlySet<PrincipalRefV1>;
+    readonly effectiveAccessClass: MachineAccessClassV1 | null;
+    readonly sources: ReadonlySet<Readonly<{ principal: PrincipalRefV1; accessClass?: MachineAccessClassV1; selfRestricted?: boolean }>>;
+}
+
+function projectMachineAccessProjections(
+    machineIds: readonly string[],
+    accountIds: readonly string[],
+    roles: ReturnType<typeof projectMachineRoles>,
+    sources: ReadonlyMap<string, readonly Contribution[]>,
+    classes: ReturnType<typeof projectEffectiveMachineAccessClasses>,
+): Map<string, Map<string, MachineAccessProjection>> {
+    return new Map(machineIds.map(machineId => [machineId, new Map(accountIds.map(accountId => [accountId, {
+        role: roles.get(machineId)?.get(accountId) ?? null,
+        effectiveAccessClass: classes.get(machineId)?.get(accountId) ?? null,
+        sources: new Set((sources.get(machineId) ?? []).filter(source => source.accountIds.includes(accountId)).map(source => ({
+            principal: source.principal,
+            ...(source.teamClass ? { accessClass: source.teamClass.accessClass,
+                selfRestricted: source.teamClass.selfRestrictedAccounts.has(accountId) } : {}),
+        }))),
+    }]))]));
 }
 
 async function readMachineAccessProjectionsInTx(tx: Tx, machineIds: readonly string[], accountIds: readonly string[]): Promise<Map<string, Map<string, MachineAccessProjection>>> {
     const graph = await readMachineRoleGraphForMachinesInTx(tx, machineIds, accountIds);
     const sources = new Map([...graph].map(([id, row]) => [id, contributions(row)]));
     const roles = projectMachineRoles(graph, accountIds, sources);
-    return new Map(machineIds.map(machineId => [machineId, new Map(accountIds.map(accountId => [accountId, {
-        role: roles.get(machineId)?.get(accountId) ?? null,
-        sources: new Set((sources.get(machineId) ?? []).filter(source => source.accountIds.includes(accountId)).map(source => source.principal)),
-    }]))]));
+    const classes = projectEffectiveMachineAccessClasses(graph, roles, sources);
+    return projectMachineAccessProjections(machineIds, accountIds, roles, sources, classes);
 }
 
 /** Transaction-local structural before-state, never persisted or supplied by a caller over transport. */
@@ -147,10 +164,8 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
     const graph = await readMachineRoleGraphForMachinesInTx(tx, machineIds, allAccountIds);
     const sources = new Map([...graph].map(([id, row]) => [id, contributions(row)]));
     const roles = projectMachineRoles(graph, allAccountIds, sources);
-    const after = new Map(machineIds.map(machineId => [machineId, new Map(accountIds.map(accountId => [accountId, {
-        role: roles.get(machineId)?.get(accountId) ?? null,
-        sources: new Set((sources.get(machineId) ?? []).filter(source => source.accountIds.includes(accountId)).map(source => source.principal)),
-    }]))]));
+    const classes = projectEffectiveMachineAccessClasses(graph, roles, sources);
+    const after = projectMachineAccessProjections(machineIds, accountIds, roles, sources, classes);
     const managers = new Map([...audiences].map(([id, recipients]) => [id, recipients.filter(accountId => roles.get(id)?.get(accountId) === 'manage')]));
     const changedAccountIds = new Set<string>();
     const revokedAccountIds = new Set<string>();
@@ -163,7 +178,7 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
             const afterAccess = after.get(machineId)!.get(accountId)!;
             const beforeRole = beforeAccess.role;
             const afterRole = afterAccess.role;
-            if (beforeRole === afterRole && isDeepStrictEqual(beforeAccess.sources, afterAccess.sources)) continue;
+            if (isDeepStrictEqual(beforeAccess, afterAccess)) continue;
             changed.add(accountId);
             changedAccountIds.add(accountId);
             if (beforeRole !== null && afterRole === null) {

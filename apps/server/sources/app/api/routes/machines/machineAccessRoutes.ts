@@ -30,9 +30,11 @@ export function registerMachineAccessRoutes(app: Fastify) {
     })));
     app.get('/v1/machines/:id/access', {
         preHandler: app.authenticate,
-        schema: { params, response: { 200: MachineAccessGrantsListResultV1Schema } },
+        schema: { params, querystring: z.object({ includeAccessClass: z.optional(z.literal('1')) }),
+            response: { 200: MachineAccessGrantsListResultV1Schema } },
     }, async (request) => inReadSnapshot((tx) => listMachineAccessGrantsInTx(tx, {
         actorAccountId: request.userId, machineId: request.params.id,
+        includeAccessClass: request.query.includeAccessClass === '1',
     })));
 
     app.put('/v1/machines/:id/access', {

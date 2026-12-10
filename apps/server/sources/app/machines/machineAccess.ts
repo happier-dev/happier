@@ -10,7 +10,7 @@ import { isMachinePublishedContentSafeV1 } from '@happier-dev/protocol/machines/
 import { parseEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
-import { MachineRecipientKeyEnvelopePageQueryV1Schema, type AccessibleMachineAccessV1, type MachineAdmission, type MachineAccessRoleV1, type MachineAccessRefusalV1, type MachineAccessRefusalCode, type MachineAccessGrantRowV1, type MachineAccessGrantsListResultV1, type MachineAccessMutationResultV1, type MachineAccessRecipientCensusResponseV1, type MachineRecipientKeyEnvelopeCommitInputV1, type MachineRecipientKeyEnvelopeCommitResponseV1, type MachineRecipientKeyEnvelopePageQueryV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineRecipientKeyEnvelopePageQueryV1Schema, type AccessibleMachineAccessV1, type MachineAdmission, type MachineAccessRoleV1, type MachineAccessClassV1, type MachineAccessGrantSetBodyV1, type MachineAccessRefusalV1, type MachineAccessRefusalCode, type MachineAccessGrantRowV1, type MachineAccessGrantsListResultV1, type MachineAccessMutationResultV1, type MachineAccessRecipientCensusResponseV1, type MachineRecipientKeyEnvelopeCommitInputV1, type MachineRecipientKeyEnvelopeCommitResponseV1, type MachineRecipientKeyEnvelopePageQueryV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { type PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { resourceTeamShareScopeV1, type ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { readProjectExecutionOutputMachineAdmissionMethodV1, readSessionOperationGetRpcMethodV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
@@ -45,7 +45,7 @@ import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRe
 import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelopeRejectionV1 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { isMachineRecipientWorkPending, readMachineRecipientEnvelope, readMachineAudienceAccountIdsInTx, readMachineAudienceAccountIdsForMachinesInTx, readMachineRecipientWorkInTx, readMachineRecipientWorkSummariesInTx } from './machineRecipientWork';
 import { classifyMachineAvailabilityState, readManagedMachineDisconnectedDiagnostic, readMachineOnlineAvailabilityDiagnostic } from './machineStateGuards';
-import { MACHINE_PERMISSION_FACTS_SELECT, contributions, readMachineRoleGraphInTx, projectMachineRoles, readMachineRoleGraphForMachinesInTx, projectMachineTeamRoles, expandMachineIdsWithManagedGuestsInTx, readManagedGuestEdgesInTx, closeOverManagedGuests, readMachineCustodianRole } from './machineRole';
+import { MACHINE_PERMISSION_FACTS_SELECT, contributions, readMachineRoleGraphInTx, projectMachineRoles, projectEffectiveMachineAccessClasses, readMachineRoleGraphForMachinesInTx, projectMachineTeamRoles, expandMachineIdsWithManagedGuestsInTx, readManagedGuestEdgesInTx, closeOverManagedGuests, readMachineCustodianRole } from './machineRole';
 import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, readRestrictedDriveTargetsInTx } from './machineDriveReach';
 import { MACHINE_RESOURCE_FACTS_SELECT, MACHINE_ACCESS_FACTS_SELECT, buildMachineAdmissionFactsSelect, machineAccessGrantRelationsSelect } from './machineAccessFactsSelect';
 export { MACHINE_ACCESS_FACTS_SELECT, buildMachineAdmissionFactsSelect } from './machineAccessFactsSelect';
@@ -67,7 +67,6 @@ const refusal = (code: MachineAccessRefusalCode): MachineAccessRefusalV1 => ({ k
 
 const MACHINE_OPENING_BASE_SELECT = {
     ...MACHINE_RESOURCE_FACTS_SELECT,
-    accessClass: true,
     managedResource: true,
     runnerContentKeyBinding: true,
     installationPublicKey: true,
@@ -99,6 +98,24 @@ export type MachineAdmissionFacts = Prisma.MachineGetPayload<{ select: ReturnTyp
 export async function resolveEffectiveMachineRoleInTx(tx: Tx, input: MachineActor): Promise<MachineAccessRoleV1 | null> {
     const roles = await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds: [input.machineId], accountIds: [input.actorAccountId] });
     return roles.get(input.machineId)?.get(input.actorAccountId) ?? null;
+}
+
+/** Current credential custody for a requester and Machine through active access sources. */
+export async function resolveEffectiveMachineAccessClassInTx(tx: Tx, input: MachineActor): Promise<MachineAccessClassV1 | null> {
+    return (await resolveEffectiveMachineAccessClassesInTx(tx, [input.machineId], input.actorAccountId)).get(input.machineId) ?? null;
+}
+
+export async function resolveEffectiveMachineAccessClassesInTx(
+    tx: Tx, machineIds: readonly string[], actorAccountId: string,
+): Promise<Map<string, MachineAccessClassV1>> {
+    const accounts = [actorAccountId];
+    const graph = await readMachineRoleGraphForMachinesInTx(tx, machineIds, accounts);
+    const sources = new Map([...graph].map(([id, row]) => [id, contributions(row)]));
+    const classes = projectEffectiveMachineAccessClasses(graph, projectMachineRoles(graph, accounts, sources), sources);
+    return new Map(machineIds.flatMap(id => {
+        const accessClass = classes.get(id)?.get(actorAccountId);
+        return accessClass ? [[id, accessClass] as const] : [];
+    }));
 }
 
 /** Ownership is the persisted Machine Account, independent of grants and content keys. */
@@ -1029,20 +1046,22 @@ export function isMachineAdmissionDenialAfterAccess(denial: Extract<MachineAdmis
     return denial.code === 'access_denied' ? denial.requiredRole === 'manage' : denial.code !== 'machine_unavailable';
 }
 
-export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor): Promise<MachineAccessGrantsListResultV1> {
+export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & Readonly<{ includeAccessClass?: boolean }>): Promise<MachineAccessGrantsListResultV1> {
     const row = await readFactsInTx(tx, input.machineId);
     if (!row) return refusal('access_denied');
     const graph = await readMachineRoleGraphInTx(tx, [row], []);
+    const graphSources = new Map([...graph].map(([id, machine]) => [id, contributions(machine)]));
     const candidates = [...new Set([input.actorAccountId, ...[...graph.values()].flatMap(machine =>
-        [machine.accountId, ...contributions(machine).flatMap(source => source.accountIds)])])];
-    const roles = projectMachineRoles(graph, candidates);
+        [machine.accountId, ...(graphSources.get(machine.id) ?? []).flatMap(source => source.accountIds)])])];
+    const roles = projectMachineRoles(graph, candidates, graphSources);
+    const classes = input.includeAccessClass ? projectEffectiveMachineAccessClasses(graph, roles, graphSources).get(row.id) : undefined;
     const actorRole = roles.get(row.id)?.get(input.actorAccountId) ?? null;
     if (!actorRole) return refusal('access_denied');
     const owned = row.accountId === input.actorAccountId;
     if (!owned && classifyMachineAvailabilityState(row) !== 'available') return refusal('access_denied');
     const encryptionMode = resourceMode(row);
     if (encryptionMode === null) return refusal('access_denied');
-    const sources = contributions(row);
+    const sources = graphSources.get(row.id) ?? [];
     const canManage = actorRole === 'manage';
     const custodian = { accountId: row.accountId, displayName: resolveAccountDisplayLabelV1(row.account) ?? '' };
     // The existing effective audience owns identity disclosure. This is only a
@@ -1132,22 +1151,27 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor): 
         const states = accountIds.map(accountId => rosterStates.get(accountId) ?? null);
         const afterRemoval = projectMachineRoles(graph, source.accountIds, new Map([[row.id, sources.filter(candidate => candidate !== source)]]));
         const groupName = projectGroupName(source);
-        grants.push({ machineId: row.id, principal: source.principal, level: source.level, display: {
+        grants.push({ machineId: row.id, principal: source.principal, level: source.level,
+            ...(input.includeAccessClass && source.teamClass ? { accessClass: source.teamClass.accessClass } : {}), display: {
             name: source.displayName, ...(groupName ? { groupName } : {}),
         },
             readiness: grantReadiness(states).readiness,
             audience: accountIds.map((accountId, index) => ({ accountId, displayName: displayNames.get(accountId) ?? '',
                 readiness: states[index]?.accessState ?? 'refused', reason: states[index]?.reason ?? (states[index] ? null : 'machine_unavailable'),
-                canPrepareKeys: states[index]?.canPrepareKeys === true })),
+                canPrepareKeys: states[index]?.canPrepareKeys === true,
+                ...(classes ? { effectiveAccessClass: classes.get(accountId) } : {}) })),
             removal: { losesAccessAccountIds: source.accountIds.filter(accountId => afterRemoval.get(row.id)?.get(accountId) === null) } });
     }
     return { machineId: row.id, custodian, access: { custodian, role: access.role, resourceMode: access.encryptionMode, accessState: access.accessState,
+        ...(classes ? { effectiveAccessClass: classes.get(input.actorAccountId) } : {}),
         ...(access.accessState !== 'ready' && access.reason ? { reason: access.reason } : {}) },
         canManage, grants, ownDirectGrant: row.accountGrants.some(grant => grant.accountId === input.actorAccountId),
         ...(currentRequesterDisplayIdentities ? { currentRequesterDisplayIdentities } : {}),
         ownAccessSources: sources.filter(source => source.accountIds.includes(input.actorAccountId)).map(source => {
             const groupName = projectGroupName(source);
-            return { principal: source.principal, displayName: source.displayName, ...(groupName ? { groupName } : {}) };
+            return { principal: source.principal, displayName: source.displayName, ...(groupName ? { groupName } : {}),
+                ...(input.includeAccessClass && source.teamClass ? { accessClass: source.teamClass.accessClass,
+                    selfRestricted: source.teamClass.selfRestrictedAccounts.has(input.actorAccountId) } : {}) };
         }) };
 }
 
@@ -1230,15 +1254,39 @@ export async function acquireMachineAccessPublicationLocksInTx(
     // retains its locked CAS checks without repeating recipient discovery.
 }
 /** Idempotent per-principal grants; Manage can delegate Manage without replacing custody. */
-export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Readonly<{ principal: PrincipalRefV1; level: 'view' | 'admin' }>): Promise<MachineAccessMutationResultV1> {
+export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & MachineAccessGrantSetBodyV1): Promise<MachineAccessMutationResultV1> {
     const locked = await acquireMachineAccessPublicationLocksInTx(tx, input.machineId, input.principal);
+    if (input.restrictSelf !== undefined) {
+        const { principal, actorAccountId, machineId, restrictSelf } = input;
+        if (principal.kind !== 'team' || input.level !== undefined || input.accessClass !== undefined) return refusal('access_denied');
+        const row = await readFactsInTx(tx, machineId, actorAccountId);
+        if (!row || row.kind !== 'persistent' || row.accountId === actorAccountId
+            || classifyMachineAvailabilityState(row) !== 'available') return refusal('access_denied');
+        const grant = row.teamGrants.find(candidate => candidate.teamId === principal.teamId);
+        const source = contributions(row).find(candidate => isDeepStrictEqual(candidate.principal, principal));
+        const member = grant?.team.memberships.find(candidate => candidate.accountId === actorAccountId);
+        if (!grant || !member || !source?.accountIds.includes(actorAccountId)) return refusal('access_denied');
+        const selfRestricted = source.teamClass?.selfRestrictedAccounts.has(actorAccountId) ?? false;
+        if (selfRestricted !== restrictSelf) {
+            const impacts = await mutationImpactInTx(tx, machineId, [actorAccountId], locked?.expandedMachineIds);
+            const restriction = { machineGrantId: grant.id, teamMembershipId: member.id };
+            if (restrictSelf) await tx.machineGrantMemberRestriction.create({ data: restriction });
+            else await tx.machineGrantMemberRestriction.deleteMany({ where: restriction });
+            await publishMutationInTx(tx, impacts);
+        }
+        const access = await accessFromFactsInTx(tx, row, actorAccountId);
+        return { kind: 'saved', grant: { machineId, principal, level: grant.accessLevel, accessClass: grant.accessClass },
+            readiness: access?.accessState ?? 'refused', canPrepareKeys: false };
+    }
+    const { level, accessClass } = input;
+    if (level === undefined || (accessClass !== undefined && input.principal.kind !== 'team')) return refusal('unsupported_operation');
     const row = await managerInTx(tx, input);
     if (!row) return refusal('access_denied');
     if (row.kind !== 'persistent') return refusal('unsupported_operation');
     const principal = input.principal;
     if (principal.kind === 'account' && principal.accountId === row.accountId) return refusal('custodian_protected');
-    const data = { accessLevel: input.level, createdByAccountId: input.actorAccountId };
-    let previous: Readonly<{ accessLevel: string }> | null;
+    const data = { accessLevel: level, createdByAccountId: input.actorAccountId };
+    let previous: Readonly<{ accessLevel: string; accessClass: MachineAccessClassV1 }> | null;
     let upsert: () => Promise<unknown>;
     if (principal.kind === 'account') {
         const where = { machineId_accountId: { machineId: row.id, accountId: principal.accountId } };
@@ -1247,7 +1295,9 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Re
     } else if (principal.kind === 'team') {
         const where = { machineId_teamId: { machineId: row.id, teamId: principal.teamId } };
         previous = row.teamGrants.find(grant => grant.teamId === principal.teamId) ?? null;
-        upsert = () => tx.machineGrant.upsert({ where: { ...where, principalKind: 'team' }, create: { principalKind: 'team', machineId: row.id, teamId: principal.teamId, ...data }, update: data });
+        const teamData = { ...data, ...(accessClass === undefined ? {} : { accessClass }) };
+        upsert = () => tx.machineGrant.upsert({ where: { ...where, principalKind: 'team' },
+            create: { principalKind: 'team', machineId: row.id, teamId: principal.teamId, ...teamData }, update: teamData });
     } else {
         const where = { machineId_teamGroupId: { machineId: row.id, teamGroupId: principal.groupId } };
         previous = row.groupGrants.find(grant => grant.teamGroupId === principal.groupId) ?? null;
@@ -1266,7 +1316,7 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Re
     } else {
         targetAccountIds = [...validated.details.memberAccountIds];
     }
-    const changed = previous?.accessLevel !== input.level;
+    const changed = previous?.accessLevel !== level || (accessClass !== undefined && previous?.accessClass !== accessClass);
     const published = changed
         ? await (async () => {
             const impacts = await mutationImpactInTx(tx, row.id, [...new Set([row.accountId, ...targetAccountIds])], locked?.expandedMachineIds);
@@ -1281,7 +1331,8 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Re
         ? published.roles.get(row.id)
         : (recipients.length > 0 ? (await machineRolesInTx(tx, [row], recipients)).get(row.id) : undefined);
     const states = [...(await accessFromFactsForActorsInTx(tx, row, recipients, roles)).values()];
-    return { kind: 'saved', grant: { machineId: row.id, principal, level: input.level }, ...grantReadiness(states) };
+    return { kind: 'saved', grant: { machineId: row.id, principal, level, ...(accessClass !== undefined ? { accessClass } : {}) },
+        ...grantReadiness(states) };
 }
 
 /** Direct Leave removes only self's direct tuple; surviving inherited contributions remain. */
