@@ -1,10 +1,8 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
 const platform = vi.hoisted(() => ({ os: 'ios' }));
@@ -22,6 +20,10 @@ installSettingsViewCommonModuleMocks({
 });
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
+// Resolve the real Action and review graphs before per-case interaction deadlines.
+const restoreActionExecutorLoader = await (await import('@/dev/testkit/harness/actionHomesHttpHarness')).installRealActionExecutorModuleLoader();
+await import('@/components/approvals/ActionConfirmationReview');
+afterAll(restoreActionExecutorLoader);
 const { ConnectedAccountDeviceForm } = await import('./ConnectedAccountDeviceForm');
 const CODE = 'ABCD-EFGH';
 let serverId: string;
@@ -68,21 +70,25 @@ describe('connected account clipboard admission', () => {
         expect(screen.getTextContent()).not.toContain('common.copied');
     });
 
-    it('asks before native Copy and never persists the copied code in the approval', async () => {
+    it('asks in place before native Copy and never records the copied code', async () => {
+        // The person's own press under Ask is confirmed in place (present_user; 949d5437792), not sent to the Inbox.
         await homes.requireUiApproval(serverId, 'clipboard.write');
-        const screen = await renderCode();
-        const copying = screen.pressByTestIdAsync('connected-account-device:copy');
-        await vi.waitFor(() => expect(homes.artifacts(serverId).list()).toHaveLength(1));
-        const artifact = homes.artifacts(serverId).list()[0]!;
-        const body = homes.artifacts(serverId).readPlainBody(artifact.id)!;
-        expect(ApprovalRequestV2Schema.parse(JSON.parse(body))).toMatchObject({ actionId: 'clipboard.write', status: 'open' });
-        expect(body).not.toContain(CODE);
-        expect(clipboard).not.toHaveBeenCalled();
-        await expect(decideApprovalAsInbox(serverId, artifact.id, 'approve')).resolves.toMatchObject({ ok: true });
-        await copying;
-        expect(clipboard).toHaveBeenCalledWith(CODE);
-        expect(screen.getTextContent()).toContain('common.copied');
-        expect(homes.artifacts(serverId).readPlainBody(artifact.id)).not.toContain(CODE);
+        const { Modal } = await import('@/modal');
+        let decide: (approved: boolean) => void = () => {};
+        const confirm = vi.spyOn(Modal, 'confirm').mockImplementationOnce(() => new Promise<boolean>(resolve => { decide = resolve; }));
+        try {
+            const screen = await renderCode();
+            const copying = screen.pressByTestIdAsync('connected-account-device:copy');
+            await vi.waitFor(() => expect(confirm, `approval artifacts: ${homes.artifacts(serverId).list().length}`).toHaveBeenCalledOnce());
+            expect(clipboard).not.toHaveBeenCalled();
+            expect(JSON.stringify(confirm.mock.calls[0])).not.toContain(CODE);
+            expect(homes.artifacts(serverId).list()).toHaveLength(0);
+            decide(true);
+            await copying;
+            await vi.waitFor(() => expect(clipboard).toHaveBeenCalledWith(CODE));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('common.copied'));
+            expect(homes.artifacts(serverId).list()).toHaveLength(0);
+        } finally { confirm.mockRestore(); }
     });
 
     it('keeps web Copy in the user gesture even when native admission is Off', async () => {
