@@ -4,7 +4,7 @@ import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { decideDatabaseAccessV1 } from '@happier-dev/databases';
 import { createPluginTestkit, createTestResourceInvocationContext, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
-import { DATABASE_STATS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1, DATABASE_STATS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { createDatabaseActions } from '../actions.js';
 import { createDatabaseRuntime, type DatabaseOperationAdmission } from '../runtime.js';
@@ -158,6 +158,14 @@ describe('native completed observation admission', () => {
             expect(selections).toHaveLength(1);
             expect(admissions).toHaveLength(1);
             expect(native.sqlReads()).toBe(1);
+
+            expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1),
+                { target: selected, ...(held ? { subscriptionId: 'fixture' } : {}),
+                    request: { kind: 'stats.read', group: 'tables', selection: { schema: 'main', page: { rows: 20, offset: 2 } } } }, invocation))
+                .toMatchObject({ ok: true, findings: [], observation: { kind: 'tables', summary: { records: 0 } } });
+            expect(admissions, 'An available empty page supplies no Event evidence').toHaveLength(1);
+            expect(selections).toHaveLength(1);
+            expect(native.sqlReads()).toBe(2);
         } finally { await kit.dispose(); await native.dispose(); }
     });
 });

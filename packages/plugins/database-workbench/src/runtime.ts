@@ -99,18 +99,21 @@ export function createDatabaseRuntime(options: Readonly<{
             let finding: ReturnType<typeof projectDatabaseFinding> | undefined;
             const project = () => finding ??= projectDatabaseFinding(stats, sourceScope, context);
             projectFinding = project;
-            // The daemon retires the requester context when the handler returns.
-            try {
-                const subject = projectAutomationDatabaseFindingSubjectV1(sourceScope.serverId, input.target);
-                const unsettled = await emitDatabaseFindingObservation({
-                    sourceScope, projectObservation: () => project().observation, subject,
-                    observationReceivedAt: Date.now(), observedDelta: 1,
-                }, context);
-                if (unsettled) context.services.logger.warn('Database finding observation was not emitted', { code: unsettled.code });
-            } catch (error) {
-                context.services.logger.warn('Database finding observation was not emitted', {
-                    code: error instanceof PluginError ? error.code : 'action_failed',
-                });
+            // Size is a single measurement. The other groups need at least one row to supply Event evidence.
+            if (stats.group === 'size' || stats.data.length > 0) {
+                // The daemon retires the requester context when the handler returns.
+                try {
+                    const subject = projectAutomationDatabaseFindingSubjectV1(sourceScope.serverId, input.target);
+                    const unsettled = await emitDatabaseFindingObservation({
+                        sourceScope, projectObservation: () => project().observation, subject,
+                        observationReceivedAt: Date.now(), observedDelta: 1,
+                    }, context);
+                    if (unsettled) context.services.logger.warn('Database finding observation was not emitted', { code: unsettled.code });
+                } catch (error) {
+                    context.services.logger.warn('Database finding observation was not emitted', {
+                        code: error instanceof PluginError ? error.code : 'action_failed',
+                    });
+                }
             }
         }
         if (writeAudit) {
