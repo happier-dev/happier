@@ -21,10 +21,23 @@ describe('normalizeSessionListActiveColorMode', () => {
 });
 
 describe('resolveSessionRowTitleColorRole', () => {
+    it('returns a read title to full ink while the row is hovered, and keeps calm rows calm (owner 2026-12-10)', () => {
+        expect(resolveSessionRowTitleColorRole({ mode: 'attentionOnly', selected: false, isSessionActive: true, status: quiet, titleTone: 'normal' })).toBe('secondary');
+        expect(resolveSessionRowTitleColorRole({ mode: 'attentionOnly', selected: false, isSessionActive: true, status: quiet, titleTone: 'normal', hovered: true })).toBe('primary');
+        expect(resolveSessionRowTitleColorRole({ mode: 'attentionOnly', selected: false, isSessionActive: false, status: { ...quiet, state: 'stopped' }, titleTone: 'quiet', hovered: true })).toBe('tertiary');
+    });
+
     it('keeps activity visible under the activity policy without making it attention', () => {
         expect(resolveSessionRowTitleColorRole({ mode: 'activityAndAttention', selected: false, isSessionActive: true, status: quiet, titleTone: 'quiet' })).toBe('secondary');
         expect(resolveSessionRowTitleColorRole({ mode: 'activityAndAttention', selected: false, isSessionActive: true, status: working, titleTone: 'normal' })).toBe('primary');
         expect(resolveSessionRowTitleColorRole({ mode: 'attentionOnly', selected: false, isSessionActive: true, status: working, titleTone: 'normal' })).toBe('secondary');
+    });
+
+    it('softens a read title that needs the person under the default policy: its dot says it (owner 2026-12-10)', () => {
+        const needsYou = { state: 'action_required', bucket: 'needs_you', tone: 'warning', word: 'Needs you', attentionType: 'decision' } as const;
+        expect(resolveSessionRowTitleColorRole({ mode: 'attentionOnly', selected: false, isSessionActive: true, status: needsYou, titleTone: 'emphasized' })).toBe('secondary');
+        expect(resolveSessionRowTitleColorRole({ mode: 'attentionOnly', selected: false, isSessionActive: true, status: needsYou, titleTone: 'emphasized', unread: true })).toBe('primary');
+        expect(resolveSessionRowTitleColorRole({ mode: 'activityAndAttention', selected: false, isSessionActive: true, status: needsYou, titleTone: 'emphasized' })).toBe('secondary');
     });
 
     it('keeps manager-handled questions quiet despite their admitted C1 classification', () => {

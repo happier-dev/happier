@@ -3,20 +3,34 @@ import type { WorkStatusPresentation } from './resolveWorkStatusTone';
 /**
  * What a work list row's status slot shows (owner ruling 2026-11-01, "Session list status: calm by default, like
  * 0.2"). Calm rows (idle, finished and seen, stopped, offline, usage-limited) show nothing, so the slot gives the row
- * back its age; news is a small ink dot; working is the spinner; needs you is the amber dot; failure the rose dot.
+ * back its age; working is the spinner; needs you is the amber dot; failure is the rose dot. A small ink dot
+ * carries news in placements where the title does not already carry it.
  * The state word stays in the tooltip, peek and accessible label, and on the row only when status words are on.
  * Sessions, Runs, Workflows and Discussions rows all decide their slot here; glyph surfaces (deployment steps,
  * headers) keep `WorkStatusGlyph`.
  */
 export type WorkStatusRowMark = 'none' | 'news' | 'working' | 'attention' | 'danger';
 
+export type WorkStatusRowMarkPlacement = Readonly<{
+    unreadInTitle?: boolean;
+    inAttentionShelf?: boolean;
+    /** A row request opens from this mark, including inside the Needs you shelf. */
+    hasRequestControl?: boolean;
+}>;
+
 const NEWS_STATES: ReadonlySet<string> = new Set(['unread', 'mentioned', 'finished_unseen']);
 
-export function resolveWorkStatusRowMark(status: WorkStatusPresentation): WorkStatusRowMark {
+export function resolveWorkStatusRowMark(
+    status: WorkStatusPresentation,
+    /** In the Needs you shelf the section says "needs you"; its rows keep only marks that add a state (owner 2026-12-10). */
+    placement?: WorkStatusRowMarkPlacement,
+): WorkStatusRowMark {
     if (status.tone === 'danger') return 'danger';
-    if (status.tone === 'attention') return 'attention';
+    if (status.tone === 'attention') {
+        return placement?.inAttentionShelf === true && !placement.hasRequestControl ? 'none' : 'attention';
+    }
     if (status.bucket === 'working') return 'working';
-    return NEWS_STATES.has(status.state) ? 'news' : 'none';
+    return placement?.unreadInTitle !== true && NEWS_STATES.has(status.state) ? 'news' : 'none';
 }
 
 /**

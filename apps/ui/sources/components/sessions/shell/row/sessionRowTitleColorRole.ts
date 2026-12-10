@@ -23,19 +23,23 @@ export function resolveSessionRowTitleColorRole(input: Readonly<{
     roster?: boolean;
     /** Unread is viewer state the Work status can outrank (offline, stopped), and news must stay findable on those rows. */
     unread?: boolean;
+    /** A read title is softened at rest and returns to full ink under the pointer (owner 2026-12-10). */
+    hovered?: boolean;
 }>): SessionRowTitleColorRole {
     if (input.roster) return 'primary';
     if (input.selected) return 'primary';
     if (input.unread) return 'primary';
     // Calm rows (ruling 2026-11-01): a stopped Session, or one whose Machine is offline, recedes to tertiary ink.
     if (input.status.bucket === 'offline' || input.status.state === 'stopped') return 'tertiary';
+    if (input.hovered) return 'primary';
     if (input.mode === 'allActive') {
         return input.isSessionActive || input.titleTone !== 'quiet' ? 'primary' : 'secondary';
     }
-    if (input.mode === 'attentionOnly') {
-        return input.titleTone === 'emphasized' ? 'primary' : 'secondary';
-    }
-    return input.titleTone === 'quiet' ? 'secondary' : 'primary';
+    // A read title is softened, attention included: its dot or shelf says it needs the person, and an unread title
+    // leads (owner 2026-12-10: read regular in softened ink, unread semibold in primary). The activity policy still
+    // lets a working row's title lead.
+    if (input.mode === 'attentionOnly') return 'secondary';
+    return input.titleTone === 'normal' ? 'primary' : 'secondary';
 }
 
 /** The ink of a title colour role; Session and Run rows read it here so a state reads the same on both. */

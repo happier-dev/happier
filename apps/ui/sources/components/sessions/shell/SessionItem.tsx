@@ -1342,11 +1342,12 @@ const SessionItemContent = React.memo(
         const standingExplanation = attentionStanding === true && workStatus.state === 'waiting' && !workStatus.quietManualStanding
             ? t('status.keptInAttention') : '';
         const workStatusWord = workStatusWordStyle(workStatus.tone);
-        // Viewer news is independent of actual background work; speaking it never reclassifies work.
-        const backgroundUnreadLabel = rowHasBackgroundWork && rowHasUnreadAttention
+        // Title weight carries viewer news visually, including while another status owns the slot.
+        const unreadLabel = rowHasUnreadAttention
             ? t(resolvedSession.viewer?.attention.reasons.includes('mentioned') ? 'status.mentioned' : 'status.unread')
             : undefined;
-        const rowAttentionAccessibilityLabel = [rowPresentation.accessibilityStatusText, backgroundUnreadLabel, standingExplanation]
+        const rowAttentionAccessibilityLabel = [rowPresentation.accessibilityStatusText,
+            unreadLabel !== rowPresentation.accessibilityStatusText ? unreadLabel : undefined, standingExplanation]
             .filter(Boolean).join(', ');
         const rowIsWorking = workStatus.bucket === 'working';
         const normalizedReportsDepth = Math.min(Math.max(Math.trunc(reportsDepth ?? 0), 0), 3);
@@ -1396,8 +1397,13 @@ const SessionItemContent = React.memo(
             isSessionIdentityLoading ? null : rowContext?.pluginMark ?? null]
             .filter((value): value is string => Boolean(value?.trim()))
             .join('. ');
-        const shouldEmphasizeTitle = rowPresentation.titleTone === 'emphasized';
-        const rowStatusMark = resolveWorkStatusRowMark(workStatus);
+        const hasRequestControl = rowPresentation.requestRef !== null;
+        const rowMarkPlacement = React.useMemo(() => ({
+            inAttentionShelf,
+            unreadInTitle: rowHasUnreadAttention,
+            hasRequestControl,
+        }), [hasRequestControl, inAttentionShelf, rowHasUnreadAttention]);
+        const rowStatusMark = resolveWorkStatusRowMark(workStatus, rowMarkPlacement);
         // The opt-in needs-you highlight (owner ruling 2026-11-01): only a row that needs the person, outside the
         // Needs you shelf; its motion stops once the row is opened (its news read) and runs only while on screen.
         const needsYouHighlighted = isWorkStatusNeedsYou(workStatus) && inAttentionShelf !== true;
@@ -1410,7 +1416,7 @@ const SessionItemContent = React.memo(
             swipeableRef.current?.close();
             setSnoozeOpen(true);
         };
-        const actionableStatus = Boolean(rowPresentation.requestRef) || isWorkStatusNeedsYou(workStatus);
+        const actionableStatus = hasRequestControl || isWorkStatusNeedsYou(workStatus);
         const { visible: statusVisible, showWord: showTrailingStatusWord, showMark: showTrailingMark } =
             projectSessionRowStatus(rowLayout, workStatus, (statusWords ?? rowContext?.statusWords) === true, actionableStatus);
         const showTrailingAttentionIndicator = (showTrailingMark && rowStatusMark !== 'none')
@@ -1433,9 +1439,9 @@ const SessionItemContent = React.memo(
                 {showTrailingMark ? <WorkStatusRowMark
                     status={workStatus}
                     testIDSuffix={`${occurrenceTestId}-trailing`}
-                    hasUnreadMessages={rowHasUnreadAttention}
                     animationEnabled={attentionIndicatorAnimationEnabled}
                     needsYouHighlight={needsYouHighlight}
+                    placement={rowMarkPlacement}
                 /> : null}
             </View>
         ) : null;
@@ -1500,6 +1506,7 @@ const SessionItemContent = React.memo(
             titleTone: rowPresentation.titleTone,
             roster: actionMenuSurface === 'botsRoster',
             unread: rowHasUnreadAttention,
+            hovered: isWeb && isRowHovered,
         });
         const sessionTitleColor = sessionRowTitleInk(theme.colors, sessionTitleColorRole);
         const renderTagChipRow = (placement: 'below' | 'inline') => (
@@ -1917,7 +1924,7 @@ const SessionItemContent = React.memo(
                                 density={collectionRowDensity}
                                 touchCompact={touchCompactRow}
                                 textScale={typeof uiFontScale === 'number' ? uiFontScale : undefined}
-                                emphasis={activePaint || rowSelection.isSelected || rowHasUnreadAttention ? 'semiBold' : shouldEmphasizeTitle ? 'medium' : undefined}
+                                emphasis={rowHasUnreadAttention ? 'semiBold' : undefined}
                                 color={sessionTitleColor}
                             >
                                 {sessionNameResolved}

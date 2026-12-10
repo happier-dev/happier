@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions';
 import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
+import { Typography } from '@/constants/Typography';
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import {
@@ -402,7 +403,8 @@ describe('SessionItem activity time', () => {
         expect(screen.findByType(Avatar)?.props.unreadBadgeTestID).toBeUndefined();
     });
 
-    it('renders a stable minimal unread attention indicator instead of an avatar badge', async () => {
+    // Owner 2026-12-10: an unread row says so by its semibold title alone; dots are only for needs-you and attention.
+    it('marks an unread minimal row without a news dot or an avatar badge', async () => {
         hasUnreadMessagesValue = true;
         mockSessionStatus = createStatusFixture({
             ...defaultSessionStatus,
@@ -427,11 +429,15 @@ describe('SessionItem activity time', () => {
             />,
         );
 
-        expect(screen.findByTestId('session-list-attention-indicator-sess_unread_minimal-trailing-unread')).toBeTruthy();
+        const title = findSessionTitleText(screen, 'Session');
+        expect(title).toBeDefined();
+        expect(flattenStyle(title?.props.style)).toMatchObject(Typography.default('semiBold'));
+        expect(spokenText(screen)).toContain(t('status.unread'));
+        expect(screen.findByTestId('session-list-attention-indicator-sess_unread_minimal-trailing-unread')).toBeNull();
         expect(screen.findByType(Avatar)?.props.hasUnreadMessages).toBe(false);
     });
 
-    it('shows ready-for-review status in the status slot for completed unread turns', async () => {
+    it('emphasizes completed unread turns in their row title', async () => {
         hasUnreadMessagesValue = true;
         mockSessionStatus = createStatusFixture({
             ...defaultSessionStatus,
@@ -464,8 +470,11 @@ describe('SessionItem activity time', () => {
             />,
         );
 
-        // Lines 2 and 3 carry the now line, never the status word (lab ideas-1118-shell scene 7): the slot says it.
-        expect(screen.findByTestId('session-list-attention-indicator-sess_ready_for_review-trailing-finished_unseen')).toBeTruthy();
+        const title = findSessionTitleText(screen, 'Session');
+        expect(title).toBeDefined();
+        expect(flattenStyle(title?.props.style)).toMatchObject(Typography.default('semiBold'));
+        expect(spokenText(screen)).toContain(t('status.unread'));
+        expect(screen.findByTestId('session-list-attention-indicator-sess_ready_for_review-trailing-finished_unseen')).toBeNull();
     });
 
     it('shows failed status text before stale working text when the primary turn failed', async () => {
@@ -742,7 +751,8 @@ describe('SessionItem activity time', () => {
         });
     });
 
-    it.each([1024, 390] as const)('keeps the amber needs-you mark on a pinned unread Lines 2 row with a count at %i px', async (width) => {
+    // The shelf already says "Needs you" (owner 2026-12-10): its rows drop the amber mark; the same row elsewhere keeps it.
+    it.each([1024, 390] as const)('keeps the amber needs-you mark on a pinned unread Lines 2 row with a count outside the shelf at %i px', async (width) => {
         // Acceptance SESSION-ROWS-ACCEPT-1119 r2: at 390 a pinned, unread Needs-you row with 12/12 lost its mark.
         windowDimensions = { width, height: 844, scale: 1, fontScale: 1 };
         hasUnreadMessagesValue = true;
@@ -756,10 +766,17 @@ describe('SessionItem activity time', () => {
         mockSessionStatus = { ...status, awareness: { ...status.awareness, progress: { done: 12, total: 12, dim: true, complete: true } } };
         const SessionItem = await importSessionItem();
         const screen = await renderScreen(
-            <SessionItem session={session} serverId="server_a" pinned selected={false} compact compactMinimal={false} inAttentionShelf />,
+            <SessionItem session={session} serverId="server_a" pinned selected={false} compact compactMinimal={false} />,
         );
         expect(screen.findByTestId(`session-row-attention-indicator-dot-${sessionId}-trailing`)).toBeTruthy();
         expect(screen.findByTestId(`session-row-progress-chip:${sessionId}`)).toBeTruthy();
+        await screen.unmount();
+
+        const shelf = await renderScreen(
+            <SessionItem session={session} serverId="server_a" pinned selected={false} compact compactMinimal={false} inAttentionShelf />,
+        );
+        expect(shelf.findByTestId(`session-row-attention-indicator-dot-${sessionId}-trailing`)).toBeNull();
+        expect(shelf.findByTestId(`session-row-progress-chip:${sessionId}`)).toBeTruthy();
     });
 
     it('preserves session identity and an accessible touch area in compact native phone rows', async () => {
@@ -805,7 +822,7 @@ describe('SessionItem activity time', () => {
         expect(screen.findAllByType(Avatar)).toHaveLength(0);
         expect(screen.findByType(SessionAgentCatalogIdentityIcon)?.props).toMatchObject({
             agentId: 'claude',
-            size: 15,
+            size: SESSION_LIST_ROW_IDENTITY_METRICS.minimal.agentLogoSize,
             serverId: 'server_a',
             testID: 'session-list-agent-logo-sess_agent_logo_narrow',
         });
@@ -840,7 +857,7 @@ describe('SessionItem activity time', () => {
             agentId: 'acme.plugin/ultracode',
             machineId: 'machine_external',
             serverId: 'server_external',
-            size: 15,
+            size: SESSION_LIST_ROW_IDENTITY_METRICS.minimal.agentLogoSize,
             testID: 'session-list-agent-logo-sess_external_agent_logo',
         });
     });
@@ -1648,7 +1665,7 @@ describe('SessionItem activity time', () => {
         expect(screen.getTextContent()).not.toContain(sessionPath);
     });
 
-    it('keeps the request slot mounted when the pointer enters the row, so its hover rest and mark survive', async () => {
+    it.each([false, true])('keeps the request slot mounted on hover (in Needs you shelf: %s)', async (inAttentionShelf) => {
         const { act } = await import('react-test-renderer');
         const SessionItem = await importSessionItem();
         const nowMs = Date.now();
@@ -1670,6 +1687,7 @@ describe('SessionItem activity time', () => {
                 selected={false}
                 compact
                 compactMinimal
+                inAttentionShelf={inAttentionShelf}
             />,
         );
         const findSlot = () => screen.root.findAll((node) => typeof node.type === 'string'

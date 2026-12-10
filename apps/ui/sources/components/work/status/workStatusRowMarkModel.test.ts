@@ -16,9 +16,13 @@ describe('resolveWorkStatusRowMark (calm list rows, owner ruling 2026-11-01)', (
         ]) expect(resolveWorkStatusRowMark(calm)).toBe('none');
     });
 
-    it('marks news (unread, mentioned, finished and not seen) with the small ink dot', () => {
+    // One signal per fact (owner 2026-12-10): unread news is said by the row's title (its weight and full ink), so the
+    // status slot keeps dots for what needs the person and gives a row with news its age back.
+    it('leaves news (unread, mentioned, finished and not seen) to the title, with no dot of its own', () => {
         for (const state of ['unread', 'mentioned', 'finished_unseen']) {
-            expect(resolveWorkStatusRowMark(status(state, state === 'finished_unseen' ? 'finished' : 'idle'))).toBe('news');
+            const news = status(state, state === 'finished_unseen' ? 'finished' : 'idle');
+            expect(resolveWorkStatusRowMark(news, { unreadInTitle: true })).toBe('none');
+            expect(resolveWorkStatusRowMark(news)).toBe('news');
         }
     });
 
@@ -26,6 +30,15 @@ describe('resolveWorkStatusRowMark (calm list rows, owner ruling 2026-11-01)', (
         expect(resolveWorkStatusRowMark(status('thinking', 'working'))).toBe('working');
         expect(resolveWorkStatusRowMark(status('permission_required', 'needs_you', 'attention', 'approval'))).toBe('attention');
         expect(resolveWorkStatusRowMark(status('failed', 'idle', 'danger'))).toBe('danger');
+    });
+
+    // Inside the Needs you shelf the section already says the row needs the person (owner 2026-12-10): the amber dot
+    // goes; a failure, a distinct state, keeps its rose dot, and working keeps its spinner.
+    it('leaves needs-you to its shelf there, keeping the marks that say something else', () => {
+        const shelf = { inAttentionShelf: true };
+        expect(resolveWorkStatusRowMark(status('permission_required', 'needs_you', 'attention', 'approval'), shelf)).toBe('none');
+        expect(resolveWorkStatusRowMark(status('failed', 'idle', 'danger'), shelf)).toBe('danger');
+        expect(resolveWorkStatusRowMark(status('thinking', 'working'), shelf)).toBe('working');
     });
 
     it('lets tone win over activity: a run waiting for review is amber, not a spinner', () => {

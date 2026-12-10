@@ -11,15 +11,14 @@ import { WORK_STATUS_WORKING_SPINNER_VARIANT, workStatusGlyphColor, workStatusUn
 
 import { useCollectionRowNeedsYouHighlight, type CollectionRowNeedsYouFacts } from '@/components/ui/lists/collection/CollectionRowNeedsYouHighlight';
 
-import { resolveWorkStatusRowMark, resolveWorkStatusRowWord } from './workStatusRowMarkModel';
+import { resolveWorkStatusRowMark, resolveWorkStatusRowWord, type WorkStatusRowMarkPlacement } from './workStatusRowMarkModel';
 
 /** The row's status slot (one 14 px column, so marks, words and ages share one right edge). */
 const STATUS_SLOT_SIZE = 14;
 const WORKING_SPINNER_SIZE = 12;
-/** News is the smallest mark; needs you and failure are a step larger so their colour reads at a glance. */
-const NEWS_DOT_SIZE = 6;
+/** News and the working pulse are a step smaller than needs-you and failure marks. */
+const SMALL_DOT_SIZE = 6;
 const STATE_DOT_SIZE = 7;
-const UNREAD_CENTER_SIZE = 3;
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -28,28 +27,18 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'center',
     },
-    unreadCenter: {
-        position: 'absolute',
-        left: (STATUS_SLOT_SIZE - UNREAD_CENTER_SIZE) / 2,
-        top: (STATUS_SLOT_SIZE - UNREAD_CENTER_SIZE) / 2,
-        width: UNREAD_CENTER_SIZE,
-        height: UNREAD_CENTER_SIZE,
-        borderRadius: UNREAD_CENTER_SIZE / 2,
-        backgroundColor: workStatusUnreadInk(theme.colors),
-    },
 }));
 
 /**
  * A work list row's calm status mark (owner ruling 2026-11-01, 0.2's one-slot principle): the spinner while work
- * runs, a small ink dot for news, the amber dot when it needs you, the rose dot when it failed, and nothing for a
- * calm row (its age takes the slot). `resolveWorkStatusRowMark` decides; this draws. Session, Run, Workflow and
+ * runs, the amber dot when it needs you, the rose dot when it failed, and a small ink dot when news is not in the title.
+ * A calm row gives the slot to its age. `resolveWorkStatusRowMark` decides; this draws. Session, Run, Workflow and
  * Discussion rows use it; the Bot rail follows through `SessionItem`.
  */
 export const WorkStatusRowMark = React.memo(function WorkStatusRowMark(props: Readonly<{
     status: WorkStatusPresentation;
     /** Suffix of the slot's test ids (`session-row-attention-indicator-<suffix>`, kept for existing selectors). */
     testIDSuffix: string;
-    hasUnreadMessages?: boolean;
     animationEnabled?: boolean;
     /** Static previews supply their choices instead of subscribing to the Account. */
     workingIndicator?: Readonly<{
@@ -62,9 +51,10 @@ export const WorkStatusRowMark = React.memo(function WorkStatusRowMark(props: Re
      * read the preference.
      */
     needsYouHighlight?: CollectionRowNeedsYouFacts | null;
+    placement?: WorkStatusRowMarkPlacement;
 }>) {
     const { theme } = useUnistyles();
-    const mark = resolveWorkStatusRowMark(props.status);
+    const mark = resolveWorkStatusRowMark(props.status, props.placement);
     if (mark === 'none') return null;
 
     const dotTestID = `session-row-attention-indicator-dot-${props.testIDSuffix}`;
@@ -90,14 +80,10 @@ export const WorkStatusRowMark = React.memo(function WorkStatusRowMark(props: Re
                     <StatusDot
                         testID={dotTestID}
                         color={mark === 'news' ? workStatusUnreadInk(theme.colors) : workStatusGlyphColor(theme.colors, mark === 'danger' ? 'danger' : 'attention')}
-                        size={mark === 'news' ? NEWS_DOT_SIZE : STATE_DOT_SIZE}
+                        size={mark === 'news' ? SMALL_DOT_SIZE : STATE_DOT_SIZE}
                         animationEnabled={props.animationEnabled !== false}
                     />
                 )}
-                {mark === 'working' && props.hasUnreadMessages ? (
-                    <View testID={`session-row-unread-center-${props.testIDSuffix}`} pointerEvents="none" accessible={false}
-                        style={stylesheet.unreadCenter} />
-                ) : null}
             </View>
         </View>
     );
@@ -126,7 +112,7 @@ function WorkingRowMarkPresentation(props: Readonly<{
 }>) {
     if (props.style === 'pulse') {
         return <StatusDot testID={`session-row-attention-indicator-pulse-${props.testIDSuffix}`} color={props.color}
-            size={NEWS_DOT_SIZE} isPulsing animationEnabled={props.animationEnabled} />;
+            size={SMALL_DOT_SIZE} isPulsing animationEnabled={props.animationEnabled} />;
     }
     const spinnerProps = {
         testID: `session-row-attention-indicator-spinner-${props.testIDSuffix}`, size: WORKING_SPINNER_SIZE,
