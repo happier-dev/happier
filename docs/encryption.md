@@ -4510,9 +4510,11 @@ issued under one of them cannot open under another.
 The Session owner issues selected Saved Secret revisions and connected credentials
 through the Session grant endpoint using a signed-in app credential. Home checks
 the current Session placement and the Account-signed recipient binding of its
-Restricted installation. For a shared Machine, the admission identifies the
-installation's custodian and the Session owner's Account supplies the selected
-resource. A Machine read must prove possession of the exact admitted installation
+Restricted installation. A Team member with effective Restricted access on a Full
+Machine can publish through the same endpoint for an exact, signed Restricted
+Session birth. The proof binds the Session and current installation. The
+installation's custodian receives only the resources selected by the Session
+owner. A Machine read must prove possession of the exact admitted installation
 key. A cross-Account read also requires the Session-scoped invocation authority.
 
 The Restricted Workflow alpha uses a separate arming grant on the existing Automation

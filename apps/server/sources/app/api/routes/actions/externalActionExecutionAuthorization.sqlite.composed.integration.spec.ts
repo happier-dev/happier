@@ -3201,6 +3201,11 @@ describe("external Action execution authorization", () => {
 
     it.each(['physical machine', 'Team grant'] as const)('uses the exact paired recipient for Restricted E2EE spawn via the %s', async restrictedBy => {
         const physicallyRestricted = restrictedBy === 'physical machine';
+        const { accessKeysRoutes } = await import('@/app/api/routes/accessKeys/accessKeysRoutes');
+        const { registerSessionSecretGrantRoutes } = await import('@/app/api/routes/session/registerSessionSecretGrantRoutes');
+        const { getMachineInstallationSocketRoom } = await import('@/app/api/socketRooms');
+        const { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
+        const { sealMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
         const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
         const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
         const { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
@@ -3219,7 +3224,11 @@ describe("external Action execution authorization", () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const { id: machineId, installationId } = fixture.machine;
         const homeId = await getOrCreateServerIdentityId();
-        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, registerSessionCreateOrLoadRoute);
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, routes => {
+            registerSessionCreateOrLoadRoute(routes);
+            accessKeysRoutes(routes);
+            registerSessionSecretGrantRoutes(routes);
+        });
         try {
             restrictedGrantWriter.enabled = true;
             const custodianSeed = 17;
@@ -3298,11 +3307,12 @@ describe("external Action execution authorization", () => {
             expect(unbound.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
 
             const recoverySecret = new Uint8Array(32).fill(custodianSeed + 12);
-            const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
-                accountMlDsa65Pk: Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString('base64url'),
-                payload: { v: 1, homeId, accountId: custodian.accountId, machineId, installationId: installationId!,
-                    installationEd25519Pk: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
-                    installationXWingPk: Buffer.from(installation.publicKey).toString('base64url') },
+            const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString('base64url');
+            const installationFacts = { v: 1 as const, homeId, accountId: custodian.accountId, machineId, installationId: installationId!,
+                installationEd25519Pk: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+                installationXWingPk: Buffer.from(installation.publicKey).toString('base64url') };
+            const installationBinding = await signMachineInstallationBindingV1({
+                recoverySecret, randomBytes, accountMlDsa65Pk, payload: installationFacts,
             });
             if (!installationBinding) throw new Error('Expected the direct Account-signed installation');
             await db.machine.update({ where: { id: machineId }, data: { installationBinding } });
@@ -3342,7 +3352,52 @@ describe("external Action execution authorization", () => {
                         path: '/v1/sessions', body: birth, privateKey: fixture.keyPair.secretKey }) } });
             expect(created.statusCode, created.body).toBe(200);
             expect(created.json()).toMatchObject({ created: true });
+            const sessionId: string = created.json().session.id;
+            const issuer = await auth.createToken(requester.id, undefined,
+                { signIn: 'new', kind: 'account', authority: 'present_user' });
+            const requesterHeaders = { authorization: `Bearer ${issuer}` };
+            const publish = (id: string, proof?: string) => app.inject({
+                method: 'POST', url: `/v1/sessions/${id}/machine-secret-grants`,
+                payload: { operation: 'set', sessionId: id, machineId, installationId, grants: [] },
+                headers: { ...requesterHeaders, ...(proof ? { [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: proof } : {}) },
+            });
+            const sealedKey = await sealMachineInstallationDataKeyEnvelopeV1({
+                dataKey, binding: installationBinding, expected: installationFacts,
+                accountMlDsa65Pk, scope: { purpose: 'session', sessionId }, randomBytes,
+            });
+            if (!sealedKey) throw new Error('Expected the signed installation to accept the Session envelope');
+            const accessKey = await app.inject({ method: 'POST', url: `/v1/access-keys/${sessionId}/${machineId}`,
+                headers: requesterHeaders, payload: { data: birth.dataEncryptionKey, machineEnvelope: encodeBase64(sealedKey) } });
+            expect(accessKey.statusCode, accessKey.body).toBe(200);
+
+            const notices: { room: string; payload: unknown }[] = [];
+            eventRouter.setIo({ to: room => ({ disconnectSockets: () => undefined, emit: (event, payload) => {
+                if (event === 'ephemeral' && typeof room === 'string') notices.push({ room, payload });
+            } }) });
+            const unsigned = await publish(sessionId);
+            expect(unsigned.statusCode, unsigned.body).toBe(physicallyRestricted ? 200 : 403);
+            const mismatched = await publish(sessionId, `${authorization.token}-invalid`);
+            expect(mismatched.statusCode, mismatched.body).toBe(physicallyRestricted ? 200 : 403);
+            expect(notices).toEqual([]);
+
+            const published = await publish(sessionId, authorization.token);
+            expect(published.statusCode, published.body).toBe(200);
+            expect(published.json()).toEqual({ ok: true, grants: [] });
+            expect(notices).toEqual([{
+                room: getMachineInstallationSocketRoom(custodian.accountId, machineId, installationId!),
+                payload: { type: 'machine-session-birth-published', sessionId },
+            }]);
+            if (!physicallyRestricted) {
+                expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                    actorAccountId: custodian.accountId, machineId, principal: { kind: 'team', teamId: fixture.team.id },
+                    level: 'view', accessClass: 'full',
+                }))).toMatchObject({ kind: 'saved' });
+                const widened = await publish(sessionId, authorization.token);
+                expect(widened.statusCode, widened.body).toBe(403);
+                expect(notices).toHaveLength(1);
+            }
         } finally {
+            eventRouter.clearIo();
             restrictedGrantWriter.enabled = false;
             await app.close();
         }
