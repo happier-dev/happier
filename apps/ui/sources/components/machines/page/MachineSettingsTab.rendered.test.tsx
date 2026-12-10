@@ -11,6 +11,7 @@ import {
 } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import {
@@ -73,6 +74,12 @@ const { PresentedDetailNavigationProvider } =
 const { prepareSessionDraftPersistenceStorage } =
   await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
 const { t } = await import('@/text');
+const { Modal } = await import('@/modal');
+const { PolicyValueSelect } = await import('@/components/machines/policy/PolicyValueSelect');
+const { SettingCard } = await import('@/components/ui/lists/SettingCard');
+const { MACHINE_TERMINAL_HOSTS } = await import('@happier-dev/protocol/actions/settings/accountSettingBindings');
+const { prefetchMachineCapabilities } = await import('@/hooks/server/useMachineCapabilitiesCache');
+const { buildMachineTerminalCapabilitiesRequest } = await import('@/capabilities/requests');
 
 beforeEach(() => {
   installReactDomPortalBoundaryForTests();
@@ -96,6 +103,11 @@ async function mountSettings() {
     accountId: 'account-a',
     machine,
   });
+  // The Account's settings server: choosing a terminal is a real `settings.set` write against it.
+  const settingsHttp = createAccountSettingsHttpBoundary({
+    serverUrl: 'https://machine-settings.example.test',
+    initialAccounts: [],
+  });
   const connection = await restoreServerAccountForTest({
     serverUrl: 'https://machine-settings.example.test',
     serverIdentityId: serverId,
@@ -105,6 +117,8 @@ async function mountSettings() {
         return Response.json({ mode: 'plain', updatedAt: 1 });
       if (path === '/v1/account/encryption/currentness')
         return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+      const settingsResponse = settingsHttp.handle(url, init);
+      if (settingsResponse) return settingsResponse;
       if (path === '/v1/machines') return Response.json([row]);
       if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
         const input = MachineReadBatchRequestV1Schema.parse(
@@ -154,4 +168,51 @@ it('Settings → This machine offers Remove beside Rename (lab b5: Rename · Rep
   expect(remove).not.toBeNull();
   expect(screen.getTextContent()).toContain(t('machineDetailPage.settingsTab.removeTitle'));
   expect(screen.findByTestId('machine-settings-rename')).not.toBeNull();
+});
+
+function terminalSelect(screen: Awaited<ReturnType<typeof mountSettings>>) {
+  const select = screen
+    .findAllByType(PolicyValueSelect)
+    .find((node) => node.props.testID === 'machine-settings-terminal-select');
+  if (!select) throw new Error('Terminal select not rendered');
+  return select;
+}
+
+it('Settings chooses the terminal in place (lab b5): a select that writes the keyed setting, not a row to the page', async () => {
+  const screen = await mountSettings();
+  expect(
+    screen.findAllByType(SettingCard).find((card) => card.props.testID === 'machine-settings-terminal')?.props.onPress,
+  ).toBeUndefined();
+  const select = terminalSelect(screen);
+  expect(select.props.choices.map((choice: { id: string }) => choice.id)).toEqual([...MACHINE_TERMINAL_HOSTS]);
+  await act(async () => {
+    select.props.onSelect('zellij');
+  });
+  await vi.waitFor(() => expect(terminalSelect(screen).props.selectedId).toBe('zellij'));
+  expect(terminalSelect(screen).props.value).toBe('Zellij');
+  expect(storage.getState().settings.sessionTerminalHostByMachineId['settings-machine']).toBe('zellij');
+});
+
+it('Settings says why tmux cannot be chosen once the Terminal page has found it missing, and does not write it', async () => {
+  const screen = await mountSettings();
+  probe.rpc.mockResolvedValue({
+    protocolVersion: 1,
+    results: { 'tool.tmux': { ok: true, checkedAt: 1, data: { available: false } } },
+  });
+  await act(async () => {
+    await prefetchMachineCapabilities({
+      machineId: 'settings-machine',
+      serverId: 'srv_machine_settings',
+      cacheKeySalt: 0,
+      request: buildMachineTerminalCapabilitiesRequest('linux'),
+    });
+  });
+  const select = terminalSelect(screen);
+  const tmux = select.props.choices.find((choice: { id: string }) => choice.id === 'tmux');
+  expect(tmux?.subtitle).toBe(t('machine.tmux.notDetectedSubtitle'));
+  await act(async () => {
+    select.props.onSelect('tmux');
+  });
+  expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), t('machine.tmux.notDetectedMessage'));
+  expect(terminalSelect(screen).props.selectedId).not.toBe('tmux');
 });

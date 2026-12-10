@@ -66,5 +66,5 @@ export function useMachineThisMachineSummaries(props: Readonly<{
         router.push(machinePageHref({ door, target: { machineId, serverId: props.serverId }, page }) as never);
     };
 
-    return { summaries, open, terminalHost };
+    return { summaries, open };
 }

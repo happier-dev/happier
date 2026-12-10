@@ -10,7 +10,8 @@ import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
 const CUSTOM_ID = 'custom';
 
-export type PolicyValueChoice = Readonly<{ id: string; title: string }>;
+/** A choice that cannot be taken yet says why in `subtitle`; choosing it is the owner's to refuse. */
+export type PolicyValueChoice = Readonly<{ id: string; title: string; subtitle?: string }>;
 
 /**
  * One machine-policy value as a compact bordered select that sits inside a rule sentence ("When pressure
@@ -38,7 +39,7 @@ export const PolicyValueSelect = React.memo(function PolicyValueSelect(
      * `intrinsic` (default): the field hugs its value, for a select inside a rule sentence. `content`: a select that
      * stands on its own (a settings card's value, a toolbar filter) keeps the field box's width floor.
      */
-    fieldSpan?: 'intrinsic' | 'content';
+    fieldSpan?: 'intrinsic' | 'content' | 'row';
   }>,
 ) {
   const language = usePreferredLanguage();
@@ -57,6 +58,7 @@ export const PolicyValueSelect = React.memo(function PolicyValueSelect(
       ...props.choices.map((choice) => ({
         id: choice.id,
         title: choice.title,
+        ...(choice.subtitle ? { subtitle: choice.subtitle } : {}),
         testID: `${props.testID}:${choice.id}`,
       })),
       ...(props.onCustom

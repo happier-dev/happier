@@ -14,6 +14,7 @@ import {
 import { useMachineAuthority } from '@/components/machines/security/useMachineAuthority';
 import { describeMachineAlertsCard } from '@/components/machines/vitals/machineAlertsPresentation';
 import { MachineMonitoringCard } from '@/components/machines/vitals/MachineMonitoringCard';
+import { MachineTerminalCard } from '@/components/machines/terminal/MachineTerminalCard';
 import {
   MachineAcceptWorkCard,
   MachineFreshCopiesCard,
@@ -94,7 +95,7 @@ function MachineSettingsBody(
   const router = useRouter();
   const door = useMachinesDoor();
   const canManage = canManageMachine(machine);
-  const { summaries, open, terminalHost } = useMachineThisMachineSummaries({
+  const { summaries, open } = useMachineThisMachineSummaries({
     serverId,
     machine,
   });
@@ -163,15 +164,10 @@ function MachineSettingsBody(
         })}
         columns={2}
       >
-        <SettingCard
-          testID="machine-settings-terminal"
-          icon="terminal"
-          title={t(MACHINE_SUB_PAGE_TITLE_KEYS.terminal)}
-          subtitle={t(`${s}.terminal`)}
-          value={
-            terminalHost === 'none' ? t(`${s}.directly`) : summaries.terminal
-          }
-          onPress={() => open('terminal')}
+        <MachineTerminalCard
+          serverId={serverId}
+          machineId={machineId}
+          onOpenTerminalPage={() => open('terminal')}
         />
         <SettingCard
           testID="machine-settings-agents-run-as"
