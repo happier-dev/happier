@@ -5,8 +5,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import type { BrowserContextRoutes } from '@/daemon/browser/context/routes';
 import type { BrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { createBrowserRawRequestAdmission } from './daemonBrowserRequestAdmission';
+import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 
 export type DaemonBrowserContextHandlerOptions = Readonly<{
     browserContext?: BrowserContextRoutes | null;
@@ -24,10 +23,15 @@ export function registerDaemonBrowserContextHandler(
             if (!options.browserContext) {
                 throw new Error('Browser context runtime is unavailable');
             }
-            const parsed = getActionSpec(request.actionId).inputSchema.safeParse(request.input);
+            const spec = await loadActionSpecAsync(request.actionId);
+            if (!spec) throw new Error(`Unknown action spec: ${request.actionId}`);
+            const parsed = spec.inputSchema.safeParse(request.input);
             const normalized = parsed.success ? parsed.data : request.input;
-            if (parsed.success) createBrowserRawRequestAdmission(options.resolveBrowserControl, context)
-                .requireContext(options.browserContext, request.actionId, normalized);
+            if (parsed.success) {
+                const { createBrowserRawRequestAdmission } = await import('./daemonBrowserRequestAdmission');
+                createBrowserRawRequestAdmission(options.resolveBrowserControl, context)
+                    .requireContext(options.browserContext, request.actionId, normalized);
+            }
             const result = await options.browserContext.dispatch(request.actionId, normalized);
             return DaemonBrowserContextDispatchResponseV1Schema.parse({
                 protocolVersion: 1,

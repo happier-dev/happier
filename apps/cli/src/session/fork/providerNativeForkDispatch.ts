@@ -3,11 +3,11 @@ import {
   type ProviderNativeForkPoint,
   toForkPointV1,
 } from '@/session/fork/providerNativeForkHandler';
-import {
-  readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata,
-  type ForkResultV1,
-  type ForkSessionMetadataV1,
-  type ForkSurfaceV1,
+import { readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
+import type {
+  ForkResultV1,
+  ForkSessionMetadataV1,
+  ForkSurfaceV1,
 } from '@happier-dev/agents';
 
 export function buildForkSessionMetadata(

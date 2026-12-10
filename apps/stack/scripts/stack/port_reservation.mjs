@@ -56,13 +56,15 @@ export async function collectReservedStackPorts({ excludeStackName = null, env =
     } catch {
       entries = [];
     }
+    const envPaths = [];
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       const name = entry.name;
       if (excludeStackName && name === excludeStackName) continue;
-      const envPath = join(root, name, 'env');
-      // eslint-disable-next-line no-await-in-loop
-      const ports = await readPortsFromEnvFile(envPath);
+      envPaths.push(join(root, name, 'env'));
+    }
+    const portLists = await Promise.all(envPaths.map((envPath) => readPortsFromEnvFile(envPath)));
+    for (const ports of portLists) {
       for (const port of ports) {
         const coerced = coercePort(port);
         if (coerced) reserved.add(coerced);

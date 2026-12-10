@@ -156,27 +156,26 @@ async function expandWorkspacePatternSegments(baseDir, segments, index = 0) {
   }
 
   const matcher = wildcardSegmentRegex(segment);
-  const out = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    if (!matcher.test(entry.name)) continue;
-    out.push(...await expandWorkspacePatternSegments(join(baseDir, entry.name), segments, index + 1));
-  }
-  return out;
+  const matchingDirs = entries.filter((entry) => entry.isDirectory() && matcher.test(entry.name));
+  const nested = await Promise.all(
+    matchingDirs.map((entry) => expandWorkspacePatternSegments(join(baseDir, entry.name), segments, index + 1)),
+  );
+  return nested.flat();
 }
 
 export async function collectWorkspacePackageJsonPaths(monorepoRoot) {
   const patterns = await readWorkspacePatterns(monorepoRoot);
   const out = new Set();
 
-  for (const pattern of patterns) {
-    const segments = workspacePatternToSegments(pattern);
-    if (!segments?.length) continue;
-    for (const workspaceDir of await expandWorkspacePatternSegments(monorepoRoot, segments)) {
-      const pkgJsonPath = join(workspaceDir, 'package.json');
-      if (await pathExists(pkgJsonPath)) {
-        out.add(pkgJsonPath);
-      }
+  const segmentLists = patterns.map((pattern) => workspacePatternToSegments(pattern)).filter((segments) => segments?.length);
+  const expandedGroups = await Promise.all(
+    segmentLists.map((segments) => expandWorkspacePatternSegments(monorepoRoot, segments)),
+  );
+  const candidatePaths = expandedGroups.flat().map((workspaceDir) => join(workspaceDir, 'package.json'));
+  const existsFlags = await Promise.all(candidatePaths.map((pkgJsonPath) => pathExists(pkgJsonPath)));
+  for (let i = 0; i < candidatePaths.length; i += 1) {
+    if (existsFlags[i]) {
+      out.add(candidatePaths[i]);
     }
   }
 

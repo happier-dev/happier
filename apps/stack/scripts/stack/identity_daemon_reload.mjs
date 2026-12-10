@@ -27,32 +27,34 @@ export async function readRunningStackIdentityDaemons({
     skipped.push({ identity, reason });
     console.warn(`[stack] ${stackName}: identity daemon ${identity} skipped (reason=${reason})`);
   };
-  for (const identity of identities) {
+  const outcomes = await Promise.all(identities.map(async (identity) => {
     if (readStackRuntimeDaemonDesiredState(runtimeState, { cliIdentity: identity }) !== 'running') {
-      skip(identity, 'owner_stopped');
-      continue;
+      return { identity, kind: 'skip', reason: 'owner_stopped' };
     }
-    let observation;
     try {
-      observation = await checkDaemonStateImpl(resolveCliHomeDirForIdentity({ cliHomeDir, identity }), {
+      const observation = await checkDaemonStateImpl(resolveCliHomeDirForIdentity({ cliHomeDir, identity }), {
         stackName,
         serverUrl,
         env: applyStackDaemonLifecycleScopeEnv({
           env: { ...env, HAPPIER_STACK_CLI_IDENTITY: identity }, stackName, cliIdentity: identity,
         }),
       });
+      if (observation?.status === 'unreachable') {
+        return { identity, kind: 'skip', reason: typedReason(observation.reason) };
+      }
+      if (observation?.status === 'running') {
+        return { identity, kind: 'running' };
+      }
+      return { identity, kind: 'skip', reason: typedReason(observation?.status ?? 'not_running') };
     } catch (error) {
-      skip(identity, typedReason(error?.code ?? error?.reason));
-      continue;
+      return { identity, kind: 'skip', reason: typedReason(error?.code ?? error?.reason) };
     }
-    if (observation?.status === 'unreachable') {
-      skip(identity, typedReason(observation.reason));
-      continue;
-    }
-    if (observation?.status === 'running') {
-      running.push(identity);
+  }));
+  for (const item of outcomes) {
+    if (item.kind === 'running') {
+      running.push(item.identity);
     } else {
-      skip(identity, typedReason(observation?.status ?? 'not_running'));
+      skip(item.identity, item.reason);
     }
   }
   return running;
@@ -90,29 +92,33 @@ export async function restartStackIdentityDaemons({
     ...(value?.code ? { code: typedReason(value.code) } : {}),
     reason: typedReason(value?.reason ?? value?.error ?? value?.code),
   });
-  for (const identity of identities) {
-    let outcome;
+  const outcomes = await Promise.all(identities.map(async (identity) => {
     try {
       const result = await startIdentityDaemonImpl(identity);
       if (result?.ok === false || result?.started === false) {
         if (result?.reason === 'daemon-stopped-by-owner' || result?.reason === 'already_selected') {
-          skipped.push({ identity, reason: result.reason });
-          outcome = `skipped (reason=${result.reason})`;
-        } else {
-          const failure = refusal(identity, result);
-          failures.push(failure);
-          outcome = `refused (${failure.code ? `code=${failure.code} ` : ''}reason=${failure.reason})`;
+          return { identity, kind: 'skipped', reason: result.reason };
         }
-      } else {
-        started.push(identity);
-        outcome = 'restored';
+        return { identity, kind: 'refused', failure: refusal(identity, result) };
       }
+      return { identity, kind: 'restored' };
     } catch (error) {
-      const failure = refusal(identity, error);
-      failures.push(failure);
-      outcome = `refused (${failure.code ? `code=${failure.code} ` : ''}reason=${failure.reason})`;
+      return { identity, kind: 'refused', failure: refusal(identity, error) };
     }
-    const line = `[stack] ${stackName}: identity daemon ${identity} ${outcome}`;
+  }));
+  for (const item of outcomes) {
+    let outcome;
+    if (item.kind === 'restored') {
+      started.push(item.identity);
+      outcome = 'restored';
+    } else if (item.kind === 'skipped') {
+      skipped.push({ identity: item.identity, reason: item.reason });
+      outcome = `skipped (reason=${item.reason})`;
+    } else {
+      failures.push(item.failure);
+      outcome = `refused (${item.failure.code ? `code=${item.failure.code} ` : ''}reason=${item.failure.reason})`;
+    }
+    const line = `[stack] ${stackName}: identity daemon ${item.identity} ${outcome}`;
     if (outcome === 'restored') console.log(line);
     else console.warn(line);
   }

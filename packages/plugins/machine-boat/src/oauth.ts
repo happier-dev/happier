@@ -81,10 +81,12 @@ async function exchange(
   if (requiredScopes && !coversScopes(scope, requiredScopes)) return reconnect;
   const expiresAt = Date.now() + grant.data.expires_in * 1_000;
   if (!Number.isSafeInteger(expiresAt)) return reconnect;
-  await store.set('token', grant.data.access_token, { signal });
-  await store.set('refreshToken', grant.data.refresh_token, { signal });
-  await store.set('expiresAtMs', String(expiresAt), { signal });
-  await store.set('scope', scope, { signal });
+  await Promise.all([
+    store.set('token', grant.data.access_token, { signal }),
+    store.set('refreshToken', grant.data.refresh_token, { signal }),
+    store.set('expiresAtMs', String(expiresAt), { signal }),
+    store.set('scope', scope, { signal }),
+  ]);
   return connected(expiresAt, scope);
 }
 

@@ -1,4 +1,4 @@
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import type { ActionId } from '@happier-dev/protocol/actions';
 
 /** Admission belongs to the captured invoker; an acknowledged effect outlives its cancellation or retirement. */
@@ -7,7 +7,8 @@ export async function executeCapturedMachineAction<Result>(input: Readonly<{
   assertCurrent: () => Promise<void>;
   invoke: (options: Readonly<{ timeoutMs?: null }>) => Promise<Result>;
 }>): Promise<Result> {
-  const spec = getActionSpec(input.actionId);
+  const spec = await loadActionSpecAsync(input.actionId);
+  if (!spec) throw new Error(`Unknown action spec: ${input.actionId}`);
   await input.assertCurrent();
   try {
     return await input.invoke(spec.sideEffectClass === 'read' ? {} : { timeoutMs: null });

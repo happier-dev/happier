@@ -4,7 +4,6 @@ import { basename, dirname, join } from 'node:path';
 import { Readable, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { StringDecoder } from 'node:string_decoder';
-import { create as createTar } from 'tar';
 
 import { WORKSPACE_SYNC_FILE_PREVIEW_MAX_BYTES, WorkspaceSyncEntryExpectationV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceSyncEntryExpectationV1 } from '@happier-dev/protocol';
@@ -352,6 +351,7 @@ async function runExchange<T>(input: Readonly<{
   if (!executablePath) throw unsafe('native workspace filesystem confinement is unavailable');
   const spawnChild: SpawnChild = input.dependencies.spawnChild
     ?? ((path, args, options) => nodeSpawn(path, args, options));
+  const createTar = input.targetStage?.path ? (await import('tar')).create : undefined;
   const autoCommit = input.assertCurrentAuthority === undefined;
   let child: WorkspaceSyncNativeConfinedChild;
   try {
@@ -474,7 +474,7 @@ async function runExchange<T>(input: Readonly<{
     });
     if (input.targetStage?.path) {
       const { path, signal } = input.targetStage;
-      const archive = Readable.from(createTar({ cwd: dirname(path), portable: true }, [`./${basename(path)}`]));
+      const archive = Readable.from(createTar!({ cwd: dirname(path), portable: true }, [`./${basename(path)}`]));
       void pipeline(archive, child.stdin, { end: false, signal }).catch((error: unknown) => {
         if (settled) return;
         result ??= { error };

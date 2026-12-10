@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { list as listTar } from 'tar';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { DeploymentImageV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentExecEnvPortV1 } from '@happier-dev/plugin-sdk/exec';
@@ -159,6 +158,7 @@ function readNativeImageJson(text: string): unknown {
 
 async function readArchiveEntries(file: string, paths: ReadonlySet<string>) {
     const found = new Map<string, Buffer>();
+    const { list: listTar } = await import('tar');
     await listTar({ file, async onEntry(entry) {
         const path = entry.path.replace(/^\.\//u, '');
         if (paths.has(path)) found.set(path, Buffer.from(await entry.arrayBuffer()));

@@ -2,7 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { PluginWebhookActionInputSchemasV1, PluginWebhookActionOutputSchemasV1, isPluginWebhookPluginSurfaceActionIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import type { ActionExecutorDeps, PluginWebhookActionIdV1, PluginMachineMaterializationRefV1 } from '@happier-dev/protocol';
@@ -41,7 +41,7 @@ function createDefaultTransport(credentials: StoredCredentials): PluginWebhookAc
       // owner of that split, so a new plugin-surface operation cannot be routed
       // through the present-user body shape by omission.
       const pluginSurface = isPluginWebhookPluginSurfaceActionIdV1(actionId);
-      const transport = getActionSpec(actionId).serverTransport;
+      const transport = (await loadActionSpecAsync(actionId))?.serverTransport;
       if (!transport) throw new TypeError(`Unsupported plugin webhook Action transport: ${actionId}`);
       const { path, method } = transport;
       if (method !== 'GET' && method !== 'POST') {

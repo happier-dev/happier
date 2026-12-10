@@ -90,22 +90,22 @@ export async function activateRuntimeForAuthority({
   }
   return await withRuntimePublicationAdmission({ authority, env, withWorkspaceBundleLockImpl, publish: async () => {
     const stackBaseDir = authority.producerStackBaseDir;
-    const sourceMetadata = await collectBuildSourceMetadataImpl({ rootDir, env });
-    const resolveSelectedArtifacts = async () => {
-      const resolvedArtifacts = {};
-      for (const component of ['web', 'server', 'daemon']) {
-        if (!selectedComponents[component]) continue;
-        const artifact = await resolveLatestComponentArtifactImpl({ stackBaseDir, component, target });
-        if (!artifact) {
-          throw new Error(`[runtime] no ${component} artifact for ${target.platform}/${target.arch} is available for activation. Build it first with hstack stack build ${stackName} --${component} --target=${target.platform === 'win32' ? 'windows' : target.platform}-${target.arch}.`);
-        }
-        resolvedArtifacts[component] = artifact;
-      }
-      return resolvedArtifacts;
-    };
+    const requestedComponents = ['web', 'server', 'daemon'].filter((component) => selectedComponents[component]);
     // Admission precedes discovery and excludes all producer publishers/pruners,
     // so a second artifact lookup under the snapshot lock cannot be newer.
-    const artifacts = await resolveSelectedArtifacts();
+    const [sourceMetadata, resolvedList] = await Promise.all([
+      collectBuildSourceMetadataImpl({ rootDir, env }),
+      Promise.all(requestedComponents.map((component) => resolveLatestComponentArtifactImpl({ stackBaseDir, component, target }))),
+    ]);
+    const artifacts = {};
+    for (let index = 0; index < requestedComponents.length; index += 1) {
+      const component = requestedComponents[index];
+      const artifact = resolvedList[index];
+      if (!artifact) {
+        throw new Error(`[runtime] no ${component} artifact for ${target.platform}/${target.arch} is available for activation. Build it first with hstack stack build ${stackName} --${component} --target=${target.platform === 'win32' ? 'windows' : target.platform}-${target.arch}.`);
+      }
+      artifacts[component] = artifact;
+    }
     const published = await publishBuiltRepositoryRuntimeSnapshot({
       authority, requestedComponents: Object.keys(artifacts), sourceMetadata, artifacts,
       target, env, retentionPolicy, withWorkspaceBundleLockImpl, inspectActiveRuntimeSnapshotImpl,

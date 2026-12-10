@@ -8,13 +8,13 @@ import {
 import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
+import type { AgentId } from '@happier-dev/agents/agent-ids';
 import {
   getAgentModelConfig,
-  getAgentSessionModeDescriptor,
   getAgentStaticModels,
   isFreeformModelIdAllowed,
-  type AgentId,
-} from '@happier-dev/agents';
+} from '@happier-dev/agents/models';
+import { getAgentSessionModeDescriptor } from '@happier-dev/agents/sessionModes';
 
 import {
   getActiveAccountSettingsSnapshot,

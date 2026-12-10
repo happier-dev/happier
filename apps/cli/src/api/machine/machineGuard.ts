@@ -1,4 +1,4 @@
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MACHINE_GUARD_ACTION_INPUT_SCHEMAS, MACHINE_GUARD_ACTION_OUTPUT_SCHEMAS, type MachineGuardActionId } from '@happier-dev/protocol/actions/specs/machineGuard';
 import { executeCapturedMachineAction } from './capturedMachineAction';
@@ -14,8 +14,10 @@ export async function executeMachineGuardAction(input: Readonly<{
 }>): Promise<unknown> {
   const request = MACHINE_GUARD_ACTION_INPUT_SCHEMAS[input.actionId].parse(input.input);
   if (request.serverId && request.serverId !== input.serverId) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
+  const spec = await loadActionSpecAsync(input.actionId);
+  if (!spec) throw new Error(`Unknown action spec: ${input.actionId}`);
   const raw = await executeCapturedMachineAction({ actionId: input.actionId, assertCurrent: input.assertCurrent,
-    invoke: options => input.call({ machineId: request.machineId, method: getActionSpec(input.actionId).bindings!.rpcMethod!,
+    invoke: options => input.call({ machineId: request.machineId, method: spec.bindings!.rpcMethod!,
       input: { ...request, serverId: input.serverId }, ...options,
       ...(resolveMachineGuardOperationTimeoutMs(input.actionId) === null ? { timeoutMs: null } : {}) }) });
   const failure = ActionExecuteFailureSchema.safeParse(raw);

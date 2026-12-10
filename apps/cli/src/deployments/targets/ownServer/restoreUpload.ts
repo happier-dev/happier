@@ -2,7 +2,6 @@ import { posix } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
-import { Parser } from 'tar';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { DeploymentRestoreDestinationV1, DeploymentRestoreNativeRequestV1, DeploymentRestoreNativeResultV1 } from '@happier-dev/deployments';
 import type { DeploymentRestoreUploadFormatV1 } from '@happier-dev/deployments/contracts/v1';
@@ -38,6 +37,7 @@ const escapesRoot = (path: string) => posix.isAbsolute(path) || path.split('/').
 async function admitVolumeArchiveMembers(upload: AdmittedDeploymentRestoreUpload, signal: AbortSignal): Promise<void> {
     const refusal = () => new PluginError({ code: 'backup_integrity_failed',
         message: 'The archive has a member that cannot be restored inside its volume' });
+    const { Parser } = await import('tar');
     const parser = new Parser({ strict: true });
     const inspect = () => {
         try {

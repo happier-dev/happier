@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
 import { once } from 'node:events';
-import WebSocket from 'ws';
+import type WebSocket from 'ws';
 import { MACHINE_ALPN, MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema, type DirectRouteGrantRequestV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
@@ -119,6 +119,7 @@ export function createServiceExportMachineForward(input: Readonly<{
         const streamUrl = new URL(admitted.streamPath, origin);
         streamUrl.protocol = 'ws:';
         streamUrl.searchParams.set('tunnelId', tunnelId);
+        const { default: WebSocket } = await import('ws');
         socket = new WebSocket(streamUrl, { headers: { [MACHINE_HTTP_LOCAL_CAPABILITY_HEADER]: carrier.localCapability } });
         // ws emits close after error. The close code distinguishes withdrawal from transport loss.
         socket.on('error', () => {});

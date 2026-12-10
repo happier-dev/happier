@@ -1,4 +1,4 @@
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutor, RpcActionExecutorContext } from './_actionDispatchAdapter';
 
@@ -73,9 +73,12 @@ export function createSessionLifecycleRpcActionExecutor(
                     }
                     : undefined),
             });
-            if (context?.runActionOperation && getActionSpec(actionId).operation
-                && context.operationAcceptance?.actionId !== actionId) {
-                return context.runActionOperation({ actionId, input, context, execute: executeEffect });
+            if (context?.runActionOperation && context.operationAcceptance?.actionId !== actionId) {
+                const spec = await loadActionSpecAsync(actionId);
+                if (!spec) throw new Error(`Unknown action spec: ${actionId}`);
+                if (spec.operation) {
+                    return context.runActionOperation({ actionId, input, context, execute: executeEffect });
+                }
             }
             return executeEffect(context);
         },

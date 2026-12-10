@@ -1,11 +1,9 @@
 import type { ActionExecuteResult, ActionExecutorContext, ActionId, ActionCaller, ActionExecutorDeps, WorkflowRunStartedByV1 } from '@happier-dev/protocol';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import { resolveWorkflowRunStartedByForActionCallerV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { parseQualifiedPluginActionId, formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
-import { searchActionDefinitionSummaries } from '@happier-dev/protocol/actions/actionCatalog';
+import { ActionSpecGetResultSchema, ActionSpecSearchResultSchema } from '@happier-dev/protocol/actions/specs/catalog';
 import type { PluginActionExecuteRequest } from '@/plugins/daemon/controlRoutes';
 import { readCliPluginActionDiscovery } from './cliPluginActionDiscoveryScope';
 
@@ -111,7 +109,7 @@ export function createPluginActionExecutor(params: Readonly<{
       result: { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' },
     };
     const startedBy = admittingCaller
-      ? resolveWorkflowRunStartedByForActionCallerV1(admittingCaller)
+      ? (await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1')).resolveWorkflowRunStartedByForActionCallerV1(admittingCaller)
       : params.startedBy;
     const local = await params.executeInCurrentProcess?.(actionId, input, context);
     if (local?.matched && (actionId !== 'action.spec.search' || !params.requestPluginActionExecution || context?.surface === 'plugin')) return local;
@@ -135,7 +133,7 @@ export function createPluginActionExecutor(params: Readonly<{
     };
     if (local?.matched) {
       if (!local.result.ok || !params.requestPluginActionExecution) return local;
-      const parsedLocal = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].safeParse(local.result.result);
+      const parsedLocal = ActionSpecSearchResultSchema.safeParse(local.result.result);
       if (!parsedLocal.success) return { matched: true as const, result: { ok: false as const,
         errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' } };
       let remote: CurrentProcessPluginActionExecutionAttempt;
@@ -143,12 +141,13 @@ export function createPluginActionExecutor(params: Readonly<{
         { actionId, ...(context ? { context } : {}) }); }
       catch { context?.signal?.throwIfAborted(); return local; }
       if (!remote.matched || !remote.result.ok) return local;
-      const parsedRemote = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].safeParse(remote.result.result);
+      const parsedRemote = ActionSpecSearchResultSchema.safeParse(remote.result.result);
       if (!parsedRemote.success) return local;
       const definitions = new Map([...parsedRemote.data.actionSpecs, ...parsedLocal.data.actionSpecs].map(definition => [definition.id, definition]));
       const query = typeof input === 'object' && input !== null && 'query' in input && typeof input.query === 'string' ? input.query : undefined;
       const limit = typeof input === 'object' && input !== null && 'limit' in input
         && (input.limit === null || typeof input.limit === 'number') ? input.limit : undefined;
+      const { searchActionDefinitionSummaries } = await import('@happier-dev/protocol/actions/actionCatalog');
       return { matched: true as const, result: { ok: true as const, result: {
         actionSpecs: searchActionDefinitionSummaries([...definitions.values()], { query, limit }),
       } } };
@@ -173,7 +172,7 @@ export function createPluginActionExecutor(params: Readonly<{
         : { matched: true as const, result: await params.base.execute('action.spec.get', descriptorInput, context) };
       if (!descriptor.matched) return unavailable;
       if (!descriptor.result.ok) return descriptor;
-      const parsed = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].safeParse(descriptor.result.result);
+      const parsed = ActionSpecGetResultSchema.safeParse(descriptor.result.result);
       if (!parsed.success || parsed.data.actionSpec.id !== id) return { matched: true as const,
         result: { ok: false as const, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' } };
       if (verifyFallbackPlacement && parsed.data.actionSpec.executionPlacement !== 'machine'
@@ -229,7 +228,7 @@ export function createPluginActionExecutor(params: Readonly<{
             const scope = readCliPluginActionDiscovery(context?.actionRequestId);
             const placement = scope?.placement;
             if (scope && placement) {
-              const descriptor = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].safeParse(attempt.result.result);
+              const descriptor = ActionSpecGetResultSchema.safeParse(attempt.result.result);
               if (descriptor.success && descriptor.data.actionSpec.executionPlacement === 'machine'
                 && descriptor.data.actionSpec.id === formatQualifiedPluginActionId({
                   pluginId: placement.pluginId, localId: placement.localId,
