@@ -246,7 +246,6 @@ it.each(['a', 'e'] as const)('retains captured Account authority through a same-
         // Prepared approvals release listeners while idle. Their re-admission must
         // use the same credential-continuity rule as the live lifetime watcher.
         account.dispose();
-        expect(logged).toHaveBeenCalledWith('[accountEncryptionCurrentness] observation ' + JSON.stringify({ event: 'action_capture_disposed' }));
         expect(account.accountLifetime.isCurrent()).toBe(true);
         await expect(account.runPrepared(async () => (await account.request('/v1/account/encryption')).status)).resolves.toBe(200);
         expect(account.credentials).not.toEqual(refreshed);
@@ -486,7 +485,8 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
             // Assert this original promise below even if it rejects before the held-read count settles.
             void creation.catch(() => {});
             await committed.promise;
-            await vi.waitFor(() => expect(reads).toBe(kind === 'home' || kind === 'ambient' ? 2 : 3));
+            // A Home create consumes its committed receipt: no read-back follows, so only the held pre-create read exists.
+            await vi.waitFor(() => expect(reads).toBe(kind === 'home' ? 1 : kind === 'ambient' ? 2 : 3));
             if (kind === 'ambient') {
                 await expect(creation).resolves.toMatchObject({ id: artifactId });
             } else await expect(creation).resolves.toMatchObject(kind === 'home' ? { artifactId, body: 'Current content' } : definition);

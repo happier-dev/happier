@@ -18,6 +18,7 @@ import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStore
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { captureLazyActionAccountContext } from './actionAccountContext';
+import { createServedMachineActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountActionAdmissionHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -219,7 +220,7 @@ describe('managed native UI Action frontdoor', () => {
         const target = await upsertServerProfile({ serverUrl: 'https://native-service-log-scope.test' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_native_service_logs');
         await resetPendingQueueState({ serverId: 'server-b', accountId: 'account-b' });
-        const token = `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'account-a', tokenEpoch: 3,
+        const token = `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'account-a', tokenEpoch: 0,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })), 'base64url')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
         const actionId = 'machines.services.logs.read';
@@ -228,9 +229,19 @@ describe('managed native UI Action frontdoor', () => {
         const settings = setScopedActionApprovalPreference({ actionId, scope, surface: 'ui', mode: 'waived',
             settings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } }) });
         const page = { kind: 'page', page: { sourceRevision: 'container-a', text: 'db output', nextCursor: null, truncated: false } };
-        // Only Home HTTP is substituted; client Account capture and approval admission stay real.
-        // The Protocol owner suite separately exercises the receiving host's exact-scope policy.
+        // The served relay mints at Token epoch 0, so this journey's bearer carries the same epoch.
+        // Only Home HTTP is substituted; client Account capture and approval admission stay real. The own-Machine read
+        // is a reviewed invocation sealed to the installation, so it reaches the receiving daemon through the Home's
+        // canonical served relay (mint plus execute), which opens the invocation and answers as the daemon.
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+        const machineRow = createPlainMachineRowFixture({ id: input.machineId, accountId: 'account-a', machine: createMachineFixture({
+            id: input.machineId, activeAt: Date.now(), installationPublicKey }) });
+        const relay = await createServedMachineActionRelay({
+            homes: [{ serverId: target.id, serverUrl: target.serverUrl, serverIdentityId: 'srv_native_service_logs', accountId: 'account-a' }],
+            machineIds: [input.machineId], actionIds: [actionId],
+            execute: (_action, relayed) => { expect(relayed).toMatchObject(input); return page; },
+        });
         setRuntimeFetch(async (rawUrl, init) => {
             const url = new URL(String(rawUrl));
             const artifact = artifacts.handle(url.pathname, init);
@@ -239,15 +250,11 @@ describe('managed native UI Action frontdoor', () => {
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {
                 actionsSettingsV1: settings,
             } }, version: 1 });
-            if (url.pathname === '/v1/machines' || url.pathname === '/v1/machines/read-batch') return answerMachineRows(url, init, [
-                // A reviewed own-Machine Action seals its private invocation to the installation's public key.
-                createPlainMachineRowFixture({ id: input.machineId, accountId: 'account-a', machine: createMachineFixture({
-                    id: input.machineId, activeAt: Date.now(), installationPublicKey: encodeBase64(new Uint8Array(32).fill(7), 'base64') }) }),
-            ]);
-            expect(url.pathname).toBe(`/v1/actions/${actionId}`);
-            const envelope = JSON.parse(String(init?.body)) as { requestId: string; input: unknown; target: unknown };
-            expect(envelope).toMatchObject({ input, target: { kind: 'machine', machineId: input.machineId } });
-            return Response.json({ v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result: page } });
+            if (url.pathname === '/v1/machines' || url.pathname === '/v1/machines/read-batch') return answerMachineRows(url, init, [machineRow]);
+            const relayed = await relay.handle({ url, method: init?.method ?? 'GET', headers: new Headers(init?.headers),
+                body: init?.body ? JSON.parse(String(init.body)) : null });
+            if (relayed) return relayed;
+            throw new Error(`Unexpected Home request ${url.pathname}`);
         });
         const executor = createDefaultActionExecutor();
         const context = { serverId: target.id, expectedAccountId: 'account-a', surface: 'ui' as const };
