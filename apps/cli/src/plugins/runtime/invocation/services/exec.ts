@@ -68,6 +68,7 @@ import type { consumeDeploymentExecEnvForHost, HostDeploymentRuntimeProjectionV1
 import { carryNativeDockerContextSelectionForHost } from '@/deployments/secrets/environmentRegistryConfig';
 import { createProviderRedactionLease, type ProviderRedactionLease } from '@/providers/spawn/redaction';
 import { registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
+import type { LinuxUserSessionEnvironment } from '@/utils/processEnv/environmentKeys';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { resolveGitIdentityProcessEnvironment, type resolveGitIdentity } from '@/scm/gitIdentity';
 import { createHostScmCommandRunner } from '@/scm/runtime';
@@ -146,6 +147,8 @@ export type HostPluginExecLaunchOptions = Readonly<{
     agentIsolation: HostAgentIsolationLaunchContext | null;
     /** Actual target-daemon P41 candidate capture; never public Exec data. */
     deploymentRuntimeProjection?: HostDeploymentRuntimeProjectionV1;
+    /** Effective local runner values, eligible only after native identity admission. */
+    linuxUserSessionEnvironment?: LinuxUserSessionEnvironment;
 }>;
 
 export type HostAgentNativeLaunchPreparation = (
@@ -680,6 +683,7 @@ const INTERNAL_LAUNCH_AUTHORIZERS = new WeakMap<
         prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation,
         agentIsolation?: HostAgentIsolationLaunchContext | null,
         deploymentRuntimeProjection?: HostDeploymentRuntimeProjectionV1,
+        linuxUserSessionEnvironment?: LinuxUserSessionEnvironment,
     ) => Promise<HostAuthorizedPluginExecLaunch>
 >();
 
@@ -716,7 +720,8 @@ export async function authorizePluginExecLaunchForHost(
         // Only this host entry point supplies the third argument. Extra properties
         // on public run/spawn options cannot opt a plugin into Project effects.
         return await authorize(request, options, options?.projectLaunch, options?.nativeExecutableOwner,
-            options?.prepareAgentNativeLaunch, options?.agentIsolation, options?.deploymentRuntimeProjection);
+            options?.prepareAgentNativeLaunch, options?.agentIsolation, options?.deploymentRuntimeProjection,
+            options?.linuxUserSessionEnvironment);
     } catch (error) { throw withExecLaunchNotStarted(error); }
 }
 
@@ -1095,6 +1100,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
     executionKind?: HostPluginExecExecutionKind;
     requesterAdmission: HostRequesterLaunchAdmission;
     hostNativeLaunch?: Parameters<typeof admitAgentIsolationLaunchForHost>[0]['hostNativeLaunch'];
+    linuxUserSessionEnvironment?: LinuxUserSessionEnvironment;
     signal: AbortSignal;
     assertCurrent(): void;
 }>): Promise<HostAuthorizedPluginExecLaunch> {
@@ -1237,6 +1243,10 @@ async function finalizeHostExecLaunch(input: Readonly<{
             launcherCwd = process.cwd();
             stdinPreamble = launch.stdinPreamble;
         }
+        if (!isolated && process.platform === 'linux' && input.agentNativeLaunch
+            && input.projectLaunch?.status !== 'ready' && input.linuxUserSessionEnvironment) {
+            environment = { ...input.linuxUserSessionEnvironment, ...environment };
+        }
         if (!isolated) {
             environment = withGitIdentity(environment);
             // Resolve host tools from the final local Project environment. A native
@@ -1293,6 +1303,7 @@ export async function authorizeResolvedProjectExecLaunchForHost(input: Readonly<
     /** Host-private: never copied from an SDK request or daemon launch DTO. */
     executionKind?: 'person_break_glass';
     requesterIdentity?: HostRequesterExecutionIdentity;
+    linuxUserSessionEnvironment?: LinuxUserSessionEnvironment;
 }>): Promise<HostAuthorizedPluginExecLaunch> {
     const assertCurrent = () => {
         if (input.signal.aborted) fail('plugin_exec_aborted', 'Process operation was aborted');
@@ -1807,7 +1818,8 @@ export function createStablePluginExecService(params: Readonly<{
     async function authorizeLaunch(request: Parameters<typeof prepareLaunch>[0], options?: Parameters<typeof prepareLaunch>[1],
         projectLaunch?: HostProjectNativeLaunchAdmission, nativeExecutableOwner?: ExecService,
         prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation, hostAgentIsolation?: HostAgentIsolationLaunchContext | null,
-        managedCustody?: ManagedPluginExecCustodyForHost | null, deploymentRuntimeProjection?: HostDeploymentRuntimeProjectionV1): Promise<HostAuthorizedPluginExecLaunch> {
+        managedCustody?: ManagedPluginExecCustodyForHost | null, deploymentRuntimeProjection?: HostDeploymentRuntimeProjectionV1,
+        linuxUserSessionEnvironment?: LinuxUserSessionEnvironment): Promise<HostAuthorizedPluginExecLaunch> {
         const args = [request, options, projectLaunch, nativeExecutableOwner, prepareAgentNativeLaunch, hostAgentIsolation, managedCustody] as const;
         let material: Awaited<ReturnType<typeof consumeDeploymentExecEnvForHost>> | undefined;
         let launch: HostAuthorizedPluginExecLaunch | undefined;
@@ -1827,7 +1839,7 @@ export function createStablePluginExecService(params: Readonly<{
                         return helper;
                     }, options?.signal)
                 : undefined;
-            launch = await prepareLaunch(...args, prepareRuntime);
+            launch = await prepareLaunch(...args, prepareRuntime, linuxUserSessionEnvironment);
             if (deploymentRuntimeProjection && launch.stdin) runtimeMaterial!.retainRuntimeBytes(launch.stdin);
             if (!material) {
                 // Host-native consumers can execute this tuple through their
@@ -1929,6 +1941,7 @@ export function createStablePluginExecService(params: Readonly<{
         managedCustody?: ManagedPluginExecCustodyForHost | null,
         prepareRuntime?: (host: HostRuntimeDockerTuple,
             admit: Parameters<HostDeploymentRuntimeProjectionV1['prepare']>[0]['admitNormalization']) => Promise<HostRuntimeProjectedDockerInput>,
+        linuxUserSessionEnvironment?: LinuxUserSessionEnvironment,
     ): Promise<HostAuthorizedPluginExecLaunch> {
         const lifetime = managedCustody?.lifetime;
         const assertCurrent = () => guard(options?.signal, lifetime);
@@ -2114,6 +2127,7 @@ export function createStablePluginExecService(params: Readonly<{
             executionKind: params.executionKind,
             requesterAdmission,
             hostNativeLaunch,
+            linuxUserSessionEnvironment,
             ...(nativeExecutableOwner ? { resolveNativeExecutable: (executable: ManagedExecutableRef, signal: AbortSignal) =>
                 resolveNativeExecutableForHost(nativeExecutableOwner, executable, signal) } : {}),
             launch,
@@ -2850,8 +2864,8 @@ export function createStablePluginExecService(params: Readonly<{
     INTERNAL_OWNER_REBINDERS.set(service, (owner, signal) => createStablePluginExecService({ ...params,
         inheritedEnvironment,
         processOwner: owner, signal: signal ? AbortSignal.any([params.signal, signal]) : params.signal }));
-    INTERNAL_LAUNCH_AUTHORIZERS.set(service, (request, options, project, nativeOwner, prepare, isolation, projection) =>
-        authorizeLaunch(request, options, project, nativeOwner, prepare, isolation, undefined, projection));
+    INTERNAL_LAUNCH_AUTHORIZERS.set(service, (request, options, project, nativeOwner, prepare, isolation, projection, linuxUserSessionEnvironment) =>
+        authorizeLaunch(request, options, project, nativeOwner, prepare, isolation, undefined, projection, linuxUserSessionEnvironment));
     INTERNAL_PROCESS_CUSTODY.set(service, custody);
     INTERNAL_EXECUTABLE_RESOLVERS.set(service, async (executable, options) => {
         guard(options?.signal);

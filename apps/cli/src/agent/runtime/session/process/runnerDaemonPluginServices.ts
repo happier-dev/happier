@@ -1,6 +1,9 @@
 import { lazyActionSpecRecord } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import { randomUUID } from 'node:crypto';
 import type { MemberTranscriptFilesystemWithNativeHome } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readSessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
+import { LINUX_USER_SESSION_ENV_KEYS } from '@/utils/processEnv/environmentKeys';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { createManagedProviderAuthorityError } from '@/daemon/agentRuntime/managedProviderAuthorityError';
@@ -2763,6 +2766,18 @@ export async function prepareRunnerDaemonPluginServices(
             },
         });
     };
+    // Capture this Session's process scope for callbacks that run outside it.
+    // The spawned runner already reflects the Session's profile values and unsets.
+    const scopedProcessEnv = sessionProcessEnvironment();
+    const readLinuxUserSessionEnvironment = () => {
+        if (process.platform !== 'linux' || input.processOwner?.kind !== 'session'
+            || readSessionTargetPlacement(scopedProcessEnv)) return {};
+        const linuxUserSessionEnvironment = Object.fromEntries(LINUX_USER_SESSION_ENV_KEYS.flatMap(key => {
+            const value = scopedProcessEnv[key];
+            return value === undefined ? [] : [[key, value]];
+        }));
+        return Object.keys(linuxUserSessionEnvironment).length ? { linuxUserSessionEnvironment } : {};
+    };
     const exec = createStableRunnerPluginExecService({
         ...(input.processOwner ? { processOwner: input.processOwner } : {}),
         signal: input.signal,
@@ -2896,7 +2911,7 @@ export async function prepareRunnerDaemonPluginServices(
                     kind:
                         'plugin_exec.launch.authorize_v1',
                     ...requestBase(),
-                    ...(options?.agentNativeLaunch ? { agentNativeLaunch: true as const } : {}),
+                    ...(options?.agentNativeLaunch ? { agentNativeLaunch: true as const, ...readLinuxUserSessionEnvironment() } : {}),
                     ...(options?.sessionMcpContext ? { sessionMcpContext: options.sessionMcpContext } : {}),
                     ...(options?.mcpLaunchMaterial ? { mcpLaunchMaterial: { ...options.mcpLaunchMaterial,
                     selectedMaterials: [...options.mcpLaunchMaterial.selectedMaterials] } } : {}),
@@ -2955,10 +2970,12 @@ export async function prepareRunnerDaemonPluginServices(
         async authorizeResolvedAgentNativeLaunch(launch, options, systemToolResolutionId) {
             assertAvailable('exec');
             const { stdin, release: _release, requiredFiles, launchEnvironmentKeys, ...tuple } = launch;
+            const agentLaunchKind = options?.agentLaunchKind ?? 'exec';
             const raw = parseObjectResult(await dispatch<unknown>({
                 kind: 'plugin_exec.resolved_agent_launch.authorize_v1', ...requestBase(),
-                agentLaunchKind: options?.agentLaunchKind ?? 'exec',
+                agentLaunchKind,
                 ...(systemToolResolutionId ? { systemToolResolutionId } : {}),
+                ...(agentLaunchKind === 'managedService' ? {} : readLinuxUserSessionEnvironment()),
                 ...(options?.sessionMcpContext ? { sessionMcpContext: options.sessionMcpContext } : {}),
                 ...(options?.mcpLaunchMaterial ? { mcpLaunchMaterial: { ...options.mcpLaunchMaterial,
                     selectedMaterials: [...options.mcpLaunchMaterial.selectedMaterials] } } : {}),

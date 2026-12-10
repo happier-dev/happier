@@ -168,6 +168,9 @@ describe('host-issued Agent native launch qualifier', () => {
                     launch: { command: '/agent', args: ['--stdio'], cwd,
                         env: { PATH: '/usr/bin', SELECTED: 'selected', HAPPIER_DAEMON_TOKEN: 'custodian-sentinel' }, release },
                     signal: new AbortController().signal, assertCurrent() {}, agentNativeLaunch: true,
+                    linuxUserSessionEnvironment: {
+                        DBUS_SESSION_BUS_ADDRESS: 'unix:path=/custodian/bus', XDG_RUNTIME_DIR: '/run/user/custodian',
+                    },
                     // Constructed observation tests tuple consumption, not native readiness.
                     agentIsolation: { read: () => ({ enabled: true,
                         status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [cwd],
@@ -180,6 +183,9 @@ describe('host-issued Agent native launch qualifier', () => {
                 expect(launch.env).toEqual({});
                 expect(launch.stdinPreamble).toBeInstanceOf(Uint8Array);
                 expect(Buffer.from(launch.stdinPreamble!).includes(Buffer.from('custodian-sentinel'))).toBe(false);
+                const payload = await readAgentLaunchFrame(Readable.from([launch.stdinPreamble!], { objectMode: false }));
+                expect(payload.environment).not.toHaveProperty('DBUS_SESSION_BUS_ADDRESS');
+                expect(payload.environment).not.toHaveProperty('XDG_RUNTIME_DIR');
                 await launch.release();
                 expect(release).toHaveBeenCalledOnce();
             } finally { await transport.retire(); }

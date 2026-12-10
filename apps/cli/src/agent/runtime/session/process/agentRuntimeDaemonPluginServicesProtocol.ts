@@ -35,6 +35,7 @@ import { SessionMcpLocalContextSchema } from '@/mcp/runtime/sessionMcpLocalConte
 import { AgentLaunchMaterializationSchema, AgentLaunchNativeIdentitySchema, AgentLaunchNativeSocketDirectorySchema } from '@/daemon/agentIsolation/agentLaunchFrameSchemas';
 import { AgentIsolationMemberNativeIdentitySchema } from './agentRuntimeRunnerProtocol';
 import { RepositoryCheckpointPhaseRequestSchema } from '@/scm/checkpoints/repositoryCheckpointPhaseWire';
+import { LINUX_USER_SESSION_ENV_KEYS } from '@/utils/processEnv/environmentKeys';
 
 const McpLaunchMaterialSchema = lazyZodSchema(() => asHostProtocolZod(AgentLaunchMaterializationSchema.safeExtend({
     memberIdentity: z.optional(AgentIsolationMemberNativeIdentitySchema),
@@ -82,6 +83,9 @@ const StringRecordSchema = lazyZodSchema(() => z.record(
     StringRecordKeySchema,
     TextSchema,
 ).check(z.refine(hasSupportedStringRecordEntryCount)));
+const LinuxUserSessionEnvironmentSchema = lazyZodSchema(() => z.strictObject(Object.fromEntries(
+    LINUX_USER_SESSION_ENV_KEYS.map(key => [key, z.optional(TextSchema)]),
+)));
 const RunnerDaemonHostEventDeliveryScopeV1Schema = lazyZodSchema(() => z.union([
     z.strictObject({
         kind: z.literal('session'),
@@ -1290,6 +1294,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         ...OptionalWitnessSchema,
         systemToolResolutionId: z.optional(BoundedIdSchema),
         agentNativeLaunch: z.optional(z.literal(true)),
+        linuxUserSessionEnvironment: z.optional(LinuxUserSessionEnvironmentSchema),
         sessionMcpContext: z.optional(SessionMcpLocalContextSchema),
         mcpLaunchMaterial: z.optional(McpLaunchMaterialSchema),
         request: ExecSpawnRequestSchema,
@@ -1301,6 +1306,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         phase: z.optional(z.enum(['admit', 'resolved'])),
         systemToolResolutionId: z.optional(BoundedIdSchema),
         agentLaunchKind: z.enum(HOST_AGENT_ISOLATION_LAUNCH_KINDS),
+        linuxUserSessionEnvironment: z.optional(LinuxUserSessionEnvironmentSchema),
         sessionMcpContext: z.optional(SessionMcpLocalContextSchema),
         mcpLaunchMaterial: z.optional(McpLaunchMaterialSchema),
         launch: z.optional(z.strictObject({
@@ -1322,7 +1328,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         // Keep the existing object discriminator used by operation declaration
         // readers. The phase refines this one private operation, not its kind.
         if (operation.phase === 'admit') {
-            for (const field of ['launch', 'sessionMcpContext', 'mcpLaunchMaterial', 'systemToolResolutionId'] as const) {
+            for (const field of ['launch', 'sessionMcpContext', 'mcpLaunchMaterial', 'linuxUserSessionEnvironment', 'systemToolResolutionId'] as const) {
                 if (Object.prototype.hasOwnProperty.call(operation, field)) context.addIssue({
                     code: 'custom', path: [field], message: 'Admission accepts no launch material',
                 });

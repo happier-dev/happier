@@ -3,6 +3,7 @@ import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
 import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { RunnerDaemonPluginServiceOperationV1Schema, decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
@@ -153,9 +154,11 @@ describe('runner native launch authority', () => {
             let isolationEnabled = false;
             const agentIsolation = { read: () => ({ enabled: isolationEnabled,
                 status: { kind: 'unavailable' as const, code: 'launch_probe_failed' as const }, workspaceRoots: [root] }) };
+            let projectAssociated = true;
             const resolvedRelease = vi.fn();
             const nativeRun = vi.fn(async () => ({ exitCode: 0, stdout: 'KEEP=native\0NATIVE=ready\0' }));
             const prepareAgentNativeLaunch = vi.fn<HostAgentNativeLaunchPreparation>(async (_signal, cwd, environment) => {
+                if (!projectAssociated) return undefined;
                 expect(cwd).toBe(root);
                 expect(environment).toMatchObject({ KEEP: 'request', REMOVE: 'old' });
                 return { projectLaunch: { status: 'ready', reviewedEffectDigest: 'effect-current', toolchain: {
@@ -182,10 +185,14 @@ describe('runner native launch authority', () => {
                 normalizedModulePath: '/plugins/fixture/agent.js', loadMode: 'immutable-js',
             });
             const controller = new AbortController();
-            const runnerServices = await prepareRunnerDaemonPluginServices({
-                invocationId: 'native-launch', signal: controller.signal,
+            const openRunnerServices = (sessionId: string, environment: NodeJS.ProcessEnv) => runAddedHostedSession({
+                environment: { ...process.env, ...environment },
+                workingDirectory: root, end() {},
+            }, () => prepareRunnerDaemonPluginServices({
+                processOwner: { kind: 'session', sessionId },
+                invocationId: `native-launch-${sessionId}`, signal: controller.signal,
                 dispatch: async (operation, options) => {
-                    const result = await host.dispatch({ sessionId: 'session-1',
+                    const result = await host.dispatch({ sessionId,
                         runner: { pid: 123, processStartTimeMs: 1, processCommandHash: '4'.repeat(64), snapshotIdentity: 'snapshot-1' },
                         retainedAgent: binding, operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), signal: options?.signal });
                     AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: true, result });
@@ -195,10 +202,13 @@ describe('runner native launch authority', () => {
                     managedServices: unavailable.managedServices, machineProvisioners: unavailable.machineProvisioners,
                     exec: unavailable.exec, interactions: unavailable.interactions, targetedContributions: unavailable.targetedContributions,
                     composerContent: unavailable.composerContent, backgroundServices: unavailable.backgroundServices, deploymentSource: unavailable.deploymentSource },
+            }));
+            const runnerServices = await openRunnerServices('session-1', {
+                DBUS_SESSION_BUS_ADDRESS: 'unix:path=/runner/bus', XDG_RUNTIME_DIR: undefined,
             });
             try {
                 const request = { executable, cwd: root, env: { KEEP: 'request' }, args: ['-e',
-                    'process.stdout.write(JSON.stringify({keep:process.env.KEEP,native:process.env.NATIVE,remove:process.env.REMOVE}))'] };
+                    'process.stdout.write(JSON.stringify({keep:process.env.KEEP,native:process.env.NATIVE,remove:process.env.REMOVE,bus:process.env.DBUS_SESSION_BUS_ADDRESS,runtime:process.env.XDG_RUNTIME_DIR}))'] };
                 const forgedOptions = { signal: controller.signal, agentNativeLaunch: true };
                 const generic = await runnerServices.exec.run(request, forgedOptions);
                 expect(JSON.parse(new TextDecoder().decode(generic.stdout))).toEqual({ keep: 'request', remove: 'old' });
@@ -206,6 +216,28 @@ describe('runner native launch authority', () => {
                 const nativeLaunch = issueAgentNativeLaunchQualifierForHost(runnerServices.exec);
                 const native = await runnerServices.exec.run(request, { nativeLaunch });
                 expect(JSON.parse(new TextDecoder().decode(native.stdout))).toEqual({ keep: 'native', native: 'ready' });
+                projectAssociated = false;
+                const other = await openRunnerServices('session-2', {
+                    DBUS_SESSION_BUS_ADDRESS: 'unix:path=/other/bus', XDG_RUNTIME_DIR: '/other/runtime',
+                });
+                const [direct, resolved] = await Promise.all([
+                    runnerServices.exec.run(request, { nativeLaunch }),
+                    authorizeResolvedAgentNativeExecLaunchForHost(other.exec, {
+                        command: process.execPath, args: [], cwd: root, env: {}, release() {},
+                    }, undefined, issueAgentNativeLaunchQualifierForHost(other.exec)),
+                ]);
+                try {
+                    expect(resolved.env.DBUS_SESSION_BUS_ADDRESS).toBe(process.platform === 'linux' ? 'unix:path=/other/bus' : undefined);
+                    expect(resolved.env.XDG_RUNTIME_DIR).toBe(process.platform === 'linux' ? '/other/runtime' : undefined);
+                } finally {
+                    await resolved.release();
+                }
+                expect(direct.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
+                expect(JSON.parse(new TextDecoder().decode(direct.stdout))).toEqual({
+                    keep: 'request', remove: 'old',
+                    ...(process.platform === 'linux' ? { bus: 'unix:path=/runner/bus' } : {}),
+                });
+                projectAssociated = true;
                 const release = vi.fn();
                 // Binary launch input is valid above the generic response's former base64 string ceiling.
                 const providerInput = new Uint8Array(50_000).fill(7);

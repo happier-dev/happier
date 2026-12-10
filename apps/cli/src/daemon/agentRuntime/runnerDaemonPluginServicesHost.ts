@@ -3035,6 +3035,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         sessionMcpContext: operation.sessionMcpContext,
                         mcpLaunchMaterial: operation.mcpLaunchMaterial,
                         agentLaunchKind: operation.agentLaunchKind,
+                        linuxUserSessionEnvironment: operation.linuxUserSessionEnvironment,
                         assertCurrent() { requireInvocation(sessionId, runner, retainedAgent, operation, dispatchInput); },
                     });
                 } else {
@@ -3084,6 +3085,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                                 finiteRun ? agentIsolation : undefined) } : {}),
                             ...(prepareAgentNativeLaunch ? { prepareAgentNativeLaunch } : {}),
                             agentIsolation: agentIsolation ?? null,
+                            linuxUserSessionEnvironment: operation.linuxUserSessionEnvironment,
                         },
                     );
                 }
