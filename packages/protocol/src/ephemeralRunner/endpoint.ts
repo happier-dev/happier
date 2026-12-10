@@ -9,8 +9,11 @@ import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '../cr
 import { isValidBoxBundlePublicKey } from '../crypto/boxPublicKeyValidation.js';
 import { StoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnvelope.js';
 import { ABSOLUTE_WORKSPACE_PATH_MAX_LENGTH, AbsoluteWorkspacePathSchema } from '../workspaces/locationSchema.js';
-import { MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
-import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '../machines/identity/installationIdentity.js';
+import {
+  MachineInstallationProofV1Schema,
+  MachineInstallationXWingPublicKeySchema,
+  verifyBasicMachineInstallationProof,
+} from '../machines/identity/installationKeySchemas.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import {
   RunnerActivationBindingV1Schema,
@@ -73,7 +76,7 @@ export function verifyRunnerClaimV1(params: Readonly<{
   )) return null;
 
   const installation = claim.data.payload.installation;
-  if (!verifyMachineInstallationProof({
+  if (!verifyBasicMachineInstallationProof({
     payload: {
       version: 1,
       installationId: installation.installationId,

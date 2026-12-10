@@ -1,48 +1,50 @@
-import { z } from 'zod';
-import { OrganizationPolicyV1Schema, OrganizationPolicySourceSchema, OrganizationPolicyLimitsV3Schema, ORGANIZATION_POLICY_LOCKED_FIELDS, getOrganizationPolicyDisplaySupportUrl, getOrganizationPolicyLimits, getOrganizationPolicyLockedFields, getOrganizationPolicySessionDefaults, projectOrganizationPolicyDiagnostic, type OrganizationPolicyLoadResult } from './organizationPolicyV1.js';
+import { lazyZodSchema } from "../lazyZodSchema.js";
+import { z } from "../zodRuntimePolicy.js";
+import { OrganizationPolicyV1Schema, OrganizationPolicySourceSchema, OrganizationPolicyLimitsV3Schema, ORGANIZATION_POLICY_LOCKED_FIELDS, getOrganizationPolicyDisplaySupportUrl, getOrganizationPolicyLimits, getOrganizationPolicyLockedFields, getOrganizationPolicySessionDefaults, projectOrganizationPolicyDiagnostic, type OrganizationPolicyLoadResult } from "./organizationPolicyV1.js";
 
-const sourceSchema = OrganizationPolicySourceSchema.extend({
-  kind: OrganizationPolicySourceSchema.shape.kind.or(z.literal('draft')),
-});
-const endpointSchema = z.object({ origin: z.string(), locked: z.boolean() }).strict();
-export const OrganizationPolicyDiagnosticSchema = z.object({ path: z.string(), issueCode: z.string() }).strict();
-export const OrganizationPolicyProjectionSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('absent') }).strict(),
-  z.object({
-    status: z.literal('invalid'),
-    source: sourceSchema.optional(),
+const sourceSchema = lazyZodSchema(() => z.strictObject({
+  ...OrganizationPolicySourceSchema.shape,
+  kind: z.union([OrganizationPolicySourceSchema.shape.kind, z.literal("draft")]),
+}));
+const endpointSchema = lazyZodSchema(() => z.strictObject({ origin: z.string(), locked: z.boolean() }));
+export const OrganizationPolicyDiagnosticSchema = lazyZodSchema(() => z.strictObject({ path: z.string(), issueCode: z.string() }));
+export const OrganizationPolicyProjectionSchema = lazyZodSchema(() => z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("absent") }),
+  z.strictObject({
+    status: z.literal("invalid"),
+    source: z.optional(sourceSchema),
     error: OrganizationPolicyDiagnosticSchema,
-  }).strict(),
-  z.object({
-    status: z.literal('loaded'),
-    source: sourceSchema.optional(),
-    policy: z.object({
+  }),
+  z.strictObject({
+    status: z.literal("loaded"),
+    source: z.optional(sourceSchema),
+    policy: z.strictObject({
       schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]),
       organization: z.string(),
-      supportUrl: z.string().optional(),
+      supportUrl: z.optional(z.string()),
       features: OrganizationPolicyV1Schema.shape.features,
-      accountService: endpointSchema.optional(),
-      home: endpointSchema.optional(),
+      accountService: z.optional(endpointSchema),
+      home: z.optional(endpointSchema),
       personalHome: OrganizationPolicyV1Schema.shape.personalHome,
-      relays: z.object({
-        policy: OrganizationPolicyV1Schema.shape.relays.unwrap().shape.policy,
-        urlCount: z.number().int().nonnegative(),
-      }).strict().optional(),
-      sessionDefaults: z.object({ locked: z.boolean(), fields: z.array(z.string()) }).strict().optional(),
-      limits: OrganizationPolicyLimitsV3Schema.optional(),
+      relays: z.optional(z.strictObject({
+        policy: OrganizationPolicyV1Schema.shape.relays._zod.def.innerType.shape.policy,
+        urlCount: z.number().check(z.int(), z.nonnegative()),
+      })),
+      sessionDefaults: z.optional(z.strictObject({ locked: z.boolean(), fields: z.array(z.string()) })),
+      limits: z.optional(OrganizationPolicyLimitsV3Schema),
       lockedFields: z.array(z.enum(ORGANIZATION_POLICY_LOCKED_FIELDS)),
-    }).strict(),
-  }).strict(),
-]);
+    }),
+  }),
+]));
 export type OrganizationPolicyProjection = z.infer<typeof OrganizationPolicyProjectionSchema>;
 
 /** Project schema facts and endpoint origins without exposing raw input or paths. */
 export function projectOrganizationPolicy(result: OrganizationPolicyLoadResult, draft = false): OrganizationPolicyProjection {
-  if (result.status === 'absent') return result;
-  const source = draft ? { kind: 'draft' as const, shadowedFile: false } : result.source;
-  if (result.status === 'invalid') {
+  if (result.status === "absent") return result;
+  const source = draft ? { kind: "draft" as const, shadowedFile: false } : result.source;
+  if (result.status === "invalid") {
     return {
-      status: 'invalid', source,
+      status: "invalid", source,
       error: projectOrganizationPolicyDiagnostic(result.error),
     };
   }
@@ -51,7 +53,7 @@ export function projectOrganizationPolicy(result: OrganizationPolicyLoadResult, 
   const endpoint = (value: Readonly<{ url: string; locked: boolean }> | undefined) =>
     value && { origin: new URL(value.url).origin, locked: value.locked };
   return {
-    status: 'loaded', source,
+    status: "loaded", source,
     policy: {
       schemaVersion: policy.schemaVersion,
       organization: policy.organization,

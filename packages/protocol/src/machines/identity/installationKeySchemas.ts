@@ -4,7 +4,7 @@ import { decodeBase64 } from '../../crypto/base64.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../peer/mediation/strictBase64Url.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
-import { ED25519_PUBLIC_KEY_BYTES, ED25519_SECRET_KEY_BYTES, ED25519_SIGNATURE_BYTES, isValidEd25519PublicKey } from '../../crypto/ed25519.js';
+import { ED25519_PUBLIC_KEY_BYTES, ED25519_SECRET_KEY_BYTES, ED25519_SIGNATURE_BYTES, isValidEd25519PublicKey, verifyEd25519Signature } from '../../crypto/ed25519.js';
 import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../crypto/accountMlDsa65.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 
@@ -102,4 +102,72 @@ export type MachineInstallationProofV1 = z.infer<typeof MachineInstallationProof
 /** Content-safe identity of one installation key, as bound in private content that pins it. */
 export function computeMachineInstallationKeyFingerprintV1(installationPublicKey: Uint8Array): string {
     return computeCanonicalDomainSeparatedDigest('happier-machine-installation-key-fingerprint-v1', [installationPublicKey]);
+}
+
+export const MachineInstallationBasicProofPayloadV1Schema = lazyZodSchema(() => z.strictObject({
+    version: z.literal(1),
+    installationId: z.string().check(z.trim(), z.minLength(1)),
+    machineId: z.string().check(z.trim(), z.minLength(1)),
+    installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
+    accountId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
+export type MachineInstallationBasicProofPayloadV1 = z.infer<typeof MachineInstallationBasicProofPayloadV1Schema>;
+
+/** Single canonical installation-proof Ed25519 verification boundary shared by base and extended proof payloads. */
+export function verifyMachineInstallationProofBytes(params: Readonly<{
+    buildPayloadBytes: () => Uint8Array;
+    proof: MachineInstallationProofV1;
+    publicKey: string | Uint8Array;
+}>): boolean {
+    const proof = MachineInstallationProofV1Schema.safeParse(params.proof);
+    if (!proof.success) return false;
+
+    let publicKeyBytes: Uint8Array;
+    let signatureBytes: Uint8Array;
+    try {
+        publicKeyBytes = typeof params.publicKey === 'string'
+            ? decodeBase64(MachineInstallationPublicKeySchema.parse(params.publicKey), 'base64url')
+            : params.publicKey;
+        signatureBytes = decodeBase64(proof.data.signature, 'base64url');
+    } catch {
+        return false;
+    }
+
+    if (publicKeyBytes.length !== ED25519_PUBLIC_KEY_BYTES) return false;
+    if (signatureBytes.length !== ED25519_SIGNATURE_BYTES) return false;
+
+    try {
+        return verifyEd25519Signature(
+            params.buildPayloadBytes(),
+            signatureBytes,
+            publicKeyBytes,
+        );
+    } catch {
+        return false;
+    }
+}
+
+export function buildBasicMachineInstallationProofPayloadBytes(
+    payload: MachineInstallationBasicProofPayloadV1,
+): Uint8Array {
+    const normalized = MachineInstallationBasicProofPayloadV1Schema.parse(payload);
+    return new TextEncoder().encode(JSON.stringify({
+        version: normalized.version,
+        installationId: normalized.installationId,
+        machineId: normalized.machineId,
+        ...(normalized.installationXWingPublicKey ? { installationXWingPublicKey: normalized.installationXWingPublicKey } : {}),
+        ...(normalized.accountId ? { accountId: normalized.accountId } : null),
+    }));
+}
+
+export function verifyBasicMachineInstallationProof(params: Readonly<{
+    payload: MachineInstallationBasicProofPayloadV1;
+    proof: MachineInstallationProofV1;
+    publicKey: string | Uint8Array;
+}>): boolean {
+    return verifyMachineInstallationProofBytes({
+        buildPayloadBytes: () => buildBasicMachineInstallationProofPayloadBytes(params.payload),
+        proof: params.proof,
+        publicKey: params.publicKey,
+    });
 }

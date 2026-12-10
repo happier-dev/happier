@@ -5,16 +5,14 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import {
-    ED25519_PUBLIC_KEY_BYTES,
     ED25519_SECRET_KEY_BYTES,
-    ED25519_SIGNATURE_BYTES,
     signEd25519Message,
-    verifyEd25519Signature,
 } from '../../crypto/ed25519.js';
 import { MachineReplacementReasonSchema } from './machineReplacement.js';
 import { MachineLiveStreamSourceAdmissionBindingV1Schema, type MachineLiveStreamSourceAdmissionBindingV1 } from '../peer/mediation/stream/sourceAdmissionV1.js';
 import { MachineInstallationPublicKeySchema, MachineInstallationPrivateKeySchema,
-    MachineInstallationProofV1Schema, MachineInstallationXWingPublicKeySchema, type MachineInstallationProofV1, validateBase64UrlEncodedBytes } from './installationKeySchemas.js';
+    MachineInstallationXWingPublicKeySchema, type MachineInstallationProofV1, validateBase64UrlEncodedBytes,
+    verifyMachineInstallationProofBytes } from './installationKeySchemas.js';
 export { MachineInstallationPublicKeySchema, MachineInstallationPrivateKeySchema, MachineInstallationProofSignatureSchema,
     MachineInstallationProofV1Schema, type MachineInstallationProofV1,
     MachineInstallationPublicIdentityV1Schema, type MachineInstallationPublicIdentityV1 } from './installationKeySchemas.js';
@@ -460,30 +458,9 @@ export function verifyMachineInstallationProof(params: Readonly<{
     proof: MachineInstallationProofV1;
     publicKey: string | Uint8Array;
 }>): boolean {
-    const proof = MachineInstallationProofV1Schema.safeParse(params.proof);
-    if (!proof.success) return false;
-
-    let publicKeyBytes: Uint8Array;
-    let signatureBytes: Uint8Array;
-    try {
-        publicKeyBytes = typeof params.publicKey === 'string'
-            ? decodeBase64(MachineInstallationPublicKeySchema.parse(params.publicKey), 'base64url')
-            : params.publicKey;
-        signatureBytes = decodeBase64(proof.data.signature, 'base64url');
-    } catch {
-        return false;
-    }
-
-    if (publicKeyBytes.length !== ED25519_PUBLIC_KEY_BYTES) return false;
-    if (signatureBytes.length !== ED25519_SIGNATURE_BYTES) return false;
-
-    try {
-        return verifyEd25519Signature(
-            buildMachineInstallationProofPayloadBytes(params.payload),
-            signatureBytes,
-            publicKeyBytes,
-        );
-    } catch {
-        return false;
-    }
+    return verifyMachineInstallationProofBytes({
+        buildPayloadBytes: () => buildMachineInstallationProofPayloadBytes(params.payload),
+        proof: params.proof,
+        publicKey: params.publicKey,
+    });
 }

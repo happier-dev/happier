@@ -2,15 +2,17 @@ import type { core } from 'zod/mini';
 import { readRecord, hasOwn, isRecord } from '../../inputs/inputRecords.js';
 import { ActionOperationAcceptedResultSchema, readActionAutomationNoticesV1, withActionAutomationNoticesV1,
   projectActionExecuteFailure } from '../actionExecutionResult.js';
-import { getActionSpec } from '../actionSpecs.js';
+import { readCachedActionSpec } from '../actionSpecNormalization.js';
+import type { ActionSpec } from '../specs/definition.js';
 import { OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
-import { ExecutionRunSendResponseSchema, ExecutionRunStopResponseSchema } from '../../execution/runs/responseSchemas.js';
 import type { ActionExecuteResult } from './types.js';
-import { readActionFailureEnvelope, readFailureEnvelopeDetails, readMachineActionRpcResult } from './actionFailureEnvelope.js';
+import { readActionFailureEnvelope, readMachineActionRpcResult } from './actionFailureEnvelope.js';
 import { type ActionId } from '../actionIds.js';
-import { ExecutionRunActionResponseSchema, ExecutionRunEnsureOrStartResponseSchema, ExecutionRunEnsureResponseSchema } from '../../execution/runs/index.js';
-import { ExecutionRunTurnStreamCancelResponseSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartResponseSchema } from '../../execution/runs/streaming.js';
-import { ExecutionRunCancelTurnResponseSchema } from '../../execution/runs/cancelTurn.js';
+import {
+  ExecutionRunActionResponseSchema,
+  ExecutionRunEnsureOrStartResponseSchema,
+  ExecutionRunEnsureResponseSchema,
+} from '../../execution/runs/runPrimitives.js';
 import { SessionSpawnNewResultV1Schema, projectSessionSpawnNewActionResultV1, projectSessionSpawnNewRefusalFailureV1 } from '../../sessions/creation/sessionSpawnNewResultV1.js';
 
 import { readActionOutputDiagnostic, invalidActionOutputFailure } from './actionFailureDiagnostic.js';
@@ -19,6 +21,43 @@ import { readCarriedActionFailureCause } from './normalizeActionExecutorThrownEr
 export { normalizeActionExecutorThrownError } from './normalizeActionExecutorThrownError.js';
 export { readActionOutputDiagnostic, invalidActionOutputFailure, withActionFailureDiagnostic, carryActionFailureDiagnostic } from './actionFailureDiagnostic.js';
 export type { ActionOutputDiagnostic, ActionFailureDiagnosticInput } from './actionFailureDiagnostic.js';
+
+type ActionSpecsSyncModule = Readonly<{ getActionSpec: (actionId: ActionId) => ActionSpec }>;
+let cachedActionSpecsModule: ActionSpecsSyncModule | undefined;
+
+function loadActionSpecsModuleSync(): ActionSpecsSyncModule {
+  if (cachedActionSpecsModule) return cachedActionSpecsModule;
+  const nodeModule = typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function'
+    ? process.getBuiltinModule('node:module') as Readonly<{
+      createRequire: (url: string | URL) => (id: string) => ActionSpecsSyncModule;
+    }> | undefined
+    : undefined;
+  if (nodeModule) {
+    const req = nodeModule.createRequire(import.meta.url);
+    try {
+      cachedActionSpecsModule = req('../actionSpecs.js');
+      return cachedActionSpecsModule;
+    } catch {
+      // Source-mode test runners (Vitest/tsx) resolve .ts via runtime require or built dist.
+    }
+    if (typeof require === 'function') {
+      try {
+        const dynamicRequire = require;
+        cachedActionSpecsModule = dynamicRequire('../actionSpecs.js') as ActionSpecsSyncModule;
+        return cachedActionSpecsModule;
+      } catch {
+        // Fall through to built dist lookup.
+      }
+    }
+    cachedActionSpecsModule = req('../../../dist/actions/actionSpecs.js');
+    return cachedActionSpecsModule;
+  }
+  throw new Error('ActionSpec catalog was not loaded before synchronous result settlement');
+}
+
+function resolveActionSpecSync(actionId: ActionId): ActionSpec {
+  return readCachedActionSpec(actionId) ?? loadActionSpecsModuleSync().getActionSpec(actionId);
+}
 
 export function isDeferredApprovalResult(result: ActionExecuteResult): boolean {
   return result.ok && isRecord(result.result) && result.result.kind === 'approval_request_created';
@@ -61,7 +100,7 @@ export function settleActionOutput(actionId: ActionId, result: ActionExecuteResu
   };
   if (!result.ok) return withCredentialUses(result);
   if (isDeferredApprovalResult(result)) return result;
-  const spec = getActionSpec(actionId);
+  const spec = resolveActionSpecSync(actionId);
   if (spec.operation) {
     const accepted = ActionOperationAcceptedResultSchema.safeParse(result.result);
     if (accepted.success) return withCredentialUses({ ok: true, result: accepted.data });
@@ -116,24 +155,20 @@ export function completeExecutionRunServiceActionResult(actionId: ActionId, resu
   if (record.ok === true && hasOwn(record, 'data')) {
     const data = record.data;
     switch (actionId) {
-      case 'execution.run.send':
-        return completeActionResult(ExecutionRunSendResponseSchema.parse({ ok: true, ...readRecord(data) }));
       case 'execution.run.ensure':
         return completeActionResult(ExecutionRunEnsureResponseSchema.parse({ ok: true, ...readRecord(data) }));
       case 'execution.run.ensure_or_start':
         return completeActionResult(ExecutionRunEnsureOrStartResponseSchema.parse({ ok: true, ...readRecord(data) }));
-      case 'execution.run.stream.start':
-        return completeActionResult(ExecutionRunTurnStreamStartResponseSchema.parse(data));
-      case 'execution.run.stream.read':
-        return completeActionResult(ExecutionRunTurnStreamReadResponseSchema.parse(data));
-      case 'execution.run.stream.cancel':
-        return completeActionResult(ExecutionRunTurnStreamCancelResponseSchema.parse({ ok: true, ...readRecord(data) }));
-      case 'execution.run.stop':
-        return completeActionResult(ExecutionRunStopResponseSchema.parse({ ok: true, ...readRecord(data) }));
-      case 'execution.run.cancel_turn':
-        return completeActionResult(ExecutionRunCancelTurnResponseSchema.parse({ ok: true, ...readRecord(data) }));
       case 'execution.run.action':
         return completeActionResult(ExecutionRunActionResponseSchema.parse({ ok: true, ...readRecord(data) }));
+      case 'execution.run.stream.start':
+      case 'execution.run.stream.read':
+        return completeActionResult(resolveActionSpecSync(actionId).outputSchema!.parse(data));
+      case 'execution.run.send':
+      case 'execution.run.stream.cancel':
+      case 'execution.run.stop':
+      case 'execution.run.cancel_turn':
+        return completeActionResult(resolveActionSpecSync(actionId).outputSchema!.parse({ ok: true, ...readRecord(data) }));
       default:
         return completeActionResult(data);
     }

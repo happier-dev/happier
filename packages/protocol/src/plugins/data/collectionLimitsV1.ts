@@ -76,3 +76,4 @@ export const PLUGIN_COLLECTION_SCHEMA_VERSION_MAX = 2_147_483_647;
  * `collection_revision_exhausted` result instead of overflowing.
  */
 export const PLUGIN_COLLECTION_REVISION_MAX = 2_147_483_647;
+export const PLUGIN_COLLECTION_INDEX_SORT_KEY_MAX_BYTES_V1 = 2_318;

@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { NativePermissionChoicesV1Schema } from '../../sessions/permissions/nativeChoicesV1.js';
+import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
 
 /** Display-only proof of supported instruction delivery; Home is the portable identity. */
 export const ExecutionRunPreparedInstructionsForSchema = lazyZodSchema(() => z.strictObject({
@@ -137,3 +138,23 @@ export function readExecutionRunAttentionRequestIds(attention: Readonly<{
   if (type === 'decision') return attention.questionRequestIds ?? [];
   return attention.questionRequestIds ? attention.requestIds.filter(id => !attention.questionRequestIds?.includes(id)) : attention.requestIds;
 }
+
+export const ExecutionRunEnsureResponseSchema = lazyZodSchema(() => z.union([
+  z.looseObject({ ok: z.literal(true), actionInvocation: z.optional(ExternalActionRequesterInvocationV1Schema) }),
+  z.looseObject({ ok: z.literal(false), error: z.string().check(z.minLength(1)), errorCode: z.optional(z.string().check(z.minLength(1))) }),
+]));
+export type ExecutionRunEnsureResponse = z.infer<typeof ExecutionRunEnsureResponseSchema>;
+
+export const ExecutionRunEnsureOrStartResponseSchema = lazyZodSchema(() => z.union([
+  z.looseObject({ ok: z.literal(true), runId: z.string().check(z.minLength(1)), created: z.boolean(),
+    preparedInstructionsFor: z.optional(ExecutionRunPreparedInstructionsForSchema),
+    actionInvocation: z.optional(ExternalActionRequesterInvocationV1Schema) }),
+  z.looseObject({ ok: z.literal(false), error: z.string().check(z.minLength(1)), errorCode: z.optional(z.string().check(z.minLength(1))) }),
+]));
+export type ExecutionRunEnsureOrStartResponse = z.infer<typeof ExecutionRunEnsureOrStartResponseSchema>;
+
+export const ExecutionRunActionResponseSchema = lazyZodSchema(() => z.looseObject({
+  ok: z.boolean(),
+  updatedToolResult: z.optional(z.unknown()),
+}));
+export type ExecutionRunActionResponse = z.infer<typeof ExecutionRunActionResponseSchema>;

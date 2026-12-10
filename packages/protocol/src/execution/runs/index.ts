@@ -262,11 +262,14 @@ export const ExecutionRunEnsureRequestSchema = lazyZodSchema(() => z.looseObject
 }));
 export type ExecutionRunEnsureRequest = z.infer<typeof ExecutionRunEnsureRequestSchema>;
 
-export const ExecutionRunEnsureResponseSchema = lazyZodSchema(() => z.union([
-  z.looseObject({ ok: z.literal(true), actionInvocation: z.optional(ExternalActionRequesterInvocationV1Schema) }),
-  z.looseObject({ ok: z.literal(false), error: z.string().check(z.minLength(1)), errorCode: z.optional(z.string().check(z.minLength(1))) }),
-]));
-export type ExecutionRunEnsureResponse = z.infer<typeof ExecutionRunEnsureResponseSchema>;
+export {
+  ExecutionRunEnsureResponseSchema,
+  type ExecutionRunEnsureResponse,
+  ExecutionRunEnsureOrStartResponseSchema,
+  type ExecutionRunEnsureOrStartResponse,
+  ExecutionRunActionResponseSchema,
+  type ExecutionRunActionResponse,
+} from './runPrimitives.js';
 
 export const ExecutionRunEnsureOrStartRequestSchema = lazyZodSchema(() => z.looseObject({
   runId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
@@ -282,13 +285,7 @@ export const ExecutionRunEnsureOrStartRequestSchema = lazyZodSchema(() => z.loos
 })));
 export type ExecutionRunEnsureOrStartRequest = z.infer<typeof ExecutionRunEnsureOrStartRequestSchema>;
 
-export const ExecutionRunEnsureOrStartResponseSchema = lazyZodSchema(() => z.union([
-  z.looseObject({ ok: z.literal(true), runId: z.string().check(z.minLength(1)), created: z.boolean(),
-    preparedInstructionsFor: z.optional(ExecutionRunPreparedInstructionsForSchema),
-    actionInvocation: z.optional(ExternalActionRequesterInvocationV1Schema) }),
-  z.looseObject({ ok: z.literal(false), error: z.string().check(z.minLength(1)), errorCode: z.optional(z.string().check(z.minLength(1))) }),
-]));
-export type ExecutionRunEnsureOrStartResponse = z.infer<typeof ExecutionRunEnsureOrStartResponseSchema>;
+
 
 export const ExecutionRunActionRequestSchema = lazyZodSchema(() => z.looseObject({
   runId: z.string().check(z.minLength(1)),
@@ -308,10 +305,6 @@ export const ReviewFollowUpFailureCodeSchema = lazyZodSchema(() => z.enum([
 ]));
 export type ReviewFollowUpFailureCode = z.infer<typeof ReviewFollowUpFailureCodeSchema>;
 
-export const ExecutionRunActionResponseSchema = lazyZodSchema(() => z.looseObject({
-  ok: z.boolean(),
-  updatedToolResult: z.optional(z.unknown()),
-}));
-export type ExecutionRunActionResponse = z.infer<typeof ExecutionRunActionResponseSchema>;
+
 
 export * from './streaming.js';

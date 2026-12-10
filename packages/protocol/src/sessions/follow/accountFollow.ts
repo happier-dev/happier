@@ -12,6 +12,16 @@ import { FollowSourceRefV1Schema } from './sessionDeliveryMuteV1.js';
 import { ExecutionRunOutputRefV1Schema } from '../../reviews/reviewNarration.js';
 import { RunFollowOccurrenceV1Schema, ExecutionRunFollowOriginalV1Schema, WorkflowRunFollowOriginalV1Schema } from './sessionFollowInputV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import {
+  PersonalFollowOnceOccurrenceV1Schema,
+  resolvePersonalFollowOnceAttentionV1,
+  type PersonalFollowOnceOccurrenceV1,
+} from './sessionFollowFrontierV1.js';
+export {
+  PersonalFollowOnceOccurrenceV1Schema,
+  resolvePersonalFollowOnceAttentionV1,
+  type PersonalFollowOnceOccurrenceV1,
+};
 
 /** A convenience intent, independent of the persistent Follow and Voice choices. */
 export const PersonalFollowOnceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -91,17 +101,6 @@ export function matchesPersonalRunFollowOnceOccurrenceV1(input: Readonly<{
       || !baseline.original.permissionRequests.some(prior => sameStrictJsonValue(prior, request)));
 }
 
-/** Original source identity only; the content and resolution stay at the source. */
-export const PersonalFollowOnceOccurrenceV1Schema = lazyZodSchema(() => z.strictObject({
-  event: z.enum(['ready', 'failed', 'cancelled', 'permission_required', 'user_action_required', 'message']),
-  turnId: z.optional(TurnIdSchema),
-  requestId: z.optional(z.string().check(z.minLength(1))),
-  agentStateVersion: z.number().check(z.int(), z.minimum(0)),
-  wakeExit: z.optional(z.literal(true)),
-  transcriptSeq: z.optional(z.number().check(z.int(), z.minimum(0))),
-}));
-export type PersonalFollowOnceOccurrenceV1 = z.infer<typeof PersonalFollowOnceOccurrenceV1Schema>;
-
 export const PersistedPersonalFollowOnceV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [
   z.strictObject({ v: z.literal(1), state: z.literal('armed'), once: PersonalFollowOnceV1Schema, baseline: SessionFollowFrontierV1Schema }),
   z.strictObject({ v: z.literal(1), state: z.literal('fulfilled'), once: PersonalFollowOnceV1Schema, baseline: SessionFollowFrontierV1Schema,
@@ -112,7 +111,6 @@ export type PersistedPersonalFollowOnceV1 = z.infer<typeof PersistedPersonalFoll
 // These are exact intent/source identities, not presentation fields that a
 // retained document reader may discard while recovering a supported shape.
 defineStoredReadProjection(PersonalFollowOnceV1Schema, () => PersonalFollowOnceV1Schema);
-defineStoredReadProjection(PersonalFollowOnceOccurrenceV1Schema, () => PersonalFollowOnceOccurrenceV1Schema);
 defineStoredReadProjection(PersistedPersonalFollowOnceV1Schema, () => PersistedPersonalFollowOnceV1Schema);
 
 export function parsePersistedPersonalFollowOnceV1(value: string | null | undefined): PersistedPersonalFollowOnceV1 | null {
@@ -171,24 +169,6 @@ export function matchesPersonalFollowOnceOccurrenceV1(input: Readonly<{
   return (occurrence.event === 'permission_required' || occurrence.event === 'user_action_required')
     && Boolean(occurrence.requestId)
     && occurrence.agentStateVersion > baseline.agentStateVersion;
-}
-
-/**
- * Accepted one-shot attention is an exception for exactly this source reference,
- * never ongoing tracking. A question needs its real request owner's live-id
- * evidence; pending counts or a newer encrypted state version are insufficient.
- */
-export function resolvePersonalFollowOnceAttentionV1(input: Readonly<{
-  delivery: PersonalFollowOnceOccurrenceV1 | null | undefined;
-  currentRequestIds?: readonly string[];
-}>): 'ready_after_read' | 'failed' | 'permission_required' | 'user_action_required' | null {
-  const delivery = input.delivery;
-  if (!delivery) return null;
-  if (delivery.event === 'ready' || delivery.event === 'cancelled' && !delivery.wakeExit) return delivery.turnId ? 'ready_after_read' : null;
-  if (delivery.event === 'failed' || delivery.event === 'cancelled' && delivery.wakeExit) return delivery.turnId ? 'failed' : null;
-  if ((delivery.event === 'permission_required' || delivery.event === 'user_action_required')
-    && delivery.requestId && input.currentRequestIds?.includes(delivery.requestId)) return delivery.event;
-  return null;
 }
 
 /**

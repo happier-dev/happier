@@ -1,7 +1,12 @@
-import { z } from 'zod';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
 import { FEATURE_ID_ENUM } from '../features/featureIds.js';
 import { IrohEndpointDescriptorV1Schema } from '../connectivity/iroh/endpointDescriptorV1.js';
-import { BuildDefaultProfileFields } from './buildDefaultProfile.js';
+import {
+  BuildDefaultProfileAccountServiceFieldSchema,
+  BuildDefaultProfileHomeFieldSchema,
+  BuildDefaultProfilePersonalHomeFieldSchema,
+} from './buildDefaultProfile.js';
 import { createServerUrlComparableKey } from '../server/urls/serverUrlComparableKey.js';
 import { ManagedSessionDefaultsV1Schema } from '../teams/managedSessionDefaultsV1.js';
 import { AgentIdV1Schema } from '../agents/agentIdV1.js';
@@ -9,57 +14,71 @@ import { assertNonEscalatingPermissionMode } from '../actions/permissionPrivileg
 import type { AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import { SESSION_PERMISSION_MODES } from '../sessions/metadata/sessionPermissionModes.js';
 
-export const OrganizationPolicyV1Schema = z.object({
+export const OrganizationPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   schemaVersion: z.literal(1),
-  organization: z.string().trim().min(1),
-  supportUrl: z.string().url().refine((value) => {
+  organization: z.string().check(z.trim(), z.minLength(1)),
+  supportUrl: z.optional(z.url().check(z.refine((value) => {
     try {
       const url = new URL(value);
       return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password;
     } catch { return false; }
-  }).optional(),
-  features: z.object({ deny: z.array(z.enum(FEATURE_ID_ENUM)) }).strict().optional(),
-  accountService: BuildDefaultProfileFields.accountService.unwrap().extend({ locked: z.boolean() }).optional(),
-  home: BuildDefaultProfileFields.home.unwrap().omit({ webappUrl: true }).extend({ locked: z.boolean() }).optional(),
-  personalHome: BuildDefaultProfileFields.personalHome.unwrap().extend({ locked: z.boolean() }).optional(),
-  relays: z.object({
+  }))),
+  features: z.optional(z.strictObject({ deny: z.array(z.enum(FEATURE_ID_ENUM)) })),
+  accountService: z.optional(z.strictObject({
+    ...BuildDefaultProfileAccountServiceFieldSchema.shape,
+    locked: z.boolean(),
+  })),
+  home: z.optional(z.strictObject({
+    url: BuildDefaultProfileHomeFieldSchema.shape.url,
+    locked: z.boolean(),
+  })),
+  personalHome: z.optional(z.strictObject({
+    ...BuildDefaultProfilePersonalHomeFieldSchema.shape,
+    locked: z.boolean(),
+  })),
+  relays: z.optional(z.strictObject({
     policy: z.enum(['automatic', 'disabled']),
     urls: IrohEndpointDescriptorV1Schema.shape.relayUrls,
-  }).strict().refine((value) => value.policy !== 'disabled' || !value.urls?.length, { path: ['urls'] }).optional(),
-}).strict();
+  }).check(z.refine((value) => value.policy !== 'disabled' || !value.urls?.length, { path: ['urls'] }))),
+}));
 
 export type OrganizationPolicyV1 = Readonly<z.infer<typeof OrganizationPolicyV1Schema>>;
-const OrganizationPolicySessionDefaultsSchema = z.object({ values: ManagedSessionDefaultsV1Schema, locked: z.boolean() }).strict();
-export const OrganizationPolicyV2Schema = OrganizationPolicyV1Schema.extend({
+const OrganizationPolicySessionDefaultsSchema = lazyZodSchema(() => z.strictObject({
+  values: ManagedSessionDefaultsV1Schema,
+  locked: z.boolean(),
+}));
+export const OrganizationPolicyV2Schema = lazyZodSchema(() => z.strictObject({
+  ...OrganizationPolicyV1Schema.shape,
   schemaVersion: z.literal(2),
   sessionDefaults: OrganizationPolicySessionDefaultsSchema,
-});
+}));
 export type OrganizationPolicyV2 = Readonly<z.infer<typeof OrganizationPolicyV2Schema>>;
-export const OrganizationPolicyLimitsV3Schema = z.object({
-  allowedAgents: z.array(AgentIdV1Schema).optional(),
-  permissionCeiling: z.enum(SESSION_PERMISSION_MODES).optional(),
-}).strict();
+export const OrganizationPolicyLimitsV3Schema = lazyZodSchema(() => z.strictObject({
+  allowedAgents: z.optional(z.array(AgentIdV1Schema)),
+  permissionCeiling: z.optional(z.enum(SESSION_PERMISSION_MODES)),
+}));
 export type OrganizationPolicyLimitsV3 = Readonly<z.infer<typeof OrganizationPolicyLimitsV3Schema>>;
 
-export const OrganizationPolicyV3Schema = OrganizationPolicyV2Schema.extend({
+export const OrganizationPolicyV3Schema = lazyZodSchema(() => z.strictObject({
+  ...OrganizationPolicyV1Schema.shape,
   schemaVersion: z.literal(3),
-  sessionDefaults: OrganizationPolicySessionDefaultsSchema.optional(),
-  limits: OrganizationPolicyLimitsV3Schema.optional(),
-}).superRefine(({ sessionDefaults, limits }, ctx) => {
+  sessionDefaults: z.optional(OrganizationPolicySessionDefaultsSchema),
+  limits: z.optional(OrganizationPolicyLimitsV3Schema),
+}).check(z.superRefine(({ sessionDefaults, limits }, ctx) => {
   const ceiling = limits?.permissionCeiling;
   if (!sessionDefaults?.locked || ceiling === undefined) return;
   const defaults = Object.values(sessionDefaults.values.permissionModeByAgentTargetKey ?? {});
   if (defaults.some(requestedMode => !assertNonEscalatingPermissionMode({ requestedMode, callerMode: ceiling }).ok)) {
     ctx.addIssue({ code: 'custom', path: ['sessionDefaults', 'values', 'permissionModeByAgentTargetKey'], message: 'A locked permission default exceeds the ceiling' });
   }
-});
+})));
 export type OrganizationPolicyV3 = Readonly<z.infer<typeof OrganizationPolicyV3Schema>>;
-const OrganizationPolicySchema = z.discriminatedUnion('schemaVersion', [OrganizationPolicyV1Schema, OrganizationPolicyV2Schema, OrganizationPolicyV3Schema]);
+const OrganizationPolicySchema = lazyZodSchema(() => z.discriminatedUnion('schemaVersion', [OrganizationPolicyV1Schema, OrganizationPolicyV2Schema, OrganizationPolicyV3Schema]));
 export type OrganizationPolicy = Readonly<z.infer<typeof OrganizationPolicySchema>>;
-export const OrganizationPolicySourceSchema = z.object({
+export const OrganizationPolicySourceSchema = lazyZodSchema(() => z.strictObject({
   kind: z.enum(['file', 'macos_managed']),
   shadowedFile: z.boolean(),
-}).strict();
+}));
 export type OrganizationPolicySource = Readonly<z.infer<typeof OrganizationPolicySourceSchema>>;
 export type OrganizationPolicyReadError = Readonly<{ path: string; code: string }>;
 /** Disclosure uses schema paths only. Local operator diagnostics can keep native paths. */

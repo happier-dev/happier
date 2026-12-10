@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 
 import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
 import { isProjectedSessionStalledV1 } from '../awareness/runtime.js';
@@ -202,4 +202,35 @@ export function isSessionFollowConsumptionWithinCurrentV1(input: Readonly<{
     && consumed.transcriptSeq <= current.transcriptSeq
     && consumed.readyEventSeq <= current.readyEventSeq
     && consumed.agentStateVersion <= current.agentStateVersion;
+}
+
+/** Original source identity only; the content and resolution stay at the source. */
+export const PersonalFollowOnceOccurrenceV1Schema = lazyZodSchema(() => z.strictObject({
+  event: z.enum(['ready', 'failed', 'cancelled', 'permission_required', 'user_action_required', 'message']),
+  turnId: z.optional(TurnIdSchema),
+  requestId: z.optional(z.string().check(z.minLength(1))),
+  agentStateVersion: z.number().check(z.int(), z.minimum(0)),
+  wakeExit: z.optional(z.literal(true)),
+  transcriptSeq: z.optional(z.number().check(z.int(), z.minimum(0))),
+}));
+export type PersonalFollowOnceOccurrenceV1 = z.infer<typeof PersonalFollowOnceOccurrenceV1Schema>;
+
+defineStoredReadProjection(PersonalFollowOnceOccurrenceV1Schema, () => PersonalFollowOnceOccurrenceV1Schema);
+
+/**
+ * Accepted one-shot attention is an exception for exactly this source reference,
+ * never ongoing tracking. A question needs its real request owner's live-id
+ * evidence; pending counts or a newer encrypted state version are insufficient.
+ */
+export function resolvePersonalFollowOnceAttentionV1(input: Readonly<{
+  delivery: PersonalFollowOnceOccurrenceV1 | null | undefined;
+  currentRequestIds?: readonly string[];
+}>): 'ready_after_read' | 'failed' | 'permission_required' | 'user_action_required' | null {
+  const delivery = input.delivery;
+  if (!delivery) return null;
+  if (delivery.event === 'ready' || delivery.event === 'cancelled' && !delivery.wakeExit) return delivery.turnId ? 'ready_after_read' : null;
+  if (delivery.event === 'failed' || delivery.event === 'cancelled' && delivery.wakeExit) return delivery.turnId ? 'failed' : null;
+  if ((delivery.event === 'permission_required' || delivery.event === 'user_action_required')
+    && delivery.requestId && input.currentRequestIds?.includes(delivery.requestId)) return delivery.event;
+  return null;
 }
