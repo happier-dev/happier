@@ -4353,6 +4353,7 @@
 | `./sessions/work-state` | `resolveSessionWorkStatePrimaryItemId` | value | any |
 | `./settings` | `PLUGIN_ACCOUNT_SETTINGS_LIMITS_V1` | value | any |
 | `./settings` | `PluginSettingFieldIdV2` | type | any |
+| `./settings` | `PluginSettingFieldSchemaV2` | type | any |
 | `./settings` | `PluginSettingFieldSchemaV2Schema` | value | any |
 | `./settings` | `PluginSettingsActionDeclaration` | type | any |
 | `./settings` | `PluginSettingsActionInput` | type | any |

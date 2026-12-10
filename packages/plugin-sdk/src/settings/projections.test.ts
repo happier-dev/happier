@@ -33,7 +33,6 @@ import type {
     PluginSettingsActionResult,
     PluginSettingsActionRuntime,
     PluginSettingFieldIdV2,
-    PluginSettingFieldSchemaV2,
     PluginSettingsContribution,
     SettingDescriptor,
     SettingField,
@@ -44,6 +43,7 @@ import type {
     SettingsSnapshot,
     SettingsService,
 } from './projections.js';
+import type { PluginSettingFieldSchemaV2 } from './index.public.js';
 import { PLUGIN_ACCOUNT_SETTINGS_LIMITS_V1 } from './projections.js';
 
 const SETTINGS_EXPORTS = [
@@ -110,11 +110,11 @@ describe('Settings package-local projection', () => {
             .toBe(canonicalPluginAccountSettingsLimitsV1);
     }, 120_000);
 
-    it('keeps Protocol-only setting field schemas out of the public author export inventory', () => {
+    it('exposes the setting field schema type through the public author entry', () => {
         const program = createSdkProgram();
         const publicExports = moduleExportNames(program, 'src/settings/index.public.ts');
 
-        expect(publicExports).not.toContain('PluginSettingFieldSchemaV2');
+        expect(publicExports).toContain('PluginSettingFieldSchemaV2');
         expect(publicExports).toContain('PluginSettingsContribution');
         expect(publicExports).toContain('SettingField');
     }, 120_000);
