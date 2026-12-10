@@ -37,8 +37,7 @@ import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { paintMarks } from '../engines/marks-r11.js';
 import { pickerOrbitHTML } from '../engines/machine-picker.js';
 import { workerPoolHTML, mountWorkerPool } from '../engines/worker-pool.js';
-import { toolsHubHTML, mountToolsHub, wireStage, armTabKeys, srcColHTML, TOOLS_HUB_CSS } from '../engines/tools-hub.js';
-import { codeModeHTML, mountCodeMode } from '../engines/code-mode.js';
+import { wireStage, armTabKeys, srcColHTML, TOOLS_HUB_CSS } from '../engines/tools-hub.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
 import { reserveHTML } from '../engines/reserve.js';
 
@@ -219,10 +218,8 @@ export function mountSwitch(sec) {
   new IntersectionObserver(([e]) => { visible = e.isIntersecting; if (visible) tick(); else { clearTimeout(auto); clearTimeout(press); } }, { threshold: 0.35 }).observe(q('.sw__stage'));
 }
 
-/* ── MCP servers & Skills, configured once (#tools-skills): engines/tools-hub.js, shared with /features/plugins. ──────── */
-
 /* ── Model providers, connected once (#providers-hub) ──────────────────────────────────────────────────────────────────
-   The #tools-skills stage and wires (.ts, wireStage, engines/tools-hub.js): four kinds of model provider on the left, the Happier Router in the
+   The tools hub's stage and wires (.ts, wireStage, engines/tools-hub.js, as /features/plugins#configure-once draws them): four kinds of model provider on the left, the Happier Router in the
    middle, the agents that run through it on the right. Switching kind swaps the providers and sends a pulse down every
    wire. Copy: r11/copy/agents.md §8, verbatim. Providers with a dotted brand mark use it; the rest use a dot icon. */
 const PH = {
@@ -1012,7 +1009,7 @@ export default {
         { icon: 'terminal', href: '#terminal-mirror', title: 'Start in the terminal, steer from your phone', text: 'Run happier claude or happier codex, or attach to a running session.' },
         // Delegate
         { icon: 'subagents', href: '#subagents-vs-sessions', title: 'Cross-engine subagents', text: 'Claude Code runs a Codex, Antigravity or OpenCode subagent inside the same session.' },
-        { icon: 'terminal', href: '#code-mode', title: 'Code Mode', text: 'Your agent chains MCP tools and Happier Actions in one script instead of many round-trips.' },
+        { icon: 'terminal', href: '/features/plugins#code-mode', title: 'Code Mode', text: 'Your agent chains MCP tools and Happier Actions in one script instead of many round-trips.' },
         { icon: 'machines', href: '#sync-and-workers', title: 'Workspace sync & remote command pools', text: 'Sync your repo across machines and offload heavy tests, typechecks, builds, and searches to a pool of worker machines.' },
         { icon: 'plan', href: '#orchestrate', title: 'Approve the plan first', text: 'Nothing runs until you approve the task list.' },
         { icon: 'chat', href: '#session-tools', title: 'Message many sessions at once', text: 'Send one follow-up to dozens of sessions and retry any that failed.' },
@@ -1020,7 +1017,7 @@ export default {
         // Context
         { icon: 'capture', href: '#capture', title: 'Capture and annotate your screen', text: 'Mark up a window and send it straight to the agent.' },
         { icon: 'bookmark', href: '#session-tools', title: 'Attach files, Skills and templates', text: 'Type @, $ or / in the composer to add exactly the context you need.' },
-        { icon: 'server', href: '#tools-skills', title: 'MCP servers and Skills, set up once', text: 'Set up MCP tools once. Choose where they run, which compatible sessions get them, and what each tool may do.' },
+        { icon: 'server', href: '/features/plugins#configure-once', title: 'MCP servers and Skills, set up once', text: 'Set up MCP tools once. Choose where they run, which compatible sessions get them, and what each tool may do.' },
         // Control
         { icon: 'lock', href: '#session-tools', title: 'Permission modes', text: 'Choose how much an agent may do without asking you.' },
         { icon: 'clock', href: '#undo', title: 'Checkpoints and rollback', text: 'Undo code changes or rewind a turn in one click.' },
@@ -1031,7 +1028,6 @@ export default {
         // Reach
         { icon: 'bell', href: '#attention-routing', title: 'Notifications when you’re needed', text: 'Hear from an agent only when it finishes, asks or needs approval.' },
         { icon: 'devices', href: '#steer', title: 'Desktop notch and Live Activities', text: 'Approve and reply without switching windows.' },
-        { icon: 'voice', href: '#everything-else', title: 'Voice, search and sharing', text: 'Talk to your agents, find any past session and invite a teammate.' },
       ],
     },
 
@@ -1062,16 +1058,6 @@ export default {
       lede: 'Ask in your thread or press + in Work to run any engine as a subagent on the same machine, with its own model and account. Watch and steer it live while its result lands back in the thread, or start a separate Session that messages you back.',
       html: subagentsHTML(),
       mount: mountSubagents,
-    },
-
-    {
-      type: 'custom',
-      id: 'code-mode',
-      eyebrow: 'CODE MODE',
-      title: 'Six tool round-trips become one script your agent&nbsp;writes.',
-      lede: 'With Code Mode, your coding agent chains MCP tools and Happier Actions in one short script and reads back only the answer. Fewer model turns, far less raw JSON in context, and the same approvals.',
-      html: codeModeHTML({ more: true }),
-      mount: mountCodeMode,
     },
 
     {
@@ -1238,20 +1224,10 @@ export default {
     },
 
     {
-      type: 'custom',
-      id: 'tools-skills',
-      eyebrow: 'CONFIGURE ONCE, USE EVERYWHERE',
-      title: 'Set up MCP tools once. Choose which sessions get&nbsp;them.',
-      lede: 'Set up MCP tools once. Choose where they run, which compatible sessions get them, and what each tool may do, or adopt what\'s already on your machines.',
-      html: toolsHubHTML(),
-      mount: mountToolsHub,
-    },
-
-    {
       type: 'tabs',
       id: 'session-tools',
       eyebrow: 'INSIDE EVERY SESSION',
-      title: 'Everything you need from first prompt to merged&nbsp;PR.',
+      title: 'From first prompt to merged&nbsp;PR.',
       lede: 'Pick a capability below to inspect how Happier handles diffs, attachments, bulk actions, permissions, and session sharing.',
       items: [
         { id: 'review-changes', label: 'Diffs & PRs', icon: 'review', pic: { r11: 'agents/review', size: DESK, crop: [1230, 220, 1560, 1480], alt: 'A walkthrough of a session’s changes: a diff of SettingsSheet.tsx, a Codex finding with Accept, Defer and Reject, and a draft line comment for the agent.' }, title: 'Review diffs, comment on lines, and open PRs.', text: 'Inspect changes by turn or session, leave line comments for your agent to fix, and open pull requests on GitHub, GitLab, Bitbucket, or Azure DevOps.',
@@ -1306,18 +1282,15 @@ export default {
     {
       type: 'extras',
       id: 'everything-else',
-      eyebrow: 'EVEN MORE BUILT IN',
-      title: 'Everything else you need when running agents all&nbsp;day.',
+      eyebrow: 'AROUND YOUR AGENTS',
+      title: 'The rest of Happier, one page&nbsp;away.',
       items: [
         { icon: 'review', href: '/features/reviews', title: 'Reviews and second opinions', text: 'Ask for a read-only second opinion, or run CodeRabbit, DeepSec, RoboRev and your own agents in rounds.' },
         { icon: 'workflow', href: '/features/workflows#in-session', title: 'Workflows, saved or one-off', text: 'Save Workflows for schedules and events, or let an agent run one on the fly inside the session.' },
-        { icon: 'sessions', href: '/features/sessions', title: 'Queue, steer and side questions', text: 'Keep talking while the agent works, ask on the side with /btw, and move a session to another machine.' },
         { icon: 'plan', href: '/features/boards', title: 'Session Board and Companion', text: 'Charts, notes and live widgets an agent posts, pinned beside the chat.' },
         { icon: 'key', href: '/features/machines#places', title: 'Temporary computer', text: 'Run one session on a teammate’s computer after they approve it; it stops when the session ends.' },
         { icon: 'agent', href: '/features/bots', title: 'Bots', text: 'Long-running agents that keep working on a queue or a schedule.' },
         { icon: 'issue', href: '/features/issues', title: 'Issues and PRs to agents', text: 'Hand an issue or an error to an agent and get a pull request back.' },
-        { icon: 'cloud', href: '/features/machines', title: 'Local & cloud sandboxes', text: 'Run sessions on your laptop, local VMs/containers, cloud servers, or on-demand cloud sandboxes.' },
-        { icon: 'folder', href: '/features/remote-workspaces', title: 'Remote workspaces & sync', text: 'Open supported Linux SSH or Coder folders as Projects with a temporary helper, sync repos, and offload heavy commands to worker pools.' },
         { icon: 'voice', href: '/features/voice', title: 'Voice and Brief me', text: 'Hold to talk, hear a spoken brief of what changed, answer Needs you aloud.' },
         { icon: 'chat', href: '/features/channels', title: 'Channels', text: 'Talk to your sessions from Slack, Discord, Telegram or email.' },
         { icon: 'team', href: '/features/teams', title: 'Teams and live sharing', text: 'Can view, Can steer or Admin for teammates, and read-only links for anyone.' },

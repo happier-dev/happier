@@ -627,7 +627,7 @@ export default {
         { icon: 'terminal', title: 'Terminal Jump inside ⌘K', text: 'Jump to any running terminal tab across your machine from Universal Search.', href: '/features/terminal' },
         { icon: 'homes', title: 'Personal Home plaintext search', text: 'Self-hosted plaintext Homes support server-side search even while laptops sleep.', href: '/features/servers' },
         { icon: 'cube', title: 'Plugin search providers', text: 'Plugins can add their own search scopes directly to ⌘K.', href: '/features/agents' },
-        { icon: 'cube', href: '/features/agents#code-mode', title: 'Code Mode', text: 'Your agent writes one short script across your tools instead of many round trips.' },
+        { icon: 'cube', href: '/features/plugins#code-mode', title: 'Code Mode', text: 'Your agent writes one short script across your tools instead of many round trips.' },
         { icon: 'keyboard', href: '/features/actions#shortcuts', title: 'Shortcuts and approval profiles', text: 'Give any Action its own key, and set approval profiles for what runs without asking.' },
       ],
     },

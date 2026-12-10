@@ -467,8 +467,6 @@ function armPageLong() {
   armRise('.troupe, #lineup, .lineup--us, .perch'); armLook();
   castReady.then(() => { paintFigs(); paintMood(); armArt(); paintNear(); drawTree(); document.fonts?.ready.then(() => { drawTree(); paintNear(); }); });
 }
-// The long home shows every FAQ answer: the short home's "All 26 questions" disclosure stands open here.
-$('.faq__more')?.setAttribute('open', '');
 Object.assign(hooks, { setTrailActive, setDepth, paintNear, armPage: armPageLong, setTool });
 import('./thread.js'); // the day's following line and its horizon dock; it reads the stops rendered above
 }

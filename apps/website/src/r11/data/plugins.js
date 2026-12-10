@@ -70,7 +70,7 @@ const paintIcons = (root) => root.querySelectorAll('canvas[data-dot-icon]').forE
   paintDotIcon(c, DOT_ICONS[c.dataset.dotIcon], { size, theme: theme(), pitch: size < 32 ? 1.6 : 2.0, depth: 0.9, accent: 0.5 });
 });
 
-/* ── 3. Set up a tool once (#configure-once): engines/tools-hub.js, the same component as /features/agents #tools-skills. */
+/* ── 3. Set up a tool once (#configure-once): engines/tools-hub.js. /features/agents links here. */
 
 /* ── 3b. Code Mode & Smart MCP (#code-mode) ──────────────────────────────────────────────────────────────────────────── */
 // The classic loop against Code Mode is engines/code-mode.js, the same component as /features/agents #code-mode. Below it,
@@ -195,8 +195,10 @@ export default {
     layout: 'center',
     title: 'Set up MCP tools, skills, and plugins once.',
     lede: `Add MCP servers, <code>$</code> skills, <code>/</code> prompts and plugins from one Store, and choose where they run, which compatible sessions get them, and what each tool may do. Or build your own on the same SDK behind Happier's ${BUNDLED_PLUGIN_COUNT} built-in plugins.`,
+    // On phones the hero shows the top of Discover (title, search and the first suggestions) near reading size.
     desk: {
       ...S_HOME,
+      mcrop: [830, 130, 1040, 860],
       alt: 'Unified Happier Store Discover view listing Apps, Software, MCP servers, Skills, Agents, Providers, and Plugins in one calm directory.',
     },
     cap: 'Store: apps, software, MCP servers, skills, agents, providers and plugins in one place.',
@@ -297,8 +299,8 @@ export default {
       type: 'custom',
       id: 'configure-once',
       eyebrow: 'Sync everywhere',
-      title: 'Set up MCP tools once. Choose which sessions get them.',
-      lede: 'Set up MCP tools once. Choose where they run, which compatible sessions get them, and what each tool may do. Adopt servers already on your machines, pull keys from your saved secrets, and see what each session gets and why.',
+      title: 'One MCP server for every machine. You choose which sessions get&nbsp;it.',
+      lede: 'Choose where each server runs, which compatible sessions get it, and what each tool may do. Adopt servers already on your machines, pull keys from your saved secrets, and see what each session gets and why.',
       html: toolsHubHTML(),
       mount: mountToolsHub,
     },
@@ -343,7 +345,7 @@ export default {
           flip: true,
           eyebrow: 'MCP sign-in and tool rules',
           title: 'Sign in to a remote MCP server once, then set Off, Ask or Allow per tool',
-          text: 'Sign in to a remote MCP server once, on your phone if you like, and every machine is signed in. Set a default for the server and override it tool by tool.',
+          text: 'Sign in on your phone if you like, and every machine is signed in. Set a default for the server and override it tool by tool.',
           points: [
             'Change how a server starts on one machine without copying its settings',
             'Test a server on the target machine before a session needs it',
@@ -535,7 +537,6 @@ export default {
           title: 'Tools installed for you on each machine',
           text: 'Codex ACP, the GitHub CLI and other tools a plugin needs install when a session needs them, with update rules per machine.',
         },
-        { icon: 'cube', href: '/features/agents#code-mode', title: 'Code Mode in your agents', text: 'Agents can run one script across your MCP servers and Actions, then get back only what matters.' },
         { icon: 'key', href: '/features/secrets#connected', title: 'Every account in one encrypted place', text: 'Keep every subscription and key together, and move to the next account when one runs out.' },
         { icon: 'keyboard', href: '/features/actions#shortcuts', title: 'Shortcuts and approval profiles', text: 'Give any Action its own key, and set approval profiles for what runs without asking.' },
       ],
@@ -659,9 +660,9 @@ export default {
   ],
 
   close: {
-    title: 'Set up your tools once. Use them everywhere.',
+    title: 'Your tools, in every session you&nbsp;start.',
     text: `Bring MCP servers, <code>$</code> skills, <code>/</code> prompts and plugins to every machine and agent, or build your own on the same SDK behind ${BUNDLED_PLUGIN_COUNT} built-in plugins.`,
-    gaTitle: 'Set up your tools once. Use them everywhere.',
+    gaTitle: 'Your tools, in every session you&nbsp;start.',
     gaText: `Sync MCP servers, <code>$</code> skills, <code>/</code> slash templates, and plugins across every machine and agent, or build your own on the same SDK behind ${BUNDLED_PLUGIN_COUNT} built-in plugins.`,
   },
 };

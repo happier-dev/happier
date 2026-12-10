@@ -126,6 +126,9 @@ export type UseCaseRecord = {
     title: string;
     lede: string;
     heroShot: UseCaseShot;
+    /** A phone in front of the hero's window (editorialRenderer `heroFigureHTML` `phone`): a phone capture stem from
+     *  engines/phone.js, for a story whose first screen should show the phone it is about. */
+    heroPhone?: { phone: string; alt: string };
     /** The story's picture on /use-cases when it should differ from the hero (two stories share a hero). */
     thumb?: UseCaseShot;
     heroCaption: string;
@@ -880,6 +883,7 @@ export const USE_CASES: UseCaseRecord[] = [
             id: 'voice.hero',
             alt: 'Happier live Voice steering and multi-device session control.',
         },
+        heroPhone: { phone: 'session-view.phone', alt: 'The same running session on a phone, ready for the next message.' },
         thumb: {
             kind: 'real',
             id: 'desktop-notch-hud',

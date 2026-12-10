@@ -3,7 +3,7 @@ import { Island } from '../islands';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
 import { USE_CASES, type UseCaseRecord, type UseCaseShot } from '../r11/useCases';
-import { fitted, shot, spotlightsHTML } from '../r11/editorialRenderer';
+import { fitted, heroFigureHTML, spotlightsHTML } from '../r11/editorialRenderer';
 import USE_CASE_DEMOS from '../r11/useCaseDemos';
 import { ZERO_TWO } from '../r11/engines/alpha-shim.js';
 
@@ -79,7 +79,14 @@ function spotlightsOf(useCase: UseCaseRecord): string {
 export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
     const siblings = USE_CASES.filter((item) => item.slug !== useCase.slug);
     const heroShot = useCase.heroShot;
-    const hero = heroShot.kind === 'demo' ? null : shot(picOf(heroShot), { eager: true });
+    // The shared hero figure (editorialRenderer `heroFigureHTML`, as on the feature pages): a capture, with the story's phone in
+    // front of it when it has one, or the story's demo as the hero's stage.
+    const heroFig = heroFigureHTML(
+        heroShot.kind === 'demo'
+            ? { stage: demoHTML(heroShot.id), cap: useCase.heroCaption }
+            : { desk: picOf(heroShot), phone: useCase.heroPhone, cap: useCase.heroCaption },
+        { palette: useCase.palette },
+    );
 
     return (
         <R11Layout activeSlug={`use-cases/${useCase.slug}`} mood={useCase.mood}>
@@ -121,30 +128,7 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                             </div>
                         </div>
 
-                        <figure className="ed-hero__fig">
-                            <div
-                                className="ed-plate ed-hero__plate"
-                                data-palette={useCase.palette}
-                                data-disc="0.5,0.12,1.1"
-                            >
-                                <canvas className="art" aria-hidden="true" />
-                                {hero ? (
-                                    <div
-                                        className="ed-hero__desk"
-                                        style={{ '--har': hero.ar.toFixed(4) } as React.CSSProperties}
-                                        dangerouslySetInnerHTML={{ __html: hero.html }}
-                                    />
-                                ) : (
-                                    <div
-                                        className="ed-hero__stage"
-                                        dangerouslySetInnerHTML={{ __html: demoHTML(heroShot.id) }}
-                                    />
-                                )}
-                            </div>
-                            <figcaption className="ed-cap">
-                                <span>{useCase.heroCaption}</span>
-                            </figcaption>
-                        </figure>
+                        <div style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: heroFig }} />
                     </div>
                 </header>
 

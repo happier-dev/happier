@@ -1200,7 +1200,7 @@ export default {
     title: 'Share sessions, machines, credentials and setups, securely and on your terms',
     lede: 'Bring your team into one Home. Steer the same live session together, lend machines and sandboxes, and share workflows and setups. Sharing a key is up to you: broker it so it never leaves its machine, or send it as an encrypted share.',
     stage: heroStageHTML(),
-    cap: 'One shared session where approvals stay with its owner, and everything else the Team shares beside it, each at its own level.',
+    cap: 'A shared session whose approvals stay with its owner, beside everything else the Team shares.',
     disc: '0.5,0.12,1.15',
   },
 

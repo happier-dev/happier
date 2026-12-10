@@ -773,12 +773,12 @@ export default {
   hero: {
     layout: 'center',
     title: 'Run sessions on your machine, in local sandboxes or in the cloud',
-    lede: 'Pick where each session runs from one menu: straight on your laptop, in a Docker or Lima sandbox on a computer you own, on a server your team shares, or in a cloud sandbox that starts when you press Send. Mix them freely, and move a live session between them.',
+    lede: 'Pick where each session runs from one menu: your laptop, a Docker or Lima sandbox on a computer you own, a server your team shares, or a cloud sandbox that starts when you press Send. Move a live session between them at any time.',
     stage: heroStageHTML(),
     mount(el) {
       paintMarks(el, theme());
     },
-    cap: 'The machine picker in every new session: your computers, shared servers, machine pools and new-machine presets.',
+    cap: 'The machine picker in every new session: your computers, shared servers, pools and presets.',
     disc: '0.5,0.12,1.15',
   },
 

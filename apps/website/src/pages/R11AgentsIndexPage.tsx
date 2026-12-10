@@ -152,7 +152,7 @@ export function R11AgentsIndexPage() {
                                 </a>
                             </li>
                             <li className="ed-bn__item ed-bn__item--link">
-                                <a className="ed-bn__link" href="/features/agents#code-mode">
+                                <a className="ed-bn__link" href="/features/plugins#code-mode">
                                     <div className="ed-bn__head">
                                         <canvas data-dot-icon="cube" data-size={22} aria-hidden="true" />
                                         <h3>Code Mode in every agent</h3>

@@ -58,6 +58,22 @@ describe('a use-case page on phones', () => {
   });
 });
 
+describe('a use-case hero with a phone', () => {
+  it('draws the desktop window and the phone as one pair through the shared hero figure, so phones see a phone', () => {
+    const useCase = USE_CASES.find((uc) => uc.slug === 'on-the-go') as UseCaseRecord;
+    expect(useCase.heroPhone).toBeDefined();
+    const page = render(useCase);
+
+    const plate = page.querySelector('.ed-hero__fig .ed-hero__plate');
+    expect(plate?.classList.contains('dpair')).toBe(true);
+    expect(plate?.querySelector('.ed-hero__desk.dpair__win .ed-shot')).not.toBeNull();
+    const phone = plate?.querySelector('.ed-hero__phone.dpair__dev .iph');
+    expect(phone).not.toBeNull();
+    expect(phone?.querySelector('img')?.getAttribute('src')).toContain(`${useCase.heroPhone?.phone}.screen`);
+    expect(page.querySelector('.ed-hero__fig figcaption')?.textContent).toBe(useCase.heroCaption);
+  });
+});
+
 describe('a use-case page as a how-to', () => {
   it('lays every step out in one ordered list: a numbered heading, its how-to and one figure, the picture side alternating', () => {
     for (const useCase of USE_CASES) {

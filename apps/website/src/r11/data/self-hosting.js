@@ -614,8 +614,10 @@ export default {
     layout: 'center',
     title: 'Run your own Home. Keep every byte.',
     lede: 'Start a private Home with one command and no open ports, or run it on Docker and Kubernetes for your whole company. Manage people, sign-in, and settings right from the app.',
+    // On phones the hero shows the Overview pane itself (what needs attention, then ownership), not the whole window.
     desk: {
       ...HC_OVERVIEW,
+      mcrop: [636, 75, 610, 600],
       alt: 'Home administration Overview, showing only what needs attention.',
     },
     cap: 'Home administration · Overview',

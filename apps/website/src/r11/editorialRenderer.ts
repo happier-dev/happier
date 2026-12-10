@@ -62,9 +62,9 @@ export function shot(p: AnyRec, { alt = p.alt || '', eager = false } = {}) {
     };
 }
 
-function phone(p: AnyRec) {
+function phone(p: AnyRec, { eager = false } = {}) {
     const sc = screenOf(p.phone);
-    const img = (t: string) => `<img class="t-${t}" src="${REAL}${sc.file}-${t}.webp" alt="" decoding="async" loading="lazy">`;
+    const img = (t: string) => `<img class="t-${t}" src="${REAL}${sc.file}-${t}.webp" alt="" decoding="async" loading="${eager ? 'eager' : 'lazy'}">`;
     return `<div class="cap cap--phone ed-phone" data-cap="${esc(p.phone)}" data-armed role="img" aria-label="${esc(p.alt || '')}" style="--ar:${deviceAr(sc).toFixed(4)}">${deviceHTML(
         sc,
         `<div class="scr cap--in" style="${cropStyle(sc.crop, sc.ar)}">${img('dark')}${img('light')}</div>`,
@@ -130,8 +130,12 @@ export function heroFigureHTML(H: AnyRec, F: AnyRec) {
     if (typeof H.stage === 'string') {
         media = `<div class="ed-hero__stage" data-hero-stage>${H.stage}</div>`;
     } else {
-        const desk = shot(H.desk);
-        const narrow = H.narrow ? shot(H.narrow) : null;
+        // The hero is the first screen: its pictures load eagerly.
+        const desk = shot(H.desk, { eager: true });
+        const narrow = H.narrow ? shot(H.narrow, { eager: true }) : null;
+        // On phones the hero's plate is a band of the first screen (editorial.css "Phone hero") and a capture fits it whole,
+        // so the window needs the shape it has there: its phone crop (`mcrop`) when it has one.
+        const hmar = Array.isArray(H.desk.mcrop) ? `;--hmar:${(H.desk.mcrop[2] / H.desk.mcrop[3]).toFixed(4)}` : '';
         // On phones the desktop app stays in the picture (phone.css `.dpair`): a hero with a phone, or with a phone capture
         // as its `narrow` (a phone screen: portrait, at most 1179 px wide), shows the window running off the frame's edge with
         // the phone in front of it. Any other `narrow` is a tighter desktop crop and takes the window's place.
@@ -139,10 +143,10 @@ export function heroFigureHTML(H: AnyRec, F: AnyRec) {
         const swap = !!narrow && !narrowPhone;
         const pair = !!H.phone || narrowPhone;
         media =
-            `<div class="ed-hero__desk${swap ? ' only-wide' : ''}${pair ? ' dpair__win' : ''}" style="--har:${desk.ar.toFixed(4)};--hnw:${desk.natW}px">${desk.html}</div>` +
-            (swap ? `<div class="ed-hero__desk only-narrow">${narrow.html}</div>` : '') +
+            `<div class="ed-hero__desk${swap ? ' only-wide' : ''}${pair ? ' dpair__win' : ''}" style="--har:${desk.ar.toFixed(4)};--hnw:${desk.natW}px${hmar}">${desk.html}</div>` +
+            (swap ? `<div class="ed-hero__desk only-narrow" style="--har:${narrow.ar.toFixed(4)}">${narrow.html}</div>` : '') +
             (narrowPhone ? `<div class="ed-hero__phone ed-hero__phone--screen dpair__dev only-narrow">${narrow.html}</div>` : '') +
-            (H.phone ? `<div class="ed-hero__phone dpair__dev">${phone(H.phone)}</div>` : '');
+            (H.phone ? `<div class="ed-hero__phone dpair__dev">${phone(H.phone, { eager: true })}</div>` : '');
         plateCls = `${H.phone ? ' ed-hero__plate--duo' : ''}${pair ? ' dpair' : ''}`;
         if (pair) plateStyle = ` style="--har:${desk.ar.toFixed(4)}"`;
     }
