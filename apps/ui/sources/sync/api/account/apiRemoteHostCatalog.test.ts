@@ -7,10 +7,11 @@ import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernance
 import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretResourceMaterialV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { AccountSettingsV2HistoryMutationRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { AccountSettingsV2HistoryMutationRequestSchema, AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { applyRemoteHostCatalogSnapshot, getRemoteHostCatalogSnapshot } from '@/sync/store/settings/remoteHostCatalogSnapshot';
 import { fetchAccountEncryptionMode } from './apiAccountEncryptionMode';
+import { createAccountSettingsMutation } from '@/sync/ops/actions/accountSettingsMutation';
 
 describe('Remote host captured catalog mutation', () => {
     it('captures the complete old SSH inventory when replacing a credential resource', async () => {
@@ -144,6 +145,11 @@ describe('Remote host captured catalog mutation', () => {
             createdAt: 1, updatedAt: 1, lastUsedAt: null };
         let recorded: AccountSettingsStoredContentEnvelope = { t: 'plain', v: { remoteHostsV1: [{ ...host,
             ssh: { ...ssh, passwordEnc: { _isSecretValue: true, value } } }], preferredLanguage: 'de' } };
+        let sourceRaw = { remoteHostsV1: [{ ...host,
+            ssh: { ...ssh, passwordEnc: { _isSecretValue: true, value: state === 'matching' ? value : 'rotated-private-fixture' } } }],
+            preferredLanguage: 'en' } as Record<string, unknown>;
+        let settingsVersion = 7;
+        let historyReads = 0;
         const resource = SavedSecretResourceMaterialV1Schema.parse({ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
             storedContent: { t: 'plain', v: { v: 1, name: 'SSH password', kind: 'password', value: state === 'matching' ? value : 'rotated-private-fixture' } },
             entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'SSH password', kind: 'password',
@@ -151,39 +157,60 @@ describe('Remote host captured catalog mutation', () => {
                 capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } });
         const mutations: ReturnType<typeof AccountSettingsV2HistoryMutationRequestSchema.parse>[] = [];
         const hostWrites: unknown[] = [];
-        const context: owner.RemoteHostAccountContext = { serverId: 'home', accountId, credentials: { token: createAccountTokenForTests(accountId) },
-            resolveAccountMode: async () => 'plain' as const,
-            resolveAccountEncryption: async () => ({ accountMode: 'plain' as const, encryption: null }), assertCurrent: () => {},
-            accountLifetime: { scope: { serverId: 'home', accountId }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
-            mutateRawSettings: async () => { throw new Error('The current source is already clean'); },
-            // Home HTTP is the sole substituted boundary; resource opening and History normalization stay real.
-            request: (async (path, init) => {
-                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }));
-                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
-                if (path === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: [resource] });
-                if (path === '/v2/account/settings') return Response.json({ version: 7, content: { t: 'plain', v: {} } });
-                if (path === '/v1/account/entity-rows/profiles/transfer') return Response.json({ status: 'absent' });
-                if (path === '/v1/account/entity-rows/remote-hosts') {
-                    if (init?.method === 'POST') {
-                        hostWrites.push(JSON.parse(String(init.body)));
-                        return Response.json({ status: 'updated', revision: 3, cursor: 1 });
-                    }
-                    return Response.json({ status: 'present', revision: 2,
-                        content: { t: 'plain', v: { v: 1, hosts: [host] } } });
+        const request: ServerFetch = async (path, init) => {
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion }));
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const materialRoute = '/v1/account/saved-secrets/resources/materials';
+            const url = new URL(path, 'https://remote-host.test');
+            if (url.pathname === materialRoute) {
+                const selected = url.searchParams.get('resourceId');
+                return Response.json({ resources: !selected || selected === resourceId ? [resource] : [] });
+            }
+            if (path === '/v2/account/settings') {
+                if (init?.method === 'POST') {
+                    const update = AccountSettingsV2UpdateRequestSchema.parse(JSON.parse(String(init.body)));
+                    expect(update.expectedVersion).toBe(settingsVersion);
+                    if (update.content?.t !== 'plain') throw new Error('Expected Plain source cleanup');
+                    sourceRaw = update.content.v;
+                    return Response.json({ success: true, version: ++settingsVersion });
                 }
-                if (path === '/v2/account/settings/history') return Response.json({ snapshots: [{ version: 4,
+                return Response.json({ version: settingsVersion, content: { t: 'plain', v: sourceRaw } });
+            }
+            if (path === '/v1/account/entity-rows/profiles/transfer') return Response.json({ status: 'absent' });
+            if (path === '/v1/account/entity-rows/remote-hosts') {
+                if (init?.method === 'POST') {
+                    hostWrites.push(JSON.parse(String(init.body)));
+                    return Response.json({ status: 'updated', revision: 3, cursor: 1 });
+                }
+                return Response.json({ status: 'present', revision: 2,
+                    content: { t: 'plain', v: { v: 1, hosts: [host] } } });
+            }
+            if (path === '/v2/account/settings/history') {
+                historyReads++;
+                return Response.json({ snapshots: [{ version: 4,
                     createdAt: '2026-01-01T00:00:00.000Z', contentKind: 'plain', byteLength: JSON.stringify(recorded).length }] });
-                if (path === '/v2/account/settings/history/4') return Response.json({ version: 4, createdAt: '2026-01-01T00:00:00.000Z', content: recorded });
-                if (path === '/v2/account/settings/history/4/mutate') {
-                    const mutation = AccountSettingsV2HistoryMutationRequestSchema.parse(JSON.parse(String(init?.body)));
-                    if (mutation.operation.kind !== 'normalize') throw new Error('Expected History normalization');
-                    mutations.push(mutation); recorded = mutation.operation.content!;
-                    return Response.json({ status: 'applied' });
-                }
-                return Response.json({}, { status: 404 });
-            }) satisfies ServerFetch,
+            }
+            if (path === '/v2/account/settings/history/4') return Response.json({ version: 4, createdAt: '2026-01-01T00:00:00.000Z', content: recorded });
+            if (path === '/v2/account/settings/history/4/mutate') {
+                const mutation = AccountSettingsV2HistoryMutationRequestSchema.parse(JSON.parse(String(init?.body)));
+                if (mutation.operation.kind !== 'normalize') throw new Error('Expected History normalization');
+                mutations.push(mutation); recorded = mutation.operation.content!;
+                return Response.json({ status: 'applied' });
+            }
+            return Response.json({}, { status: 404 });
+        };
+        const scope = { serverId: 'home', accountId };
+        const credentials = { token: createAccountTokenForTests(accountId) };
+        const resolveAccountEncryption = async () => ({ accountMode: 'plain' as const, encryption: null });
+        const assertCurrent = () => {};
+        const context: owner.RemoteHostAccountContext = {
+            ...scope, credentials, resolveAccountMode: async () => 'plain', resolveAccountEncryption, assertCurrent, request,
+            accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            mutateRawSettings: createAccountSettingsMutation({ scope, credentials, request, resolveAccountEncryption, assertCurrent,
+                endpointUrl: 'https://remote-host.test', scopeSignal: new AbortController().signal }),
         };
         const result = await owner.readRemoteHostCatalogProjectionInContext(context);
+        expect(sourceRaw).toEqual({ preferredLanguage: 'en' });
         expect(result).toMatchObject({ status: 'ready', revision: 2 });
         expect(result.status === 'ready' ? result.cleanup : null).toBe(state === 'matching' ? undefined : 'pending');
         expect(mutations).toHaveLength(state === 'matching' ? 1 : 0);
@@ -205,8 +232,13 @@ describe('Remote host captured catalog mutation', () => {
                 content: { t: 'plain', v: { v: 1, hosts: [] } } } });
             expect(mutations).toEqual([]);
             expect(recorded.t === 'plain' && recorded.v.remoteHostsV1).toBeTruthy();
-            await expect(owner.readRemoteHostCatalogProjectionInContext(context)).resolves.toMatchObject({ status: 'ready', cleanup: 'pending' });
         }
+        const historyReadsAfterCutover = historyReads;
+        expect(historyReadsAfterCutover).toBeGreaterThan(0);
+        await expect(owner.readRemoteHostCatalogProjectionInContext(context)).resolves.toEqual({
+            status: 'ready', revision: 2, hosts: [host], diagnostics: [],
+        });
+        expect(historyReads).toBe(historyReadsAfterCutover);
     });
 
     it('saves only against the addressed complete catalog and preserves siblings without publishing before acknowledgement', async () => {

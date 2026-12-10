@@ -91,6 +91,8 @@ const unexpectedPaths: string[] = [];
 describe('machine pool Account lifetime', () => {
     beforeEach(async () => {
         await loadSyncSingletonForTests();
+        // Module loading is outside the Account switch timing under test.
+        await import('./actions/defaultActionExecutor');
         retireActiveServerAccountScopeLifetime();
         resetServerFeaturesClientForTests();
         getStorage().setState(initialStorageState, true);
