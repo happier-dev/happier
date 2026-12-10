@@ -6,7 +6,7 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest, setSocketInitialCurrentnessBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { MachineMetadata } from '@/sync/domains/state/storageTypes';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDeferred } from '@/dev/testkit';
@@ -21,9 +21,11 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const sent: MachineUpdateMetadataRequest[] = [];
 let respond: (request: MachineUpdateMetadataRequest) => Promise<MachineUpdateMetadataResponse>;
-let readySocket: Socket | undefined;
-installDisconnectedServerSocketBoundary((socket) => {
-    readySocket = socket;
+const syncSockets: Socket[] = [];
+let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+installDisconnectedServerSocketBoundary();
+const configureMetadataSocket = (socket: Socket) => {
+    if (typeof socket.auth === 'object' && socket.auth.clientPurpose === 'sync') syncSockets.push(socket);
     configureConnectedServerSocketBoundary(socket);
     vi.spyOn(socket, 'timeout').mockReturnValue(socket);
     socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, request: MachineUpdateMetadataRequest) => {
@@ -31,7 +33,7 @@ installDisconnectedServerSocketBoundary((socket) => {
         sent.push(request);
         return await respond(request);
     });
-});
+};
 
 // Prepare the real Sync graph after transport boundaries, outside timed test setup.
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
@@ -41,19 +43,23 @@ type StoreState = ReturnType<ReturnType<typeof import('@/sync/domains/state/stor
 let initialState: StoreState;
 let webLocks: ReturnType<typeof installWebLockManagerMock>;
 async function fixture(mode: 'plain' | 'e2ee') {
-    readySocket = undefined;
+    syncSockets.length = 0;
     const { encodeBase64 } = await import('@/encryption/base64');
-    const token = createAccountTokenForTests('account-a');
+    // Keep this Account's ordinary bearer valid through the live Socket dial.
+    const token = createAccountTokenForTests('account-a', { currentAccount: true, expiresAtSeconds: Math.floor(Date.now() / 1000) + 3600 });
     const credentials = mode === 'plain' ? { token } : { token, secret: encodeBase64(new Uint8Array(32).fill(17), 'base64url') };
     // Reachability probes and captured Account requests share runtimeFetch.
     // Keep the canonical Home boundary installed so its Machine/settings/mode
     // replies reach the real finite-policy and Action admission owners too.
-    const homeId = await homes.addHome({ name: 'Metadata Home', serverUrl: 'https://machine-metadata.test',
+    const serverUrl = 'https://machine-metadata.test';
+    const homeId = await homes.addHome({ name: 'Metadata Home', serverUrl,
         accountId: 'account-a', accountEncryptionMode: mode, credentials });
-    homes.answer(homeId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
-    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
-    await restoreConnectionToActiveServer(credentials);
-    await vi.waitFor(() => expect(readySocket?.connected).toBe(true));
+    const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
+    homes.answer(homeId, '/v1/account/encryption/currentness', { body: currentness });
+    setSocketInitialCurrentnessBoundary((url, bearer) => new URL(url).origin === serverUrl && bearer === token ? currentness : undefined);
+    connection = await restoreServerAccountForTest({ serverUrl, accountId: 'account-a', credentials, request: homes.request,
+        configureSocket: configureMetadataSocket });
+    await vi.waitFor(() => expect(syncSockets.some(socket => socket.connected)).toBe(true));
     const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
     const sync = getSyncSingleton();
     // Cold restore deliberately leaves Profile hydration asynchronous. Settle
@@ -101,6 +107,9 @@ describe('machineUpdateMetadata', () => {
         sent.length = 0;
     });
     afterEach(async () => {
+        await connection?.dispose();
+        connection = undefined;
+        setSocketInitialCurrentnessBoundary(() => undefined);
         const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
         await disconnectActiveServerConnection();
         const { resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');

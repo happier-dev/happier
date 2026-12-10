@@ -388,10 +388,10 @@ function base64Url(value: string): string {
  * this, so a token this device cannot read fails here the same way a malformed
  * one fails in the app.
  */
-export function createAccountTokenForTests(accountId: string, options?: Readonly<{ currentAccount?: boolean }>): string {
+export function createAccountTokenForTests(accountId: string, options?: Readonly<{ currentAccount?: boolean; expiresAtSeconds?: number }>): string {
     return `e30.${base64Url(JSON.stringify({ sub: accountId, ...(options?.currentAccount ? {
         provenance: AuthTokenProvenanceSchema.parse({ v: 1, kind: 'account', authority: 'present_user' }), tokenEpoch: 0,
-    } : {}) }))}.signature`;
+    } : {}), ...(options?.expiresAtSeconds === undefined ? {} : { exp: options.expiresAtSeconds }) }))}.signature`;
 }
 
 export function createHomeGovernanceHarness(): HomeGovernanceHarness {
