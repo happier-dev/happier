@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { PI_TURN_CHECKPOINT_RECORD_TYPE } from '../runtime/rpc/turnFork.js';
 import {
@@ -437,48 +438,75 @@ describe('Pi Happier tools extension', () => {
     }
   });
 
-  it('throws the Happier bridge refusal with its request id', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'happier-pi-tools-error-test-'));
+  it('preserves approval artifacts and typed denials from first-party Session Actions', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-pi-tools-approval-'));
+    const denial = {
+      code: 'approval_required',
+      message: 'Approval is required.',
+      requestId: 'transcript-request',
+      failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'approval_required', httpStatus: 403 },
+    };
+    const approval = {
+      kind: 'approval_request_created',
+      artifactId: 'link-approval',
+      actionId: 'links.openExternal',
+    };
+    const prepared = await preparePiHappierToolsExtension({ config: {
+      v: 1, sessionId: 'calling-session', directory: root, systemPrompt: '',
+      tools: [{ name: 'action_execute', title: 'Execute Action', description: 'Call a Session Action',
+        inputSchema: { type: 'object', properties: { actionId: { type: 'string' }, input: { type: 'object' } } } }],
+      launch: {
+        executablePath: process.execPath,
+        // The Agent bridge is a separate process. Its recorded wire shapes
+        // exercise Pi projection independently of the Action's approval decision.
+        argsPrefix: ['-e', `
+          const { actionId, input } = JSON.parse(process.argv[process.argv.indexOf('--args-json') + 1]);
+          const error = ${JSON.stringify(denial)};
+          if (input.sessionId === 'large-refusal') error.message = '文'.repeat(60 * 1024);
+          const outcome = actionId === 'session.transcript.get'
+            ? { ok: false, error }
+            : { ok: true, data: { source: 'happier', tool: 'action_execute', isError: false, output: ${JSON.stringify(approval)} } };
+          process.stdout.write(JSON.stringify({ v: 1, kind: 'tools_call', ...outcome }));
+        `, '--'],
+      },
+    } });
     try {
-      const extensionPath = join(root, 'extension.mjs');
-      const configPath = join(root, 'config.json');
-      writeFileSync(extensionPath, buildPiHappierToolsExtensionSource());
-      writeFileSync(configPath, JSON.stringify({
-        v: 1,
-        sessionId: 'session-1',
-        directory: root,
-        systemPrompt: '',
-        tools: [{
-          name: 'host_tool',
-          title: 'Host tool',
-          description: 'Host resolved',
-          inputSchema: { type: 'object', properties: {} },
-        }],
-        launch: {
-          executablePath: process.execPath,
-          argsPrefix: ['-e', 'process.stdout.write(JSON.stringify({ ok: false, error: { code: "action_failed", message: "expected failure", requestId: "diagnostic-action" } }) + "\\n")', '--'],
-        },
-      }));
-      const module = await import(`${pathToFileURL(extensionPath).href}?${Math.random()}`);
-      const handlers = new Map<string, Array<(event: unknown) => unknown>>();
-      const tools: Array<Readonly<{
-        execute: (...args: unknown[]) => Promise<unknown>;
-      }>> = [];
-      module.default({
-        registerFlag() {},
-        getFlag(name: string) {
-          return name === PI_HAPPIER_TOOLS_CONFIG_FLAG ? configPath : undefined;
-        },
+      const extension = await import(pathToFileURL(prepared.extensionPath).href);
+      const handlers = new Map<string, (event: unknown) => unknown>();
+      const tools: Array<Readonly<{ execute: (...args: unknown[]) => Promise<Readonly<{
+        content: readonly Readonly<{ text: string }>[];
+      }>> }>> = [];
+      extension.default({ registerFlag() {}, getFlag: () => prepared.configPath,
         registerTool(tool: (typeof tools)[number]) { tools.push(tool); },
-        on(name: string, handler: (event: unknown) => unknown) {
-          handlers.set(name, [...(handlers.get(name) ?? []), handler]);
-        },
+        on(name: string, handler: (event: unknown) => unknown) { handlers.set(name, handler); },
       });
-      for (const handler of handlers.get('session_start') ?? []) await handler({});
+      await handlers.get('session_start')?.({});
 
-      await expect(tools[0]?.execute('call-1', {}, undefined, undefined, { cwd: root }))
-        .rejects.toThrow(/action_failed.*diagnostic-action/);
+      const artifact = await tools[0]!.execute('call-approval', {
+        actionId: 'links.openExternal', input: { url: 'https://example.invalid' },
+      });
+      expect(ActionApprovalRequestCreatedResultSchema.parse(JSON.parse(artifact.content[0]!.text))).toEqual(approval);
+
+      const callTranscript = async (sessionId: string) => {
+        const refusal = await tools[0]!.execute('call-transcript', {
+          actionId: 'session.transcript.get', input: { sessionId, limit: 20 },
+        }).catch((error: unknown) => error);
+        expect(refusal).toBeInstanceOf(Error);
+        if (!(refusal instanceof Error)) throw new Error('Expected a failed native tool call');
+        expect(refusal.message).toMatch(/^\{/);
+        expect(Buffer.byteLength(refusal.message, 'utf8')).toBeLessThan(50 * 1024);
+        return ActionExecuteFailureSchema.parse(JSON.parse(refusal.message));
+      };
+      const failure = {
+        ok: false, errorCode: denial.code, error: denial.message, requestId: denial.requestId,
+        failureCause: denial.failureCause,
+      };
+      expect(await callTranscript('another-session')).toEqual(failure);
+      expect(await callTranscript('large-refusal')).toEqual({
+        ...failure, error: 'Happier tool failure details were truncated.',
+      });
     } finally {
+      await prepared.dispose();
       rmSync(root, { recursive: true, force: true });
     }
   });
@@ -521,7 +549,7 @@ describe('Pi Happier tools extension', () => {
       for (const handler of handlers.get('session_start') ?? []) await handler({});
 
       const processFailure = tools[0]?.execute('call-1', {}, undefined, undefined, { cwd: root });
-      await expect(processFailure).rejects.toThrow('code=bridge_process_failed');
+      await expect(processFailure).rejects.toThrow('"errorCode":"bridge_process_failed"');
       await expect(processFailure).rejects.toThrow('code 7');
       await expect(processFailure).rejects.toThrow('deterministic bridge diagnostic');
     } finally {

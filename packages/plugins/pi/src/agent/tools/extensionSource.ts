@@ -171,14 +171,22 @@ function toResult(envelope) {
     return { content: [{ type: "text", text: projected.content }], details: { truncation: projected } };
   }
   const error = envelope.error && typeof envelope.error === "object" ? envelope.error : {};
-  const parts = ["code=" + (typeof error.code === "string" && error.code ? error.code : "unknown")];
-  if (typeof error.requestId === "string" && error.requestId) parts.push("requestId=" + error.requestId);
-  if (typeof error.message === "string" && error.message) parts.push(error.message);
-  if (Array.isArray(error.candidates) && error.candidates.length > 0) {
-    parts.push("candidates: " + error.candidates.join(", "));
-  }
-  const projected = truncateToolOutput(parts.join(" — "));
-  throw new Error(projected.content);
+  const errorCode = typeof error.code === "string" && error.code.trim() ? error.code : "unknown";
+  const requestId = typeof error.requestId === "string" && error.requestId ? { requestId: error.requestId } : {};
+  const identity = { ok: false, errorCode, ...requestId };
+  const cause = error.failureCause === undefined ? {} : { failureCause: error.failureCause };
+  const details = Array.isArray(error.candidates) && error.candidates.length > 0
+    ? { ...error.details, candidates: error.candidates } : error.details;
+  const serialized = JSON.stringify({
+    ...identity,
+    ...cause,
+    error: typeof error.message === "string" && error.message.trim() ? error.message : errorCode,
+    ...(details === undefined ? {} : { details }),
+  });
+  // Pi uses the thrown message as the failed tool's text. Keep it parseable
+  // even when optional diagnostics exceed the native tool output budget.
+  if (Buffer.byteLength(serialized, "utf8") <= TOOL_OUTPUT_MAX_BYTES) throw new Error(serialized);
+  throw new Error(JSON.stringify({ ...identity, ...cause, error: "Happier tool failure details were truncated." }));
 }
 
 function invoke(config, toolName, args, callId, signal, cwd) {
