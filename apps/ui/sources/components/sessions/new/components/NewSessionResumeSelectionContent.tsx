@@ -114,6 +114,8 @@ export type NewSessionResumeSelectionContentProps = Readonly<{
     }> | null;
     maxHeight?: number;
     showInlineHeader?: boolean;
+    /** Replaces the default help when the id names a task somewhere else (a vendor Cloud thread). */
+    helpText?: string;
 }>;
 
 export function NewSessionResumeSelectionContent(props: NewSessionResumeSelectionContentProps) {
@@ -237,7 +239,7 @@ export function NewSessionResumeSelectionContent(props: NewSessionResumeSelectio
                 </View>
 
                 <Text style={styles.helpText}>
-                    {t('newSession.resume.helpText')}
+                    {props.helpText ?? t('newSession.resume.helpText')}
                 </Text>
             </View>
         </View>

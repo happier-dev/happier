@@ -278,8 +278,21 @@ export function useNewSessionInputPopovers(params: Readonly<{
                 // id, so resume-only listing sources are in scope here.
                 interaction: 'pickRemoteSessionId',
             });
+        // A Cloud-capable Agent resumes a thread where it ran: the same Where choice, so one state decides both.
+        const resumeSourceTabs = cloudWhere ? [
+            { id: 'machine', label: t('newSession.cloudWhere.onMachine') },
+            { id: 'cloud', label: cloudWhere.label },
+        ] as const : null;
         return {
             renderContent: ({ requestClose }) => (
+                <>
+                {cloudWhere && resumeSourceTabs ? (
+                    <View>
+                        <SegmentedTabBar tabs={resumeSourceTabs} activeTabId={cloudSelected ? 'cloud' : 'machine'}
+                            role="radiogroup" compact testIDPrefix="new-session-resume-source"
+                            onSelectTab={id => id === 'cloud' ? cloudWhere.onSelect() : cloudWhere.onSelectMachine?.()} />
+                    </View>
+                ) : null}
                 <NewSessionResumeSelectionContent
                     value={params.resumeSessionId}
                     onChangeValue={params.setResumeSessionId}
@@ -296,7 +309,8 @@ export function useNewSessionInputPopovers(params: Readonly<{
                     agentLabel={params.agentLabel}
                     maxHeight={460}
                     showInlineHeader={false}
-                    resumeBrowse={browseEnabled ? {
+                    helpText={cloudSelected ? t('newSession.resume.cloudHelpText', { agent: params.agentLabel }) : undefined}
+                    resumeBrowse={!cloudSelected && browseEnabled ? {
                         enabled: true,
                         onBrowse: async () => {
                             if (!params.selectedMachineId) return null;
@@ -341,12 +355,15 @@ export function useNewSessionInputPopovers(params: Readonly<{
                         },
                     } : null}
                 />
+                </>
             ),
             maxHeightCap: 460,
             maxWidthCap: 460,
         };
     }, [
         accountProfile,
+        cloudSelected,
+        cloudWhere,
         modalPortalTarget,
         params.agentLabel,
         params.agentOptionState,

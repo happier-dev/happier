@@ -8503,6 +8503,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             save: 'Desa',
             clearAndRemove: 'Esborra',
             helpText: 'Pots trobar els IDs de sessió a la pantalla d’informació de sessió.',
+            cloudHelpText: ({ agent }: { agent: string }) =>
+              `El teu primer missatge continua aquesta tasca de ${agent} Cloud al seu propi entorn Cloud, no en una carpeta local.`,
             cannotApplyBody: 'Aquest ID de represa no es pot aplicar ara mateix. Happier iniciarà una sessió nova.',
         },
         codexResumeBanner: {

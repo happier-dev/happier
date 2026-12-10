@@ -8909,6 +8909,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       clearAndRemove: "Effacer",
       helpText:
         "Tu trouveras les ID de session dans l’écran Infos de session.",
+      cloudHelpText: ({ agent }: { agent: string }) =>
+        `Votre premier message poursuit cette tâche ${agent} Cloud dans son propre environnement Cloud, pas dans un dossier local.`,
       cannotApplyBody:
         "Cet ID de reprise ne peut pas être appliqué pour l’instant. Happier démarrera une nouvelle session à la place.\n\nSi tu t’attendais à ce que la reprise fonctionne, vérifie que le provider est configuré pour la reprise (par exemple mode de routage Codex sur App Server, ACP ou MCP + reprise) et que les dépendances requises sont installées sur la machine.",
     },

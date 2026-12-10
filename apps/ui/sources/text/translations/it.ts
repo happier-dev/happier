@@ -9317,6 +9317,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       save: "Salva",
       clearAndRemove: "Cancella",
       helpText: "Puoi trovare gli ID sessione nella schermata Info sessione.",
+      cloudHelpText: ({ agent }: { agent: string }) =>
+        `Il primo messaggio prosegue questa attività ${agent} Cloud nel suo ambiente Cloud, non in una cartella locale.`,
       cannotApplyBody:
         "Questo ID di ripresa non può essere applicato ora. Happier avvierà invece una nuova sessione.",
     },

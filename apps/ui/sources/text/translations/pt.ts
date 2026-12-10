@@ -9194,6 +9194,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       clearAndRemove: "Limpar",
       helpText:
         "Você pode encontrar os IDs de sessão na tela de informações da sessão.",
+      cloudHelpText: ({ agent }: { agent: string }) =>
+        `Sua primeira mensagem continua esta tarefa do ${agent} Cloud no próprio ambiente Cloud, não em uma pasta local.`,
       cannotApplyBody:
         "Este ID de retomada não pode ser aplicado agora. O Happier iniciará uma nova sessão em vez disso.",
     },

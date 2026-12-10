@@ -8928,6 +8928,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       save: "Zapisz",
       clearAndRemove: "Wyczyść",
       helpText: "ID sesji znajdziesz na ekranie informacji o sesji.",
+      cloudHelpText: ({ agent }: { agent: string }) =>
+        `Pierwsza wiadomość kontynuuje to zadanie ${agent} Cloud w jego własnym środowisku Cloud, a nie w lokalnym folderze.`,
       cannotApplyBody:
         "Nie można teraz zastosować tego ID wznowienia. Happier uruchomi zamiast tego nową sesję.",
     },

@@ -8828,6 +8828,8 @@ export const ru: TranslationStructure = {
       save: "Сохранить",
       clearAndRemove: "Очистить",
       helpText: "ID сессии можно найти на экране информации о сессии.",
+      cloudHelpText: ({ agent }: { agent: string }) =>
+        `Первое сообщение продолжит эту задачу ${agent} Cloud в её собственной облачной среде, а не в локальной папке.`,
       cannotApplyBody:
         "Этот ID возобновления сейчас нельзя применить. Happier вместо этого начнёт новую сессию.",
     },

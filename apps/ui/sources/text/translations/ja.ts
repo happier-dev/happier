@@ -9399,6 +9399,8 @@ localTailscale: {
       save: "保存",
       clearAndRemove: "クリア",
       helpText: "セッションIDは「セッション情報」画面で確認できます。",
+      cloudHelpText: ({ agent }: { agent: string }) =>
+        `最初のメッセージは、この ${agent} Cloud タスクをローカルフォルダーではなく、タスク自身の Cloud 環境で続けます。`,
       cannotApplyBody:
         "この再開IDは現在適用できません。代わりに新しいセッションを開始します。",
     },

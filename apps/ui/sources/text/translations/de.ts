@@ -9032,6 +9032,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             save: 'Speichern',
             clearAndRemove: 'Leeren',
             helpText: 'Session-IDs findest du im Bildschirm „Session-Info“.',
+            cloudHelpText: ({ agent }: { agent: string }) =>
+              `Deine erste Nachricht setzt diese ${agent}-Cloud-Aufgabe in ihrer eigenen Cloud-Umgebung fort, nicht in einem lokalen Ordner.`,
             cannotApplyBody:
                 'Diese Resume-ID lässt sich gerade nicht anwenden. Happier startet stattdessen eine neue Session.\n\nWenn du erwartet hast, dass das Fortsetzen klappt, prüf, ob der Provider dafür eingerichtet ist (z. B. Codex-Routing-Modus auf App Server, ACP oder MCP + Resume) und ob die nötigen Abhängigkeiten auf dem Rechner installiert sind.',
         },

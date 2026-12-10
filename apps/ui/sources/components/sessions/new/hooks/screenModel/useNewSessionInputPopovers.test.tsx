@@ -97,10 +97,12 @@ async function renderResumePopoverContent(overrides: Partial<HookParams>) {
     });
     const renderContent = hook.getCurrent().resumePopover.renderContent;
     if (typeof renderContent !== 'function') throw new Error('Expected resume popover renderContent');
-    const content = renderContent({ maxHeight: 460, requestClose: vi.fn() }) as {
-        props?: Readonly<Record<string, unknown>>;
-    };
-    return { hook, resumeContentProps: content.props };
+    type Element = { type?: unknown; props?: Readonly<Record<string, unknown>> };
+    const content = renderContent({ maxHeight: 460, requestClose: vi.fn() }) as Element;
+    // The popover body is the optional Resume source bar followed by the Resume content.
+    const children = React.Children.toArray(content.props?.children as React.ReactNode) as Element[];
+    const resumeContent = children.find((child) => child.props && 'onChangeValue' in child.props) ?? content;
+    return { hook, resumeContentProps: resumeContent.props };
 }
 
 type UseNewSessionInputPopovers = typeof import('./useNewSessionInputPopovers').useNewSessionInputPopovers;
@@ -505,6 +507,36 @@ describe('useNewSessionInputPopovers', () => {
         expect(setResumeSessionId).toHaveBeenCalledWith(opaqueRemoteSessionId);
 
         await hook.unmount();
+    });
+
+    it('offers the Cloud Where choice as the Resume source, so a Cloud thread resumes in Cloud (CG-007)', async () => {
+        const { useNewSessionInputPopovers } = await import('./useNewSessionInputPopovers');
+        const onSelectCloud = vi.fn();
+        const onSelectMachine = vi.fn();
+        const cloudWhere = {
+            selected: false, label: 'In Codex Cloud', controllerName: 'MacBook Pro', content: null,
+            onSelect: onSelectCloud, onSelectMachine,
+        };
+        const hook = await renderHook((props: HookParams) => useNewSessionInputPopovers(props), {
+            initialProps: createParams({ cloudWhere }),
+        });
+        function Picker({ config }: { config: AgentInputContentPopoverConfig }) {
+            const render = config.renderContent;
+            return <>{typeof render === 'function' ? render({ maxHeight: 460, requestClose: vi.fn() }) : render}</>;
+        }
+        const screen = await renderScreen(<Picker config={hook.getCurrent().resumePopover} />);
+        try {
+            expect(screen.getTextContent()).toContain('In Codex Cloud');
+            await screen.pressByTestIdAsync('new-session-resume-source:cloud');
+            expect(onSelectCloud).toHaveBeenCalledTimes(1);
+            await hook.rerender(createParams({ cloudWhere: { ...cloudWhere, selected: true } }));
+            await screen.update(<Picker config={hook.getCurrent().resumePopover} />);
+            await screen.pressByTestIdAsync('new-session-resume-source:machine');
+            expect(onSelectMachine).toHaveBeenCalledTimes(1);
+        } finally {
+            await screen.unmount();
+            await hook.unmount();
+        }
     });
 
     it('leaves the resume id untouched when the picker is dismissed or returns only whitespace', async () => {

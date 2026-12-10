@@ -7595,6 +7595,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             save: '儲存',
             clearAndRemove: '清除',
             helpText: '你可以在「工作階段資訊」頁面找到工作階段 ID。',
+            cloudHelpText: ({ agent }: { agent: string }) =>
+              `你的第一則訊息會在這個 ${agent} Cloud 任務自己的 Cloud 環境中繼續，而不是在本機資料夾中。`,
             cannotApplyBody: '此恢復 ID 目前無法套用。Happier 將改為啟動新的工作階段。',
         },
         githubCliBanner: {

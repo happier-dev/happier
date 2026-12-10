@@ -383,7 +383,8 @@ import {
     settlePersistedMaterializedTemporaryComputerSession,
 } from '@/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession';
 import { resolveAgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
-import { AgentSessionCloudProviderSelectionV1Schema, readAgentSessionCloudProviderSelectionV1, usesDefaultCloudEnvironmentV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
+import { AgentSessionCloudProviderSelectionV1Schema, readAgentSessionCloudProviderSelectionV1, readRetainedProviderSessionIdV1, usesDefaultCloudEnvironmentV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
+import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { resolveCloudPlacementUi, type AgentCloudControllerProps } from '@/agents/registry/agentCloudUi';
 import type { CloudWhereChoice } from '../placement/remoteWorkspacePlacementPresentation';
@@ -1678,6 +1679,26 @@ export function useNewSessionScreenModel(input?: Readonly<{
             },
         }));
     }, [selectedBackendTargetKey, setBackendNewSessionOptionStateByTargetKey, supportsDefaultCloudEnvironment]);
+    // CG-007: a Cloud thread resumes by its original vendor id, the retained arm of the same Cloud selection (no saved
+    // environment beside it). Clearing it hands the selection back to the environment field's owner.
+    const cloudResumeSessionId = (cloudSelected ? readRetainedProviderSessionIdV1(cloudSelection) : undefined) ?? '';
+    const setCloudResumeSessionId = React.useCallback((next: React.SetStateAction<string>) => {
+        const value = typeof next === 'function' ? next(cloudResumeSessionId) : next;
+        if (readNonBlankOpaqueIdentifier(value) === null) {
+            setCloudEnvironmentId('');
+            return;
+        }
+        const selection = AgentSessionCloudProviderSelectionV1Schema.safeParse({
+            kind: 'provider_session.v1', source: 'cloud', providerSessionId: value,
+        });
+        setBackendNewSessionOptionStateByTargetKey(previous => ({
+            ...previous,
+            [selectedBackendTargetKey]: {
+                ...previous[selectedBackendTargetKey],
+                providerSessionResume: selection.success ? selection.data : null,
+            },
+        }));
+    }, [cloudResumeSessionId, selectedBackendTargetKey, setBackendNewSessionOptionStateByTargetKey, setCloudEnvironmentId]);
     const cloudUsesCheckout = cloudSelected && supportsDefaultCloudEnvironment && usesDefaultCloudEnvironmentV1(cloudSelection);
     const cloudUsesManagedDirectory = cloudSelected && !cloudUsesCheckout;
     const launchDirectoryKind = cloudSelected ? cloudUsesCheckout ? 'path' : 'managed' : directoryKind;
@@ -3593,8 +3614,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectTemporaryComputer,
         targetServerId,
         externalSessionsFeatureEnabled,
-        resumeSessionId,
-        setResumeSessionId,
+        resumeSessionId: cloudSelected ? cloudResumeSessionId : resumeSessionId,
+        setResumeSessionId: cloudSelected ? setCloudResumeSessionId : setResumeSessionId,
         agentType: selectedUiAgentType,
         agentLabel,
         agentOptionState,
@@ -5269,8 +5290,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             pathPopover,
             folderChipState,
             onRemoveFolder: removeFolder,
-            resumeSessionId: cloudSelected ? '' : resumeSessionId,
-            resumePopover: cloudSelected ? undefined : resumePopover,
+            resumeSessionId: cloudSelected ? cloudResumeSessionId : resumeSessionId,
+            resumePopover,
             isResumeSupportChecking,
             sessionPromptInputMaxHeight,
             agentInputExtraActionChips: composerExtraActionChips,
@@ -5391,8 +5412,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             pathPopover,
             folderChipState,
             onRemoveFolder: removeFolder,
-            showResumePicker: !cloudSelected && showResumePicker,
-            resumeSessionId: cloudSelected ? '' : resumeSessionId,
+            showResumePicker,
+            resumeSessionId: cloudSelected ? cloudResumeSessionId : resumeSessionId,
             resumePopover,
             isResumeSupportChecking,
         },

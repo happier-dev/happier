@@ -9088,6 +9088,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       clearAndRemove: "Borrar",
       helpText:
         "Puedes encontrar los IDs de sesión en la pantalla de información de sesión.",
+      cloudHelpText: ({ agent }: { agent: string }) =>
+        `Tu primer mensaje continúa esta tarea de ${agent} Cloud en su propio entorno Cloud, no en una carpeta local.`,
       cannotApplyBody:
         "Este ID de reanudación no se puede aplicar ahora. Happier iniciará una nueva sesión en su lugar.",
     },

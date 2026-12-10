@@ -9777,6 +9777,8 @@ const enNewSession = {
     save: 'Save',
     clearAndRemove: 'Clear',
     helpText: 'You can find session IDs in the Session Info screen.',
+    cloudHelpText: ({ agent }: { agent: string }) =>
+      `Your first message continues this ${agent} Cloud task in its own Cloud environment, not in a local folder.`,
     cannotApplyBody:
       'This resume ID can’t be applied right now. Happier will start a new session instead.\n\nIf you expected resume to work, check that the provider is configured for resume (e.g. Codex routing mode set to App Server, ACP, or MCP + resume) and that the required machine dependencies are installed.',
   },

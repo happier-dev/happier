@@ -8780,6 +8780,8 @@ export const zhHans: TranslationStructure = {
       save: "保存",
       clearAndRemove: "清除",
       helpText: "你可以在“会话信息”页面找到会话 ID。",
+      cloudHelpText: ({ agent }: { agent: string }) =>
+        `你的第一条消息会在这个 ${agent} Cloud 任务自己的 Cloud 环境中继续，而不是在本地文件夹中。`,
       cannotApplyBody: "此恢复 ID 当前无法应用。Happier 将改为启动一个新会话。",
     },
     codexResumeBanner: {
