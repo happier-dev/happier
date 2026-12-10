@@ -340,11 +340,12 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
     setHeldBucketId(current => current === bucketId ? null : bucketId);
   };
 
+  // Escape hides what focus revealed without taking focus from the chart; the next bucket shows again.
+  const [dismissedFocusIndex, setDismissedFocusIndex] = React.useState<number | null>(null);
+  React.useEffect(() => { setDismissedFocusIndex(null); }, [focusIndex]);
+  const focusShownIndex = focusIndex !== null && focusIndex < count && focusIndex !== dismissedFocusIndex ? focusIndex : null;
   // A hold stays put so its rows can be reached; otherwise the pointer leads, then keyboard focus.
-  const shownIndex =
-    heldIndex ??
-    activeIndex ??
-    (focusIndex !== null && focusIndex < count ? focusIndex : null);
+  const shownIndex = heldIndex ?? activeIndex ?? focusShownIndex;
   const content = shownIndex !== null ? buckets[shownIndex] ?? null : null;
   const held = shownIndex !== null && shownIndex === heldIndex;
   // Chart-owned focus stays with the chart; this lens dismisses its own hover and held selections.
@@ -443,7 +444,8 @@ export const ScrubLens: React.FC<ScrubLensProps> = ({
               backdrop={false}
               passive={!held}
               dismissWhenAnchorHidden={localSelectionActive}
-              onRequestClose={localSelectionActive ? () => { void commands.invoke('dismiss'); } : undefined}
+              onRequestClose={localSelectionActive ? () => { void commands.invoke('dismiss'); }
+                : () => { setDismissedFocusIndex(focusShownIndex); }}
               // A press outside the plot lets go and still reaches its target.
               {...(held ? { consumeOutsidePointerDown: false } : {})}
               placement={phone ? 'bottom' : 'right'}

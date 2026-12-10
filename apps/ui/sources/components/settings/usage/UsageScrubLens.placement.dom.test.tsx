@@ -130,6 +130,33 @@ describe('the scrub lens placement', () => {
     }
   });
 
+  it('lets Escape dismiss the lens that keyboard focus opened, and shows it again on the next bucket', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('data-testid') === 'focus-plot-lens' || this.querySelector?.('[data-testid="focus-plot-lens"]')
+        ? rect(0, 0, 184, 260) : rect(400, 120, 2, 140);
+    });
+    const lens = () => document.querySelector('[data-testid="focus-plot-lens"]');
+    const render = (focusIndex: number) => root.render(<ScrubLens testID="focus-plot" layout={{ centers: [20, 100, 180] }}
+      focusIndex={focusIndex} accentColor="#000" resolveContent={index => ({ id: String(index), title: `Nov ${index + 4}`, rows: ROWS })} />);
+    try {
+      await act(async () => render(1));
+      await vi.waitFor(() => expect(lens()?.textContent).toContain('Nov 5'));
+      await act(async () => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      await vi.waitFor(() => expect(lens(), 'Escape hides content that focus revealed').toBeNull());
+      await act(async () => render(2));
+      await vi.waitFor(() => expect(lens()?.textContent).toContain('Nov 6'));
+    } finally {
+      await act(async () => root.unmount());
+      measure.mockRestore();
+      container.remove();
+    }
+  });
+
   it('floats outside the clipping card, beside its crosshair and inside the window', async () => {
     const container = document.createElement('div');
     document.body.append(container);
