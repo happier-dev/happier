@@ -10,6 +10,8 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { ItemList } from '@/components/ui/lists/ItemList';
 
 installDisconnectedServerSocketBoundary();
@@ -21,6 +23,7 @@ installHomeGovernanceBoundaries(home);
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { MachineMonitoringCard } = await import('./MachineMonitoringCard');
 const { Modal } = await import('@/modal');
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 const before = storage.getState();
 beforeEach(async () => { await home.reset(); transport.rpc.mockReset(); });
@@ -28,8 +31,9 @@ afterEach(async () => { standardCleanup(); storage.setState(before); await home.
 
 async function mount(writes: unknown[]) {
     const serverId = await home.addHome({ name: 'Monitoring Home', serverUrl: `https://monitoring-card-${Math.random().toString(36).slice(2)}.test`,
-        serverIdentityId: 'srv_monitoring_card', accountId: 'owner' });
+        serverIdentityId: 'srv_monitoring_card', accountId: 'owner', currentAccount: true });
     home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'always', intervalMs: 2_000 } });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({
         id: 'machine', activeAt: Date.now(), storageMode: 'plain', isShared: false,
