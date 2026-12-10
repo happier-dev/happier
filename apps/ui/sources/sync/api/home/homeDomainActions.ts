@@ -117,11 +117,14 @@ export function homeDomainFailureFromActionFailure(
         return Object.freeze({ kind: 'outcome_unknown' as const, retryable: false, code, ...evidence });
     }
     const rawDetails = failure.details;
-    const status = typeof rawDetails === 'object' && rawDetails !== null && 'httpStatus' in rawDetails
-        ? rawDetails.httpStatus : undefined;
+    const hasHttpDetails = typeof rawDetails === 'object' && rawDetails !== null && 'httpStatus' in rawDetails;
+    const cause = failure.failureCause;
+    // Artifact reads can carry the Home's classified refusal in their Action cause.
+    const status = hasHttpDetails ? rawDetails.httpStatus
+        : cause?.phase === 'home.database.transaction' && cause.errorCode === code ? cause.httpStatus : undefined;
     const httpStatus = typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined;
-    const domainDetails = httpStatus === undefined ? rawDetails : (() => {
-        const { httpStatus: _httpStatus, ...domain } = rawDetails as Readonly<Record<string, unknown>>;
+    const domainDetails = httpStatus === undefined || !hasHttpDetails ? rawDetails : (() => {
+        const { httpStatus: _httpStatus, ...domain } = rawDetails;
         return domain;
     })();
     const parsedDetails = readHomeDomainActionErrorV1(domainDetails);

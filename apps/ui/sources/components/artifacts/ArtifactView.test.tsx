@@ -1280,9 +1280,19 @@ describe('Artifact composed view reads', () => {
     });
     it('retains a known Review body read refusal and retries through its Artifact owner', async () => {
         let refused = true;
-        const { row, head, served } = await setup('document', undefined, false, request => {
-            if (request.path === '/v1/artifacts/document' && refused)
-                return Response.json({ error: 'database_transaction_conflict_exhausted', statusCode: 503 }, { status: 503 });
+        const row: DecryptedArtifact = { id: 'document', title: 'Known Review', isDecrypted: true,
+            header: { kind: 'review.v1', v: 1, reviewId: 'document', title: 'Known Review' },
+            ownerAccountId: 'owner', access: 'owner', storageMode: 'plain',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2 };
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
+        const storedRow = createPlainArtifactHttpFixture({ ...row, body: JSON.stringify({ v: 1, rounds: [] }) }, 'owner');
+        artifacts.replaceStoredRow(storedRow);
+        const { served, scope } = await serveReviewHome(request => {
+            if (request.path === '/v1/artifacts/document') return refused
+                ? Response.json({ error: 'database_transaction_conflict_exhausted', statusCode: 503 }, { status: 503 })
+                : Response.json(storedRow);
+            if (request.path === '/v1/artifacts/read') return artifacts.handle(request.path, { method: request.method,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
             if (request.path === '/v1/reviews/get') return Response.json({
                 review: { reviewId: 'document', projectSourceId: null, workflowId: null, subjectKind: 'repository',
                     sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2,
@@ -1292,25 +1302,28 @@ describe('Artifact composed view reads', () => {
                     requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
             });
         });
-        const header = { kind: 'review.v1', v: 1, reviewId: row.id, title: 'Known Review' };
-        const artifact = { ...row, title: 'Known Review', header };
-        head.header = encodePlainArtifactStoredContent(header);
-        head.body = encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [] }) });
+        const artifact = { ...row, sourceServerId: scope.serverId };
         const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={artifact} presentation="page" />);
         try {
-            await vi.waitFor(() => expect(screen.findByTestId('review-detail:failed'), screen.getTextContent()).not.toBeNull(), { timeout: 10_000 });
-            expect(screen.getTextContent()).toContain('approvals.transientFailureTitle');
+            const { getReviewDetailSnapshot, reviewDetailKey } = await import('@/sync/store/domains/reviews/detail');
+            await waitForHomeGovernance(() => expect(getReviewDetailSnapshot(reviewDetailKey(scope, row.id))).toMatchObject({
+                status: 'ready', data: { review: { reviewId: row.id },
+                    recordFailure: { code: 'database_transaction_conflict_exhausted', httpStatus: 503, retryable: true } },
+            }));
+            // ReviewReadFailure has used a common title and the exact typed reason since 148e52e64431.
+            const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+            await vi.waitFor(() => expect(screen.findByType(SurfaceStateCard).props).toMatchObject({
+                title: 'common.error', reason: 'approvals.transientFailureTitle',
+                diagnosticCode: 'database_transaction_conflict_exhausted',
+            }));
             await screen.pressByTestIdAsync('review-detail:failed-details-toggle');
             expect(screen.getTextContent()).toContain('database_transaction_conflict_exhausted');
             expect(screen.getTextContent()).toContain('home.database.transaction');
-            expect(served.requests.some(request => request.path === '/v1/reviews/get')).toBe(false);
+            expect(served.requests.filter(request => request.path === '/v1/reviews/get')).toHaveLength(1);
             refused = false;
             await screen.pressByTestIdAsync('review-detail:failed-action');
             await vi.waitFor(() => expect(screen.findByTestId('review-detail')).not.toBeNull());
             expect(screen.findByTestId('review-detail:failed')).toBeNull();
-            const scope = captureActiveServerAccountScopeLifetime()?.scope;
-            if (!scope) throw new Error('The test Home must remain applied');
-            const { getReviewDetailSnapshot, reviewDetailKey } = await import('@/sync/store/domains/reviews/detail');
             await vi.waitFor(() => expect(getReviewDetailSnapshot(reviewDetailKey(scope, row.id)).status).toBe('ready'), { timeout: 10_000 });
             expect(screen.findByTestId('review-detail:metadata-failure')).toBeNull();
             expect(served.requests.some(request => request.path === '/v1/artifacts/document')).toBe(true);
