@@ -34,7 +34,6 @@ import {
   parseActionCliInput,
   requiresTopLevelStringField,
   stripCliOwnedFlags,
-  withOptionalTopLevelField,
 } from '@/cli/actions/parseCommandInput';
 import type { CommandContext } from '@/cli/commandRegistry';
 import { assertCommandArguments, argvBeforeOptionTerminator, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
@@ -166,9 +165,10 @@ export function resolveInvokeActionInput(
       : compiled.spec.inputSchema;
     const composed = composeActionCliInput({
       parsed,
-      canonicalSchema: deferServerId ? withOptionalTopLevelField(baseCanonical, 'serverId') : baseCanonical,
-      wholeInputSchema: deferServerId ? withOptionalTopLevelField(compiled.wholeInputSchema, 'serverId') : compiled.wholeInputSchema,
-      callerSchema: deferServerId ? withOptionalTopLevelField(compiled.callerSchema, 'serverId') : compiled.callerSchema,
+      canonicalSchema: baseCanonical,
+      wholeInputSchema: compiled.wholeInputSchema,
+      callerSchema: compiled.callerSchema,
+      deferServerId,
       bindInput: compiled.bindInput,
       secretInput: compiled.spec,
       context: {

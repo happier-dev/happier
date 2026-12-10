@@ -2,12 +2,15 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { describe, expect, it, vi } from 'vitest';
 import { listActionSpecsForSurface, searchSerializedActionSpecsForSurface } from '@happier-dev/protocol';
 
-import { findCompiledActionCliCommand, listCompiledActionCliCommands } from './compiledCommands';
+import { compileActionCliFields, findCompiledActionCliCommand, listCompiledActionCliCommands } from './compiledCommands';
 import { composeActionCliInput, parseActionCliCommandInput } from './parseCommandInput';
 import { listBuiltInHappierTools } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { renderActionCliRootHelp } from './rootCommand';
-import { createActionExecutor } from '@happier-dev/protocol';
+import { createActionExecutor, getActionSpec } from '@happier-dev/protocol';
+import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
+import { WorkflowTriggerAddRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { resolveInvokeActionInput } from '../commands/actions';
 import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -39,6 +42,34 @@ it('keeps project routing outside Action input across Workflow commands', () => 
       expect(describeCompiledActionCliCommandArgvPolicy(command).valueFlags).toContain(flag);
     }
   }
+});
+
+it('admits a hosted Data View pin from Workflow trigger JSON composed with a CLI field', () => {
+  const actionId = 'workflow.trigger.add';
+  const spec = getActionSpec(actionId);
+  const compiled = { kind: 'local' as const, actionId, spec, ...compileActionCliFields(spec) };
+  const base = {
+    cloudDataView: { dataViewId: 'published-view', revision: 2 },
+    observationOnly: { kind: 'observationOnly' },
+    trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: 1_800_000_000_000 } },
+  };
+  const name = 'View monitor';
+  const resolve = (json: Record<string, unknown>, ...flags: string[]) =>
+    resolveInvokeActionInput(['invoke', actionId, '--input-json', JSON.stringify(json), ...flags], compiled);
+
+  const expected = WorkflowTriggerAddRequestV1Schema.parse({ ...base, name });
+  expect(resolve({ ...base, name })).toEqual(expected);
+  expect(resolve(base, '--name-json', JSON.stringify(name))).toEqual(expected);
+
+  const unknown = { ...base, extraRootField: true };
+  const refusal = WorkflowTriggerAddRequestV1Schema.safeParse({ ...unknown, name });
+  if (refusal.success) throw new Error('Workflow schema unexpectedly admitted an unknown field');
+  expect(() => resolve(unknown, '--name-json', JSON.stringify(name))).toThrow(expect.objectContaining({
+    actionFailure: expect.objectContaining({
+      errorCode: 'invalid_arguments',
+      details: actionInputValidationFailure(refusal.error).details,
+    }),
+  }));
 });
 
 const WORKFLOW_ACTION_IDS = [

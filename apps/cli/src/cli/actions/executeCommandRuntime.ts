@@ -45,7 +45,6 @@ import {
   actionCliCommandInputArgv,
   composeActionCliInput,
   requiresTopLevelStringField,
-  withOptionalTopLevelField,
   type ActionCliParseSuccess,
 } from './parseCommandInput';
 import {
@@ -276,20 +275,12 @@ export async function runParsedActionCliCommand(params: Readonly<{
           context: { defaultSessionWorkspace: PLACEHOLDER_CONTEXTUAL_WORKSPACE },
         }) as z.ZodMiniType
       : command.spec.inputSchema;
-  const preTransportCanonicalSchema = needsTransportServerIdBinding
-    ? withOptionalTopLevelField(basePreTransportCanonicalSchema, 'serverId')
-    : basePreTransportCanonicalSchema;
-  const preTransportCallerSchema = needsTransportServerIdBinding
-    ? withOptionalTopLevelField(command.callerSchema, 'serverId')
-    : command.callerSchema;
-  const preTransportWholeInputSchema = needsTransportServerIdBinding
-    ? withOptionalTopLevelField(command.wholeInputSchema, 'serverId')
-    : command.wholeInputSchema;
   const composed = composeActionCliInput({
     parsed: effectiveParsed,
-    canonicalSchema: preTransportCanonicalSchema,
-    wholeInputSchema: preTransportWholeInputSchema,
-    callerSchema: preTransportCallerSchema,
+    canonicalSchema: basePreTransportCanonicalSchema,
+    wholeInputSchema: command.wholeInputSchema,
+    callerSchema: command.callerSchema,
+    deferServerId: needsTransportServerIdBinding,
     bindInput: command.spec.cli?.bindInput,
     secretInput: command.spec,
     context: {
@@ -347,7 +338,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
       if (prepareInput) {
         input = await prepareSavedSecretsCliInput({ actionId: command.actionId, input, signal: requestSignal,
           secretInput: command.spec, execute });
-        const validated = preTransportCanonicalSchema.safeParse(input);
+        const validated = basePreTransportCanonicalSchema.safeParse(input);
         if (!validated.success) throw new SavedSecretsInputFailure({ errorCode: 'invalid_arguments', errorMessage: 'Invalid prepared Action input.' });
         input = validated.data as Readonly<Record<string, unknown>>;
         context = { command, json, input, callerInput };

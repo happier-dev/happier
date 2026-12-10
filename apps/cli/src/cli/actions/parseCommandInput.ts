@@ -255,6 +255,7 @@ export function composeActionCliInput(params: Readonly<{
   wholeInputSchema?: z.ZodMiniType;
   callerSchema: z.ZodMiniType;
   bindInput?: ActionCliBindInput | null;
+  deferServerId?: boolean;
   context: ActionCliBindContext;
   secretInput?: SecretInputDeclaration;
 }>): ComposedActionCliInput {
@@ -269,13 +270,25 @@ export function composeActionCliInput(params: Readonly<{
   // validation. Composed with friendly flags it is only the base of one input
   // the flags complete, so it is validated field by field and completeness plus
   // the cross-field rules are decided once, at the end, by the canonical schema.
-  const baseSchema = params.wholeInputSchema ?? params.canonicalSchema;
-  const baseShapes = params.parsed.canonicalBase !== null && hasCallerOverlay
+  const wholeInputSchema = params.wholeInputSchema ?? params.canonicalSchema;
+  const relaxServerId = (schema: z.ZodMiniType) => params.deferServerId
+    ? withOptionalTopLevelField(schema, 'serverId')
+    : schema;
+  const canonicalSchema = relaxServerId(params.canonicalSchema);
+  const baseSchema = wholeInputSchema === params.canonicalSchema ? canonicalSchema : relaxServerId(wholeInputSchema);
+  const callerSchema = params.callerSchema === wholeInputSchema ? baseSchema : relaxServerId(params.callerSchema);
+  // When both argv sources speak the same vocabulary, only the complete
+  // input can select a union arm and decide its root fields and refinements.
+  const sharedInputSchema = params.parsed.canonicalBase !== null && hasCallerOverlay
+    && !params.bindInput && callerSchema === baseSchema;
+  const baseShapes = params.parsed.canonicalBase !== null && hasCallerOverlay && !sharedInputSchema
     ? readPartialObjectShapes(baseSchema)
     : null;
   let baseRecord: Readonly<Record<string, unknown>> = Object.freeze({});
   if (params.parsed.canonicalBase !== null) {
-    if (baseShapes === null) {
+    if (sharedInputSchema) {
+      baseRecord = params.parsed.canonicalBase;
+    } else if (baseShapes === null) {
       const baseWireVersion = Object.prototype.hasOwnProperty.call(params.parsed.canonicalBase, 'v')
         ? undefined
         : readWireVersionLiteralDefault(baseSchema);
@@ -299,26 +312,28 @@ export function composeActionCliInput(params: Readonly<{
     }
   }
 
-  const callerShape = params.parsed.canonicalBase === null
+  const callerShape = params.parsed.canonicalBase === null || sharedInputSchema
     ? null
-    : readObjectShape(params.callerSchema);
+    : readObjectShape(callerSchema);
   let callerValue: unknown = undefined;
   if (hasCallerOverlay) {
-    if (callerShape === null) {
+    if (sharedInputSchema) {
+      callerValue = params.parsed.callerOverlay;
+    } else if (callerShape === null) {
       const callerWireVersion = Object.prototype.hasOwnProperty.call(params.parsed.callerOverlay, 'v')
         ? undefined
-        : readWireVersionLiteralDefault(params.callerSchema);
+        : readWireVersionLiteralDefault(callerSchema);
       const callerCandidate = callerWireVersion === undefined
         ? params.parsed.callerOverlay
         : { v: callerWireVersion, ...params.parsed.callerOverlay };
-      const whole = parseInputBeforeSecretPreparation(params.callerSchema, callerCandidate, params.secretInput);
+      const whole = parseInputBeforeSecretPreparation(callerSchema, callerCandidate, params.secretInput);
       if (!whole.success) return schemaFailure(whole.error);
       callerValue = whole.data;
     } else {
       // Only a binder can discard fields before the final canonical check.
       // Without one, completeness refinements must see the merged JSON + flags.
       const overlay = parsePartialInputFields(callerShape, params.parsed.callerOverlay,
-        params.bindInput ? params.callerSchema : undefined, params.secretInput);
+        params.bindInput ? callerSchema : undefined, params.secretInput);
       if (isParseFailure(overlay)) return overlay;
       callerValue = overlay;
     }
@@ -377,25 +392,33 @@ export function composeActionCliInput(params: Readonly<{
   };
   const canonicalWireVersion = Object.prototype.hasOwnProperty.call(rawMerged, 'v')
     ? undefined
-    : readWireVersionLiteralDefault(params.canonicalSchema);
+    : readWireVersionLiteralDefault(canonicalSchema);
   const merged = canonicalWireVersion === undefined
     ? rawMerged
     : { v: canonicalWireVersion, ...rawMerged };
-  if (baseShapes && baseShapes.length > 1) {
+  let sharedParsedInput: unknown;
+  if ((sharedInputSchema && baseSchema !== canonicalSchema) || (baseShapes && baseShapes.length > 1)) {
     // A partial arm cannot lend fields to a different completed internal arm.
     // Re-admit the completed public union before the broader internal schema.
     // Single-object commands retain their authenticated preparation boundary.
     const publicInput = parseInputBeforeSecretPreparation(baseSchema, merged, params.secretInput);
     if (!publicInput.success) return schemaFailure(publicInput.error);
+    sharedParsedInput = publicInput.data;
   }
-  const canonical = parseInputBeforeSecretPreparation(params.canonicalSchema, merged, params.secretInput);
+  const canonical = parseInputBeforeSecretPreparation(canonicalSchema, merged, params.secretInput);
   if (!canonical.success) return schemaFailure(canonical.error);
   if (!canonical.data || typeof canonical.data !== 'object' || Array.isArray(canonical.data)) {
     return failure('Canonical Action input must be an object.');
   }
+  const input = canonical.data as Readonly<Record<string, unknown>>;
+  if (sharedInputSchema) {
+    const admitted = (sharedParsedInput ?? input) as Readonly<Record<string, unknown>>;
+    callerValue = Object.fromEntries(Object.keys(params.parsed.callerOverlay).filter(field => Object.hasOwn(admitted, field))
+      .map(field => [field, admitted[field]]));
+  }
   return {
     ok: true,
-    input: canonical.data as Readonly<Record<string, unknown>>,
+    input,
     callerInput: callerValue && typeof callerValue === 'object' && !Array.isArray(callerValue)
       ? callerValue as Readonly<Record<string, unknown>>
       : Object.freeze({}),
