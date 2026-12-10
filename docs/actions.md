@@ -7364,6 +7364,12 @@ Action still determines the rule. The selector is carried through the
 not an Account-wide trigger census.
 
 In unreleased 0.3 source, `workflow.trigger.list` accepts
+`{ lifetimeSession: { sessionId }, automationId }` to read one retained trigger
+set. It uses the same Session admission as the full Session list and returns an
+empty `sets` array when the Automation does not belong to that Session. This
+read skips the Session trigger census and pull request link lookup.
+
+In unreleased 0.3 source, `workflow.trigger.list` accepts
 `{ subject, contextSubjects?, limit?, cursor? }` for indexed attachment reads.
 It returns `attached` rows with direct/context relation, safe author attribution,
 available source status and the actor's latest started Run. Workflow visibility

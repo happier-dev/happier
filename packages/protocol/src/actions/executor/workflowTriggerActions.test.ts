@@ -3069,6 +3069,34 @@ describe('workflow trigger Automation composition', () => {
     });
     await expect(actions.list({ lifetimeSession: { sessionId: 'session-one' } }, { signal: controller.signal })).rejects.toThrow('cancelled');
   });
+  it('reads one Session trigger set while the full Session list is waiting for pull request links', async () => {
+    const { deps } = fixture();
+    const linkRead = Promise.withResolvers<[]>();
+    const linkReadStarted = Promise.withResolvers<void>();
+    const actions = createWorkflowTriggerActions({ ...deps,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }),
+      pullRequests: {
+        listLinks: () => { linkReadStarted.resolve(); return linkRead.promise; },
+        attach: async () => undefined, removeTrigger: async () => undefined,
+      },
+    });
+    const lifetimeSession = { sessionId: 'session-one' };
+    const saved = await actions.add({ lifetimeSession, target: { kind: 'workflow', ref: workflow }, trigger });
+    const accountSaved = await actions.add({ workflow, project, trigger });
+    const fullList = actions.list({ lifetimeSession });
+    try {
+      await linkReadStarted.promise;
+      const readExact = (sessionId: string, automationId: string) => actions.list(
+        WorkflowTriggerListRequestV1Schema.parse({ lifetimeSession: { sessionId }, automationId }),
+      );
+      expect(await readExact(lifetimeSession.sessionId, saved.set.automationId)).toEqual({ lifetimeSession, sets: [saved.set] });
+      expect(await readExact('session-two', saved.set.automationId)).toEqual({ lifetimeSession: { sessionId: 'session-two' }, sets: [] });
+      expect(await readExact(lifetimeSession.sessionId, accountSaved.set.automationId)).toEqual({ lifetimeSession, sets: [] });
+    } finally {
+      linkRead.resolve([]);
+      await fullList;
+    }
+  });
   it.each(['rejected', 'unavailable', 'not-configured'] as const)('lists ordinary Session triggers when PR links are %s', async (failure) => {
     const { deps } = fixture();
     const actions = createWorkflowTriggerActions({ ...deps,

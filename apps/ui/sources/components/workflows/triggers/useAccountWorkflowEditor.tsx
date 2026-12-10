@@ -100,10 +100,9 @@ export function useAccountWorkflowEditor(props: Readonly<{
     const readSet = async (automationId: string) => {
         const held = sets.find(candidate => candidate.automationId === automationId);
         if (held) return held;
-        // The exact Account query intentionally excludes Session-lifetime records.
-        // Hydrate a cold Session through its existing admitted query and select this row.
+        // A selected Session row only needs its trigger set. The full Session view also reads pull request links.
         if (props.lifetimeSessionId) {
-            const scoped = (await listWorkflowTriggerSets({ lifetimeSession: { sessionId: props.lifetimeSessionId } }, actionOptions))
+            const scoped = (await listWorkflowTriggerSets({ lifetimeSession: { sessionId: props.lifetimeSessionId }, automationId }, actionOptions))
                 .find(candidate => candidate.automationId === automationId);
             if (scoped) return scoped;
         }

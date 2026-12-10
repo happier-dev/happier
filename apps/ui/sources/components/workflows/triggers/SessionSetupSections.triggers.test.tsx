@@ -32,7 +32,7 @@ import { createDeferred, createSessionFixture, flushHookEffects, renderHook, ren
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowAutomationTriggerDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
-import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installWorkflowActionHttpBoundary } from '@/dev/testkit/fixtures/workflowActionHttpBoundary';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -170,6 +170,7 @@ let holdAutomationRead: (() => Promise<void>) | undefined;
 let finishRunRead: (() => Promise<void>) | undefined;
 let workflowInventoryReads = 0;
 let fixtureAccountId = 'account-a';
+let fixtureHome = 0;
 let fixtureSession: ReturnType<typeof createSessionFixture>;
 let workflowInventory = WorkflowDefinitionListResultV1Schema.parse({ definitions: [] });
 let runListInputs: unknown[] = [];
@@ -267,7 +268,8 @@ async function settle() {
   await flushHookEffects();
 }
 
-let home: Awaited<ReturnType<typeof serveSessionActionHome>>;
+let home: ReturnType<typeof import('@/sync/domains/server/serverRuntime')['getActiveServerSnapshot']>;
+let singleton: Awaited<ReturnType<typeof loadSyncSingletonForTests>>;
 let workflowHttp: Awaited<ReturnType<typeof installWorkflowActionHttpBoundary>>;
 let machineRow: ReturnType<typeof createPlainMachineRowFixture>;
 let previousState = getStorage().getState();
@@ -282,9 +284,15 @@ beforeEach(async () => {
   previousState = getStorage().getState();
   fixtureAccountId = 'account-a';
   workflowInventory = WorkflowDefinitionListResultV1Schema.parse({ definitions: [] });
-  home = await serveSessionActionHome({ homes: [{ key: 'session', serverUrl: 'https://server-a', serverIdentityId: 'srv_session_habit_home',
-    accountId: fixtureAccountId, currentAccount: true }],
-    route: request => request.path === '/v1/artifacts' ? Response.json([]) : undefined });
+  // Account admission and read caches outlive the restored React store.
+  singleton = await loadSyncSingletonForTests();
+  const homeNumber = ++fixtureHome;
+  const runtime = await import('@/sync/domains/server/serverRuntime');
+  const profile = await runtime.upsertServerProfileOnly({ serverUrl: `https://session-habits-${homeNumber}.test` });
+  const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+  expect(await setServerProfileIdentityForUrl(profile.serverUrl, `srv_session_habit_home_${homeNumber}`)).not.toBeNull();
+  await runtime.setActiveServer({ serverId: profile.id });
+  home = runtime.getActiveServerSnapshot();
   resetTriggerSets();
   rows = [];
   failAutomationReads = false;
@@ -323,12 +331,17 @@ beforeEach(async () => {
     } });
   workflowHttp.prime();
   await (await import('@/sync/runtime/orchestration/connectionManager')).restoreConnectionToActiveServer(workflowHttp.credentials);
+  const { sync } = await import('@/sync/sync');
+  expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+  await sync.resumeSync('server-reachable');
   await seedSessionMachine(true);
 });
 
 async function switchWorkflowAccount(accountId: string) {
   fixtureAccountId = accountId;
   await workflowHttp.refreshAccount();
+  const { sync } = await import('@/sync/sync');
+  expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
   await vi.waitFor(() => {
     expect(getStorage().getState().profileScope?.accountId).toBe(accountId);
     expect(getStorage().getState().isDataReady).toBe(true);
@@ -340,7 +353,7 @@ afterEach(async () => {
   installDisconnectedServerSocketBoundary(configureWorkflowSocket);
   resetTriggerSets();
   await workflowHttp?.dispose();
-  await home.dispose();
+  singleton.dispose();
   (await import('@/sync/domains/state/disclosureUiState')).sessionInfoDisclosuresState.remove('writesHere');
   getStorage().setState(previousState, true);
   routeParams.current = {};
@@ -622,7 +635,7 @@ describe('the Session Info page Automations section', () => {
       console.info('FIN_HABITS_PROFILE', JSON.stringify({ startup, unchanged, transport: transport.read() }));
       expect(unchanged).toEqual({ commits: 0, publications: 0, triggerPublications: 0, runPublications: 0 });
       // The section reads this Session as its selected subject, once.
-      expect(subjectQueries).toEqual([{ kind: 'session', serverId: 'srv_session_habit_home', sessionId: 'session-1' }]);
+      expect(subjectQueries).toEqual([{ kind: 'session', serverId: home.serverId, sessionId: 'session-1' }]);
     } finally {
       publications.stop();
       setRuntimeFetch(workflowHttp.request);
@@ -1021,10 +1034,17 @@ describe('the Session Info page Automations section', () => {
     // The habit is one control, not also a trigger row beside it.
     expect(screen.findByTestId(ROW)).toBeNull();
     expect(screen.findByTestId('review-habit-reviewers')).not.toBeNull();
+    const callsBeforeOff = automationHttp.mock.calls.length;
     await screen.pressByTestIdAsync('review-habit:off');
     await settle();
     await vi.waitFor(() => expect(automationHttp.mock.calls.some(([url, init]) => url.pathname === '/v3/automations/set-1'
       && init?.method === 'PUT')).toBe(true));
+    const offCalls = automationHttp.mock.calls.slice(callsBeforeOff);
+    const writeIndex = offCalls.findIndex(([url, init]) => url.pathname === '/v3/automations/set-1' && init?.method === 'PUT');
+    const readsBeforeWrite = offCalls.slice(0, writeIndex);
+    expect(readsBeforeWrite.some(([url, init]) => url.pathname === '/v3/automations/set-1' && (init?.method ?? 'GET') === 'GET')).toBe(true);
+    expect(readsBeforeWrite.some(([url, init]) => url.pathname === '/v3/automations/query' && init?.method === 'POST'
+      && JSON.parse(String(init.body)).scopeSessionId === 'session-1')).toBe(false);
     const mutation = automationHttp.mock.calls.find(([url, init]) => url.pathname === '/v3/automations/set-1' && init?.method === 'PUT');
     expect(AutomationDefinitionReconcileRequestSchema.parse(JSON.parse(String(mutation?.[1]?.body)))).toMatchObject({
       triggers: [{ kind: 'existing', triggerId: 'trig-1', enabled: false }],
@@ -1121,7 +1141,7 @@ describe('the Session Info page Automations section', () => {
     const seed = readWorkflowDefinitionDraftSeed(String(entry.params?.definitionDraftSeedId));
     expect(seed).toMatchObject({ lifetimeSession: { sessionId: 'session-1' }, triggers: { rows: [expect.objectContaining({
       trigger: expect.objectContaining({ kind: 'sessionLifecycle',
-        subject: { kind: 'session', serverId: 'srv_session_habit_home', sessionId: 'session-1' },
+        subject: { kind: 'session', serverId: home.serverId, sessionId: 'session-1' },
         policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' } }) })] } });
   });
   describe('when the session Machine is offline', () => {

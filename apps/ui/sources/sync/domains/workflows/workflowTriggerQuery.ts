@@ -5,6 +5,7 @@ import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/e
 
 /** The same identity owns hook demand, list publication and store membership. */
 export function workflowTriggerQueryKey(request: WorkflowTriggerListRequestV1): string {
+    if ('automationId' in request) return '';
     if ('lifetimeSession' in request) return `session:${request.lifetimeSession.sessionId}`;
     if ('subject' in request || 'actionId' in request) return `selected:${createCanonicalJsonSigningInput(request)}`;
     if ('healthSource' in request) return `health:${createCanonicalJsonSigningInput(request)}`;

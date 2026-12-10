@@ -261,6 +261,7 @@ export const WorkflowTriggerListRequestV1Schema = lazyZodSchema(() => z.union([
   ]) }),
   z.strictObject({ scope: z.enum(['account_inline', 'account_all', 'account_source_unavailable']) }),
   z.strictObject({ lifetimeSession: z.pick(WorkflowTriggerLifetimeSessionV1Schema, { sessionId: true }) }),
+  z.strictObject({ lifetimeSession: z.pick(WorkflowTriggerLifetimeSessionV1Schema, { sessionId: true }), automationId: asProtocolZod(AutomationIdV1Schema) }),
   z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema), review: z.literal(true) }),
   z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema), triggerId: AutomationTriggerIdSchema }),
   z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema) }),

@@ -1885,6 +1885,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     list: async (raw: WorkflowTriggerListRequestV1, caller?: Caller) => {
       const input = WorkflowTriggerListRequestV1Schema.parse(raw);
       if (!('lifetimeSession' in input)) return actions.list(input, caller);
+      if ('automationId' in input) {
+        await assertSessionAdmission(input.lifetimeSession.sessionId, caller);
+        const row = await findRetained(input.automationId, caller);
+        const sets = row?.scopeSessionId === input.lifetimeSession.sessionId ? [await projection(row)] : [];
+        caller?.signal?.throwIfAborted();
+        return { lifetimeSession: input.lifetimeSession, sets };
+      }
       const { sessionId, ...listed } = await sessionActions.sessionList({ sessionId: input.lifetimeSession.sessionId }, caller);
       return { ...listed, lifetimeSession: { sessionId } };
     },
