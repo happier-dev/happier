@@ -145,7 +145,7 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
       .rejects.toMatchObject({ code: 'notice_account_scope_mismatch' });
     expect(created).toEqual([]);
   });
-  it('requires user thresholds for depletion, almost-out, ending and credit expiry, and rejects stale or changed credit evidence', async () => {
+  it('requires user thresholds for depletion, almost-out and credit expiry, and rejects stale or changed credit evidence', async () => {
     const sent: Array<Record<string, unknown>> = [];
     const notificationChannelCatalog = { status: 'ready' as const, revision: 1, diagnostics: [], channels: [NotificationChannelRecordV1Schema.parse({
       v: 1, id: 'push', kind: 'expo_push', enabled: true, topics: { connectedServiceUsage: true },
@@ -167,11 +167,40 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
     await emit(settings, { ...snapshot, state: 'stale_data' });
     expect(sent).toEqual([]);
     await emit(settings);
-    expect(sent.map(event => event.kind)).toEqual(['depletion', 'almost_out', 'ending', 'credit_expiry']);
+    expect(sent.map(event => event.kind)).toEqual(['depletion', 'almost_out', 'credit_expiry']);
     expect(sent.at(-1)).toMatchObject({ evidence: { creditId: 'credit', expiresAtMs: 1500, observedAtMs: 600, previousObservedAtMs: 100 } });
     sent.length = 0;
     await emit(settings, { ...snapshot, recoveryCredits: { availableCount: 1, credits: [{ ...previous.recoveryCredits.credits[0], expiresAtMs: 1600 }] } });
-    expect(sent.map(event => event.kind)).toEqual(['depletion', 'almost_out', 'ending']);
+    expect(sent.map(event => event.kind)).toEqual(['depletion', 'almost_out']);
+  });
+  it('alerts once for an opted-in non-renewing subscription even without quota meters', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const settings = accountSettingsParse({ usageQuotaNotificationsV1: { endingBeforeMs: 500 },
+      attentionDeliveryPolicyV1: { channels: { expo_push: { previewBehavior: 'include_preview' } } } });
+    const notificationChannelCatalog = { status: 'ready' as const, revision: 1, diagnostics: [], channels: [NotificationChannelRecordV1Schema.parse({
+      v: 1, id: 'push', kind: 'expo_push', enabled: true, topics: { connectedServiceUsage: true },
+    })] };
+    const plan = (observedAtMs: number, renewal: 'off' | 'on' = 'off', currentPeriodEndAtMs = 10_000) => ({
+      ...usageSnapshot(9_000, 0), meters: [],
+      subscription: { status: 'subscribed' as const, renewal, observedAtMs, staleAfterMs: 10_000, currentPeriodEndAtMs },
+    });
+    const emit = async (previous: ReturnType<typeof plan> | null, snapshot: ReturnType<typeof plan>, preferences = settings) =>
+      dispatchNotification({ settings: preferences, notificationChannelCatalog, pluginNotifications: null,
+        expoPushSender: { sendToAllDevicesAsync: async (_title, _body, data) => { sent.push(requireNotificationData(data)); return true; } },
+        transition: { phase: 'observed', serviceId: 'happier.agent.codex/openai-codex', profileId: 'account', previous, snapshot },
+        nowMs: () => snapshot.subscription.observedAtMs, dedupeWindowMs: 0 });
+
+    await emit(null, plan(9_600));
+    await emit(plan(9_400, 'on'), plan(9_600, 'on'));
+    await emit(plan(9_400, 'off', 11_000), plan(9_600));
+    await emit(plan(9_400), plan(9_600), accountSettingsParse({}));
+    expect(sent).toEqual([]);
+
+    await emit(plan(9_400), plan(9_600));
+    await emit(plan(9_600), plan(9_700));
+    expect(sent).toMatchObject([{ kind: 'ending', evidence: {
+      subscriptionEndsAtMs: 10_000, previousObservedAtMs: 9_400, observedAtMs: 9_600,
+    } }]);
   });
   it('witnesses actual credit expiry with zero lead, but never hydration, changed identity or consumed credits', async () => {
     const sent: Array<Record<string, unknown>> = [];

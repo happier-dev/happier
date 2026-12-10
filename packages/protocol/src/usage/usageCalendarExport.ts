@@ -8,6 +8,7 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import type { ConnectedServiceQuotaGetResultV1 } from '../connect/providerAccountUsageHistorySchemasV1.js';
 import { UsageFileResultSchema, type UsageFileResult } from './usageExport.js';
 import type { ConnectedServiceQuotaMeterV1 } from '../connect/connectedServiceSchemas.js';
+import { projectProviderAccountSubscriptionPeriodEvent } from '../connect/accountSubscription.js';
 
 export const UsageCalendarExportInputSchema = lazyZodSchema(() => z.strictObject({
   query: UsageQuerySchema,
@@ -49,10 +50,8 @@ export function projectUsageScheduledEvents(
     if (!snapshot) continue;
     const add = addForAccount(read.source.ref, snapshot.recordId);
     addResets(add, snapshot.meters, snapshot.observedAtMs);
-    const subscription = snapshot.subscription;
-    if (subscription?.status === 'subscribed' && subscription.currentPeriodEndAtMs != null && subscription.renewal !== 'unknown') {
-      add(subscription.renewal === 'on' ? 'renewal' : 'ending', subscription.currentPeriodEndAtMs, subscription.observedAtMs);
-    }
+    const subscription = projectProviderAccountSubscriptionPeriodEvent(snapshot.subscription);
+    if (subscription) add(subscription.kind, subscription.atMs, subscription.observedAtMs);
     const credits = snapshot.recoveryCredits;
     if (credits?.nextExpiresAtMs != null && credits.availableCount > 0) add('credit_expiry', credits.nextExpiresAtMs, snapshot.observedAtMs);
   }

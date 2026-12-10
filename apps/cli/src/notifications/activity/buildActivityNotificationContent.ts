@@ -241,7 +241,9 @@ export function buildActivityNotificationContent(
       depletion: 'Observed usage now projects above the allowance at reset.',
       almost_out: 'Remaining allowance crossed your chosen notification threshold.',
       reset: 'A new allowance window has been observed.',
-      ending: 'The allowance window crossed your chosen ending-notice threshold.',
+      ending: 'subscriptionEndsAtMs' in event.evidence
+        ? 'A subscription with automatic renewal off crossed your chosen ending-notice threshold.'
+        : 'The allowance window crossed your chosen ending-notice threshold.',
       unused: 'The last observed allowance had unused capacity before the witnessed reset.',
       credit_expiry: 'A reset credit crossed your chosen expiry-notice threshold.',
     } as const;

@@ -39,6 +39,17 @@ export const ProviderAccountSubscriptionV1Schema = lazyZodSchema(() => z.strictO
 }));
 export type ProviderAccountSubscriptionV1 = z.infer<typeof ProviderAccountSubscriptionV1Schema>;
 
+/** The provider's named boundary for the current subscription period. */
+export function projectProviderAccountSubscriptionPeriodEvent(subscription: ProviderAccountSubscriptionV1 | undefined) {
+  if (subscription?.status !== 'subscribed' || subscription.currentPeriodEndAtMs === undefined
+    || subscription.renewal === 'unknown') return null;
+  return {
+    kind: subscription.renewal === 'on' ? 'renewal' : 'ending',
+    atMs: subscription.currentPeriodEndAtMs,
+    observedAtMs: subscription.observedAtMs,
+  } as const;
+}
+
 /** Current-period price observations, never an inferred payment or a historical/future quote. */
 export function projectProviderAccountSubscriptionMonetaryFacts(input: Readonly<{
   subscription: ProviderAccountSubscriptionV1 | null | undefined;

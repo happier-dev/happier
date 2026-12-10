@@ -18,13 +18,22 @@ const UsageCreditNotificationEvidenceV1Schema = lazyZodSchema(() => z.strictObje
   recordId: ProviderAccountUsageRecordIdSchema, creditId: z.string().check(z.minLength(1)), expiresAtMs: z.number().check(z.int(), z.nonnegative()),
   observedAtMs: z.number().check(z.int(), z.nonnegative()), previousObservedAtMs: z.number().check(z.int(), z.nonnegative()),
 }));
+const UsageSubscriptionEndingEvidenceV1Schema = lazyZodSchema(() => z.strictObject({
+  recordId: ProviderAccountUsageRecordIdSchema, subscriptionEndsAtMs: z.number().check(z.int(), z.nonnegative()),
+  observedAtMs: z.number().check(z.int(), z.nonnegative()), previousObservedAtMs: z.number().check(z.int(), z.nonnegative()),
+}));
 export const ConnectedServiceUsageNotificationV1Schema = lazyZodSchema(() => z.strictObject({
   topic: z.literal('connected_service_usage'), kind: UsageQuotaNotificationKindV1Schema,
   serviceId: z.string().check(z.minLength(1)), profileId: z.string().check(z.minLength(1)), issueFingerprint: z.string().check(z.minLength(1)),
-  evidence: z.union([UsageWindowNotificationEvidenceV1Schema, UsageResetNotificationEvidenceV1Schema, UsageCreditNotificationEvidenceV1Schema]),
+  evidence: z.union([UsageWindowNotificationEvidenceV1Schema, UsageResetNotificationEvidenceV1Schema,
+    UsageCreditNotificationEvidenceV1Schema, UsageSubscriptionEndingEvidenceV1Schema]),
 }).check(z.superRefine((event, ctx) => {
-  if ((event.kind === 'credit_expiry') !== ('creditId' in event.evidence)
-    || (event.kind !== 'reset' && !('creditId' in event.evidence) && !('pace' in event.evidence))) {
+  const hasCredit = 'creditId' in event.evidence;
+  const hasSubscription = 'subscriptionEndsAtMs' in event.evidence;
+  // Retained ending notices from older producers carry their original allowance evidence.
+  if ((event.kind === 'credit_expiry') !== hasCredit
+    || (hasSubscription && event.kind !== 'ending')
+    || (event.kind !== 'reset' && !hasCredit && !hasSubscription && !('pace' in event.evidence))) {
     ctx.addIssue({ code: 'custom', path: ['evidence'], message: 'Evidence must match notification kind' });
   }
 })));

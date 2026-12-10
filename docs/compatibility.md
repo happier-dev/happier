@@ -633,6 +633,19 @@ UI readers load together: earlier strict development readers can reject the
 added header field or Action. No database migration, new persisted store,
 notification source, wire epoch or mixed-development adapter is introduced.
 
+## Provider subscription ending notices (unreleased 0.3)
+
+The daemon uses the provider's non-renewing subscription period to evaluate
+the ending alert lead time. An accepted subscription observation can cross the
+threshold while the quota observation remains unchanged. New ending notices
+carry the quota record identity, subscription end time and both subscription
+observation times in the existing Inbox Artifact and preview webhook evidence.
+
+Current readers also accept retained ending notices with allowance-window
+evidence. Earlier strict development readers need matching Protocol and client
+builds to display the new evidence. Existing preference values and retained
+notices require no migration.
+
 ## Activity facts on private Inbox notices (unreleased 0.3)
 
 Plugin-authored `account_notice.v1` content can carry optional Activity facts on
