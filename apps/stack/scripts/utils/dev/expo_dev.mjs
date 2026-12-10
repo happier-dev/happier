@@ -11,7 +11,7 @@ import {
   waitForExpoMetroRunning,
   writePidState,
 } from '../expo/expo.mjs';
-import { selectExpoDevMetroPort } from '../expo/metro_ports.mjs';
+import { selectExpoDevMetroPort, wantsStablePortStrategy } from '../expo/metro_ports.mjs';
 import { ensureEnvFileUpdated } from '../env/env_file.mjs';
 import {
   getStackRuntimeProcessInstanceFingerprint,
@@ -431,9 +431,10 @@ async function startDevExpoServer({
     await refreshMetroConfigInspection();
     let desiredApiServerUrl = normalizeApiServerUrl(env.EXPO_PUBLIC_HAPPIER_SERVER_URL || apiServerUrl);
     const cliHomeDir = (baseEnv?.HAPPIER_STACK_CLI_HOME_DIR ?? '').toString().trim();
-    const stablePortMode =
-      stackMode &&
-      ((baseEnv?.HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY ?? 'ephemeral').toString().trim() || 'ephemeral') === 'stable';
+    const stablePortMode = stackMode && wantsStablePortStrategy({
+      env: baseEnv,
+      strategyKey: 'HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY',
+    });
 
     // Always publish runtime metadata when we can.
     const publishRuntime = async ({ pid, port, status = 'ready', tailscaleForwarderPid = null, tailscaleIp = null, tailscaleEnabled = false }) => {
@@ -586,6 +587,7 @@ async function startDevExpoServer({
       throw error;
     }
 
+    let terminatingExpoChild;
     if (shouldReplaceRunningExpo && running.state?.pid) {
       const prevPid = Number(running.state.pid);
       const prevPort = Number(running.state?.port);
@@ -601,8 +603,11 @@ async function startDevExpoServer({
           recordedStartedAt: running.state?.startedAt,
         });
         if (!res.killed) {
-          const portInUse =
-            Number.isFinite(prevPort) && prevPort > 0 ? !(await isTcpPortFree(prevPort, { host: '127.0.0.1' })) : false;
+          if (stablePortMode && res.reason === 'kill_timeout' && res.signal === 'SIGKILL') {
+            terminatingExpoChild = children.findLast(
+              child => child.pid === prevPid && child.exitCode === null && child.signalCode === null,
+            );
+          }
           // eslint-disable-next-line no-console
           console.warn(
             `[local] expo: previous Expo pid=${prevPid} stop did not complete (reason=${res.reason ?? 'unknown'}, signal=${res.signal ?? 'none'}).\n` +
@@ -610,7 +615,8 @@ async function startDevExpoServer({
                 ? `[local] expo: stable port ${prevPort} remains pinned; replacement requires conclusive availability.`
                 : `[local] expo: replacement requires an available port.`)
           );
-          if (portInUse && !stablePortMode) {
+          if (!stablePortMode && Number.isFinite(prevPort) && prevPort > 0
+            && !(await isTcpPortFree(prevPort, { host: '127.0.0.1' }))) {
             reservedMetroPorts.add(prevPort);
           }
         }
@@ -621,11 +627,17 @@ async function startDevExpoServer({
     const forcedPortNum = Number(forcedPortRaw);
     const hasForcedPort = forcedPortRaw && Number.isFinite(forcedPortNum) && forcedPortNum > 0;
 
+    // The dependency reload and its incumbent share this supervisor. Use the
+    // child's exit to release admission even if group termination timed out.
+    const previousChildExit = terminatingExpoChild ? new AbortController() : null;
+    const onPreviousChildExit = () => previousChildExit.abort();
+    terminatingExpoChild?.once('exit', onPreviousChildExit);
     const metroSelection = await selectExpoDevMetroPort({
       env: baseEnv,
       stackMode,
       stackName,
       reservedPorts: reservedMetroPorts,
+      previousChildExitSignal: previousChildExit?.signal,
       onStableOccupied: async ({ observation }) => {
         const needle = `__UNSAFE_EXPO_HOME_DIRECTORY=${paths.expoHomeDir}`;
         const candidates = await listPidsWithEnvNeedle(needle);
@@ -646,7 +658,7 @@ async function startDevExpoServer({
           });
         }
       },
-    });
+    }).finally(() => terminatingExpoChild?.off('exit', onPreviousChildExit));
     const metroPort = metroSelection.port;
 
     if (stackMode && envPath && hasForcedPort && forcedPortNum !== metroPort) {

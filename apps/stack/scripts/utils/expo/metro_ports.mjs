@@ -96,6 +96,7 @@ async function observeStableMetroPortUntilConclusive({
   env,
   timeoutMs,
   retryDelayMs,
+  previousChildExitSignal,
   observePortImpl,
   nowImpl,
   delayImpl,
@@ -104,21 +105,33 @@ async function observeStableMetroPortUntilConclusive({
   let observation = { status: 'inconclusive', reason: 'stable-port-admission-timeout' };
   while (nowImpl() < deadline) {
     const remainingMs = Math.max(1, deadline - nowImpl());
-    // eslint-disable-next-line no-await-in-loop
-    observation = await observePortImpl(port, {
-      host,
-      allowBindOnly: false,
-      env,
-      listenerTimeoutMs: Math.min(STACK_LISTENER_OBSERVATION_TIMEOUT_MS, remainingMs),
-      bindingTimeoutMs: Math.min(STACK_LISTENER_OBSERVATION_TIMEOUT_MS, remainingMs),
-    });
-    if (observation.status !== 'inconclusive') return observation;
-    if (!isRetryableMetroPortObservation(observation)) return observation;
+    // A replacement and its port probe share this admission deadline.
+    const waitingForExit = previousChildExitSignal && !previousChildExitSignal.aborted;
+    if (!waitingForExit) {
+      // eslint-disable-next-line no-await-in-loop
+      observation = await observePortImpl(port, {
+        host,
+        allowBindOnly: false,
+        env,
+        listenerTimeoutMs: Math.min(STACK_LISTENER_OBSERVATION_TIMEOUT_MS, remainingMs),
+        bindingTimeoutMs: Math.min(STACK_LISTENER_OBSERVATION_TIMEOUT_MS, remainingMs),
+      });
+      if (observation.status !== 'inconclusive') return observation;
+      if (!isRetryableMetroPortObservation(observation)) return observation;
+    }
 
-    const waitMs = Math.min(retryDelayMs, Math.max(0, deadline - nowImpl()));
-    if (waitMs <= 0) break;
-    // eslint-disable-next-line no-await-in-loop
-    await delayImpl(waitMs);
+    const remainingWaitMs = deadline - nowImpl();
+    if (remainingWaitMs <= 0) break;
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await delayImpl(
+        waitingForExit ? remainingWaitMs : Math.min(retryDelayMs, remainingWaitMs),
+        undefined,
+        waitingForExit ? { signal: previousChildExitSignal } : undefined,
+      );
+    } catch (error) {
+      if (!waitingForExit || !previousChildExitSignal.aborted || error?.name !== 'AbortError') throw error;
+    }
   }
   return observation;
 }
@@ -189,6 +202,7 @@ export async function selectExpoDevMetroPort({
   tries = 200,
   observePortImpl = observeMetroPortAvailability,
   onStableOccupied = null,
+  previousChildExitSignal,
   stableObservationTimeoutMs = DEFAULT_STABLE_METRO_PORT_ADMISSION_TIMEOUT_MS,
   stableObservationRetryDelayMs = DEFAULT_STABLE_METRO_PORT_RETRY_DELAY_MS,
   nowImpl = Date.now,
@@ -212,6 +226,7 @@ export async function selectExpoDevMetroPort({
     env,
     timeoutMs: coercePositiveInt(stableObservationTimeoutMs) ?? DEFAULT_STABLE_METRO_PORT_ADMISSION_TIMEOUT_MS,
     retryDelayMs: coercePositiveInt(stableObservationRetryDelayMs) ?? DEFAULT_STABLE_METRO_PORT_RETRY_DELAY_MS,
+    previousChildExitSignal,
     observePortImpl,
     nowImpl,
     delayImpl,

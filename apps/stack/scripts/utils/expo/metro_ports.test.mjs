@@ -94,6 +94,33 @@ test('selectExpoDevMetroPort fails closed without cleanup after bounded inconclu
   assert.equal(observations, 3);
 });
 
+test('stable port admission expires without probing while the previous Expo has yet to exit', async () => {
+  const previousChildExit = new AbortController();
+  const admissionTimeoutMs = 5;
+  let nowMs = 0;
+  let observations = 0;
+  await assert.rejects(
+    () => selectExpoDevMetroPort({
+      env: {
+        HAPPIER_STACK_EXPO_DEV_PORT: '45678',
+        HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY: 'stable',
+      },
+      stackMode: true,
+      previousChildExitSignal: previousChildExit.signal,
+      stableObservationTimeoutMs: admissionTimeoutMs,
+      nowImpl: () => nowMs,
+      delayImpl: async (ms) => { nowMs += ms; },
+      observePortImpl: async () => {
+        observations += 1;
+        return { status: 'free' };
+      },
+    }),
+    error => error?.code === 'EEXPOPORTINCONCLUSIVE' && error.observation?.reason === 'stable-port-admission-timeout',
+  );
+  assert.equal(nowMs, admissionTimeoutMs);
+  assert.equal(observations, 0);
+});
+
 test('selectExpoDevMetroPort does not retry non-transient unsupported stable-pin evidence', async () => {
   let observations = 0;
   let nowMs = 0;

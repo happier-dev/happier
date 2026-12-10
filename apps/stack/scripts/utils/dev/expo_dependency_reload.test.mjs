@@ -2,14 +2,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { createMinimalMonorepoFixture } from '../../testkit/core/minimal_monorepo_layout.mjs';
 import { allocateAvailableLocalhostPort } from '../../testkit/core/ephemeral_port.mjs';
+import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { sanitizeStackTestRunnerEnv } from '../test/test_env.mjs';
 import { ensureDevExpoServer, resolveExpoMetroGenerationRoot } from './expo_dev.mjs';
 import { createDevDependencyReload, startDevReloadCoordinator } from './devReloadCoordinator.mjs';
 import { moveInPlaceInstallationIntoGeneration, readCurrentDependencyGeneration, resolveDependencyGenerationContainer } from '../proc/dependency_generations.mjs';
 import { resolveDependencyRefreshMarkerPath, withDependencyRefresh, withDependencyRefreshLock, markDependencyMutation } from '../proc/dependency_refresh.mjs';
+import { waitForExpoMetroRunning } from '../expo/expo.mjs';
 import { killProcessTree } from '../proc/proc.mjs';
 import { watchDebounced } from '../proc/watch.mjs';
 
@@ -24,6 +26,20 @@ test('completed generation publications replace the owned Expo while output-only
     HAPPIER_STACK_EXPO_RESTART_MAX_ATTEMPTS: '0',
     HAPPIER_STACK_EXPO_DEV_PORT: String(await allocateAvailableLocalhostPort()),
     HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY: 'stable' };
+  const port = Number(env.HAPPIER_STACK_EXPO_DEV_PORT);
+  if (process.platform === 'linux') {
+    // Reproduce the socket table result from the incident while a real listener
+    // remains bound. Once its process exits, use the normal bind admission.
+    const { binDir } = writeFakeBin({ root: fixture.root, name: 'ss', content: `#!${process.execPath}
+const socket = require('node:net').connect(${port}, '127.0.0.1');
+socket.once('error', () => {});
+socket.once('connect', () => {
+  console.log('LISTEN 0 128 127.0.0.1:${port} 0.0.0.0:*');
+  socket.destroy();
+});
+` });
+    env.PATH = [binDir, env.PATH].join(delimiter);
+  }
   const publicationEnv = { ...env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0' };
   const executable = join(fixture.uiDir, 'node_modules/.bin/expo');
   await mkdir(join(executable, '..'), { recursive: true });
@@ -45,6 +61,25 @@ test('completed generation publications replace the owned Expo while output-only
     await Promise.all(children.map(child => child.completion));
   });
   serving = await ensureDevExpoServer(options);
+  if (process.platform === 'linux') {
+    // The test owns this process group. Model an OS that accepts the final
+    // signal but takes longer than its termination grace to release the port.
+    const incumbent = serving.proc;
+    assert.equal((await waitForExpoMetroRunning({ port, env })).ok, true);
+    const kill = process.kill;
+    let pendingKill;
+    const mock = t.mock.method(process, 'kill', (pid, signal) => {
+      if (pid === -incumbent.pid && signal !== 0) {
+        if (signal === 'SIGKILL' && !pendingKill) {
+          pendingKill = setTimeout(() => kill(pid, signal), 1500);
+        }
+        return true;
+      }
+      return kill(pid, signal);
+    });
+    t.after(() => clearTimeout(pendingKill));
+    incumbent.once('exit', () => mock.mock.restore());
+  }
   const expectedGenerationRoot = join(resolveDependencyGenerationContainer(fixture.root), readCurrentDependencyGeneration(fixture.root));
   assert.equal(resolveExpoMetroGenerationRoot({ installDir: fixture.root }), expectedGenerationRoot,
     'Expo selects the generation root for its Metro lifetime');
@@ -53,10 +88,11 @@ test('completed generation publications replace the owned Expo while output-only
       await serving.close?.();
       serving = await ensureDevExpoServer(options);
     } });
+  const reloadErrors = [];
   coordinator = startDevReloadCoordinator({
     descriptors: [reload.descriptor, ...(reload.expo ? [reload.expo.descriptor] : [])],
     executors: [reload.executor, ...(reload.expo ? [reload.expo.executor] : [])],
-    debounceMs: 0, pollIntervalMs: 0, logger: { log() {}, warn() {}, error() {} } },
+    debounceMs: 0, pollIntervalMs: 0, logger: { log() {}, warn() {}, error(message) { reloadErrors.push(message); } } },
     { watchDebouncedImpl(options) {
       observer = options;
       return watchDebounced({ ...options, onChange: async event => {
@@ -83,11 +119,14 @@ test('completed generation publications replace the owned Expo while output-only
       });
     // Join the real native publication event and the complete owner replacement.
     await publicationObserved;
+    assert.deepEqual(reloadErrors, [], 'each publication must replace Expo on its first attempt');
     assert.notEqual(serving.pid, before, 'a newly published physical generation must replace the old Metro');
     const replacementGeneration = readCurrentDependencyGeneration(fixture.root);
     assert.equal(resolveExpoMetroGenerationRoot({ installDir: fixture.root }),
       join(resolveDependencyGenerationContainer(fixture.root), replacementGeneration),
       'replacement Expo selects the new generation root before Metro loads');
+    assert.equal(serving.port, port);
+    assert.equal((await waitForExpoMetroRunning({ port, env })).ok, true);
     assert.equal(children.at(-2).exitCode !== null || children.at(-2).signalCode !== null, true);
     await notify();
     assert.equal(children.length, index + 2, 'duplicate publication events must not restart Expo again');
