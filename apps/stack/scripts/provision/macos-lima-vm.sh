@@ -343,5 +343,5 @@ Tips:
   - Open printed URLs on your host via http://localhost:<port> or http://*.localhost:<port>.
   - For `npx --yes -p @happier-dev/stack hstack tools review-pr ...` inside the VM, pass `--vm-ports` so stack ports land in the forwarded ranges.
   - Override guest provision versions (profile=happier):
-      HAPPIER_PROVISION_NODE_MAJOR=24 HAPPIER_PROVISION_YARN_VERSION=1.22.22 /tmp/linux-ubuntu-provision.sh --profile=happier
+      HAPPIER_PROVISION_NODE_MAJOR=26 HAPPIER_PROVISION_YARN_VERSION=1.22.22 /tmp/linux-ubuntu-provision.sh --profile=happier
 EOF

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS builder
+FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS builder
 WORKDIR /repo
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY patches ./patches
@@ -21,7 +21,7 @@ WORKDIR /repo/packages/voice-realtime-bridge
 RUN mkdir -p /runtime/node_modules \
     && cp -RL "$(dirname "$(node -p "require.resolve('ws/package.json')")")" /runtime/node_modules/ws
 
-FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=builder /runtime/ ./

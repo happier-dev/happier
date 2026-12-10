@@ -17,15 +17,15 @@ import type { BinaryTarget } from './targets.js';
  * Bumping `.node-version` without adding its digests fails the build.
  */
 const NODE_RELEASE_ASSET_SHA256: Readonly<Record<string, string>> = {
-  'v24.23.0/node-v24.23.0-linux-x64.tar.gz': '87245483164e626bcc267117435d5642609c53df37a26cc51d9545cc9956b49a',
-  'v24.23.0/node-v24.23.0-linux-arm64.tar.gz': 'bf65da170e4379961830989f2ae8e56cc537797ff836568da955ea66a267a7fd',
-  'v24.23.0/node-v24.23.0-darwin-x64.tar.gz': 'fea7684ed898b204119a840a8283e7062eb61c5a185c1965996d2ebfc36ef666',
-  'v24.23.0/node-v24.23.0-darwin-arm64.tar.gz': 'fceeebf57c1f4f18aa6aa92114e60e3a55fa8a31210fffac52a2886b24a957c6',
-  'v24.23.0/win-x64/node.exe': '1a86b01b32f129527aaf4226c334a8f75a0d318fd021c9f05112f3b8bac08c25',
+  'v26.14.0/node-v26.14.0-linux-x64.tar.gz': 'a7fa9204c3f21869de0e3e6658ad8fbd119ade99de373d5791c3b72a7f34341c',
+  'v26.14.0/node-v26.14.0-linux-arm64.tar.gz': '206121672327663b8b41d73a3a72bd412f4e5d336aad55cbdb3abe4af06787c7',
+  'v26.14.0/node-v26.14.0-darwin-x64.tar.gz': 'beb83702da2b17cef03a9b714ece776ccdc4cc424c21d6403e4f5d12d9a74ce8',
+  'v26.14.0/node-v26.14.0-darwin-arm64.tar.gz': '1c65aaa7d4f1a86e3448f09c536ea45f6e23e2ef472390eee080e9a8deb9a1fe',
+  'v26.14.0/win-x64/node.exe': '14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623',
 };
 
 const NODE_RELEASE_BASE_URL = 'https://nodejs.org/download/release';
-// Node 24 looks for this fuse to decide whether an injected blob exists.
+// Node looks for this fuse to decide whether an injected blob exists.
 const NODE_SEA_SENTINEL_FUSE = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
 
 /**
@@ -79,7 +79,7 @@ export async function buildNodeSingleExecutableMain(): Promise<string> {
 
 export type NodeReleaseAsset = Readonly<{
   version: string;
-  /** Path below the release root, e.g. `v24.23.0/node-v24.23.0-linux-x64.tar.gz`. */
+  /** Path below the release root, e.g. `v26.14.0/node-v26.14.0-linux-x64.tar.gz`. */
   path: string;
   sha256: string;
   /** Archive member holding the binary, or null when the asset is the binary itself. */

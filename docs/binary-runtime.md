@@ -1258,7 +1258,7 @@ target; `buildCliBinaryArtifactCodePayload` calls it in place of the former Bun 
   checkout's `node_modules/.cache/happier-node-runtime/`.
 - The build host must match the target (as for the native support payload). The
   official binary is copied, stripped on Linux, and the embedded main is injected with
-  `postject` (Node 24 has no built-in `--build-sea`). macOS output is ad-hoc signed;
+  `postject`. macOS output is ad-hoc signed;
   release signing re-signs it with hardened runtime and the JIT entitlement above.
 - The embedded main accepts two forms with Node semantics:
   `happier [--no-warnings] [--no-deprecation] <absolute .js|.cjs|.mjs> ...args` runs that

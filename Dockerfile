@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
-ARG NODE_ALPINE_IMAGE=node:24.23.0-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54
-ARG NODE_DEBIAN_IMAGE=node:24.23.0-bookworm@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
+ARG NODE_ALPINE_IMAGE=node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb
+ARG NODE_DEBIAN_IMAGE=node:26.14.0-bookworm@sha256:9f86aa4ebc43c4d83c6c53ed61ec5b969a5204c6c59af9ff36a1d566b9b6218f
 ARG BUILDPLATFORM
 
 # Shared deps (alpine) for website/docs/webapp builds
@@ -536,11 +536,12 @@ COPY --from=server-runtime /repo/apps/server/scripts/run-server.sh /usr/local/bi
 RUN chmod 0755 /usr/local/bin/run-server
 # run-server's migration step uses pnpm; install the root packageManager pin (sha512-verified) at build time.
 COPY --from=server-runtime --chown=node:node /repo/package.json /repo/package.json
-ENV COREPACK_HOME=/usr/local/share/corepack
+COPY scripts/ci/setup-pnpm.mjs ./scripts/ci/
+COPY scripts/workspaces/execPnpmCommand.mjs ./scripts/workspaces/
+COPY packages/cli-common/windowsCommandInvocation.mjs ./packages/cli-common/
 # The image carries a pruned production node_modules; pnpm must not try to reinstall before running scripts.
 ENV pnpm_config_verify_deps_before_run=false
-# The first `pnpm --version` also fetches pnpm's native binary into the shared cache, so runtime needs no network.
-RUN corepack enable pnpm && cd /repo && corepack install && pnpm --version && chmod -R a+rX /usr/local/share/corepack
+RUN node scripts/ci/setup-pnpm.mjs
 RUN mkdir -p /data && chown -R node:node /data
 USER node
 EXPOSE 3005
