@@ -276,8 +276,11 @@ describe('Plugin Settings through the default Account Action host', () => {
         vi.setSystemTime(Date.now());
         const machine = createMachineFixture({ id: machineId, activeAt: Date.now(), storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
         storage.setState({ profileScope: lifetime.scope, settingsScope: lifetime.scope, settings: settingsParse(settings), settingsVersion: 1,
-            isDataReady: true, machines: { [machineId]: machine }, machineListByServerId: { [connection.home.id]: [machine] },
+            isDataReady: true,
             machineListStatusByServerId: { [connection.home.id]: 'idle' } });
+        storage.getState().applyMachines([machine], true, {
+            sourceServerId: connection.home.id, sourceAccountId: lifetime.scope.accountId,
+        });
         const readModel = () => unionPluginUiProjections([{ machineId, serverId: connection.home.id, serverIdentityId: identity,
             phase: 'current', interactionEnabled: true, projection: normalizePluginUiProjection(projection) }]).pluginUiProjection;
         const model = readModel();
