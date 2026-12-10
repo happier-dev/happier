@@ -1,5 +1,4 @@
 import {
-  SavedDatabaseQueryReadResultV1Schema,
   type SavedDatabaseQueryReadResultV1,
   type SavedDatabaseQueryRefV1,
 } from '@happier-dev/database-protocol/v1';
@@ -83,19 +82,16 @@ export async function listSavedQueries(
   input: Readonly<{ teamId?: string; cursor?: string }>,
   signal: AbortSignal,
 ): Promise<SavedQueryPage> {
-  const result = await hostApi.executeAction(
+  const result: unknown = await hostApi.executeAction(
     SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
     projectNativeJsonValueForTransport(input),
     { signal },
   );
-  const page = result as { queries?: readonly SavedQuery[]; nextCursor?: unknown };
-  // The SDK already admitted the page against the declaration's result schema.
-  const queries: readonly SavedQuery[] = Array.isArray(page.queries) ? page.queries : [];
+  // The daemon validates the declared result in packages/protocol/src/plugins/actions/invocation.ts:916.
+  const page = result as Readonly<{ queries: readonly SavedQuery[]; nextCursor?: string | null }>;
   return {
-    queries,
-    ...(typeof page.nextCursor === 'string'
-      ? { nextCursor: page.nextCursor }
-      : {}),
+    queries: page.queries,
+    ...(typeof page.nextCursor === 'string' ? { nextCursor: page.nextCursor } : {}),
   };
 }
 
@@ -104,12 +100,13 @@ export async function readSavedQuery(
   ref: SavedDatabaseQueryRefV1,
   signal: AbortSignal,
 ): Promise<SavedQuery> {
-  const result = await hostApi.executeAction(
+  const result: unknown = await hostApi.executeAction(
     SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
     projectNativeJsonValueForTransport(ref),
     { signal },
   );
-  return SavedDatabaseQueryReadResultV1Schema.parse(result);
+  // The daemon validates the declared result in packages/protocol/src/plugins/actions/invocation.ts:916.
+  return result as SavedQuery;
 }
 
 export type SavedQueryTeam = Readonly<{ id: string; name: string }>;

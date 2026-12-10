@@ -228,7 +228,7 @@ function boundaries() {
     delete: refuse,
   };
   // Every Collection the plugin declares in its manifest is backed in memory, and every call on it is recorded.
-  const declared = new Set(databasePlugin.manifest.contributes.accountCollections.map(({ id }) => id));
+  const declared = new Set((databasePlugin.manifest.contributes.accountCollections ?? []).map(({ id }) => id));
   const collections = new Map<string, unknown>();
   const account: PluginAccountStorageScope = {
     get kv(): never {
