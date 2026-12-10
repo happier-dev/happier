@@ -27,7 +27,7 @@ import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } fro
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import type { Message } from '@happier-dev/session-core/messages';
 
-import { createDeferred, createMachineFixture, createPendingMessageFixture, createSessionFixture, flattenTestStyle,
+import { createDeferred, createPendingMessageFixture, createSessionFixture, flattenTestStyle,
     renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -35,7 +35,8 @@ import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
@@ -410,15 +411,16 @@ beforeEach(async ({ task }) => {
     await setServerProfileIdentityForUrl(home.homes.home!.serverUrl, portableIdentity);
     serverId = resolveServerProfileScopeIdForIdentifier(home.homes.home!.id);
     await restoreConnectionToActiveServer((await TokenStorage.getCredentialsForServerUrl(home.homes.home!.serverUrl))!);
-    const machine = createMachineFixture({ id: 'm1', activeAt: Date.now(), storageMode: 'plain' });
     getStorage().setState({
         sessions: {},
-        machines: { m1: machine }, machineListByServerId: { [serverId]: [machine] },
         sessionMessages: { s1: createSessionMessagesFixture({ isLoaded: true }) },
         sessionPending: { s1: { messages: [], discarded: [], isLoaded: true } },
         settings: settingsParse({ ...settingsDefaults, backendEnabledByTargetKey: {}, ...stopPolicy }),
         settingsScope: { serverId, accountId: 'account-1' }, profileScope: { serverId, accountId: 'account-1' },
     });
+    await publishMachineInventoryForTest({ serverId, accountId: 'account-1' }, [
+        createHydratedPlainMachineFixture({ id: 'm1', accountId: 'account-1', machine: { activeAt: Date.now() } }),
+    ]);
     getStorage().getState().applySessions([createSessionFixture({ id: 's1', serverId, active: true,
         metadata: { path: '/repo', host: 'tester.local', machineId: 'm1', flavor: 'codex' } })]);
     await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'account-1' });
@@ -811,12 +813,12 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             ? DaemonExecutionRunListResponseSchema.parse({ runs: [{ ...runState, happyHomeDir: '/tmp/happier',
                 happySessionId: null, pid: 123, updatedAtMs: 2 }] }) : original(method, input));
         const { router } = await import('expo-router');
-        router.setParams(surface === 'machine' ? { id: 'm1', tab: 'overview', serverId } : {});
+        router.setParams(surface === 'machine' ? { id: 'm1', page: 'runs', serverId } : {});
         const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
         const credentials = await TokenStorage.getCredentialsForServerUrl(home.homes.home!.serverUrl);
         const Entry = surface === 'runs' ? (await import('@/app/(app)/runs')).default
-            : (await import('@/app/(app)/machines/[id]/index')).WorkspaceRouteBody;
+            : (await import('@/app/(app)/machines/[id]/[page]')).WorkspaceRouteBody;
         screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><AppPaneProvider><ModalProvider>
             <Entry />
         </ModalProvider></AppPaneProvider></InjectedAuthProvider>);
@@ -1805,12 +1807,12 @@ describe('Session Stop fallback Action policy', () => {
         let operation: Promise<void> | undefined;
         if (surface !== 'details') {
             const { router } = await import('expo-router');
-            router.setParams(surface === 'machine' ? { id: 'm1', tab: 'overview', serverId } : {});
+            router.setParams(surface === 'machine' ? { id: 'm1', page: 'runs', serverId } : {});
             const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
             const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
             const credentials = await TokenStorage.getCredentialsForServerUrl(home.homes.home!.serverUrl);
             const Runs = surface === 'runs' ? (await import('@/app/(app)/runs')).default
-                : (await import('@/app/(app)/machines/[id]/index')).WorkspaceRouteBody;
+                : (await import('@/app/(app)/machines/[id]/[page]')).WorkspaceRouteBody;
             screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><AppPaneProvider><Runs /></AppPaneProvider></InjectedAuthProvider>);
             await vi.waitFor(() => expect(screen.findAllByProps({ accessibilityLabel: 'runs.stop.stopRunA11y' }).length).toBeGreaterThan(0));
             await act(async () => { operation = screen.findAllByProps({ accessibilityLabel: 'runs.stop.stopRunA11y' })[0]!.props.onPress(); });
