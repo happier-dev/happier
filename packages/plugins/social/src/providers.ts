@@ -108,6 +108,8 @@ export async function publishThread(acquire: () => Promise<Adapter>, parts: read
             const cause = isPluginError(error) ? { code: error.code, ...(error.details !== undefined ? { details: error.details } : {}) }
                 : { code: 'provider_unavailable' };
             return { status: 'partial', posts, failedIndex: previous.length + index, cause };
+        } finally {
+            part.media?.forEach(media => media.release?.());
         }
     }
     return { status: 'published', posts };

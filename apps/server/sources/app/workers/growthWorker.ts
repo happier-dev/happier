@@ -80,7 +80,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
     const hostedAnalyticsService = createHostedAnalyticsService(env);
     const controller = new AbortController();
     const running = new Set<Promise<unknown>>();
-    const { issueGrowthMediaDeliveryGrant } = startHostedGrowthMediaDelivery(env);
+    const { issueGrowthMediaDeliveryGrant, acquireMediaBody } = startHostedGrowthMediaDelivery(env);
     const workerId = randomUUID();
     const dueJobs = new Set<Promise<void>>();
     const activeOccurrences = new Map<string, AbortController>();
@@ -345,6 +345,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         signal: attemptSignal,
                         occurrenceSignal,
                         issueGrowthMediaDeliveryGrant,
+                        acquireMediaBody,
                         async acquireGrant(row, purpose, acquisitionSignal) {
                             const selectedPurpose = growthPurpose(purpose);
                             if (!selectedPurpose || !row.cloudCredential) throw new PluginError({ code: 'cloud_credential_missing' });

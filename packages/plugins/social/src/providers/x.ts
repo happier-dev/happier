@@ -52,7 +52,10 @@ export function xAdapter(transport: Transport, { token, identity }: Grant) {
     const postUrl = (id: string) => 'https://x.com/i/web/status/' + encodeURIComponent(id);
     async function publish(part: Part, reply?: ReplyTarget) {
         const mediaIds: string[] = [];
-        for (const media of part.media ?? []) mediaIds.push(await upload(transport, token, media));
+        for (const media of part.media ?? []) {
+            try { mediaIds.push(await upload(transport, token, media)); }
+            finally { media.release?.(); }
+        }
         const response = await request(transport, { url: X_API + '/2/tweets', method: 'POST', ...json({
             ...(part.text ? { text: part.text } : {}),
             ...(mediaIds.length ? { media: { media_ids: mediaIds } } : {}),

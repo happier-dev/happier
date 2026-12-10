@@ -10,8 +10,10 @@ import { db } from '@/storage/db';
 import { growthMediaGrantKey } from './growthMediaGrantKey';
 import {
     admittedGrowthMediaSchema,
+    acquireGrowthMediaBody,
     createGrowthMediaDelivery,
     readConfiguredGrowthMediaDeliveryLimits,
+    waitForGrowthMediaBody,
     type AdmittedGrowthMedia,
     type GrowthMediaDelivery,
 } from './growthMediaDelivery';
@@ -139,10 +141,13 @@ function createHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv) {
 /** The API and Growth worker use independent instances backed by the same expiring grant records. */
 export function startHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv = process.env) {
     const service = createHostedGrowthMediaDelivery(env);
+    const limits = readConfiguredGrowthMediaDeliveryLimits(env);
     return {
         delivery: {
             serve: service?.delivery.serve ?? ((_request, send) => send({ status: 404 })),
         } satisfies Pick<GrowthMediaDelivery, 'serve'>,
         issueGrowthMediaDeliveryGrant: service?.issueGrowthMediaDeliveryGrant ?? (async () => null),
+        acquireMediaBody: (signal: AbortSignal) => limits
+            ? waitForGrowthMediaBody(limits.concurrentBodies, signal) : Promise.resolve(null),
     };
 }

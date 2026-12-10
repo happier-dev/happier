@@ -114,24 +114,35 @@ describe('social provider publication', () => {
 
     it('uploads X images and videos before the corresponding thread posts', async () => {
         let post = 0;
+        let retainedBodies = 0;
+        let peakRetainedBodies = 0;
         const { calls, http } = fixture(request => {
             if (request.url.endsWith('/tweets')) return { body: { data: { id: String(++post) } } };
             if (request.url.endsWith('/initialize')) return { body: { data: { id: 'video' } } };
             if (request.url.endsWith('/finalize')) return { body: { data: { processing_info: { state: 'succeeded' } } } };
             return { body: { data: { id: 'image' } } };
         });
-        const media = (type: 'image/png' | 'video/mp4') => ({
-            type, name: type.replace('/', '.'), size: 3, read: async (start: number, end: number) => Buffer.from([1, 2, 3]).subarray(start, end),
+        const media = (type: 'image/png' | 'video/mp4') => {
+            let retained = false;
+            return ({
+            type, name: type.replace('/', '.'), size: 3, read: async (start: number, end: number) => {
+                if (!retained) { retainedBodies++; peakRetainedBodies = Math.max(peakRetainedBodies, retainedBodies); retained = true; }
+                return Buffer.from([1, 2, 3]).subarray(start, end);
+            },
+            release: () => { if (retained) { retainedBodies--; retained = false; } },
         });
+        };
         await expect(social.publishThread(async () => social.xAdapter({ http, signal }, grant), [
-            { text: 'Image', media: [media('image/png')] },
+            { text: 'Image', media: [media('image/png'), media('image/png')] },
             { text: 'Video', media: [media('video/mp4')] },
         ])).resolves.toMatchObject({ status: 'published' });
         expect(calls.filter(request => request.url.endsWith('/tweets')).map(body)).toEqual([
-            { text: 'Image', media: { media_ids: ['image'] } },
+            { text: 'Image', media: { media_ids: ['image', 'image'] } },
             { text: 'Video', media: { media_ids: ['video'] }, reply: { in_reply_to_tweet_id: '1' } },
         ]);
         expect(calls.some(request => request.url.endsWith('/append'))).toBe(true);
+        expect(retainedBodies).toBe(0);
+        expect(peakRetainedBodies).toBe(1);
     });
 
     it('preserves X read-tier and rate-limit refusals', async () => {

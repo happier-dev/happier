@@ -13,9 +13,13 @@ export type Media = {
     size: number;
     altText?: string;
     deliveryUrl?: string;
+    /** Digest from an admitted hosted Artifact; the delivery endpoint verifies bytes on read. */
+    admittedSha256?: string;
     resolveDeliveryUrl?(): Promise<string | undefined>;
     artifact?: { artifactId: string; revision: { bodyVersion: number; headerVersion?: number } };
     read(start: number, end: number): Promise<Uint8Array>;
+    /** Release a retained hosted upload body after this part finishes. */
+    release?(): void;
 };
 export type Article = { title: string; canonicalUrl?: string; tags?: readonly string[] };
 export type Part = { text: string; article?: Article; media?: readonly Media[] };

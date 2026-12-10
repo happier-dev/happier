@@ -152,7 +152,7 @@ export async function hashParts(drafts: readonly StoredPart[], prepared: readonl
         ...part,
         media: await Promise.all(part.media.map(async (attachment, mediaIndex) => {
             const media = prepared[index]!.media![mediaIndex]!;
-            const sha256 = hashBytes(await media.read(0, media.size));
+            const sha256 = media.admittedSha256 ?? hashBytes(await media.read(0, media.size));
             if (attachment.sha256 && attachment.sha256 !== sha256) throw refusal('media_changed', { path: attachment.path });
             return { ...attachment, sha256 };
         })),

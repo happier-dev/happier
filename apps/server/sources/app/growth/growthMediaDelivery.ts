@@ -8,6 +8,36 @@ export const GROWTH_MEDIA_DELIVERY_PATH = '/v1/growth/media-delivery';
 const grantLifetimeMs = 5 * 60_000;
 const tokenDigest = (token: string) => createHash('sha256').update(token).digest('hex');
 const positiveInteger = (value: number) => Number.isSafeInteger(value) && value > 0;
+let activeBodies = 0;
+const bodyWaiters = new Set<() => void>();
+
+/** The worker and vendor ingress share one process memory allowance. */
+export function acquireGrowthMediaBody(concurrentBodies: number): (() => void) | null {
+    if (activeBodies >= concurrentBodies) return null;
+    activeBodies++;
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        activeBodies--;
+        for (const wake of bodyWaiters) wake();
+    };
+}
+
+/** Scheduled uploads wait for a body slot instead of failing when another post is uploading. */
+export async function waitForGrowthMediaBody(concurrentBodies: number, signal: AbortSignal): Promise<() => void> {
+    for (;;) {
+        signal.throwIfAborted();
+        const release = acquireGrowthMediaBody(concurrentBodies);
+        if (release) return release;
+        await new Promise<void>((resolve, reject) => {
+            const wake = () => { bodyWaiters.delete(wake); signal.removeEventListener('abort', onAbort); resolve(); };
+            const onAbort = () => { bodyWaiters.delete(wake); reject(signal.reason); };
+            bodyWaiters.add(wake);
+            signal.addEventListener('abort', onAbort, { once: true });
+        });
+    }
+}
 
 const growthMediaBindingSchema = z.object({
     requesterAccountId: z.string(),
@@ -115,8 +145,6 @@ export function createGrowthMediaDelivery<Media extends AdmittedGrowthMedia = Ad
         throw new Error('Growth media delivery limits are invalid');
     }
     const now = options.now ?? (() => Date.now());
-    let activeBodies = 0;
-
     return {
         async issue(media: Media): Promise<{ url: string; digest: string } | null> {
             if (!positiveInteger(media.sizeBytes) || media.sizeBytes > limits.maxPlaintextBytes
@@ -151,14 +179,14 @@ export function createGrowthMediaDelivery<Media extends AdmittedGrowthMedia = Ad
                 ...(range ? { 'content-range': `bytes ${range.start}-${range.end}/${media.sizeBytes}` } : {}),
             };
             if (request.method === 'HEAD') return send({ status: 200, headers });
-            if (activeBodies === limits.concurrentBodies) return send({ status: 503 });
-            activeBodies++;
+            const releaseBody = acquireGrowthMediaBody(limits.concurrentBodies);
+            if (!releaseBody) return send({ status: 503 });
             try {
                 const bytes = await options.open(media).then(opened => openAdmittedGrowthMediaBytes(media, opened)).catch(() => null);
                 if (!bytes) return await send({ status: 404 });
                 await send({ status: range ? 206 : 200, headers, body: range ? bytes.subarray(range.start, range.end + 1) : bytes });
             } finally {
-                activeBodies--;
+                releaseBody();
             }
         },
     };

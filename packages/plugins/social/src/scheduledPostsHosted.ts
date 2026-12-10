@@ -12,8 +12,8 @@ export type { HostedSocialProvider } from './providerRegistry.js';
 export { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, executeHostedScheduledPost } from './scheduled.js';
 export type { ScheduledOccurrence, ScheduledPostStore, ScheduledPublishExecution } from './scheduled.js';
 
-export type HostedSocialMedia = Readonly<Pick<Media, 'type' | 'name' | 'altText' | 'deliveryUrl'> & {
-    bytes: Uint8Array; mediaDeliveryUrl?: string;
+export type HostedSocialMedia = Readonly<Pick<Media, 'type' | 'name' | 'altText' | 'deliveryUrl' | 'read' | 'release'> & {
+    size: number; admittedSha256?: string; mediaDeliveryUrl?: string;
 }>;
 export type HostedSocialPart = Readonly<Pick<Part, 'text' | 'article'> & { media?: readonly HostedSocialMedia[] }>;
 
@@ -21,7 +21,7 @@ export function openHostedSocialProvider(provider: HostedSocialProvider, grant: 
     return openNativeProvider(provider, grant, transport, true);
 }
 
-/** Prepare resolved Artifact bytes through the one hosted media adapter. */
+/** Prepare admitted Artifact operands through the one hosted media adapter. */
 export function prepareHostedSocialParts(parts: readonly HostedSocialPart[], options: {
     signal: AbortSignal;
     growthMediaDelivery?(media: HostedSocialMedia, options: { signal: AbortSignal }): Promise<string | undefined>;
@@ -30,10 +30,9 @@ export function prepareHostedSocialParts(parts: readonly HostedSocialPart[], opt
     return parts.map(part => ({
         ...part,
         media: part.media?.map(media => {
-            const { bytes, mediaDeliveryUrl, ...metadata } = media;
+            const { mediaDeliveryUrl, ...metadata } = media;
             return {
-                ...metadata, deliveryUrl: mediaDeliveryUrl ?? metadata.deliveryUrl, size: bytes.byteLength,
-                read: async (start, end) => bytes.subarray(start, end),
+                ...metadata, deliveryUrl: mediaDeliveryUrl ?? metadata.deliveryUrl,
                 ...(growthMediaDelivery ? { resolveDeliveryUrl: () => growthMediaDelivery(media, { signal }) } : {}),
             };
         }),

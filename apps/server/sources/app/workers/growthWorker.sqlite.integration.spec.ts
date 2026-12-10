@@ -918,12 +918,15 @@ describe('Growth worker SQLite execution', () => {
         const api = fastify({ logger: false });
         registerGrowthMediaDeliveryRoute(api, startHostedGrowthMediaDelivery(env).delivery);
         let mediaUrl: URL | undefined;
+        let preDeliveryArtifactQueries: string[] = [];
+        observedSql = [];
         const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname.endsWith('/content_publishing_limit')) return new Response(JSON.stringify({
                 data: [{ quota_usage: 0, config: { quota_total: 25 } }],
             }), { status: 200 });
             if (url.pathname.endsWith('/media')) {
+                preDeliveryArtifactQueries = observedSql?.filter(sql => /\bFROM\s+[`"]?Artifact(?:Blob|Revision)?[`"]?/i.test(sql)) ?? [];
                 const values = new URLSearchParams(String(init?.body));
                 mediaUrl = new URL(values.get('image_url')!);
                 expect(mediaUrl.pathname).toBe(GROWTH_MEDIA_DELIVERY_PATH);
@@ -947,6 +950,7 @@ describe('Growth worker SQLite execution', () => {
             expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
             expect(provider).toHaveBeenCalled();
             expect(mediaUrl).toBeDefined();
+            expect(preDeliveryArtifactQueries).toEqual([]);
             expect((await api.inject({ method: 'GET', url: mediaUrl!.pathname + mediaUrl!.search })).statusCode).toBe(404);
         } finally {
             await api.close();

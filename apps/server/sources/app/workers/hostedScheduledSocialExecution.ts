@@ -28,6 +28,7 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
     occurrenceSignal: AbortSignal;
     acquireGrant: AcquireGrant;
     issueGrowthMediaDeliveryGrant(input: AdmittedJobMedia): Promise<DeliveryGrant | null>;
+    acquireMediaBody(signal: AbortSignal): Promise<(() => void) | null>;
 }>) {
     const { claim, signal } = input;
     if (claim.jobKind !== 'social_publish' || !claim.scheduledPostId) throw refusal('scheduled_occurrence_mismatch');
@@ -82,12 +83,6 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
                     if (!key) throw refusal('artifact_content_unavailable');
                     const mediaDescriptor = { mime: attachment.mimeType, sha256: attachment.sha256,
                         sizeBytes: attachment.size, storedSizeBytes };
-                    const opened = await readAdmittedScheduledArtifactBlob({ ownerAccountId,
-                        artifactId: handoff.binding.artifactId, blobId: handoff.binding.blobId,
-                        revision: handoff.binding.revision });
-                    const bytes = await openAdmittedGrowthMediaBytes(mediaDescriptor, opened.ok
-                        ? { key, ciphertext: opened.ciphertext } : null);
-                    if (!bytes || detectSocialMediaType(bytes) !== attachment.mimeType) throw refusal('media_changed');
                     let mediaDeliveryUrl: string | undefined;
                     const deliveryProvider = handoff.binding.provider === 'facebook-pages' ? 'facebook'
                         : handoff.binding.provider;
@@ -104,9 +99,32 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
                         grants.push(grant);
                         mediaDeliveryUrl = grant.url;
                     }
+                    let body: Buffer | undefined;
+                    let releaseBody: (() => void) | undefined;
+                    const read = async (start: number, end: number) => {
+                        if (body) return body.subarray(start, end);
+                        releaseBody = await input.acquireMediaBody(signal) ?? undefined;
+                        if (!releaseBody) throw refusal('media_delivery_unavailable');
+                        try {
+                            const opened = await readAdmittedScheduledArtifactBlob({ ownerAccountId,
+                                artifactId: handoff.binding.artifactId, blobId: handoff.binding.blobId,
+                                revision: handoff.binding.revision });
+                            const bytes = await openAdmittedGrowthMediaBytes(mediaDescriptor, opened.ok
+                                ? { key, ciphertext: opened.ciphertext } : null);
+                            if (!bytes || detectSocialMediaType(bytes) !== attachment.mimeType) throw refusal('media_changed');
+                            body = bytes;
+                            return body.subarray(start, end);
+                        } catch (error) {
+                            releaseBody();
+                            releaseBody = undefined;
+                            throw error;
+                        }
+                    };
                     media.push({ type: attachment.mimeType,
                         name: attachment.path.split(/[\\/]/).at(-1) ?? attachment.path,
-                        altText: attachment.altText, bytes,
+                        altText: attachment.altText, size: attachment.size, read,
+                        admittedSha256: attachment.sha256,
+                        release: () => { body = undefined; releaseBody?.(); releaseBody = undefined; },
                         ...(mediaDeliveryUrl ? { mediaDeliveryUrl } : {}) });
                 }
                 resolved.push({ text: part.text, article: part.article, media });

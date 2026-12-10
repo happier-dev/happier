@@ -71,7 +71,8 @@ export function linkedinAdapter(transport: Transport, { token, identity, scopes 
             const attachments = part.media ?? [];
             const uploaded = new Array<{ id: string; altText?: string }>(attachments.length);
             if (attachments.length > 0) {
-                const concurrency = Math.min(MAX_LINKEDIN_MEDIA_CONCURRENCY, attachments.length);
+                const concurrency = attachments.some(media => media.release) ? 1
+                    : Math.min(MAX_LINKEDIN_MEDIA_CONCURRENCY, attachments.length);
                 let nextIndex = 0;
                 let failed = false;
                 await Promise.all(Array.from({ length: concurrency }, async () => {
@@ -85,6 +86,8 @@ export function linkedinAdapter(transport: Transport, { token, identity, scopes 
                         } catch (error) {
                             failed = true;
                             throw error;
+                        } finally {
+                            media.release?.();
                         }
                     }
                 }));

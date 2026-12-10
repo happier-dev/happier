@@ -26,24 +26,33 @@ export function mastodonProvider(io: Transport, { origin, token, identity, confi
         maxVideoSizeBytes: positive(mediaLimits.video_size_limit) ?? null,
     };
     async function publish(part: Part, parent?: string, key: string = randomUUID()) {
-        const ids = await Promise.all((part.media ?? []).map(async (media) => {
-            const form = new FormData();
-            form.set('file', new Blob([Uint8Array.from(await media.read(0, media.size))], { type: media.type }), media.name);
-            if (media.altText) form.set('description', media.altText);
-            const upload = new Response(form);
-            const body = new Uint8Array(await upload.arrayBuffer());
-            const response = await request(io, { url: origin + '/api/v2/media', method: 'POST',
-                headers: { 'content-type': upload.headers.get('content-type')! }, body }, { token });
-            const id = field(jsonBody(response).id);
-            if (response.status === 202) {
-                for (;;) {
-                    await delay(1000, undefined, { signal: io.signal });
-                    const status = await request(io, { url: origin + '/api/v1/media/' + encodeURIComponent(id) }, { token });
-                    if (status.status !== 206) break;
+        const uploadMedia = async (media: Media) => {
+            try {
+                const form = new FormData();
+                form.set('file', new Blob([Uint8Array.from(await media.read(0, media.size))], { type: media.type }), media.name);
+                if (media.altText) form.set('description', media.altText);
+                const upload = new Response(form);
+                const body = new Uint8Array(await upload.arrayBuffer());
+                const response = await request(io, { url: origin + '/api/v2/media', method: 'POST',
+                    headers: { 'content-type': upload.headers.get('content-type')! }, body }, { token });
+                const id = field(jsonBody(response).id);
+                if (response.status === 202) {
+                    for (;;) {
+                        await delay(1000, undefined, { signal: io.signal });
+                        const status = await request(io, { url: origin + '/api/v1/media/' + encodeURIComponent(id) }, { token });
+                        if (status.status !== 206) break;
+                    }
                 }
-            }
-            return id;
-        }));
+                return id;
+            } finally { media.release?.(); }
+        };
+        const attachments = part.media ?? [];
+        const ids: string[] = [];
+        if (attachments.some(media => media.release)) {
+            for (const media of attachments) ids.push(await uploadMedia(media));
+        } else {
+            ids.push(...await Promise.all(attachments.map(uploadMedia)));
+        }
         const result = jsonBody(await request(io, { url: statuses, method: 'POST', ...json({
             status: part.text, ...(parent ? { in_reply_to_id: parent } : {}), ...(ids.length ? { media_ids: ids } : {}),
         }), headers: { 'content-type': 'application/json', 'idempotency-key': key } }, { token, publication: true }));

@@ -15,7 +15,7 @@ function deferred<T>() {
 }
 
 it('serves repeated HEAD and Range requests for one active encrypted occurrence and refuses substituted or spent grants', async () => {
-    const { createGrowthMediaDelivery } = await import('./growthMediaDelivery');
+    const { acquireGrowthMediaBody, waitForGrowthMediaBody, createGrowthMediaDelivery } = await import('./growthMediaDelivery');
     const { registerGrowthMediaDeliveryRoute } = await import('@/app/api/routes/growthMediaDelivery');
     const plaintext = Buffer.from('scheduled media');
     const key = randomBytes(32);
@@ -41,7 +41,7 @@ it('serves repeated HEAD and Range requests for one active encrypted occurrence 
     const open = vi.fn(async () => ({ key, ciphertext }));
     const delivery = createGrowthMediaDelivery({
         origin: 'https://worker.example', now: () => now,
-        limits: { maxStoredBytes: ciphertext.length, maxPlaintextBytes: plaintext.length, concurrentBodies: 1, requestsPerGrant: 9 },
+        limits: { maxStoredBytes: ciphertext.length, maxPlaintextBytes: plaintext.length, concurrentBodies: 1, requestsPerGrant: 10 },
         async storeGrant(input) {
             if (JSON.stringify(input.media.binding) !== JSON.stringify(binding) || issued) return false;
             issued = { digest: input.digest, expiresAt: input.expiresAt };
@@ -81,6 +81,13 @@ it('serves repeated HEAD and Range requests for one active encrypted occurrence 
             'content-length': String(plaintext.length), 'content-disposition': 'attachment; filename="media"',
         });
         expect(open).not.toHaveBeenCalled();
+        const releaseWorkerBody = acquireGrowthMediaBody(1);
+        expect(releaseWorkerBody).not.toBeNull();
+        expect((await request('GET')).statusCode).toBe(503);
+        expect(open).not.toHaveBeenCalled();
+        const nextWorkerBody = waitForGrowthMediaBody(1, new AbortController().signal);
+        releaseWorkerBody?.();
+        (await nextWorkerBody)();
         expect((await request('GET')).rawPayload).toEqual(plaintext);
         const partial = await request('GET', 'bytes=1-3');
         expect(partial.statusCode).toBe(206);
@@ -90,7 +97,7 @@ it('serves repeated HEAD and Range requests for one active encrypted occurrence 
         const invalid = await request('GET', 'bytes=100-');
         expect(invalid.statusCode).toBe(416);
         expect(invalid.headers['content-range']).toBe(`bytes */${plaintext.length}`);
-        expect(consume).toHaveBeenCalledTimes(5);
+        expect(consume).toHaveBeenCalledTimes(6);
         expect(open).toHaveBeenCalledTimes(3);
         expect(open).toHaveBeenLastCalledWith(metadata);
 

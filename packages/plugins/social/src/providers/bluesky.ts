@@ -114,14 +114,25 @@ export function blueskyAdapter(transport: Transport, origin: string, session: Bl
     async function embed(media: readonly Media[]) {
         const first = media[0];
         if (!first) return undefined;
-        if (first.type === 'video/mp4') return { $type: 'app.bsky.embed.video',
-            video: await videoBlob(transport, origin, session, first), ...(first.altText ? { alt: first.altText } : {}) };
-        const images = await Promise.all(media.map(async (entry) => {
-            const result = jsonBody(await request(transport, { url: xrpc(origin, 'com.atproto.repo.uploadBlob'),
-                method: 'POST', headers: { 'content-type': entry.type }, body: await entry.read(0, entry.size) }, { token }));
-            if (!result.blob) throw refusal('media_invalid');
-            return { image: result.blob, alt: entry.altText ?? '' };
-        }));
+        if (first.type === 'video/mp4') {
+            try { return { $type: 'app.bsky.embed.video',
+                video: await videoBlob(transport, origin, session, first), ...(first.altText ? { alt: first.altText } : {}) }; }
+            finally { first.release?.(); }
+        }
+        const uploadImage = async (entry: Media) => {
+            try {
+                const result = jsonBody(await request(transport, { url: xrpc(origin, 'com.atproto.repo.uploadBlob'),
+                    method: 'POST', headers: { 'content-type': entry.type }, body: await entry.read(0, entry.size) }, { token }));
+                if (!result.blob) throw refusal('media_invalid');
+                return { image: result.blob, alt: entry.altText ?? '' };
+            } finally { entry.release?.(); }
+        };
+        const images = [];
+        if (media.some(entry => entry.release)) {
+            for (const entry of media) images.push(await uploadImage(entry));
+        } else {
+            images.push(...await Promise.all(media.map(uploadImage)));
+        }
         return { $type: 'app.bsky.embed.images', images };
     }
     async function publish(part: Part, reply?: ReplyTarget) {
