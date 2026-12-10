@@ -63,6 +63,7 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 const { NpmRegistryProfilesSection } = await import('./NpmRegistryProfilesSection');
 const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+await import('@/sync/ops/actions/defaultActionExecutor');
 let homeA: string;
 let homeB: string;
 const mountedTrees = new Set<ReturnType<typeof createRenderer>>();
