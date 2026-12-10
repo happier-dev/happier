@@ -259,6 +259,10 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
             return has('scan-account-wizard') && has('scan-account-enter-url');
         case 'scan/terminal':
             return has('scan-terminal-wizard') && has('scan-terminal-enter-url');
+        case 'embed/preview':
+            return has('embed-error-state-diagnostic-origin_not_allowed')
+                && content.includes(t('embed.errors.originNotAllowed'))
+                && content.includes(t('embed.errors.originNotAllowedReason'));
         default:
             return false;
     }
