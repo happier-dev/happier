@@ -1,11 +1,10 @@
 import {
     LEGACY_ACP_CONFIG_OPTIONS_STATE_KEY,
-    LEGACY_ACP_SESSION_MODELS_STATE_KEY,
     normalizeBundledAgentRoutingId,
     readMetadataAliasValue,
+    readSessionModelsMetadata,
     readSessionModelSelectionV2FromMetadata,
     SESSION_CONFIG_OPTIONS_STATE_KEY,
-    SESSION_MODELS_STATE_KEY,
 } from '@happier-dev/agents';
 
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -34,11 +33,7 @@ export function readSessionModelSelectionForComposer(
 }
 
 export function readSessionModelsState(metadata: ComposerOptionsInputV1 | null | undefined): SessionModelsState | null {
-    return readMetadataAliasValue<SessionModelsState>(
-        readMetadata(metadata),
-        SESSION_MODELS_STATE_KEY,
-        LEGACY_ACP_SESSION_MODELS_STATE_KEY,
-    ) ?? null;
+    return readSessionModelsMetadata<SessionModelsState>(readMetadata(metadata)) ?? null;
 }
 
 export function isSessionModelCatalogForAgent(state: SessionModelsState | null, agentId: string): state is SessionModelsState {

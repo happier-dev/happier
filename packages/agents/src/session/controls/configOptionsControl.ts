@@ -4,11 +4,10 @@ import { readAcpConfigOptionIntentFromMetadata } from '../state/metadataReaders.
 import { LEGACY_ACP_CONFIG_OPTION_OVERRIDES_KEY, SESSION_CONFIG_OPTION_OVERRIDES_KEY } from '../state/bindings/metadataKeys.js';
 import {
     LEGACY_ACP_CONFIG_OPTIONS_STATE_KEY,
-    LEGACY_ACP_SESSION_MODELS_STATE_KEY,
     LEGACY_ACP_SESSION_MODES_STATE_KEY,
     readMetadataAliasValue,
+    readSessionModelsMetadata,
     SESSION_CONFIG_OPTIONS_STATE_KEY,
-    SESSION_MODELS_STATE_KEY,
     SESSION_MODES_STATE_KEY,
 } from './metadataKeys.js';
 
@@ -478,7 +477,7 @@ export function computeSessionConfigOptionControls(params: {
     const hasDedicatedModeControl = !!sessionModes?.availableModes.length && areSameAgentRoutingIdentity(sessionModes.agentId, params.agentId);
 
     const sessionModels = parseSessionModelsState(
-        readMetadataAliasValue(params.metadata ?? {}, SESSION_MODELS_STATE_KEY, LEGACY_ACP_SESSION_MODELS_STATE_KEY),
+        readSessionModelsMetadata(params.metadata),
     );
     const modelDescriptors = sessionModels && areSameAgentRoutingIdentity(sessionModels.agentId, params.agentId)
         ? sessionModels.availableModels : null;

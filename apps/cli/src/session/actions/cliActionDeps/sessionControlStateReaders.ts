@@ -1,9 +1,8 @@
 import {
-  LEGACY_ACP_SESSION_MODELS_STATE_KEY,
   LEGACY_ACP_SESSION_MODES_STATE_KEY,
-  SESSION_MODELS_STATE_KEY,
   SESSION_MODES_STATE_KEY,
   readMetadataAliasValue,
+  readSessionModelsMetadata,
 } from '@happier-dev/agents/session/controls/metadataKeys';
 
 export function readSessionModesState(metadata: Record<string, unknown> | null): Readonly<{
@@ -26,11 +25,7 @@ export function readSessionModelsState(metadata: Record<string, unknown> | null)
   availableModels?: readonly Readonly<{ id?: string; name?: string; description?: string }>[];
 }> | null {
   if (!metadata) return null;
-  return readMetadataAliasValue(
-    metadata,
-    SESSION_MODELS_STATE_KEY,
-    LEGACY_ACP_SESSION_MODELS_STATE_KEY,
-  ) as Readonly<{
+  return readSessionModelsMetadata(metadata) as Readonly<{
     provider?: string;
     availableModels?: readonly Readonly<{ id?: string; name?: string; description?: string }>[];
   }> | null;

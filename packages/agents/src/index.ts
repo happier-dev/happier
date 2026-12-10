@@ -430,6 +430,7 @@ export {
   LEGACY_ACP_SESSION_MODES_STATE_KEY,
   getMetadataKeysForAlias,
   readMetadataAliasValue,
+  readSessionModelsMetadata,
   SESSION_CONFIG_OPTIONS_STATE_KEY,
   SESSION_MODELS_STATE_KEY,
   SESSION_MODES_STATE_KEY,

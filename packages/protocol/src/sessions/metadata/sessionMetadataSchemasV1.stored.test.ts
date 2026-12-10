@@ -5,11 +5,13 @@ import {
   createSessionOwnerMetadataV1,
   projectSessionOwnerCompatibilityViewV1,
   projectSessionSharedMetadataV1,
+  projectSessionObservedControlsV1,
   readSessionModesMetadata,
   SessionOwnerModeCatalogV1Schema,
   SessionOwnerModeCatalogV2Schema,
   SessionSharedMetadataV1Schema,
 } from './sessionMetadataSchemasV1.js';
+import { readSessionModelsMetadata } from './sessionControlMetadataAliases.js';
 import { SessionPermissionApprovalReviewerClaimV1Schema } from '../permissions/v1.js';
 
 describe('Team share statement', () => {
@@ -32,6 +34,20 @@ describe('Team share statement', () => {
 });
 
 describe('retained metadata projection', () => {
+  it('reads the first present Session model alias, including an explicitly undefined primary', () => {
+    const current = { currentModelId: 'native/current' };
+    const legacy = { currentModelId: 'native/legacy' };
+
+    expect(readSessionModelsMetadata({ sessionModelsV1: current, acpSessionModelsV1: legacy })).toBe(current);
+    expect(readSessionModelsMetadata({ acpSessionModelsV1: legacy })).toBe(legacy);
+    const suppressed = { sessionModelsV1: undefined, acpSessionModelsV1: legacy };
+    expect(readSessionModelsMetadata(suppressed)).toBeUndefined();
+    expect(projectSessionObservedControlsV1({ acpSessionModelsV1: legacy })).toMatchObject({
+      model: { id: 'native/legacy' },
+    });
+    expect(projectSessionObservedControlsV1(suppressed)).toBeUndefined();
+  });
+
   it('projects the hidden retained linked-session descriptor without losing its native Agent state', () => {
     const descriptor = { v: 1, agentId: 'example-agent', agent: { nativeState: { keep: true } } };
     const link = { v: 1, agentId: 'example-agent', machineId: 'machine', remoteSessionId: 'native',

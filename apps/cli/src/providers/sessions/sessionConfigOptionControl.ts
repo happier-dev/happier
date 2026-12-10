@@ -6,12 +6,10 @@ import {
   findModelOptionForEffectiveModelId,
   getAgentStaticModels,
   parseSessionModelsState,
-  readMetadataAliasValue,
+  readSessionModelsMetadata,
   resolveAgentIdFromSessionMetadata,
   resolveSessionConfigOptionChoices,
   resolveSessionConfigOptionOverridesFromMetadata,
-  SESSION_MODELS_STATE_KEY,
-  LEGACY_ACP_SESSION_MODELS_STATE_KEY,
   type SessionConfigOptionInput,
 } from '@happier-dev/agents';
 import { applyAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
@@ -63,7 +61,7 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
     ...(bindings.success ? { teamCredentialBindings: bindings.data } : {}),
   });
   const ref = selection?.ref;
-  const rawModels = readMetadataAliasValue(metadata, SESSION_MODELS_STATE_KEY, LEGACY_ACP_SESSION_MODELS_STATE_KEY);
+  const rawModels = readSessionModelsMetadata(metadata);
   const sessionModels = parseSessionModelsState(rawModels);
   const observed = sessionModels && areSameAgentRoutingIdentity(sessionModels.agentId, agentId) ? sessionModels : null;
   const active = SessionActiveModelSelectionSchema.safeParse(observed && rawModels && typeof rawModels === 'object'

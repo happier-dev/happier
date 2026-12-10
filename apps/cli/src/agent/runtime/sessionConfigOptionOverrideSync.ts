@@ -13,8 +13,7 @@ import { readSessionModelSelectionIntentSourceV1, type ProviderBoundModelRef } f
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import {
   readMetadataAliasValue,
-  SESSION_MODELS_STATE_KEY,
-  LEGACY_ACP_SESSION_MODELS_STATE_KEY,
+  readSessionModelsMetadata,
   SESSION_CONFIG_OPTIONS_STATE_KEY,
   LEGACY_ACP_CONFIG_OPTIONS_STATE_KEY,
 } from '@happier-dev/agents/session/controls/metadataKeys';
@@ -60,8 +59,7 @@ function resolveUnavailableModelOptionIds(
   models?: AgentSessionModelsSnapshot,
 ): ReadonlySet<string> {
   const unavailable = new Set<string>();
-  const catalog = readMetadataAliasValue<Metadata['sessionModelsV1']>(metadata,
-    SESSION_MODELS_STATE_KEY, LEGACY_ACP_SESSION_MODELS_STATE_KEY);
+  const catalog = readSessionModelsMetadata<Metadata['sessionModelsV1']>(metadata);
   const availableModels = models?.models ?? (
     catalog?.agentId === resolveAgentIdFromSessionMetadata(metadata) ? catalog?.availableModels : undefined
   );

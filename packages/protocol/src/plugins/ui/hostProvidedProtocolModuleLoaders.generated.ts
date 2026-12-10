@@ -2966,6 +2966,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat': () => require('@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat'),
     '@happier-dev/protocol/sessions/metadata/runtimeDescriptorV1': () => require('@happier-dev/protocol/sessions/metadata/runtimeDescriptorV1'),
     '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1': () => require('@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1'),
+    '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases': () => require('@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases'),
     '@happier-dev/protocol/sessions/metadata/sessionDirectoryV1': () => require('@happier-dev/protocol/sessions/metadata/sessionDirectoryV1'),
     '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1': () => require('@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1'),
     '@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1': () => require('@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1'),

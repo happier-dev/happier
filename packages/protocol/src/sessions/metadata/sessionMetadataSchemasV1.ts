@@ -29,6 +29,7 @@ import { SessionCapabilityNoticeV1Schema } from '../messages/sessionCapabilityNo
 import { SessionDisplayProjectionV1Schema } from './sessionDisplaySchemasV1.js';
 import { SideChatCurrentUiRouteV1Schema } from '../../plugins/ui/currentUiContextRoute.js';
 export { SessionDisplayProjectionV1Schema, validateSessionDisplayProjectionV1 } from './sessionDisplaySchemasV1.js';
+import { readSessionModelsMetadata } from './sessionControlMetadataAliases.js';
 import { readSessionTitleInMetadata } from './sessionTitle.js';
 export { hasSessionTitleInMetadata } from './sessionTitle.js';
 export type { SessionDisplayProjectionV1 } from './sessionDisplaySchemasV1.js';
@@ -1012,7 +1013,7 @@ export function projectSessionObservedControlsV1(
 ): SessionObservedControlsV1 | undefined {
   if (!metadata) return undefined;
   const modeId = readSessionModesMetadata(metadata)?.currentModeId;
-  const models = readRecord('sessionModelsV1' in metadata ? metadata.sessionModelsV1 : metadata.acpSessionModelsV1);
+  const models = readRecord(readSessionModelsMetadata(metadata));
   const current = SessionOwnerCatalogIdentifierV1Schema.safeParse(models?.currentModelId);
   if (!current.success) return modeId ? { modeId } : undefined;
 
