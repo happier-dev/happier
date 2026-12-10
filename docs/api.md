@@ -3797,10 +3797,10 @@ Writes to `usage.modelPrices` reject mapping cycles, including cycles through
 aliases for the same model. Stored overrides remain readable so users can clear
 an older invalid mapping and keep their other rates.
 
-The supported 0.2 reader direction retains `/v1/usage/query`'s seconds-based
-hour/day transport and `/v2/usage-reports`'s cumulative report transport. These
-are adapters to the same 0.3 query/ledger owner, not separate accounting
-policies. Retained pre-bridge reports remain readable with unknown historical
+The 0.3 server's legacy Usage routes retain `/v1/usage/query`'s seconds-based
+hour/day shape and `/v2/usage-reports`'s cumulative report shape. Both routes
+delegate to the existing 0.3 query and accounting owners. Retained pre-bridge reports
+remain readable with unknown historical
 coverage; the first changed report preserves its prior baseline in the existing
 ledger before appending the new delta. An owned Session with native accounting
 uses the canonical native population instead of adding its legacy bridge again.

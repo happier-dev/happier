@@ -9544,7 +9544,7 @@ graph TB
 graph LR
     subgraph "ApiSessionClient"
         S_In[Receive: update]
-        S_Out[Emit: message, update-metadata,<br/>update-state, session-alive, usage-report]
+        S_Out[Emit: message, update-metadata,<br/>update-state, session-alive, usage-event]
     end
 
     subgraph "ApiMachineClient"
@@ -9559,7 +9559,8 @@ graph LR
 `ApiSessionClient` (`src/api/session/sessionClient.ts`) connects to Socket.IO as a **session-scoped** client:
 - Receives `update` events and parses the Session's explicit plain/encrypted message
   representation, decrypting only the E2EE branch.
-- Emits `message`, `update-metadata`, `update-state`, `session-alive`, and `usage-report`.
+- Emits `message`, `update-metadata`, `update-state`, `session-alive`, and acknowledged
+  `usage-event`. Usage Events use `POST /v2/usage-events` while the Session socket is unavailable.
 
 #### Session metadata authority
 

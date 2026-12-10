@@ -6046,15 +6046,10 @@ changes there. This change does not reinterpret a predecessor-created reply form
 
 Usage request attribution in 0.3 development extends the existing event ingest
 and contribution projection. Older scalar usage reports and historical events
-without this proof remain readable and project unknown attribution; they are
-not relabeled from current Session metadata. The moving 0.2 predecessor uses
-scalar `/v2/usage-reports` and does not advertise the event-ingest capability.
-Its scalar transport remains the existing fallback, without request-source
-proof. This is not a second accounting ledger or an inferred attribution shim.
-The development publisher awaits the canonical feature observation under its
-caller's cancellation; a slow observation alone does not trigger a local
-1.5-second downgrade to scalar reports. Negotiated unsupported-server behavior
-continues through the same existing transport owner.
+without this proof remain readable and project unknown attribution. The 0.3
+publisher sends Usage Events through the admitted Session socket or
+`POST /v2/usage-events` when the socket is unavailable. The coordinated,
+one-way 0.2 → 0.3 upgrade preserves data created by the 0.2 scalar transport.
 
 Current event metadata may carry optional `usageAccounting.runtimeEventOrder`
 with the host's existing `runtimeIncarnationId` and event `sequence`. It resolves
