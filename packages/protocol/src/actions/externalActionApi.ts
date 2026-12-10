@@ -1794,6 +1794,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     telemetryCollectorCodec: z.optional(z.literal(true)),
     /** The signed receiving installation has Restricted custody. */
     restrictedTarget: z.optional(z.literal(true)),
+    /** Home-stamped display label of `custodianAccountId`, for a daemon-built Approval that names a foreign custodian. */
+    custodianDisplayName: z.optional(z.string().check(z.minLength(1))),
     /** Home admitted a foreign E2EE birth on this exact Restricted installation. */
     restrictedSessionSpawnCodec: z.optional(z.literal(true)),
     restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),

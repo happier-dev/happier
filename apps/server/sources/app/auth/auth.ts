@@ -11,6 +11,7 @@ import { PredecessorMachineCredentialScopeV1Schema, type PredecessorMachineCrede
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from "@prisma/client";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { RestrictedMachineCredentialScopeV1Schema, type RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenProvenanceSchema, AuthTokenProvenanceV2Schema, readAuthTokenProvenance, AuthTokenAuthenticationEvidenceSnapshotV1Schema, CommunityIndexPublisherCredentialClaimsV1Schema, type AuthTokenAuthority, type AuthTokenKind, type AuthTokenProvenanceAny, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
@@ -202,8 +203,8 @@ export type VerifiedApiTokenPrincipal = Readonly<{
 }>;
 
 export type ExternalActionExecutionAuthorizationMintInput =
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'workflowRequesterConfirmation'>
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'workflowRequesterConfirmation'>;
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation'>
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation'>;
 
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null; machineDriveReach?: MachineDrivePolicy };
@@ -923,7 +924,12 @@ class AuthModule {
         const effectiveAccessClass = selection?.effectiveAccessClass !== undefined ? selection.effectiveAccessClass
             : await inReadSnapshot(tx => resolveEffectiveMachineAccessClassInTx(tx,
                 { machineId: input.machineId, actorAccountId: input.accountId }));
+        // A daemon that builds the Session creation Approval itself names the foreign custodian from this binding.
+        const custodianDisplayName = input.actionId === 'session.spawn_new' && input.accountId !== machine.accountId
+            ? resolveAccountDisplayLabelV1(await db.account.findUnique({ where: { id: machine.accountId }, select: { name: true, username: true } }) ?? {})
+            : null;
         const bindingIdentity = { custodianAccountId: machine.accountId, installationId: machine.installationId, accountEncryptionMode,
+            ...(custodianDisplayName ? { custodianDisplayName } : {}),
             ...(machine.accessClass === 'restricted' || effectiveAccessClass === 'restricted' ? { restrictedTarget: true as const } : {}) };
         const workflowRequesterConfirmation = context.workflowRequesterConfirmation;
         if (requiresWorkflowRequesterConfirmationV1({ ...input, ...bindingIdentity })) {

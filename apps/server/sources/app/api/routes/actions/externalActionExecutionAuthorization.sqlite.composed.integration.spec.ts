@@ -472,6 +472,33 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('stamps the custodian display name beside the custodian account on a foreign Session spawn root only', async () => {
+        const requester = await createFixture({ qualifiedPat: false });
+        const custodian = await createFixture({ qualifiedPat: false });
+        await db.account.update({ where: { id: custodian.account.id }, data: { name: 'Alice' } });
+        await db.machine.update({ where: { id: custodian.machine.id }, data: {
+            active: true, operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+        } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: custodian.account.id, machineId: custodian.machine.id,
+            principal: { kind: 'account', accountId: requester.account.id }, level: 'admin',
+        }))).toMatchObject({ kind: 'saved' });
+        const { app } = await createApp(requester.team.id);
+        const token = await auth.createToken(requester.account.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const spawn = (fixture: Awaited<ReturnType<typeof createFixture>>) => mint(app, fixture, 'session.spawn_new', { ...fixture.envelope, input: {
+            directory: { kind: 'path', path: '/workspace' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        } }, token);
+        try {
+            expect((await spawn(custodian)).binding).toMatchObject({
+                accountId: requester.account.id, custodianAccountId: custodian.account.id, custodianDisplayName: 'Alice',
+            });
+            expect((await spawn(requester)).binding).not.toHaveProperty('custodianDisplayName');
+        } finally { await app.close(); }
+    });
+
     it('admits only signed cloud External Session Browse for a shared Machine requester and their agent Session', async () => {
         const requester = await createFixture({ qualifiedPat: false });
         const installed = await createFixture({ qualifiedPat: false });

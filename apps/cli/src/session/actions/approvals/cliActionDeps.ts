@@ -56,7 +56,7 @@ buildApprovalPreview: async ({ actionId, input, context, defaultPreview, machine
         if (parsed.success && parsed.data.executionTarget?.machineId === admitted.machineId) {
           return { ...defaultPreview, requesterCredentialDisclosure: {
             ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester', accountId: admitted.accountId,
-              machineId: admitted.machineId, custodian: { accountId: admitted.custodianAccountId, displayName: '' } }),
+              machineId: admitted.machineId, custodian: { accountId: admitted.custodianAccountId, displayName: admitted.custodianDisplayName ?? '' } }),
             effectiveAccessClass: readAdmittedRequesterAccessClassV1(admitted),
           } };
         }

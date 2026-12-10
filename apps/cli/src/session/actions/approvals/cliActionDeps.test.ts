@@ -16,7 +16,7 @@ function createDeps() {
 /** Home-issued authorization for a Machine-owned spawn; Home alone decides the effective class it stamps. */
 function homeAdmittedSpawn(requesterAccountId: string, restrictedTarget: boolean): NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']> {
   return { v: 1, token: 'home-admitted-spawn', binding: {
-    accountId: requesterAccountId, custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 },
+    accountId: requesterAccountId, custodianAccountId: 'alice', custodianDisplayName: 'Alice', authentication: { kind: 'account', tokenEpoch: 1 },
     accountEncryptionMode: 'plain', serverIdentityId: 'home', machineId: 'alice-machine', installationId: 'installation',
     actionId: 'session.spawn_new', requestId: 'request', target: { kind: 'machine', machineId: 'alice-machine' },
     requestEnvelopeDigest: 'a'.repeat(43), ...(restrictedTarget ? { restrictedTarget: true as const } : {}),
@@ -36,7 +36,7 @@ describe('Daemon-created Session creation Approval preview', () => {
         context: { surface: 'voice', externalActionExecutionAuthorization: homeAdmittedSpawn('bob', restricted) } });
       expect(preview).toMatchObject({ requesterCredentialDisclosure: {
         disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine',
-        custodian: { accountId: 'alice' }, effectiveAccessClass,
+        custodian: { accountId: 'alice', displayName: 'Alice' }, effectiveAccessClass,
         fullSignIn: true, hostCanInspectLocalProcess: true,
       } });
     });
