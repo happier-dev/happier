@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { InputOptionsConsumerV1Schema } from '../../inputs/inputOptionsConsumer.js';
 import { InputOptionsEmptyActionSchema } from '../../inputs/inputFields.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { AgentModelSearchRankSchema } from '../../models/descriptor.js';
 import { DaemonProviderModelProjectionResponseV1Schema } from '../../rpc/providers.js';
 import { PluginProjectedMachineRecipeEntryV1Schema } from '../../daemon/machineSetupProjection.js';
 import { ActionInputOptionSchema } from '../actionInputHints.js';
@@ -82,6 +83,7 @@ export const ActionOptionsResolveResultSchema = lazyZodSchema(() => z.strictObje
       value: z.string().check(z.minLength(1)),
       label: ActionInputOptionSchema.shape.label,
       description: ActionInputOptionSchema.shape.description,
+      searchRank: AgentModelSearchRankSchema,
     }))),
     providerProjection: z.nullable(DaemonProviderModelProjectionResponseV1Schema._zod.def.options[0]),
   })),

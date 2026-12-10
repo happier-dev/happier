@@ -115,11 +115,51 @@ it('limits displayed model items after the Machine probe and keeps its complete 
   }) });
   const input = { agentId: 'codex', machineId: 'worker', probe: { cwd: '/repo' } };
   const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
-  expect(await executor.execute('agents.models.list', { ...input, limit: 1 }, context)).toMatchObject({
+  const limited = await executor.execute('agents.models.list', { ...input, limit: 1 }, context);
+  expect(limited).toMatchObject({
     ok: true, result: { probeObservation: observation, items: [{ modelId: 'plain', label: 'Plain' }], hasMore: true, totalCount: 2 },
   });
+  if (!limited.ok) throw new Error('Expected limited model inventory');
+  const schema = PUBLIC_ACTION_OUTPUT_SCHEMAS['agents.models.list'];
+  expect(schema.parse(limited.result)).toMatchObject({ hasMore: true, totalCount: 2 });
+  const malformedPage = { ...schema.parse(limited.result), hasMore: 'true', totalCount: '2' };
+  expect(schema.safeParse(malformedPage).success).toBe(false);
+  const definition = actionSpecToActionDefinitionV1(getActionSpec('agents.models.list'));
+  const validate = compileProtocolJsonSchema(definition.outputSchema, 'draft-07');
+  expect(validate(limited.result)).toBe(true);
+  expect(validate(malformedPage)).toBe(false);
   expect(await executor.execute('agents.models.list', input, context)).toMatchObject({
     ok: true, result: { items: [{ modelId: 'plain', label: 'Plain' }, { modelId: 'ranked', label: 'Ranked', searchRank: -2 }] },
+  });
+});
+
+it('preserves admitted native model ranks in the spawn catalog and ordinary choices on the Action wire', async () => {
+  const nativeModels = [
+    { value: 'claude-opus-4-8', label: 'Claude Opus', searchRank: -2 },
+    { value: 'claude-sonnet-4-6', label: 'Claude Sonnet', searchRank: 0 },
+  ];
+  const executor = createActionExecutor({
+    ...createDeps(),
+    resolveSessionSpawnAgentInventorySelection: () => ({ agentId: 'claude', backendTargetKey: 'backend:claude' }),
+    agentsModelsList: async () => ({ items: nativeModels.map(({ value, ...model }) => ({ modelId: value, ...model })) }),
+  });
+  const result = await executor.execute('action.options.resolve', {
+    actionId: 'session.spawn_new', fieldPath: 'modelSelection', optionsSourceId: 'agents.models.available',
+    draftInput: {
+      executionTarget: { serverId: 'local', machineId: 'm1' },
+      directory: { kind: 'path', path: '/repo' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    },
+  });
+  if (!result.ok) throw new Error('Expected the admitted native model catalog');
+  expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].parse(result.result)).toMatchObject({
+    modelCatalog: { nativeModels, providerProjection: null },
+  });
+  expect(result.result).toMatchObject({
+    options: [
+      { value: 'claude-opus-4-8', label: 'Claude Opus' },
+      { value: 'claude-sonnet-4-6', label: 'Claude Sonnet' },
+    ],
   });
 });
 

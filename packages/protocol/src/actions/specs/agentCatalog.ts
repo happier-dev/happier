@@ -92,6 +92,8 @@ const AgentsModelsListOutputSchema = lazyZodSchema(() => {
   return z.union([
     z.looseObject({
       items,
+      hasMore: z.optional(z.boolean()),
+      totalCount: z.optional(z.number().check(z.int(), z.nonnegative())),
       agentId: z.optional(z.string()),
       machineId: z.optional(z.string()),
       source: z.optional(z.string()),

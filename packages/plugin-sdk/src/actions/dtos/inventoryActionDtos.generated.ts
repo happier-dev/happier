@@ -193,6 +193,8 @@ export type InventoryActionResultById = {
     readonly "agents.models.list": {
         [x: string]: unknown;
         items: (ActionDtoShape_02268f682a31e4f7)[];
+        hasMore?: boolean | undefined;
+        totalCount?: number | undefined;
         agentId?: string | undefined;
         machineId?: string | undefined;
         source?: string | undefined;

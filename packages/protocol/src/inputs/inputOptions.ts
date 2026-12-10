@@ -8,6 +8,7 @@ import { REVIEW_IMPORT_ACTION_ID_V1, type ActionId } from '../actions/actionIds.
 import type { PublicActionResultById } from '../actions/actionSpecs.js';
 import { AgentInventoryProbeInputSchema } from '../actions/actionSpecs.js';
 import { projectAgentModelInventoryLimit } from '../actions/specs/agentCatalog.js';
+import { AgentModelSearchRankSchema } from '../models/descriptor.js';
 import { parseWorkflowDefinitionRefV1, formatWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
 import { isWorkflowSavedDefinitionActionId } from '../actions/workflowSavedDefinitionActionIds.js';
 import { DaemonProviderModelProjectionResponseV1Schema, getConnectedAccountModelObservationConfidence, isProviderSourceModelCatalogConfidenceUsable } from '../rpc/providers.js';
@@ -55,7 +56,10 @@ import { resolveMachineSetupSoftwareOptions } from './machineSetupSoftwareOption
 import { DesktopDisplaysListResultSchema } from '../actions/specs/desktopShell.js';
 import { BrowserExtensionsListResultV1Schema } from '../actions/browserExtensionActions.js';
 
-export function normalizeResolvedOptions(value: unknown, options: Readonly<{ allowEmptyValue?: boolean }> = {}): readonly Readonly<{ value: string; label: string; description?: string; disabled?: boolean }>[] {
+export function normalizeResolvedOptions(
+  value: unknown,
+  options: Readonly<{ allowEmptyValue?: boolean; includeModelRank?: boolean }> = {},
+): readonly Readonly<{ value: string; label: string; description?: string; disabled?: boolean; searchRank?: number }>[] {
   const items = readRecordListProperty(value, 'items').length > 0
     ? readRecordListProperty(value, 'items')
     : Array.isArray(value)
@@ -93,11 +97,13 @@ export function normalizeResolvedOptions(value: unknown, options: Readonly<{ all
       const descriptionCandidate = typeof item?.description === 'string' ? item.description : undefined;
       const disabledCandidate =
         item?.disabled === true || item?.enabled === false ? true : undefined;
+      const rank = options.includeModelRank ? AgentModelSearchRankSchema.safeParse(item.searchRank) : undefined;
       return {
         value: valueCandidate,
         label: labelCandidate,
         ...(descriptionCandidate ? { description: descriptionCandidate } : {}),
         ...(disabledCandidate ? { disabled: true as const } : {}),
+        ...(rank?.success && rank.data !== undefined ? { searchRank: rank.data } : {}),
       };
     })
     .filter((option): option is NonNullable<typeof option> => option !== null);
@@ -903,7 +909,7 @@ export async function resolveInputOptions(params: Readonly<{
     const observationSource = readRecord(result).source;
     const confidence = getConnectedAccountModelObservationConfidence(observationSource === 'dynamic' ? observationSource : undefined);
     const options = connectedAccountSelected && !isProviderSourceModelCatalogConfidenceUsable(confidence)
-      ? [] : normalizeResolvedOptions(result);
+      ? [] : normalizeResolvedOptions(result, { includeModelRank: params.includeSpawnModelCatalog && ctx.surface !== 'voice' });
     if (!params.includeSpawnModelCatalog) return { ok: true, result: options };
     const projection = DaemonProviderModelProjectionResponseV1Schema.safeParse(readRecord(result).providerProjection);
     const providerProjection = projection.success && projection.data.status === 'success' ? projection.data : null;
@@ -922,11 +928,18 @@ export async function resolveInputOptions(params: Readonly<{
       if (teamOptions?.ok === false) return teamOptions;
       return { ok: true, result: [...options, ...providerOptions, ...(teamOptions?.result ?? [])] };
     }
-    return { ok: true, result: options, modelCatalog: {
-      nativeModels: options.map(({ value, label, description }) => ({ value, label,
-        ...(description === undefined ? {} : { description }) })),
-      providerProjection,
-    } };
+    return {
+      ok: true,
+      result: options.map(({ searchRank, ...option }) => option),
+      modelCatalog: {
+        nativeModels: options.map(({ value, label, description, searchRank }) => ({
+          value, label,
+          ...(description === undefined ? {} : { description }),
+          ...(searchRank === undefined ? {} : { searchRank }),
+        })),
+        providerProjection,
+      },
+    };
   }
 
   if (optionsSourceId === 'teams.credential_models.available') {

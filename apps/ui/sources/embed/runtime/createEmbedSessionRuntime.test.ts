@@ -260,7 +260,7 @@ describe('frame credential authority', () => {
         });
         if (providerProjection.status !== 'success') throw new Error('invalid fixture');
         self.grant.models = restricted ? [providerProjection.groups[0]!.rows[0]!.ref] : null;
-        const modelCatalog = { nativeModels: [{ value: 'same-model', label: 'Native model' }], providerProjection };
+        const modelCatalog = { nativeModels: [{ value: 'same-model', label: 'Native model', searchRank: -2 }], providerProjection };
         const paths: string[] = [];
         let optionsInput: unknown;
         setRuntimeFetch(async (url, init) => {

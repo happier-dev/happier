@@ -153,6 +153,7 @@ export type DiscoveryActionResultById = {
                 value: string;
                 label: string;
                 description?: string | undefined;
+                searchRank?: number | undefined;
             }[];
             providerProjection: null | ActionDtoShape_88a98dc828217f8d;
         };
