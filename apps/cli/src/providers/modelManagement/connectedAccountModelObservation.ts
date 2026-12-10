@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
 import { getConnectedAccountModelObservationConfidence, isProviderSourceModelCatalogConfidenceUsable } from '@happier-dev/protocol/rpc/providers';
-import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
+import { AgentModelOptionSchema, ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { qualifiedConnectedAccountPreferenceServiceKey } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-key';
@@ -86,9 +86,18 @@ export function createConnectedAccountModelObserver(input: Readonly<{
     const ids = new Set<string>();
     const models = observation.availableModels.filter(model => model.id !== 'default'
       && (!declared.modelIdPrefix || model.id.startsWith(declared.modelIdPrefix))).map(model => {
+      const { modelOptions, ...facts } = model;
+      // Native probes also describe controls that the Provider catalog cannot represent.
+      const options = modelOptions?.flatMap(option => {
+        const parsed = AgentModelOptionSchema.safeParse(Object.fromEntries(
+          Object.entries(option).filter(([key]) => Object.hasOwn(AgentModelOptionSchema.shape, key)),
+        ));
+        return parsed.success ? [parsed.data] : [];
+      });
       const descriptor = ProviderModelDescriptorV1Schema.parse(Object.fromEntries(
-        Object.entries({ ...model,
+        Object.entries({ ...facts,
           id: declared.modelIdPrefix ? model.id.slice(declared.modelIdPrefix.length) : model.id,
+          ...(options?.length ? { modelOptions: options } : {}),
         }).filter(([key]) => Object.hasOwn(ProviderModelDescriptorV1Schema.shape, key)),
       ));
       if (ids.has(descriptor.id)) throw new TypeError('Duplicate observed source model id');

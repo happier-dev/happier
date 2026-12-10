@@ -52,7 +52,10 @@ it.each([
       } },
     } });
     return { ok: true, result: { agentId, source: 'dynamic', supportsFreeform: false,
-      availableModels: [{ id: nativeModelId, name: 'Observed' }] } };
+      availableModels: [{ id: nativeModelId, name: 'Observed', modelOptions: [{
+        id: 'reasoning_effort', name: 'Reasoning effort', type: 'enum', category: 'reasoning',
+        currentValue: 'low', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+      }, { id: 'thinking', name: 'Thinking', type: 'boolean', currentValue: true }] }] } };
   });
   const observeModels = createConnectedAccountModelObserver({ registry, invoke });
   const result = await readConnectedAccountModelCatalog({ registry, observeModels,
@@ -60,8 +63,15 @@ it.each([
     request: { machineId: 'machine', connectedAccountTarget: { kind: 'account', account }, sourceCatalog: true },
   });
   const admitted = projectCurrentProviderSourceModelCatalogs(result.groups);
-  expect(admitted.catalogs.flatMap(catalog => catalog.rows.map(row => row.descriptor.id)))
-    .toEqual([gatewayModelId, gatewayModelId, gatewayModelId]);
+  const descriptors = admitted.catalogs.flatMap(catalog => catalog.rows.map(row => row.descriptor));
+  expect(descriptors.map(descriptor => descriptor.id)).toEqual([gatewayModelId, gatewayModelId, gatewayModelId]);
+  for (const descriptor of descriptors) {
+    expect(descriptor.modelOptions).toContainEqual({
+      id: 'reasoning_effort', name: 'Reasoning effort', type: 'enum', currentValue: 'low',
+      options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+    });
+    expect(descriptor.modelOptions?.some(option => option.id === 'thinking')).toBe(false);
+  }
   expect(invoke).toHaveBeenCalledTimes(1);
 });
 
