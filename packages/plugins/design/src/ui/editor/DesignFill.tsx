@@ -1538,7 +1538,7 @@ export function DesignFill(props: {
 }
 
 /** Fill's own layout; controls, fields and sheets come from the editor's stylesheet (`--dce-*`). */
-const DESIGN_FILL_CSS = `
+export const DESIGN_FILL_CSS = `
 .dcf.dce-main{min-height:0}
 .dcf-pane{flex:none;width:316px;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--dce-divider);background:var(--dce-base)}
 .dcf-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding:16px 16px 20px;scrollbar-width:thin}
@@ -1548,7 +1548,8 @@ const DESIGN_FILL_CSS = `
 .dcf-fld{display:flex;flex-direction:column;gap:6px;min-width:0}
 .dcf-fld > .l{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);font-weight:var(--dce-medium);color:var(--dce-text2)}
 .dcf-fld > .l em{font-style:normal;font-weight:var(--dce-regular);color:var(--dce-text3);font-variant-numeric:tabular-nums}
-.dcf-in{width:100%;min-height:var(--dce-control-h);padding:7px 12px;border:1px solid var(--dce-border);border-radius:var(--dce-control-r);background:var(--dce-base);color:var(--dce-text);font:inherit;font-size:var(--dce-label-size);line-height:var(--dce-label-line);resize:vertical;user-select:text;outline:none}
+.dcf-in{width:100%;min-height:var(--dce-control-h);padding:7px 12px;border:1px solid var(--dce-border);border-radius:var(--dce-control-r);background:var(--dce-base);color:var(--dce-text);font:inherit;font-size:var(--dce-label-size);line-height:var(--dce-label-line);resize:none;user-select:text;outline:none}
+textarea.dcf-in{min-height:76px;padding:8px 12px;line-height:18px}
 .dcf-in.mono{font-family:var(--dce-mono);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
 .dcf-in:focus{box-shadow:0 0 0 var(--dce-focus-w) color-mix(in srgb,var(--dce-sel) 45%,transparent);border-color:var(--dce-sel)}
 .dcf-in[aria-invalid=true]{border-color:var(--happier-plugin-color-red,#FF3B30)}

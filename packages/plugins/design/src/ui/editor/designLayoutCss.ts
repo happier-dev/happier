@@ -10,13 +10,13 @@ export const DESIGN_LAYOUT_CSS = `
 .dce-albar .dv{width:1px;height:16px;margin:0 2px;background:var(--dce-divider)}
 .dce-alnote{display:flex;align-items:flex-start;gap:8px;margin:0;padding:0 16px 10px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
 .dce-alnote svg{flex:none;margin-top:2px}
-.dce-alpad{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);flex:none;width:calc(var(--dce-control-h) * 2);height:calc(var(--dce-control-h) * 2);padding:3px;border-radius:var(--dce-control-r);background:var(--dce-field)}
-.dce-alpad button{display:grid;place-items:center;border-radius:4px}
-.dce-alpad button i{width:4px;height:4px;border-radius:2px;background:var(--dce-text3);transition:transform 120ms var(--dce-ease)}
+.dce-alpad{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);flex:none;width:56px;height:34px;padding:2px 4px;border-radius:var(--dce-seg-c-r);background:var(--dce-field)}
+.dce-alpad button{display:grid;place-items:center;border-radius:3px}
+.dce-alpad button i{width:3px;height:3px;border-radius:2px;background:var(--dce-text3);transition:transform 120ms var(--dce-ease)}
 .dce-alpad button:hover:not(:disabled) i{transform:scale(1.4)}
-.dce-alpad button.on i{width:12px;height:4px;background:var(--dce-text)}
+.dce-alpad button.on i{width:10px;height:3px;background:var(--dce-text)}
 .dce-alpad button:disabled{cursor:default}
-.dce-row2:has(> .dce-alpad){align-items:flex-start}
+.dce-row2:has(> .dce-alpad){align-items:center}
 .dce-focal{position:relative;width:100%;max-height:200px;border-radius:8px;overflow:hidden;background:var(--dce-field)}
 .dce-focal img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
 .dce-focal .crop{position:absolute;box-shadow:0 0 0 999px rgba(0,0,0,.32);outline:1px solid rgba(255,255,255,.7);pointer-events:none;transition:left 240ms var(--dce-ease),top 240ms var(--dce-ease),width 240ms var(--dce-ease),height 240ms var(--dce-ease)}

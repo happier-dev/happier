@@ -1287,9 +1287,9 @@ export const DESIGN_EFFECTS_CSS = `
 .dce-fx-select{flex:1;gap:8px;cursor:pointer;text-align:left}
 .dce-fx-select .v{flex:1}
 .dce-fx-blends{max-height:320px;overflow-y:auto}
-.dce-switch{position:relative;flex:none;width:var(--dce-switch-w);height:var(--dce-switch-h);padding:0;border-radius:calc(var(--dce-switch-h) / 2);background:var(--happier-plugin-color-control,var(--dce-field));transition:background .15s}
-.dce-switch i{position:absolute;top:var(--dce-switch-pad);left:var(--dce-switch-pad);width:var(--dce-switch-thumb);height:var(--dce-switch-thumb);border-radius:50%;background:var(--dce-base);box-shadow:0 1px 2px rgba(0,0,0,.18);transition:transform .15s}
-.dce-switch[aria-checked="true"]{background:var(--dce-text)}
+.dce-switch{position:relative;flex:none;width:var(--dce-switch-w);height:var(--dce-switch-h);padding:0;border-radius:calc(var(--dce-switch-h) / 2);background:var(--happier-plugin-color-control,var(--dce-field));box-shadow:inset 0 0 0 1px var(--dce-border);transition:background .15s}
+.dce-switch i{position:absolute;top:var(--dce-switch-pad);left:var(--dce-switch-pad);width:var(--dce-switch-thumb);height:var(--dce-switch-thumb);border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.28);transition:transform .15s}
+.dce-switch[aria-checked="true"]{background:var(--dce-sel);box-shadow:none}
 .dce-switch[aria-checked="true"] i{transform:translateX(var(--dce-switch-travel))}
 .dce-switch:disabled{opacity:.5}
 .dce-switch:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:2px}

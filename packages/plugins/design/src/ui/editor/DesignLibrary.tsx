@@ -450,7 +450,7 @@ export function DesignLibraryBlockSection({
         {placement.behind ? (
           <button
             type="button"
-            className="dce-btn secondary"
+            className="dce-btn secondary update"
             disabled={busy !== null}
             onClick={() => runAction('update', () => library.onUpdate([placement]), () => 'Updated to latest')}
           >
@@ -571,6 +571,13 @@ export const DESIGN_LIBRARY_CSS = `
 .dce-libparam b{color:var(--dce-text);font-weight:var(--dce-regular);font-size:14px;line-height:20px}
 .dce-libparam .x span{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
 .dce-hint{color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
+.dce-libins .dce-sh{gap:8px}
+.dce-libins .dce-sh .t{flex:none}
+.dce-libins .dce-sh .dce-hint{flex:1;min-width:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dce-libins-actions{display:flex;flex-wrap:wrap;gap:6px}
+.dce-libins-actions .dce-btn{height:28px;padding:0 10px;font-size:var(--dce-body-size)}
+.dce-libins-actions > .dce-crumbw{display:inline-flex}
+.dce-libins-actions .dce-btn.update{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--happier-plugin-color-orange,#E0890B) 45%,transparent);background:color-mix(in srgb,var(--happier-plugin-color-orange,#E0890B) 12%,transparent)}
 .dce-liberr{margin:0;color:var(--happier-plugin-color-danger,#D70015)}
 .dce-libsave-foot{display:flex;align-items:center;gap:8px;padding:16px 24px 20px}
 .dce-libsave-foot .note{flex:1;min-width:0;color:var(--dce-text2);font-size:var(--dce-meta-size)}

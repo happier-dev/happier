@@ -4078,9 +4078,21 @@ function StyleSections({
   const [layoutGrid, layoutRest] = [layout.shown.filter((row) => row.property === 'gap' || row.property === 'padding'), layout.shown.filter((row) => row.property !== 'gap' && row.property !== 'padding')];
   const fillPairs = fill.shown.filter((row) => row.property === 'opacity');
   const typePairs = type.shown.filter((row) => ['font-size', 'font-weight', 'line-height', 'letter-spacing'].includes(row.property));
+  const isTextLead = layer.namespace === 'html'
+    && ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'span', 'a', 'b', 'strong', 'em', 'small', 'label', 'li', 'blockquote'].includes(layer.tag.toLowerCase())
+    && (type.shown.length > 0 || type.canAdd);
+  const typographySection = type.shown.length || type.canAdd ? (
+    <section className="dce-sec">
+      <StyleSectionHead title="Typography" name="typography" open={open.has('type')} onOpen={() => toggle('type')} canAdd={type.canAdd} />
+      {render(type.shown.filter((row) => row.property === 'font-family' || row.property === 'color'))}
+      {pairs(render(typePairs))}
+      {render(type.shown.filter((row) => row.property === 'font-variation-settings' || row.property === 'font-feature-settings'))}
+    </section>
+  ) : null;
   return (
     <div className={styleLocked ? 'dce-locked' : undefined}>
       {layer.namespace === 'html' && layer.tag === 'img' ? framing : null}
+      {isTextLead ? typographySection : null}
       <section className="dce-sec">
         <StyleSectionHead title="Layout" name="layout" open={open.has('layout')} onOpen={() => toggle('layout')} canAdd={layout.canAdd} />
         <div className="dce-row2">
@@ -4143,14 +4155,7 @@ function StyleSections({
       <DesignEffectsSection work={work} frameId={frameId} layerId={layerId} styles={styles} tokens={tokens} onEdit={styleEdit} resolveAsset={resolveAsset}
         onMaskLayer={styleEdit ? use => onMaskLayer(frameId, layerId, use) : undefined}
         onFocusGradient={styleEdit ? kind => onFocusGradient(frameId, layerId, kind) : undefined} />
-      {type.shown.length || type.canAdd ? (
-        <section className="dce-sec">
-          <StyleSectionHead title="Typography" name="typography" open={open.has('type')} onOpen={() => toggle('type')} canAdd={type.canAdd} />
-          {render(type.shown.filter((row) => row.property === 'font-family' || row.property === 'color'))}
-          {pairs(render(typePairs))}
-          {render(type.shown.filter((row) => row.property === 'font-variation-settings' || row.property === 'font-feature-settings'))}
-        </section>
-      ) : null}
+      {isTextLead ? null : typographySection}
       <DesignSelectionColorsSection colors={colors} tokens={tokens} canMakeToken={onMakeToken !== null} onMakeToken={(value, name) => onMakeToken?.(value, name)} />
       <DesignOtherStylesSection styles={other} inline={layer.styles} {...(styleEdit ? { onCommit: (patch: Record<string, string | null>) => styleEdit(frameId, [{ op: 'set_styles', nodeId: layerId, styles: patch }]) } : {})} />
       <DesignLayerBrandLock frame={frame} layerId={layerId} onEdit={onEdit} />
@@ -4308,7 +4313,7 @@ function CodeSection({ frameId, modeId, viewportId, nodeId, revision, readCode, 
           </DesignMenu>
         ) : null}
       </div>
-      {downloads && target && renderExports ? <div className="dce-row2" aria-busy={pending}>
+      {downloads && target && renderExports ? <div className="dce-row2 wrap" aria-busy={pending}>
         {renderExports.saveImage ? <button type="button" className="dce-btn secondary sm" disabled={pending}
           onClick={() => { void run('Saving image…', () => renderExports.saveImage!(target), 'Image saved to Artifacts.'); }}>Save as image</button> : null}
         {renderExports.sendToSocial ? <button type="button" className="dce-btn secondary sm" disabled={pending}
