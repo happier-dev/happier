@@ -17,14 +17,13 @@ export function readGithubStarRootActionV1(pluginId: string, localId: string) {
 }
 
 const settledStarStatus = z.strictObject({ status: z.enum(['starred', 'web', 'unknown']) });
-export const GithubStarResultV1Schema = lazyZodSchema(() => settledStarStatus);
+const boundAccount = { login: z.string().check(z.regex(/^[a-zA-Z0-9-]{1,39}$/u)), source: z.enum(['gh', 'github']) };
+/** The Machine's GitHub account is no longer the one the card named; nothing was starred. */
+const accountChanged = z.strictObject({ status: z.literal('account_changed'), ...boundAccount });
+export const GithubStarResultV1Schema = lazyZodSchema(() => z.union([settledStarStatus, accountChanged]));
 export const GithubStarStatusResultV1Schema = lazyZodSchema(() => z.union([
   settledStarStatus,
-  z.strictObject({
-    status: z.literal('unstarred'),
-    login: z.string().check(z.regex(/^[a-zA-Z0-9-]{1,39}$/u)),
-    source: z.enum(['gh', 'github']),
-  }),
+  z.strictObject({ status: z.literal('unstarred'), ...boundAccount }),
 ]));
 export type GithubStarResultV1 = z.infer<typeof GithubStarResultV1Schema>;
 export type GithubStarStatusResultV1 = z.infer<typeof GithubStarStatusResultV1Schema>;

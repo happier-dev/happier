@@ -7470,9 +7470,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
           }
           if (!deps.invokeContributedAction) return { ok: true, result: { status: 'web' } };
+          const expectedLogin = readNonEmptyString(readRecord(parsed.data).expectedLogin);
           const result = await deps.invokeContributedAction({
             action: { pluginId: GITHUB_STAR_PLUGIN_ID_V1, localId: GITHUB_STAR_CONTRIBUTION_IDS_V1[actionId] },
-            input: {},
+            input: expectedLogin ? { expectedLogin } : {},
             context: ctx,
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });

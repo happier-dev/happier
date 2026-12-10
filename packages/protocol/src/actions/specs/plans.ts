@@ -41,6 +41,8 @@ const nonEmpty = z.string().check(z.minLength(1));
 const trimmed = z.string().check(z.trim(), z.minLength(1));
 const natural = z.int().check(z.minimum(0));
 const GithubStarInputSchema = z.strictObject({ machineId: trimmed });
+/** The star write names the GitHub login the person was shown; a different bound account refuses. */
+const GithubStarWriteInputSchema = z.strictObject({ machineId: trimmed, expectedLogin: trimmed });
 const BillingCheckoutOpenInputSchema = z.strictObject({
   offerId: trimmed,
   interval: z.enum(['month', 'year', 'once']),
@@ -567,7 +569,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: UI_SURFACES,
     originalExecution: { daemonIngressSurfaces: ['ui'], machineAdmission: 'custodian_only' },
     outputSchema: GithubStarResultV1Schema,
-    inputSchema: GithubStarInputSchema,
+    inputSchema: GithubStarWriteInputSchema,
     inputHints: { title: 'Star Happier on GitHub', fields: [] },
   },
   {

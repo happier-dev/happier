@@ -12,14 +12,14 @@ import { createDaemonExternalActionContributedInvoker } from './createDaemonExte
 const actionId = GITHUB_STAR_ACTION_ID_V1;
 const localId = GITHUB_STAR_CONTRIBUTION_IDS_V1[actionId];
 const target = { kind: 'machine', machineId: 'machine' } as const;
-const input = { machineId: target.machineId };
+const input = { machineId: target.machineId, expectedLogin: 'test-user' };
 const serverIdentityId = 'home';
 const accountId = 'account';
 const requestId = 'star-request';
 
 describe('GitHub star signed Machine Action', () => {
     it('starts the handler only for the canonical UI root', async () => {
-        let writes = 0;
+        const writes: unknown[] = [];
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-proof', binding: {
             actionId, target, requestId, serverIdentityId, machineId: target.machineId, installationId: 'installation',
             accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
@@ -31,7 +31,7 @@ describe('GitHub star signed Machine Action', () => {
                 [localId]: {
                     title: 'Star Happier', surfaces: ['ui'], placementBindings: [], personOnly: true,
                     dangerLevel: 'writesRemote', confirmation: { title: 'Star Happier?' }, confirmationWhen: { presentUserUi: false },
-                    run: async () => { writes++; return { status: 'starred' }; },
+                    run: async (received: unknown) => { writes.push(received); return { status: 'starred' }; },
                 },
             },
         });
@@ -56,14 +56,14 @@ describe('GitHub star signed Machine Action', () => {
             expect(await invoke({ action: { pluginId: plugin.manifest.id, localId }, input: {}, context: ui }))
                 .toMatchObject({ ok: false, errorCode: 'plugin_action_unavailable' });
             expect(await executor.execute(actionId, input, ui)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
-            expect(writes).toBe(0);
+            expect(writes).toEqual([]);
             const signed = await executor.execute(actionId, input, { ...ui, externalActionTarget: target,
                 externalActionExecutionAuthorization: authorization,
                 signExternalActionApprovalInput: () => { throw new Error('A direct UI press needs no approval replay'); },
             });
             expect(signed.ok, JSON.stringify(signed)).toBe(true);
             expect(signed).toMatchObject({ result: { status: 'starred' } });
-            expect(writes).toBe(1);
+            expect(writes, 'the contribution stars only as the login the person was shown').toEqual([{ expectedLogin: 'test-user' }]);
         } finally { await fixture.dispose(); }
     });
 });

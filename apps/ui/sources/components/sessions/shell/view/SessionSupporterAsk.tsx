@@ -229,15 +229,20 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
         }
         setState('pending');
         try {
-            const result = await execute(GITHUB_STAR_ACTION_ID_V1, { machineId }, {
+            const result = await execute(GITHUB_STAR_ACTION_ID_V1, { machineId, expectedLogin: presentation.login }, {
                 ...actionContext(admitted),
                 authority: 'present_user', actionCaller: { kind: 'host' },
             });
             if (!admitted.isCurrent()) return;
-            if (result.ok && GithubStarResultV1Schema.parse(result.result).status === 'starred') {
+            const outcome = result.ok ? GithubStarResultV1Schema.parse(result.result) : null;
+            if (outcome?.status === 'starred') {
                 tracking?.capture('star_ask', { outcome: 'starred' });
                 setState('done');
                 void closeAsk(admitted, 'star');
+            } else if (outcome?.status === 'account_changed') {
+                // The Machine's GitHub account changed since the card named it: name the new one and ask again.
+                setCard({ lifetime: admitted, machineId, presentation: { ...presentation, login: outcome.login } });
+                setState('ready');
             } else {
                 setState('web');
             }

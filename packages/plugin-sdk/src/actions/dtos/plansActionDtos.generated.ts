@@ -354,11 +354,11 @@ export type PlansActionResultById = {
     readonly "supporter.ring.set": void;
     readonly "supporter.ask.close": void;
     readonly "github.star.status": {
-        status: 'starred' | 'unknown' | 'web';
-    } | {
-        status: 'unstarred';
         login: string;
         source: 'gh' | 'github';
+        status: 'unstarred';
+    } | {
+        status: 'starred' | 'unknown' | 'web';
     };
     readonly "app.icon.list": {
         icons: {

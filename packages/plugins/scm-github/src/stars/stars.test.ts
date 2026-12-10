@@ -16,12 +16,13 @@ afterEach(async () => {
 });
 
 async function setup(code: number, credential: 'github' | 'gh' | 'missing' = 'github') {
+  const bound = { login: 'test-user' };
   const stub = createStubGithubTransport({
     ...(credential === 'github' ? {} : { binding: null }),
     ...(credential === 'gh' ? { nativeMaterialization: { kind: 'httpHeaders' as const, headers: { authorization: 'Bearer fixture' } } } : {}),
     respond: request => {
       const path = new URL(request.url).pathname;
-      if (path === '/user' && request.method === 'GET') return { status: 200, body: { login: 'test-user' } };
+      if (path === '/user' && request.method === 'GET') return { status: 200, body: { login: bound.login } };
       if (path === starPath) return { status: code };
       return undefined;
     },
@@ -29,8 +30,9 @@ async function setup(code: number, credential: 'github' | 'gh' | 'missing' = 'gi
   const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate },
     services: { http: stub.context.services.http, connectedAccounts: stub.context.services.connectedAccounts } });
   disposeFixture = () => plugin.dispose();
-  return { invoke: (action: string) => plugin.invokeAction(action, {}, { surface: 'ui', authority: 'present_user' }),
-    requests: stub.requests, dispose: disposeFixture };
+  return { invoke: (action: string, input: Record<string, string> = {}) =>
+    plugin.invokeAction(action, input, { surface: 'ui', authority: 'present_user' }),
+    bound, requests: stub.requests, dispose: disposeFixture };
 }
 
 describe('GitHub star Actions', () => {
@@ -59,9 +61,19 @@ describe('GitHub star Actions', () => {
     [503, 'unknown'],
   ])('writes the fixed repository once and classifies status %i', async (code, result) => {
     const fixture = await setup(code);
-    await expect(fixture.invoke(star)).resolves.toEqual({ status: result });
+    await expect(fixture.invoke(star, { expectedLogin: 'Test-User' })).resolves.toEqual({ status: result });
     expect(fixture.requests.map(({ method, url }) => [method, url])).toEqual([
+      ['GET', 'https://api.github.com/user'],
       ['PUT', `https://api.github.com${starPath}`],
     ]);
+  });
+
+  it('refuses to star from an account other than the one it showed, and names the new one', async () => {
+    const fixture = await setup(404);
+    await expect(fixture.invoke(status)).resolves.toEqual({ status: 'unstarred', login: 'test-user', source: 'github' });
+    fixture.bound.login = 'other-user';
+    await expect(fixture.invoke(star, { expectedLogin: 'test-user' }))
+      .resolves.toEqual({ status: 'account_changed', login: 'other-user', source: 'github' });
+    expect(fixture.requests.filter(({ method }) => method === 'PUT')).toEqual([]);
   });
 });
