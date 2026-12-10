@@ -92,7 +92,15 @@ const UsageSessionEvidenceDictionaryRowSchema = lazyZodSchema(() => z.extend(Usa
 }));
 
 /** Index only already-admitted access projections. Ciphertexts and refused rows pass through. */
-export function* projectUsageSessionEvidenceStream(response: UsageSessionEvidenceResponse, dictionary: boolean) {
+export function* projectUsageSessionEvidenceStream(
+    response: UsageSessionEvidenceResponse,
+    dictionary: boolean,
+): Generator<
+    z.infer<typeof UsageSessionEvidenceHeaderSchema> | UsageSessionEvidenceResponse['results'][number]
+    | z.infer<typeof UsageSessionEvidenceDictionaryRowSchema>,
+    void,
+    unknown
+> {
     yield { requests: response.requests, ...(dictionary ? { workAccessDictionary: true } : {}) };
     const accessIndices = new Map<string, number>();
     for (const row of response.results) {
