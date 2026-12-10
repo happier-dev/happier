@@ -52,6 +52,7 @@ import type { TelemetryCaptureReads } from './telemetryCaptureReads';
 import { ProductEventsSnippet, readProductEventsEndpoint, type ProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
 import { formatTelemetryCapabilityStatus } from './telemetryCapabilityStatus';
 import { useOpenTelemetryRegressionWorkflow } from './useOpenTelemetryRegressionWorkflow';
+import { useDeploymentProviderVariables } from './useDeploymentProviderVariables';
 
 export type DeploymentTelemetrySheetInput = Readonly<{
   detail: DeploymentEnvironmentDetailV1;
@@ -216,6 +217,21 @@ export function DeploymentTelemetrySheet(
       setRefusal(null);
       setConfirmingDelete(false);
     };
+  // One brief for both entries: the Save that needs Wrangler, and a reopened sheet that still owns destinations.
+  const showWranglerBrief = (machineId: string, destinations: Parameters<typeof buildDatabaseFindingBriefV1>[2]) => {
+    const serverId = lifetime.scope.serverId;
+    const brief = buildDatabaseFindingBriefV1({
+      kind: 'add_telemetry',
+      environment: { serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id },
+      sourceScope: { serverId, machineId },
+    }, undefined, destinations);
+    showDeploymentSheet({
+      title: t('deploymentTelemetry.sheet.wranglerTitle'),
+      testID: 'project-deployments.telemetry.wrangler',
+      component: WranglerSetupBrief,
+      props: { lifetime, brief },
+    });
+  };
   const submit = async (press: () => Promise<SaveResult | null>) => {
     if (saving || !canManage) return;
     setSaving(true);
@@ -231,18 +247,7 @@ export function DeploymentTelemetrySheet(
             Modal.alert(t('deploymentTelemetry.sheet.wranglerTitle'), t('deploymentTelemetry.sheet.wranglerBody'));
             return;
           }
-          const serverId = lifetime.scope.serverId;
-          const brief = buildDatabaseFindingBriefV1({
-            kind: 'add_telemetry',
-            environment: { serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id },
-            sourceScope: { serverId, machineId: collectorId },
-          }, undefined, result.destinations);
-          showDeploymentSheet({
-            title: t('deploymentTelemetry.sheet.wranglerTitle'),
-            testID: 'project-deployments.telemetry.wrangler',
-            component: WranglerSetupBrief,
-            props: { lifetime, brief },
-          });
+          showWranglerBrief(collectorId, result.destinations);
         }
         return;
       }
@@ -416,6 +421,17 @@ export function DeploymentTelemetrySheet(
               subtitle={t('deploymentTelemetry.sheet.rotateDescription')}
               disabled={saving}
               onPress={() => { void submit(() => props.setTelemetry({ rotate: true })); }}
+            />
+          ) : null}
+          {setUp && canManage && environment.telemetryMachineId && liveDestinations?.length ? (
+            <Item
+              testID="project-deployments.telemetry.wrangler.open"
+              title={t('deploymentTelemetry.sheet.wranglerTitle')}
+              disabled={saving}
+              onPress={() => {
+                props.onClose();
+                showWranglerBrief(environment.telemetryMachineId!, liveDestinations);
+              }}
             />
           ) : null}
         </ItemGroup>
