@@ -1,5 +1,6 @@
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { readDemoServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { socketPresentsHomeOnline } from '@/sync/api/session/socketStatusPresentation';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
@@ -38,6 +39,8 @@ export function getSessionListQueryHomeAvailability(
 ): SessionListQueryHomeAvailability {
     const serverId = String(serverIdRaw ?? '').trim();
     if (!serverId) return 'offline';
+    const demo = readDemoServerCredentialAccountScope(serverId);
+    if (demo) return demo.kind === 'bound' ? 'online' : 'offline';
     const staged = getActiveServerSnapshot();
     const applied = getAppliedActiveServerSnapshot();
     const runtimeAvailable = isAppliedActiveServerRuntimeAvailable();

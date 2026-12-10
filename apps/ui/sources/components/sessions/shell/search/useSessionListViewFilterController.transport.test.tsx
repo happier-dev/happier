@@ -23,6 +23,8 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { storage } from '@/sync/domains/state/storage';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { sync } from '@/sync/sync';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { useSessionListQuerySourceState } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { useVisibleSessionListSourceState } from '@/hooks/session/useVisibleSessionListSourceState';
 import { useVisibleSessionListViewState } from '@/hooks/session/useVisibleSessionListViewState';
@@ -323,6 +325,11 @@ describe('saved Session spaces through the mounted query transport', () => {
                 expect(pane.getCurrent().state.showEmptyState).toBe(false);
                 release();
                 if (outcome === 'paged') {
+                    await waitForSessionListQueryState(() => expect(pane.getCurrent().state.query?.statesByServerId[home])
+                        .toMatchObject({ phase: 'ready', hasNext: true }));
+                    expect(pane.getCurrent().state.showEmptyState).toBe(false);
+                    // A short window keeps its cursor until the surface demands another page.
+                    await act(async () => { void pane.getCurrent().state.query?.loadNext(); });
                     await waitForSessionListQueryState(() => expect(queries).toHaveLength(2));
                     expect(queries[1]).toMatchObject({ cursor: 'next-page' });
                     // A short candidate page is not authoritative empty guidance:
@@ -455,14 +462,22 @@ describe('saved Session spaces through the mounted query transport', () => {
                     attention: 'any' as const, audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: false, limit: records.length,
                 } }];
                 let setActive: React.Dispatch<React.SetStateAction<boolean>> | undefined;
+                let setWorkFilter: React.Dispatch<React.SetStateAction<typeof workFilter | undefined>> | undefined;
                 const view = await renderHook(() => {
-                    const [active, updateActive] = React.useState(false);
+                    const [active, updateActive] = React.useState(true);
+                    const [filter, updateWorkFilter] = React.useState<typeof workFilter>();
                     setActive = updateActive;
-                    return useVisibleSessionListViewState('all', { queryHomes: homes, workFilter,
+                    setWorkFilter = updateWorkFilter;
+                    return useVisibleSessionListViewState('all', { queryHomes: homes, workFilter: filter,
                         sessionListSurfaceDataActive: active });
                 });
                 try {
                     await waitForSessionListQueryState(() => expect(view.getCurrent().query?.statesByServerId[home]?.phase).toBe('ready'));
+                    await act(async () => {
+                        setActive!(false);
+                        setWorkFilter!(workFilter);
+                    });
+                    await waitForSessionListQueryState(() => expect(view.getCurrent().query?.statesByServerId[home]?.phase).toBe('not_selected'));
                     await flushHookEffects();
                     expect(fullReads()).toHaveLength(0);
                     expect(records.map((_, index) => readRow(index)?.agentTargetKey)).toEqual([undefined, undefined]);
@@ -737,6 +752,11 @@ describe('saved Session spaces through the mounted query transport', () => {
                 wire.push({ method: request.init?.method ?? 'GET', path: new URL(request.url).pathname, input });
                 return { body: createPlainAccountEncryptionCurrentnessFixture() };
             } });
+            // Observe initial Account currentness before timing navigation. The empty query
+            // itself has no owner documents to open and no reason to acquire another witness.
+            const credentials = await TokenStorage.getCredentials();
+            if (!credentials) throw new Error('Expected credentials for the selected Home');
+            await fetchAccountEncryptionCurrentness(credentials);
             boundary.http.answer(home, '/v2/sessions/query', { select(input, request) {
                 wire.push({ method: request.init?.method ?? 'GET', path: new URL(request.url).pathname, input });
                 return { body: V2SessionListResponseSchema.parse({ sessions: [], nextCursor: null, hasNext: false,

@@ -448,7 +448,8 @@ export function createSessionListQueryHomeController(params: Readonly<{
                     ? await params.openCompleteQueryCoverage?.({
                         query: requestInput.query,
                         queryKey: requestQueryKey,
-                        restore: state.appliedQueryKey !== requestQueryKey,
+                        // Even a mounted corpus can recover through its existing Changes witness.
+                        restore: true,
                         signal: abortController.signal,
                     })
                     : null;

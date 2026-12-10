@@ -130,6 +130,33 @@ describe('SessionListQueryHomeController', () => {
         }
     });
 
+    it('updates a mounted Follow list from its Changes witness without walking the Home again', async () => {
+        let currentRows = ['first'];
+        let retainedRows: readonly string[] | undefined;
+        const readFullPage = vi.fn(async () => result(currentRows));
+        const controller = createSessionListQueryHomeController({
+            serverId: 'home-a',
+            fetchPage: readFullPage,
+            openCompleteQueryCoverage: async ({ restore }) => ({
+                sessionIds: restore && retainedRows ? currentRows : undefined,
+                save: async ids => { retainedRows = ids; },
+            }),
+        });
+        try {
+            await controller.update({
+                query: { ...QUERY_ORDINARY, scope: 'all_accessible', includeAttention: false, accountFollowCandidates: true },
+                selected: true, supported: true, online: true, queryMembership: 'rowOnly', readMode: 'complete',
+            });
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['first']);
+            currentRows = ['new'];
+            await controller.refresh();
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['new']);
+            expect(readFullPage).toHaveBeenCalledTimes(1);
+        } finally {
+            controller.dispose();
+        }
+    });
+
     // P03 ORCH ruling 2026-12-01 10:50Z: a first view reads one candidate window; every further window is a demand
     // (scroll, Load more, Search older). Filling a page through sparse windows drained whole corpora at boot.
     it('reads one candidate window for a first view and the next window only on demand', async () => {
