@@ -413,6 +413,31 @@ const resultCachePath = (state, treeId, dir) => {
 
 // Preparation verifies generated outputs even when the dependency installation is current.
 const DEPENDENCY_PREPARATION_INPUT = /(?:^|\/)package\.json$|^pnpm-lock\.yaml$|^pnpm-workspace\.yaml$|^patches\/|^apps\/server\/prisma\/(?:[^/]+\/)?schema\.prisma$/u;
+const MANIFEST_INSTALL_FIELDS = [
+  'name', 'version', 'private', 'dependencies', 'devDependencies', 'optionalDependencies',
+  'peerDependencies', 'peerDependenciesMeta', 'bin', 'workspaces', 'resolutions', 'overrides',
+  'pnpm', 'packageManager', 'engines', 'os', 'cpu', 'flat', 'bundleDependencies', 'bundledDependencies',
+];
+function stableManifestJson(value) {
+  if (Array.isArray(value)) return value.map(stableManifestJson);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, stableManifestJson(value[key])]));
+  }
+  return value;
+}
+function manifestInstallSignature(raw, isRoot) {
+  const manifest = JSON.parse(raw);
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new SyntaxError('manifest must be a JSON object');
+  }
+  const inputs = Object.fromEntries(MANIFEST_INSTALL_FIELDS.filter(field => Object.hasOwn(manifest, field))
+    .map(field => [field, manifest[field]]));
+  if (manifest.directories?.bin != null) inputs.directories = { bin: manifest.directories.bin };
+  const scripts = Object.fromEntries(['preinstall', 'install', 'postinstall', ...(isRoot ? ['prepublish', 'prepare'] : [])]
+    .filter(stage => Object.hasOwn(manifest.scripts ?? {}, stage)).map(stage => [stage, manifest.scripts[stage]]));
+  if (Object.keys(scripts).length) inputs.scripts = scripts;
+  return createHash('sha256').update(JSON.stringify(stableManifestJson(inputs))).digest('hex');
+}
 const compileEnvOf = env => {
   const compileEnv = { ...env };
   delete compileEnv.HAPPIER_TYPECHECK_REPORT_DIR;
@@ -457,8 +482,44 @@ export function treeDependencyPreparer({ repo, state, env = process.env, log = (
     '--validation-kind=typecheck', '--component-relative-dir=', `--repo-dir=${worktree}`, '--execution-placement=local'],
   { cwd: worktree, env: compileEnvOf(env), stdio: ['ignore', 'ignore', 'inherit'] }));
   const generationPath = join(state, 'dependencies-generation');
-  const generation = treeId => createHash('sha256').update(nulList(git(['ls-tree', '-r', '-z', '--full-tree', treeId]))
-    .filter(entry => DEPENDENCY_PREPARATION_INPUT.test(entry.slice(entry.indexOf('\t') + 1))).join('\0')).digest('hex');
+  const manifestDigestCache = new Map();
+  const generation = treeId => {
+    const entries = nulList(git(['ls-tree', '-r', '-z', '--full-tree', treeId]))
+      .filter(entry => DEPENDENCY_PREPARATION_INPUT.test(entry.slice(entry.indexOf('\t') + 1)));
+    const parsed = entries.map(entry => {
+      const tab = entry.indexOf('\t');
+      const path = entry.slice(tab + 1);
+      const oid = entry.slice(0, tab).split(' ')[2];
+      return { entry, path, oid, isManifest: path === 'package.json' || path.endsWith('/package.json') };
+    });
+    const uncached = [];
+    for (const item of parsed) {
+      if (!item.isManifest) continue;
+      const cacheKey = `${item.path === 'package.json' ? '1' : '0'}:${item.oid}`;
+      if (!manifestDigestCache.has(cacheKey)) {
+        manifestDigestCache.set(cacheKey, null);
+        uncached.push({ cacheKey, item });
+      }
+    }
+    if (uncached.length) {
+      const blobs = readBlobs(repo, uncached.map(({ item }) => item.oid));
+      for (const [index, { cacheKey, item }] of uncached.entries()) {
+        const raw = blobs[index];
+        try {
+          if (raw === undefined) throw new Error('missing manifest blob');
+          manifestDigestCache.set(cacheKey, manifestInstallSignature(raw, item.path === 'package.json'));
+        } catch {
+          // Malformed or unreadable manifests fail closed to raw blob identity.
+          manifestDigestCache.set(cacheKey, `raw:${item.oid}`);
+        }
+      }
+    }
+    return createHash('sha256').update(parsed.map(item => {
+      if (!item.isManifest) return item.entry;
+      const cacheKey = `${item.path === 'package.json' ? '1' : '0'}:${item.oid}`;
+      return `pkg:${item.path}:${manifestDigestCache.get(cacheKey)}`;
+    }).join('\0')).digest('hex');
+  };
   const prepared = treeId => existsSync(join(worktree, 'node_modules')) && existsSync(generationPath)
     && readFileSync(generationPath, 'utf8').trim() === generation(treeId);
   const prepare = treeId => {
@@ -555,9 +616,45 @@ function setTypecheckFailure(rows, dir, code, detail) {
   }
 }
 
-function prepareExactTreeFeaturePolicies(worktree, env) {
+const EMBEDDED_FEATURE_POLICIES_OUTPUT = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
+
+function featurePolicyInputsDigest(worktree, generator, env) {
+  const hash = createHash('sha256');
+  for (const [label, value] of [
+    ['generator', existsSync(generator) ? readFileSync(generator) : null],
+    ['preview', existsSync(join(worktree, '.github/feature-policy/preview.json'))
+      ? readFileSync(join(worktree, '.github/feature-policy/preview.json')) : null],
+    ['production', existsSync(join(worktree, '.github/feature-policy/production.json'))
+      ? readFileSync(join(worktree, '.github/feature-policy/production.json')) : null],
+    ['policyEnv', String(env?.HAPPIER_EMBEDDED_POLICY_ENV ?? '')],
+    ['requirePolicy', String(env?.HAPPIER_REQUIRE_FEATURE_POLICY ?? '')],
+  ]) {
+    hash.update(label).update('\0');
+    if (value === null) hash.update('missing');
+    else hash.update(value);
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function prepareExactTreeFeaturePolicies(worktree, env, stateDir = existsSync(join(dirname(worktree), 'worktree-tree')) ? dirname(worktree) : null) {
   const generator = join(worktree, 'packages/protocol/scripts/generate-embedded-feature-policies.mjs');
-  if (existsSync(generator)) execFileSync(process.execPath, [generator], { cwd: worktree, env, stdio: ['ignore', 'ignore', 'pipe'] });
+  if (!existsSync(generator)) return false;
+  const outPath = join(worktree, EMBEDDED_FEATURE_POLICIES_OUTPUT);
+  const markerPath = stateDir ? join(stateDir, 'feature-policies-generation') : null;
+  const inputDigest = markerPath ? featurePolicyInputsDigest(worktree, generator, env) : null;
+  if (markerPath && existsSync(outPath) && existsSync(markerPath)) {
+    const outputDigest = createHash('sha256').update(readFileSync(outPath)).digest('hex');
+    if (readFileSync(markerPath, 'utf8').trim() === `${inputDigest}:${outputDigest}`) return false;
+  }
+  execFileSync(process.execPath, [generator], { cwd: worktree, env, stdio: ['ignore', 'ignore', 'pipe'] });
+  if (markerPath && existsSync(outPath)) {
+    const outputDigest = createHash('sha256').update(readFileSync(outPath)).digest('hex');
+    const temporary = `${markerPath}.${process.pid}.tmp`;
+    writeFileSync(temporary, `${inputDigest}:${outputDigest}`);
+    renameSync(temporary, markerPath);
+  }
+  return true;
 }
 
 export function treeTypechecker({ repo, state, env, log, compile = compileScope, bootstrap, remote = null, worktreeRev = 'HEAD', capturedWorktree, worktreeState = state, onCompilePackage }) {
@@ -633,7 +730,7 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
     // ignored source input from the selected tree before declaration analysis
     // imports Protocol, including policy-only moves with unchanged dependencies.
     try {
-      prepareExactTreeFeaturePolicies(worktree, compileEnv);
+      prepareExactTreeFeaturePolicies(worktree, compileEnv, capturedWorktree ? null : worktreeState);
     } catch (error) {
       log(`[commit-package-typecheck] ${side} incomplete generated-input-preparation: ${error.message}`);
       for (const dir of missing) {
@@ -1510,6 +1607,20 @@ export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, 
   }
 }
 
+const rollingBroadIncompletePath = state => join(state, 'rolling-broad-incomplete.json');
+
+function rollingBroadInputKey({ repo, git, base, head }) {
+  const [resolvedBase, baseTree, resolvedHead, headTree] = git(['rev-parse', base, `${base}^{tree}`, head, `${head}^{tree}`])
+    .trim().split('\n');
+  const scriptPath = join(repo, 'scripts/workspaces/runCommitPostChecks.sh');
+  const scriptDigest = existsSync(scriptPath)
+    ? createHash('sha256').update(readFileSync(scriptPath)).digest('hex')
+    : 'missing';
+  return createHash('sha256')
+    .update(JSON.stringify({ base: resolvedBase, baseTree, head: resolvedHead, headTree, scriptDigest }))
+    .digest('hex');
+}
+
 /** Check the newest broad range, with the original replay used for red probes and exact parent proof. */
 export async function rollingBroadReport({ repo, env = process.env, recorded, head,
   post = entry => postBoardEntry(repo, entry), log = console.error }) {
@@ -1517,11 +1628,31 @@ export async function rollingBroadReport({ repo, env = process.env, recorded, he
   const git = gitAt(repo);
   const legacy = readGateReportQueue(state).filter(entry => !entry.startsWith(EXACT_REPORT));
   const base = rollingBase(repo, recorded || (legacy.length ? `${legacy[0]}^` : ''), head);
+  const incompletePath = rollingBroadIncompletePath(state);
+  const inputKey = rollingBroadInputKey({ repo, git, base, head });
+  let priorIncomplete;
+  try { priorIncomplete = JSON.parse(readFileSync(incompletePath, 'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error; }
+  if (priorIncomplete?.status === COMMIT_GATE_EXIT.unavailable && priorIncomplete.inputKey === inputKey) {
+    log(`[commit-checks] skipping byte-identical incomplete broad replay for ${head} against ${base} (exit=${priorIncomplete.status})`);
+    return priorIncomplete.status;
+  }
   const replay = (commit, parent, notify, historical = true) =>
     reportBroadCommitReplay({ repo, env, commit, base: parent, post, log, notify, historical, rolling: true });
   const commits = git(['rev-list', '--first-parent', '--reverse', `${base}..${head}`]).trim().split('\n').filter(Boolean);
   const current = await replay(head, base, commits.length === 1, false);
-  if (current.status !== 0 && current.status !== 10) return current.status;
+  if (current.status !== 0 && current.status !== 10) {
+    if (current.status === COMMIT_GATE_EXIT.unavailable) {
+      mkdirSync(state, { recursive: true });
+      const temporary = `${incompletePath}.${process.pid}.tmp`;
+      writeFileSync(temporary, JSON.stringify({ inputKey, base, head, status: current.status }));
+      renameSync(temporary, incompletePath);
+    } else {
+      rmSync(incompletePath, { force: true });
+    }
+    return current.status;
+  }
+  rmSync(incompletePath, { force: true });
   if (current.status === 0) {
     appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} BROAD-ROLLING-ok scope=broad base=${base} head=${head} packages=-\n`);
   }
@@ -2207,6 +2338,38 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
   };
 }
 
+const COHERENCE_ROOT_COMPILER_INPUT = /^(?:package\.json|pnpm-(?:lock|workspace)\.yaml|\.npmrc|\.pnpmfile\.cjs|tsconfig[^/]*\.json|[^/]+\.d\.[cm]?ts)$|^(?:patches|\.github\/feature-policy)\//u;
+
+function coherenceProjectClosureRoots({ repo, tree, projects }) {
+  if (!projects?.length || projects.includes('.')) return null;
+  const packages = readCommitTreeWorkspacePackages(repo, tree);
+  const packageEntries = [...packages.entries()].sort(([, a], [, b]) => b.root.length - a.root.length);
+  const seedNames = [];
+  const roots = new Set();
+  for (const project of projects) {
+    const normalized = project.replace(/\/+$/u, '');
+    if (!normalized || normalized === '.') return null;
+    roots.add(normalized);
+    const owner = packageEntries.find(([, { root }]) => normalized === root || normalized.startsWith(`${root}/`));
+    if (owner) seedNames.push(owner[0]);
+  }
+  for (const name of workspaceSourcePackageClosure(packages, seedNames)) {
+    roots.add(packages.get(name).root);
+  }
+  return [...roots];
+}
+
+export function affectsCoherenceProjects({ closureRoots, packetPaths, paths }) {
+  if (!closureRoots) return paths.some(path => BROAD_REPLAY_PATH.test(path));
+  for (const path of paths) {
+    if (COHERENCE_ROOT_COMPILER_INPUT.test(path)) return true;
+    if (!BROAD_REPLAY_PATH.test(path)) continue;
+    if (TEST_FILE_RE.test(path) && !/\.d\.[cm]?ts$/u.test(path) && !packetPaths?.has(path)) continue;
+    if (closureRoots.some(root => path === root || path.startsWith(`${root}/`))) return true;
+  }
+  return false;
+}
+
 /** Run full coherence on a worker against both unpublished Git trees. */
 export function workerCommitTypeCoherence({ repo, state, env = process.env,
   workers = ['nl3', 'nl1'], transport, log = console.error }) {
@@ -2244,13 +2407,24 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
     });
     const head = git(['rev-parse', 'HEAD']).trim();
     const followsHead = git(['rev-parse', `${head}^{tree}`]).trim() === baseTree;
+    let projectClosure;
+    let packetPaths;
     const compilerHead = () => {
       const current = git(['rev-parse', 'HEAD']).trim();
       if (current === head) return head;
       const paths = nulList(git(['diff', '--name-only', '--no-renames', '-z', head, current]));
-      const moved = bundledPluginSources
-        ? affectsBundledPluginCompile({ repo, tree, paths: paths.map(path => ({ path })) })
-        : paths.some(path => BROAD_REPLAY_PATH.test(path));
+      let moved;
+      if (bundledPluginSources) {
+        moved = affectsBundledPluginCompile({ repo, tree, paths: paths.map(path => ({ path })) });
+      } else {
+        if (projectClosure === undefined) {
+          projectClosure = coherenceProjectClosureRoots({ repo, tree, projects });
+          packetPaths = projectClosure
+            ? new Set(nulList(git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', baseTree, tree])))
+            : null;
+        }
+        moved = affectsCoherenceProjects({ closureRoots: projectClosure, packetPaths, paths });
+      }
       return moved ? current : head;
     };
     const run = followsHead
@@ -3017,6 +3191,7 @@ function activeHeadFollower(state, mode) {
   if (mode === '--rolling-entry-loads') return active('runtime-entry-loads');
   if (mode === '--rolling-changed-tests') return active(CHANGED_TESTS_LANE);
   if (mode === '--rolling-reports') return active('rolling-reports');
+  if (mode === '--rolling-prune-reports') return active('rolling-prune-reports');
   if (mode === '--rolling-attribution') return active('rolling-attribution');
   return false;
 }
@@ -3052,7 +3227,7 @@ export function kickRollingHeadTypecheck({ repo, env = process.env }) {
   if (readGateReportQueue(state).some(entry => entry.startsWith(EXACT_REPORT))
     || rollingScopeDirs({ repo, base: EMPTY_TREE, head: 'HEAD', scope: 'packages' }).length
     || commitTypecheckApps({ repo, base: EMPTY_TREE, tree: 'HEAD' }).length) {
-    modes.push('--rolling', '--rolling-entry-loads', '--rolling-reports', '--rolling-prune-reports');
+    modes.push('--rolling', '--rolling-entry-loads', '--rolling-reports');
   }
   if (modes.length || changedTestFiles(gitAt(repo), 'HEAD').length) modes.push('--rolling-changed-tests');
   if (!modes.length) return 'rolling HEAD typecheck: no packages/* or apps to check';
@@ -3376,7 +3551,11 @@ async function rollingReports(repo) {
     const status = await withRollingLane(state, 'rolling-reports', async () => {
       attempted = head();
       if (attempted !== recorded(BROAD_SCOPE)) {
-        await rollingBroadReport({ repo, recorded: recorded(BROAD_SCOPE), head: attempted });
+        const broadStatus = await rollingBroadReport({ repo, recorded: recorded(BROAD_SCOPE), head: attempted });
+        if (broadStatus === 0 && readGateReportQueue(state).some(entry => entry.startsWith(EXACT_REPORT))) {
+          try { await runNextCommitGateReport({ repo, pruneOnly: true }); }
+          catch (error) { console.error(`[rolling-commit-reports] gate report prune unavailable: ${error.message}`); }
+        }
       }
       try {
         const { postCommitGateDiskAdvisory } = await import('./commitGateDiskAdvisory.mjs');
@@ -3685,6 +3864,10 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
             git(['update-ref', '-m', 'rolling HEAD compiler verdict', VERIFIED_ROLLING_REF, attempted, verified || '0'.repeat(attempted.length)]);
           }
           append(`${result}${failures.length ? ` failures=${JSON.stringify(failures)}` : ''}${dependencies.length ? ` dependencies=${JSON.stringify(dependencies)}` : ''}`);
+          if (verdict === 'GREEN' && readGateReportQueue(state).some(entry => entry.startsWith(EXACT_REPORT))) {
+            try { await runNextCommitGateReport({ repo, env, pruneOnly: true, log }); }
+            catch (error) { log(`[rolling-head-typecheck] gate report prune unavailable: ${error.message}`); }
+          }
           log(`[rolling-head-typecheck] ${result}`);
           announce('CLAIM', `Rolling HEAD ${verdict} at ${attempted.slice(0, 11)}`,
             [`Batch: ${base} through ${attempted}.`, ...failures.slice(0, 4), ...dependencies.slice(0, 4),
