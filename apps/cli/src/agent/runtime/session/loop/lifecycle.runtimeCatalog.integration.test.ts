@@ -5,6 +5,8 @@ import { join } from 'node:path';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { CURSOR_PLUGIN } from '@happier-dev/plugins-cursor';
 import type {
   AgentSessionRuntime,
   AgentSessionRuntimeContext,
@@ -53,6 +55,7 @@ import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sess
 import * as persistence from '@/persistence';
 import { BROWSER_RUNTIME_ACTION_CONTROL_PATH, BrowserRuntimeActionControlRequestSchema } from '@/daemon/browser/actions/controlTransport';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createLifecycleParams, createMetadata, machineMetadata } from './lifecycle.testkit';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { buildRunScopedExecutionPermissionRequestId, createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
@@ -2713,6 +2716,109 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       await running;
       await pending?.catch(() => undefined);
       writer.mockRestore(); info.mockRestore();
+    }
+  });
+
+  it.each([
+    { acknowledgement: 'lost', errorCode: 'cursor_cloud_cancel_unconfirmed' },
+    { acknowledgement: 'refused', errorCode: 'provider_endpoint_auth_required' },
+    { acknowledgement: 'accepted', errorCode: null },
+  ] as const)('reports a $acknowledgement Cursor Cloud abort and waits for SSE to settle the turn', async ({ acknowledgement, errorCode }) => {
+    const plugin = await createPluginTestkit({ manifest: CURSOR_PLUGIN.manifest, module: { activate: CURSOR_PLUGIN.activate } });
+    onTestFinished(() => plugin.dispose());
+    const factory = plugin.registration('agents', 'cursor')?.factory;
+    const agent = readAgentCatalogSnapshot().agentDefinitionsById.get('cursor')?.richDefinition?.definition;
+    if (!factory || !agent) throw new Error('Missing registered Cursor Agent runtime');
+
+    const promptLoop = createDeferred();
+    const streamStarted = createDeferred();
+    const terminalFrame = createDeferred();
+    const base = createLifecycleParams({ policyAgentId: agent.id, runPermissionModePromptLoopFn: () => promptLoop.promise });
+    const { session } = base;
+    const rpc = new RpcHandlerManager({ scopePrefix: session.sessionId, encryptionMode: 'plain' });
+    Object.assign(session, { rpcHandlerManager: rpc });
+    const pluginId = CURSOR_PLUGIN.manifest.id;
+    const lifetime = new AbortController();
+    const vendorAgentId = 'bc-00000000-0000-0000-0000-000000000001';
+    const vendorRunPath = `/v1/agents/${vendorAgentId}/runs/run-one`;
+    const encode = new TextEncoder();
+    const cancelRequests: string[] = [];
+    const unavailable = createUnavailablePluginServices();
+    // HTTPS/SSE is the vendor boundary. Activation, the native bridge and Abort RPC stay real.
+    const services = { ...unavailable, http: {
+      ...unavailable.http,
+      async request(request: Parameters<typeof unavailable.http.request>[0]) {
+        const path = new URL(request.url).pathname;
+        let body: unknown;
+        let status = 200;
+        if (request.method === 'POST' && path === vendorRunPath + '/cancel') {
+          cancelRequests.push(path);
+          if (acknowledgement === 'lost') throw new Error('Inert transport lost the acknowledgement');
+          if (acknowledgement === 'refused') status = 403;
+          body = { id: 'run-one' };
+        } else if (path === '/v1/environments/saved-one') {
+          body = { id: 'saved-one', name: 'Named environment' };
+        } else if (path === '/v1/agents' && request.method === 'POST') {
+          body = { agent: { id: vendorAgentId }, run: { id: 'run-one', agentId: vendorAgentId, status: 'CREATING' } };
+        } else if (path === `/v1/agents/${vendorAgentId}/usage`) {
+          body = { runs: [] };
+        } else {
+          throw new Error(`Unexpected vendor request ${request.method} ${path}`);
+        }
+        return { status, finalUrl: request.url, headers: {}, body: encode.encode(JSON.stringify(body)) };
+      },
+      async requestStream(request: Parameters<typeof unavailable.http.requestStream>[0]) {
+        expect(new URL(request.url).pathname).toBe(vendorRunPath + '/stream');
+        const frame = (type: string, status: string) => encode.encode(
+          `event: ${type}\ndata: ${JSON.stringify({ runId: 'run-one', status })}\n\n`,
+        );
+        async function* chunks() {
+          yield frame('status', 'RUNNING');
+          streamStarted.resolve();
+          await terminalFrame.promise;
+          yield frame('result', acknowledgement === 'accepted' ? 'CANCELLED' : 'FINISHED');
+        }
+        return { status: 200, finalUrl: request.url, headers: { 'content-type': 'text/event-stream' }, chunks: chunks(), async dispose() {} };
+      },
+    } };
+    const protocols = createPublicAcpRuntimeProtocols({ pluginId, agentId: agent.id, signal: lifetime.signal,
+      isCurrent: () => !lifetime.signal.aborted, services });
+    const contextFixture = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId: session.sessionId,
+      directory: base.runtimeDirectory, signal: lifetime.signal, session, services, protocols });
+    onTestFinished(async () => { lifetime.abort(); await contextFixture.dispose(); });
+    const cursor = await factory({ plugin: { id: pluginId, version: CURSOR_PLUGIN.manifest.version }, agent: { id: agent.id }, signal: lifetime.signal });
+    const descriptor = cursor.sessions?.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'saved-one' } });
+    if (!cursor.sessions || !descriptor) throw new Error('Cursor Cloud placement was not admitted');
+    const provider = await cursor.sessions.open({ kind: 'create', sessionId: session.sessionId,
+      cwd: base.runtimeDirectory, runtimeDescriptorV1: descriptor }, contextFixture.context);
+    if (!provider.cancel) throw new Error('Cursor Cloud did not open a cancellable runtime');
+    const runtime = createNativeAgentSessionOperations(provider, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
+      context: contextFixture.context, cwd: base.runtimeDirectory, connectedAccounts: [],
+      capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+      cancellation: { declared: true, cancel: provider.cancel.bind(provider) },
+      configuration: { declared: false }, compaction: { capability: null },
+    }, undefined, [], undefined, undefined, async () => ({ status: 'admitted' }));
+    const running = runSessionLoopLifecycle({ ...base, runtime, hookRuntime: runtime });
+    let delivery: Promise<void> | undefined;
+    try {
+      await vi.waitFor(() => expect(rpc.hasHandler('abort')).toBe(true));
+      const turnId = 'cursor-cloud-abort-turn';
+      delivery = runtime.sendTurnPrompt('Start the Cursor Cloud turn', { localId: 'cursor-cloud-abort-input', turnId });
+      await Promise.race([streamStarted.promise, delivery.then(() => { throw new Error('Cursor Cloud ended before opening SSE'); })]);
+      const abort = rpc.invokeLocal('abort', {});
+      if (errorCode) await expect(abort).rejects.toMatchObject({ rpcErrorCode: errorCode });
+      else await expect(abort).resolves.toBeUndefined();
+      expect(cancelRequests).toEqual([vendorRunPath + '/cancel']);
+      const mutations = () => vi.mocked(session.enqueueSessionTurnMutation!).mock.calls.map(([mutation]) => mutation.action);
+      expect(mutations()).toEqual(['begin']);
+      terminalFrame.resolve();
+      await delivery;
+      await vi.waitFor(() => expect(mutations()).toEqual(['begin', errorCode ? 'complete' : 'cancel']));
+    } finally {
+      terminalFrame.resolve();
+      await delivery?.catch(() => undefined);
+      promptLoop.resolve();
+      await running;
     }
   });
 

@@ -4399,11 +4399,13 @@ export function createNativeAgentSessionOperations(
                 reason: 'user',
             });
             if (result.status === 'requested' || result.status === 'notRunning') return;
-            throw new Error(
-                result.diagnostic
-                    ? diagnosticMessage(result.diagnostic)
-                    : `Native Agent runtime cancel is ${result.status}`,
-            );
+            if (result.diagnostic) {
+                throw new PluginError({
+                    code: result.diagnostic.code,
+                    message: diagnosticMessage(result.diagnostic),
+                });
+            }
+            throw new Error(`Native Agent runtime cancel is ${result.status}`);
         },
         readSessionCompactionCapability: () => compaction.capability,
         ...(compact ? { compact } : {}),

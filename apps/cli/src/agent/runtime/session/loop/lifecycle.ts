@@ -9,7 +9,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { SessionCompactRequestV1Schema } from '@happier-dev/protocol/sessions/control/index';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { ManualCompactionQueue } from '@/agent/runtime/queueSpecialCommands';
 import { validatePluginHookPayloadV1 } from '@happier-dev/protocol/plugins/hooks';
 import type { AgentSessionRuntimeEvent, SessionTurnFactsV1, SessionRolePromptContextV1 } from '@happier-dev/protocol';
@@ -1145,8 +1145,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       (async () => {
         try {
           await runtimeForPromptLoop.cancelTurn();
-        } catch {
-          const errorCode = 'runtime_cancel_failed';
+        } catch (error) {
+          let errorCode = 'runtime_cancel_failed';
+          try {
+            errorCode = readRpcErrorCode(error) || errorCode;
+          } catch { /* An exception with hostile accessors is an untyped failure. */ }
           logger.infoFile(`${params.config.uiLogPrefix} Failed to cancel current operation`, {
             error: errorCode,
           });
