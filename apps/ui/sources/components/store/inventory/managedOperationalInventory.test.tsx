@@ -22,9 +22,13 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { useManagedInventory } = await import('./useManagedInventory');
 const { presentInventoryRow } = await import('./inventoryRows');
 const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
+const { buildServiceCheckHref } = await import('@/components/projects/deployments/deploymentNavigation');
+const { serviceCheckListFacts } = await import('@/components/projects/deployments/serviceCheckPresentation');
 const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
 const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
 const { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
+const { renderAccountScreen } = await import('@/dev/testkit/render/renderAccountScreen');
+const { ServiceCheckPage } = await import('@/components/projects/deployments/ServiceCheckPage');
 function Boundary({ children }: React.PropsWithChildren) { return <InboxArtifactSourceBoundary>{children}</InboxArtifactSourceBoundary>; }
 function watchesField(serviceWatchesV1: unknown) {
     return MachinePublishedMetadataV1Schema.parse({ ...createMachineFixture().metadata!, serviceWatchesV1 }).serviceWatchesV1!;
@@ -224,7 +228,7 @@ function setupField(sources: readonly unknown[]) {
 }
 const healthCheckSummary = (id: string, enabled = true) => createAutomationDefinitionSummary({ id, name: `Check ${id}`, description: null, enabled,
     targetType: 'existingSession', existingSessionId: 'session-1', templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
-    triggers: [{ id: `33333333-3333-4333-8333-33333333333${id}`, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'pluginEvent',
+    triggers: [{ id: `33333333-3333-4333-8333-${id.padStart(12, '0')}`, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'pluginEvent',
         eventRef: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'health-status' }, sourceSelectorId: '22222222-2222-4222-8222-222222222222',
         sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null }] } as never);
 
@@ -235,10 +239,10 @@ async function healthCheckDetail(id: string, enabled = true, encryption?: Readon
     const { detail: _privateDetail, linkedExistingSessionId: _linkedSession, ...summaryInput } = summary;
     const trigger = summary.triggers[0]!;
     if (trigger.kind !== 'pluginEvent') throw new Error('Expected health Event fixture');
-    return AutomationDefinitionDetailSchema.parse({ ...summaryInput, targetType: null, existingSessionId: null,
+    return AutomationDefinitionDetailSchema.parse({ ...summaryInput, managedTarget: null, targetType: null, existingSessionId: null,
         observationOnly: { kind: 'observationOnly', templateVersion: summary.templateVersion },
         triggers: [{ ...trigger, triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
-            ...(encryption ? { mode: 'e2ee' as const, material: { type: 'legacy' as const, secret: encryption.secret },
+            ...(encryption ? { mode: 'e2ee' as const, writeRule: 'predecessor' as const, material: { type: 'legacy' as const, secret: encryption.secret },
                 randomBytes: (length: number) => new Uint8Array(length).fill(3) } : { mode: 'plain' as const }),
             binding: { v: 1, automationId: summary.id, triggerId: trigger.id, triggerRevision: trigger.revision,
                 triggerKind: 'pluginEvent', eventRef: trigger.eventRef, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId) },
@@ -302,12 +306,12 @@ it('lists saved Checks from their presented definition page, keeps never-run and
     const row = hook.getCurrent().operationalFamilies.configuredCheck.rows.find(candidate => candidate.automationId === 'b')!;
     expect(row.lastResults).toMatchObject({ kind: 'unavailable' });
     const presented = presentInventoryRow(row, query);
-    expect(presented.facts.title).toBe('Check b');
+    expect(presented.facts.title).toBe(serviceCheckListFacts(row).title);
     expect(presented.facts.status).toBe('off');
-    expect(presented.home.href).toBe('/automations/b');
+    expect(presented.home.href).toBe(buildServiceCheckHref({ automationId: row.automationId, triggerId: row.triggerId }));
     await act(async () => { storage.setState({ automationDefinitionNextCursor: 'more' }); });
     await flushHookEffects();
-    expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).toEqual({ partial: 'health_result_unavailable' });
+    expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).toEqual({ partial: 'automation_page' });
     query = { ...query, machine: { serverIdentityId: 'srv_inventory_checks', machineId: 'unknown' } };
     await hook.rerender();
     expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toEqual([]);
@@ -315,6 +319,61 @@ it('lists saved Checks from their presented definition page, keeps never-run and
 });
 
 // Monitoring needs every Home and Machine Check; Show more alone follows pages past unrelated definitions.
+it.each(['manual', 'complete'] as const)('shares one three-page window for 205 real Checks (%s coverage)', async coverage => {
+    const definitions = await Promise.all(Array.from({ length: 205 }, (_, index) => healthCheckDetail(index.toString(16))));
+    let releasePage!: () => void;
+    const pageGate = new Promise<void>(resolve => { releasePage = resolve; });
+    let pageRequested = false;
+    await account.restore({ serverIdentityId: 'srv_inventory_205_checks', machines: [], httpAnswers: {
+        'POST /v3/automations/query': { select: input => {
+            const query = input as { cursor?: string; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean };
+            if (query.managedTargetUnindexed || query.legacySessionLifecycleSelections) return {
+                body: { automations: [], legacySessionLifecycleSelections: [], nextCursor: null },
+            };
+            const offset = Number(query.cursor ?? 0);
+            if (coverage === 'manual' && offset === 100) pageRequested = true;
+            return { body: { automations: definitions.slice(offset, offset + 100), nextCursor: offset < 200 ? String(offset + 100) : null },
+                ...(coverage === 'manual' && offset === 100 ? { respondAfter: pageGate } : {}) };
+        } },
+    } });
+    const scope = storage.getState().settingsScope!;
+    const reads = () => account.home.requests.filter(request => request.path === '/v3/automations/query');
+    const catalogReads = () => reads().filter(request => !(request.input as { managedTargetUnindexed?: boolean }).managedTargetUnindexed
+        && !(request.input as { legacySessionLifecycleSelections?: boolean }).legacySessionLifecycleSelections);
+    const hook = await renderHook(() => useManagedInventory({ scope, machine: null, projectKey: null, presented: true,
+        kinds: ['configuredCheck'], completeConfiguredChecks: coverage === 'complete' }), { wrapper: Boundary });
+    if (coverage === 'manual') {
+        await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toHaveLength(100));
+        expect(catalogReads()).toHaveLength(1);
+        let settled = false;
+        let continuation: Promise<unknown> | undefined;
+        try {
+            await act(async () => {
+                continuation = Promise.resolve(hook.getCurrent().operationalFamilies.configuredCheck.continuation?.()).then(() => { settled = true; });
+            });
+            await vi.waitFor(() => expect(pageRequested).toBe(true));
+            expect(settled).toBe(false);
+        } finally { releasePage(); }
+        await act(async () => { await continuation; });
+        await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toHaveLength(200));
+        expect(catalogReads()).toHaveLength(2);
+        await act(async () => { await hook.getCurrent().operationalFamilies.configuredCheck.continuation?.(); });
+    }
+    await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toHaveLength(205));
+    expect(catalogReads().map(request => (request.input as { cursor?: string }).cursor)).toEqual([undefined, '100', '200']);
+    const { sync } = await import('@/sync/sync');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the active Account lifetime');
+    await vi.waitFor(() => expect(reads().filter(request => (request.input as { managedTargetUnindexed?: boolean }).managedTargetUnindexed)).toHaveLength(1));
+    const coldQueries = reads().length;
+    expect(reads().filter(request => (request.input as { legacySessionLifecycleSelections?: boolean }).legacySessionLifecycleSelections)).toHaveLength(1);
+    await sync.ensureCompleteFocusedAutomationDetails(lifetime);
+    await sync.ensureAutomationsRead();
+    expect(reads()).toHaveLength(coldQueries);
+    await hook.unmount();
+});
+
 it.each(['manual', 'complete'] as const)('preserves Home Checks and pages only on demand (%s coverage)', async coverage => {
     const [a, machine] = await Promise.all([healthCheckDetail('a'), healthCheckDetail('c')]);
     const { HOME_MONITOR_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
@@ -340,16 +399,29 @@ it.each(['manual', 'complete'] as const)('preserves Home Checks and pages only o
     });
     const page = (cursor: string | null | undefined) => ({ body: pages[cursor ?? 'first'] });
     await account.restore({ serverIdentityId: 'srv_inventory_check_pages', machines: [], httpAnswers: {
-        'POST /v3/automations/query': { select: (input) => page((input as { cursor?: string } | null)?.cursor) },
+        'POST /v3/automations/query': { select: (input) => {
+            const query = input as { cursor?: string; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean } | null;
+            return query?.managedTargetUnindexed || query?.legacySessionLifecycleSelections
+                ? { body: { automations: [], legacySessionLifecycleSelections: [], nextCursor: null } } : page(query?.cursor);
+        } },
         'GET /v3/automations': { select: (_input, request) => page(new URL(request.url).searchParams.get('cursor')) },
     } });
     const scope = storage.getState().settingsScope!;
     await act(async () => { storage.setState({ automations: { a: healthCheckSummary('a') }, isDataReady: true, automationDefinitionNextCursor: unrelatedCursors[0]! }); });
     const query = { scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] as const,
         completeConfiguredChecks: coverage === 'complete' };
+    const catalogReads = () => account.home.requests.filter(request => request.path === '/v3/automations/query'
+        && !(request.input as { managedTargetUnindexed?: boolean })?.managedTargetUnindexed
+        && !(request.input as { legacySessionLifecycleSelections?: boolean })?.legacySessionLifecycleSelections);
+    const migrationReads = (key: 'managedTargetUnindexed' | 'legacySessionLifecycleSelections') => account.home.requests.filter(request =>
+        request.path === '/v3/automations/query' && (request.input as Record<string, unknown> | undefined)?.[key] === true);
     const hook = await renderHook(() => useManagedInventory(query), { wrapper: Boundary });
     if (coverage === 'manual') {
         await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).toEqual({ partial: 'automation_page' }));
+        // Checks and a second presented Automation consumer share one Account-owned window.
+        const { sync } = await import('@/sync/sync');
+        await sync.ensureAutomationsRead();
+        expect(catalogReads()).toHaveLength(1);
         // Opening a manual list reads just its first definition page.
         expect(account.home.requests.filter(request => request.path === '/v3/automations/query'
             && (request.input as { cursor?: string } | undefined)?.cursor)).toHaveLength(0);
@@ -358,9 +430,20 @@ it.each(['manual', 'complete'] as const)('preserves Home Checks and pages only o
     }
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows.map(row => row.automationId)).toEqual(['a', 'c']));
     expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).not.toEqual({ partial: 'automation_page' });
-    const selectedReads = account.home.requests.filter(request => request.path === '/v3/automations/query');
+    const selectedReads = catalogReads();
     expect(selectedReads.map(request => (request.input as { cursor?: string }).cursor)).toEqual([undefined, ...unrelatedCursors, 'final']);
     expect(selectedReads.every(request => !('healthCheckSources' in (request.input as object)))).toBe(true);
+    const { sync } = await import('@/sync/sync');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the active Account lifetime');
+    await vi.waitFor(() => expect(migrationReads('managedTargetUnindexed')).toHaveLength(1));
+    expect(migrationReads('legacySessionLifecycleSelections')).toHaveLength(1);
+    await sync.ensureCompleteFocusedAutomationDetails(lifetime);
+    await sync.ensureAutomationsRead();
+    expect(catalogReads()).toHaveLength(selectedReads.length);
+    expect(migrationReads('managedTargetUnindexed')).toHaveLength(1);
+    expect(migrationReads('legacySessionLifecycleSelections')).toHaveLength(1);
     expect(hook.getCurrent().operationalFamilies.configuredCheck.rows.find(row => row.automationId === 'a')?.definitionFacts)
         .toMatchObject({ kind: 'available', checks: [{ targetLabel: 'shop.example/ready' }] });
     expect(hook.getCurrent().operationalFamilies.configuredCheck.rows.find(row => row.automationId === 'c')?.definitionFacts)
@@ -404,8 +487,6 @@ it('keeps an addressed Check storage failure visible beside cached facts and ret
     const { createAutomationDefinitionFromDetail } = await import('@/sync/domains/automations/automationDefinitionProjection');
     const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
     await loadSyncSingletonForTests();
-    const { renderAccountScreen } = await import('@/dev/testkit/render/renderAccountScreen');
-    const { ServiceCheckPage } = await import('@/components/projects/deployments/ServiceCheckPage');
     const selected = await healthCheckDetail('retained');
     await account.restore({ serverIdentityId: 'srv_inventory_addressed_cached', machines: [], httpAnswers: {
         'GET /v3/automations/retained': { status: 503, body: { error: 'database_connection_unavailable' } },
@@ -425,6 +506,29 @@ it('keeps an addressed Check storage failure visible beside cached facts and ret
     expect(account.home.requests.filter(request => request.path === '/v3/automations/retained')).toHaveLength(2);
     expect(account.home.requests.filter(request => request.path === '/v3/automations/query')).toHaveLength(0);
     await screen.unmount();
+});
+
+it('retains the exact cached Check definition during a storage refusal and replaces it on retry', async () => {
+    const { createAutomationDefinitionFromDetail } = await import('@/sync/domains/automations/automationDefinitionProjection');
+    const selected = await healthCheckDetail('a');
+    await account.restore({ serverIdentityId: 'srv_inventory_addressed_owner_refusal', machines: [], httpAnswers: {
+        'GET /v3/automations/a': { status: 503, body: { error: 'database_connection_unavailable' } },
+    } });
+    const scope = storage.getState().settingsScope!;
+    await act(async () => storage.getState().applyAutomations([createAutomationDefinitionFromDetail(selected)], 'unrelated-page'));
+    const hook = await renderHook(() => useManagedInventory({ scope, machine: null, projectKey: null, presented: true,
+        kinds: ['configuredCheck'], configuredCheck: { automationId: selected.id, triggerId: selected.triggers[0]!.id } }), { wrapper: Boundary });
+    await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage)
+        .toEqual({ unavailable: { code: 'database_connection_unavailable', status: 503 } }));
+    expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toMatchObject([{ automationId: selected.id,
+        definitionFacts: { kind: 'available', checks: [{ targetLabel: 'shop.example/ready' }] } }]);
+    account.home.answer(scope.serverId, 'GET /v3/automations/a', { body: { ...selected, name: 'Updated saved Check' } });
+    await act(async () => { hook.getCurrent().operationalFamilies.configuredCheck.continuation?.(); });
+    await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows[0]?.native.name).toBe('Updated saved Check'));
+    expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).not.toHaveProperty('unavailable');
+    expect(account.home.requests.filter(request => request.path === '/v3/automations/a')).toHaveLength(2);
+    expect(account.home.requests.filter(request => request.path === '/v3/automations/query')).toHaveLength(0);
+    await hook.unmount();
 });
 
 it('removes an addressed Check cached row after its canonical read returns not found', async () => {
@@ -460,7 +564,8 @@ it.each(['plain', 'e2ee'] as const)('reads saved Check definitions through their
         if (trigger.kind !== 'pluginEvent') throw new Error('Expected Event fixture');
         return { ...row, name: 'Workflow triggers', triggers: [{ ...trigger, eventRef,
             triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
-                ...(mode === 'e2ee' ? { mode, material: { type: 'legacy' as const, secret }, randomBytes: (length: number) => new Uint8Array(length).fill(4) } : { mode }),
+                ...(mode === 'e2ee' ? { mode, writeRule: 'predecessor' as const, material: { type: 'legacy' as const, secret },
+                    randomBytes: (length: number) => new Uint8Array(length).fill(4) } : { mode }),
                 binding: { v: 1, automationId: row.id, triggerId: trigger.id, triggerRevision: trigger.revision, triggerKind: 'pluginEvent', eventRef,
                     sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId) },
                 definition: PluginJsonValueV2Schema.parse({ v: 1, sourceInstanceId: `deployment:${row.id}`, displayLabel: 'Deployment failed',
@@ -547,13 +652,14 @@ it.each(['plain', 'e2ee'] as const)('reads saved Check definitions through their
     await act(async () => publishHomeAccountChange(scope.serverId, ['unrelated'], { workflowTriggersAffect: false }));
     await flushHookEffects();
     expect(account.home.requests.filter(request => request.path === '/v3/automations/query')).toHaveLength(beforeUnrelated);
-    await act(async () => publishHomeAccountChange(scope.serverId, [detail.id], { workflowTriggersAffect: true }));
+    const { sync } = await import('@/sync/sync');
+    await act(async () => { await sync.refreshAutomations(); });
     // The Machine that runs the check is named once it is assigned (Monitoring says when it stops checking).
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.rows[0]).toMatchObject({
         definitionFacts: { kind: 'available', observerMachineId: 'observer', checks: [{ checkId: 'readiness', name: 'HTTP' }] },
     }));
     const lifetime = captureActiveServerAccountScopeLifetime();
-    expect(readAutomationDefinitionDetailsDemand(lifetime)).toBe(false);
+    expect(readAutomationDefinitionDetailsDemand(lifetime)).toBe(true);
     const ownedReads = () => account.home.requests.filter(request => request.path.startsWith('/v3/automations')
         || request.path.startsWith('/v1/deployments/domains') || request.path === '/v1/account/encryption/currentness');
     const reads = ownedReads().length;
@@ -578,6 +684,10 @@ it.each(['plain', 'e2ee'] as const)('reads saved Check definitions through their
     try {
         query = { ...query, presented: true };
         await hook.rerender();
+        // A clean reopen reuses the owner window. Explicit recovery refreshes it.
+        await flushHookEffects();
+        expect(definitionsRequested).toBe(false);
+        void sync.ensureAutomationsRead({ forceRefresh: true, settleOnFirstAttempt: true }).catch(() => {});
         await vi.waitFor(() => expect(definitionsRequested).toBe(true));
         expect(hook.getCurrent().operationalFamilies.configuredCheck.rows).toEqual(rows);
     } finally { releaseDefinitions(); }

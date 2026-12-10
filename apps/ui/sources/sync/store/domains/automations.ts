@@ -1,4 +1,5 @@
 import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import type { HappyError } from '@/utils/errors/errors';
 import type {
     AutomationDefinition,
     AutomationDefinitionRun,
@@ -221,6 +222,10 @@ function retainCurrentDefinitionDetail(params: Readonly<{
 }
 
 export type AutomationsDomain = {
+    automationDefinitionRead: Readonly<{ lifetime: ServerAccountScopeLifetime; result:
+        | Readonly<{ kind: 'available' }>
+        | Readonly<{ kind: 'unavailable'; reason: Readonly<{ code: string; status?: number; failureCause?: HappyError['failureCause'] }> }> }> | null;
+    setAutomationDefinitionRead: (read: AutomationsDomain['automationDefinitionRead']) => void;
     /** Opened trigger content lives once; surfaces retain only query membership and drafts. */
     workflowTriggerSetsById: Readonly<Record<string, WorkflowTriggerSetV1>>;
     workflowTriggerSetIdsByQuery: Readonly<Record<string, readonly string[]>>;
@@ -509,6 +514,8 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
     };
 
     return {
+        automationDefinitionRead: null,
+        setAutomationDefinitionRead: automationDefinitionRead => set(state => ({ ...state, automationDefinitionRead })),
         workflowTriggerSetsById: {},
         workflowTriggerSetIdsByQuery: {},
         focusedAccountTriggerCensus: null,

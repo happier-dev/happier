@@ -15,7 +15,7 @@ import {
   type ServiceCheckDefinitionFacts,
 } from '@/components/projects/deployments/serviceCheckPresentation';
 import { createDeploymentReadTransport } from '@/components/projects/deployments/deploymentReadTransport';
-import { retainAutomationDefinitionDetailsDemand } from '@/sync/domains/automations/automationReadDemand';
+import { createAutomationDefinitionFromDetail } from '@/sync/domains/automations/automationDefinitionProjection';
 import {
   isPluginEventAutomationTrigger,
   type AutomationDefinition,
@@ -27,7 +27,6 @@ import {
 } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { storage } from '@/sync/domains/state/storage';
 
 import { openConfiguredCheckContentAccess } from './useConfiguredCheckDefinitions';
 
@@ -104,27 +103,21 @@ export async function listSavedServiceCheckOptions(
   const abort = () => controller.abort();
   signal?.addEventListener('abort', abort);
   const retirement = lifetime.onRetire(abort);
-  const release = retainAutomationDefinitionDetailsDemand(lifetime);
   try {
     const { sync } = await import('@/sync/sync');
-    await sync.ensureAutomationsRead();
-    let cursor = storage.getState().automationDefinitionNextCursor;
-    while (cursor) {
-      controller.signal.throwIfAborted();
-      cursor = (await sync.loadMoreAutomations(cursor)).nextCursor;
-    }
+    const definitions = await sync.ensureCompleteFocusedAutomationDetails(lifetime, { signal: controller.signal });
     const access = await openConfiguredCheckContentAccess(
       lifetime,
       controller.signal,
     );
     controller.signal.throwIfAborted();
-    if (!lifetime.isCurrent())
+    if (!lifetime.isCurrent() || definitions === null)
       return {
         ok: false,
         errorCode: 'server_scope_mismatch',
         error: 'server_scope_mismatch',
       };
-    const savedChecks = readSavedServiceChecks(Object.values(storage.getState().automations), access);
+    const savedChecks = readSavedServiceChecks(definitions.map(createAutomationDefinitionFromDetail), access);
     const checks = args.scope === SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1
       ? savedChecks.filter(({ definition }) => definition?.keyFlow)
       : savedChecks;
@@ -138,7 +131,6 @@ export async function listSavedServiceCheckOptions(
       ? new Map(environmentPage.value.items.map(row => [row.environment.id, row.title])) : undefined;
     return { items: presentSavedServiceCheckOptions(checks, environmentNames) };
   } finally {
-    release();
     retirement.dispose();
     signal?.removeEventListener('abort', abort);
   }

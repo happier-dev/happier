@@ -82,6 +82,7 @@ async function savedCheck(
     createdAt: 1,
     updatedAt: 1,
     assignments: [],
+    managedTarget: null,
     observationOnly: { kind: 'observationOnly', templateVersion: 1 },
     triggers: [
       {
@@ -178,7 +179,11 @@ it('adds saved Key flow timing from the Telemetry Gallery and keeps every Check 
     serverIdentityId,
     machines: [],
     httpAnswers: {
-      'POST /v3/automations/query': { select: input => page((input as { cursor?: string } | null)?.cursor) },
+      'POST /v3/automations/query': { select: input => {
+        const query = input as { cursor?: string; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean } | null;
+        return query?.managedTargetUnindexed || query?.legacySessionLifecycleSelections
+          ? { body: { automations: [], legacySessionLifecycleSelections: [], nextCursor: null } } : page(query?.cursor);
+      } },
       'GET /v3/automations': { select: (_input, request) => page(new URL(request.url).searchParams.get('cursor')) },
       'GET /v3/automations/automation-1': { body: automations[0] },
       'GET /v1/deployments/environments': { body: { ok: true, items: [environment], nextCursor: null } },

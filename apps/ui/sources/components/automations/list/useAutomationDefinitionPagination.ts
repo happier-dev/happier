@@ -5,6 +5,7 @@ import {
     useAutomationDefinitionNextCursor,
 } from '@/sync/domains/state/storage';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import type { AutomationDefinition } from '@/sync/domains/automations/automationTypes';
 
 type PageRequestState = Readonly<{
     scopeKey: string;
@@ -17,7 +18,8 @@ type PageRequestState = Readonly<{
  * The cursor and exact-CAS append stay in the sync/store owners; this hook only
  * prevents duplicate scroll requests and exposes retry state to list hosts.
  */
-export function useAutomationDefinitionPagination(options: Readonly<{ automatic?: boolean; enabled?: boolean }> = {}) {
+export function useAutomationDefinitionPagination(options: Readonly<{ automatic?: boolean; enabled?: boolean;
+    until?: (definitions: readonly AutomationDefinition[]) => boolean }> = {}) {
     const { automatic = false, enabled = true } = options;
     const accountScope = useActiveServerAccountScope();
     const scopeKey = accountScope ? serverAccountScopeKeySuffix(accountScope) : 'unscoped';
@@ -39,8 +41,8 @@ export function useAutomationDefinitionPagination(options: Readonly<{ automatic?
         const loadingRequest = { scopeKey, cursor, status: 'loading' as const };
         requestRef.current = loadingRequest;
         setRequest(loadingRequest);
-        void import('@/sync/sync').then(({ sync }) => {
-            if (currentScopeRef.current === scopeKey) return sync.loadMoreAutomations(cursor);
+        return import('@/sync/sync').then(({ sync }) => {
+            if (currentScopeRef.current === scopeKey) return sync.loadMoreAutomations(cursor, { until: options.until });
         }).then(() => {
             if (
                 currentScopeRef.current === scopeKey
@@ -59,7 +61,7 @@ export function useAutomationDefinitionPagination(options: Readonly<{ automatic?
                 setRequest(failedRequest);
             }
         });
-    }, [nextCursor, scopeKey]);
+    }, [nextCursor, scopeKey, options.until]);
 
     const isCurrentRequest = request?.scopeKey === scopeKey
         && request.cursor === nextCursor;

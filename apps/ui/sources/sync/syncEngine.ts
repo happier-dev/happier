@@ -9892,20 +9892,22 @@ class Sync {
      * A clean catalog can answer another reader immediately. Changes observed with
      * no readers make the next open refresh it. Writers can request a fresh read.
      */
-    public ensureAutomationsRead = async (): Promise<void> => {
+    public ensureAutomationsRead = async (options?: Readonly<{ signal?: AbortSignal; settleOnFirstAttempt?: boolean; forceRefresh?: boolean }>): Promise<void> => {
         const lifetime = captureActiveServerAccountScopeLifetime();
-        if (this.automationsReadForCredentials === this.credentials && this.credentials !== null) {
-            await this.automationsSync.awaitQueue();
+        if (options?.forceRefresh) this.automationsSync.cutBackoff();
+        if (!options?.forceRefresh && this.automationsReadForCredentials === this.credentials && this.credentials !== null
+            && !(options?.settleOnFirstAttempt && this.automationsSync.hasPendingWork())) {
+            await this.automationsSync.awaitQueue({ signal: options?.signal });
         } else {
             this.automationCatalogRefreshPending = true;
-            await this.automationsSync.invalidateAndAwait({ coalesce: true });
+            await this.automationsSync.invalidateAndAwait({ coalesce: true, signal: options?.signal, settleOnFirstAttempt: options?.settleOnFirstAttempt });
         }
         // A private reader can join a summary request already on the wire.
         const privatePageNeeded = readAutomationDefinitionDetailsDemand(lifetime)
             && Object.values(storage.getState().automations).some(definition => definition.detail.kind === 'unloaded');
         if (privatePageNeeded) {
             this.automationCatalogRefreshPending = true;
-            await this.automationsSync.invalidateAndAwait({ coalesce: true });
+            await this.automationsSync.invalidateAndAwait({ coalesce: true, signal: options?.signal, settleOnFirstAttempt: options?.settleOnFirstAttempt });
         }
     }
 
@@ -9999,39 +10001,55 @@ class Sync {
      * refresh/account movement replaced that continuation while this request
      * was in flight.
      */
-    public loadMoreAutomations = async (expectedCursor: string): Promise<{ nextCursor: string | null }> => {
+    public loadMoreAutomations = async (expectedCursor: string,
+        options?: Readonly<{ until?: (definitions: readonly AutomationDefinition[]) => boolean }>): Promise<{ nextCursor: string | null }> => {
         const { requestContext, shouldContinue } = this.prepareAppliedAutomationExecution();
-        const expectedTraversalToken = this.automationDefinitionTraversalToken;
-        const result = await fetchAndApplyAutomations({
-            credentials: this.credentials,
-            cursor: expectedCursor,
-            includePrivateDefinitions: readAutomationDefinitionDetailsDemand(captureActiveServerAccountScopeLifetime()),
-            traversalToken: expectedTraversalToken ?? undefined,
-            requestContext,
-            shouldContinue,
-            applyAutomations: (automations, nextCursor, options) => {
-                const deferIntermediatePublish = this.getActiveFocusedAutomationWalk() !== null;
-                return storage.getState().applyAutomations(
-                    automations,
-                    nextCursor,
-                    deferIntermediatePublish ? { ...options, deferIntermediatePublish: true } : options,
-                );
-            },
-            appendAutomations: (cursor, traversalToken, automations, nextCursor, options) => {
-                const deferIntermediatePublish = this.getActiveFocusedAutomationWalk() !== null;
-                return storage.getState().appendAutomations(
-                    cursor,
-                    traversalToken,
-                    automations,
-                    nextCursor,
-                    deferIntermediatePublish ? { ...options, deferIntermediatePublish: true } : options,
-                );
-            },
-        });
-        if (this.automationDefinitionTraversalToken === expectedTraversalToken) {
-            this.automationDefinitionTraversalToken = result.traversalToken;
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        let nextCursor: string | null = expectedCursor;
+        try {
+            do {
+                let pageDefinitions: readonly AutomationDefinition[] = [];
+                const expectedTraversalToken = this.automationDefinitionTraversalToken;
+                const result = await fetchAndApplyAutomations({
+                    credentials: this.credentials,
+                    cursor: nextCursor,
+                    includePrivateDefinitions: readAutomationDefinitionDetailsDemand(lifetime),
+                    traversalToken: expectedTraversalToken ?? undefined,
+                    requestContext,
+                    shouldContinue,
+                    applyAutomations: (automations, cursor, options) => {
+                        const deferIntermediatePublish = this.getActiveFocusedAutomationWalk() !== null;
+                        return storage.getState().applyAutomations(automations, cursor,
+                            deferIntermediatePublish ? { ...options, deferIntermediatePublish: true } : options);
+                    },
+                    appendAutomations: (cursor, traversalToken, automations, nextCursor, options) => {
+                        pageDefinitions = automations;
+                        const deferIntermediatePublish = this.getActiveFocusedAutomationWalk() !== null;
+                        return storage.getState().appendAutomations(cursor, traversalToken, automations, nextCursor,
+                            deferIntermediatePublish ? { ...options, deferIntermediatePublish: true } : options);
+                    },
+                });
+                if (this.automationDefinitionTraversalToken === expectedTraversalToken) {
+                    this.automationDefinitionTraversalToken = result.traversalToken;
+                }
+                nextCursor = result.nextCursor;
+                if (!shouldContinue() || !options?.until || options.until(pageDefinitions)) break;
+            } while (nextCursor);
+            if (shouldContinue() && lifetime) storage.getState().setAutomationDefinitionRead({ lifetime, result: { kind: 'available' } });
+            return { nextCursor };
+        } catch (error) {
+            if (shouldContinue() && lifetime) this.recordAutomationDefinitionReadFailure(lifetime, error);
+            throw error;
         }
-        return { nextCursor: result.nextCursor };
+    }
+
+    private recordAutomationDefinitionReadFailure(lifetime: ServerAccountScopeLifetime, error: unknown): void {
+        storage.getState().setAutomationDefinitionRead({ lifetime,
+            result: { kind: 'unavailable', reason: error instanceof HappyError
+                ? { code: error.code ?? 'action_failed', ...(error.status === undefined ? {} : { status: error.status }),
+                    ...(error.failureCause ? { failureCause: error.failureCause } : {}) }
+                : { code: error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+                    ? error.code : 'action_failed' } } });
     }
 
     private focusedAutomationDetailsWalks = new WeakMap<
@@ -10077,7 +10095,8 @@ class Sync {
             return null;
         }
         const forceRefresh = options?.forceRefresh === true;
-        if (!forceRefresh) {
+        const existing = this.focusedAutomationDetailsWalks.get(activeLifetime);
+        if (!forceRefresh && !existing) {
             const complete = storage.getState().readCompleteFocusedAutomationDetails(activeLifetime);
             if (complete !== null) return complete;
         }
@@ -10087,7 +10106,7 @@ class Sync {
             || !areServerProfileIdentifiersEquivalent(target.serverId, lifetime.scope.serverId)) {
             return null;
         }
-        const existing = this.focusedAutomationDetailsWalks.get(activeLifetime);
+        if (forceRefresh) this.automationsSync.cutBackoff();
         let walkPromise: Promise<readonly AutomationDefinitionDetail[] | null>;
         if (existing) {
             if (forceRefresh && !existing.forceRefresh) {
@@ -11392,6 +11411,7 @@ class Sync {
             });
             this.automationDefinitionTraversalToken = result.traversalToken;
             if (shouldContinue()) {
+                if (historyLifetime) storage.getState().setAutomationDefinitionRead({ lifetime: historyLifetime, result: { kind: 'available' } });
                 this.automationsReadForCredentials = catalogApplied ? credentials : null;
                 if (catalogApplied && targetCursor > 0) {
                     this.automationSummariesAppliedCursor = Math.max(this.automationSummariesAppliedCursor, targetCursor);
@@ -11401,6 +11421,7 @@ class Sync {
                 }
             }
         } catch (error) {
+            if (shouldContinue() && historyLifetime && !catalogApplied) this.recordAutomationDefinitionReadFailure(historyLifetime, error);
             if (shouldContinue()) {
                 if (refreshCatalog) this.automationCatalogRefreshPending = true;
                 if (refreshAllRuns) this.automationRunRefreshPending = true;
