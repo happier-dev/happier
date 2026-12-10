@@ -2,7 +2,9 @@ import { useSyncExternalStore } from 'react';
 import { Redirect, useLocalSearchParams, useSegments, type Href } from 'expo-router';
 import { resolveHref } from 'expo-router/build/link/href';
 import { subscribeCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
-import { resolvePluginAppPageRouteAlias } from './pluginPageRouteAliases';
+import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
+import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
+import { readPluginAppPageRouteAlias } from './pluginPageRouteAliases';
 
 /** Retained Expo entrances borrow their destination from the current page declarations. */
 export function PluginAppPageRouteAliasRedirect() {
@@ -13,6 +15,7 @@ export function PluginAppPageRouteAliasRedirect() {
     const pathname = resolveHref({ pathname: `/${segments.filter(segment => !(segment.startsWith('(') && segment.endsWith(')'))).join('/')}`, params } as Href)
         .split(/[?#]/, 1)[0]!;
     const href = useSyncExternalStore(subscribeCommittedAppShellPluginUiProjection,
-        () => resolvePluginAppPageRouteAlias(pathname, params), () => null);
+        () => readPluginAppPageRouteAlias(pathname, params), () => null);
+    if (href === DEMO_UNAVAILABLE) return <PluginSurfaceFallback reasonCode={DEMO_UNAVAILABLE} />;
     return href === null ? null : <Redirect href={href as Href} />;
 }

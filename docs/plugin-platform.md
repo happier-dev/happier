@@ -15385,6 +15385,10 @@ reader, independently of executable hydration. Triage's Tasks page declares the
 retained `/zen`, `/zen/new`, `/zen/view?id=…`, and `/zen/<id>` entrances; host
 navigation contains no Triage source identity or selection codec.
 
+Demo enables the bundled plugin UI projection and reads the same app-page
+declarations. If the Demo package has no matching declaration after the Account
+projection settles, the retained entrance shows the shared Demo unavailable state.
+
 Matching development author schemas, projection readers, and hosts reload
 together. The routing objects remain closed; this adds no persisted format,
 runtime ABI, released wire epoch, registry, or reverse-development adapter.

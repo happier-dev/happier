@@ -1,7 +1,9 @@
 import type { PluginUiAppPageRouteAliasV1 } from '@happier-dev/protocol/plugins/contributions/ui/routeAliases';
 import type { PluginUiSurfaceBindingV1 } from '@happier-dev/protocol/plugins/ui';
-import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { readCurrentAppShellDeclarationsPending, readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import { createWorkspaceRouteMatcher } from '@/components/appShell/workspace/workspaceRouteMatch';
 import { buildPluginAppPageRoutePath } from './pluginAppPageRoutePath';
 
@@ -15,6 +17,15 @@ type AliasResolver = (pathname: string, params: RouteParams) => string | null;
 // These immutable rows already belong to the projection owner. Prepare the matcher
 // once per published set rather than sorting the page inventory on each route read.
 const resolvers = new WeakMap<Readonly<Record<string, PageAliasSource>>, AliasResolver>();
+
+/** An app-page entrance with no declaration in the Demo package settles as unavailable. */
+export function readPluginAppPageRouteAlias(pathname: string, params: RouteParams): string | null {
+    const href = resolvePluginAppPageRouteAlias(pathname, params);
+    if (href !== null || !isDemoRuntimeInstalled()) return href;
+    const scope = getActiveServerAccountScope();
+    if (!scope || readCurrentAppShellDeclarationsPending({ scope, declarationsOnly: true })) return null;
+    return DEMO_UNAVAILABLE;
+}
 
 /** Workspace hosting and Expo redirects consume the same admitted app-page aliases. */
 export function resolvePluginAppPageRouteAlias(pathname: string, params: RouteParams): string | null {

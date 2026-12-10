@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
-import triageManifest from '../../../../../../packages/plugins/triage/.happier-plugin/plugin.json';
 import { normalizePluginInstalledUiDeclarations } from '@/sync/domains/plugins/ui/projection';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -18,9 +17,11 @@ vi.mock('expo-router', async () => {
 });
 
 let disposeProjection: () => void;
+const triageManifestSource = '../../../../../../packages/plugins/triage/src/manifest';
+const { PLUGIN_MANIFEST } = await vi.importActual<{ PLUGIN_MANIFEST: unknown }>(triageManifestSource);
 beforeEach(() => {
     // Admit the real Tasks page declarations, including their retained aliases.
-    const declarations = projectPluginPortableUiDeclarationsV1(PluginPortableReleaseManifestV1Schema.parse(triageManifest));
+    const declarations = projectPluginPortableUiDeclarationsV1(PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST));
     const projection = normalizePluginInstalledUiDeclarations(declarations, 'web');
     const previousScope = storage.getState().profileScope;
     const previousApplied = getAppliedActiveServerSnapshot();

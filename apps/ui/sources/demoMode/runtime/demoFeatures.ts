@@ -6,7 +6,8 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 
 const storyFeatures = [
     'sessions', 'sessions.filteredListing', 'sessions.board', 'sessions.conversations', 'workflows', 'deployments', 'teams',
-    'plugins', 'plugins.ui', 'terminal.transport.byteStream', 'inbox.global', 'prompts.library', 'files.editor', 'machines.pools',
+    'plugins', 'plugins.ui', 'plugins.ui.reactNativeBundles', 'terminal.transport.byteStream', 'inbox.global',
+    'prompts.library', 'files.editor', 'machines.pools',
 ] as const satisfies readonly FeatureId[];
 
 export function createDemoFeaturesResponse() {

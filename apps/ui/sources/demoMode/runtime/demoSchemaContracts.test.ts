@@ -15,6 +15,9 @@ import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifa
 import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { parseCapabilitiesDetectResponse, PluginMarketplaceCapabilityDataV1Schema } from '@happier-dev/protocol/capabilities';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
 import {
     DaemonTerminalCloseResponseSchema, DaemonTerminalEnsureResponseSchema, DaemonTerminalInputResponseSchema,
     DaemonTerminalListResponseV1Schema, DaemonTerminalResizeResponseSchema,
@@ -37,6 +40,8 @@ import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent
 import * as Clipboard from 'expo-clipboard';
 import { Linking } from 'react-native';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
+import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
+import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import type { DemoActionDispatch, DemoRpcRequest } from '@/sync/runtime/demoDispatchSlots';
 import { installDemoBrowserStorage } from './demoStorage';
 
@@ -65,6 +70,13 @@ vi.mock('./demoBackend', async importOriginal => {
 });
 
 installDemoBrowserStorage();
+const triageManifestSource = '../../../../../packages/plugins/triage/src/manifest';
+const { PLUGIN_MANIFEST } = await vi.importActual<{ PLUGIN_MANIFEST: unknown }>(triageManifestSource);
+const triage = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+afterAll(installBundledPluginUiDeclarationsForTests([{
+    pluginId: triage.id, pluginVersion: triage.version, packageName: '@happier-dev/plugins-triage',
+    displayName: 'Triage', entriesById: projectPluginPortableUiDeclarationsV1(triage),
+}]));
 afterAll(installBrowserStorageLockBoundary());
 const { bootDemoRuntime } = await import('./demoBoot');
 const { backend, story, scope } = await bootDemoRuntime(new URL('/?capture', location.href));
@@ -87,6 +99,16 @@ const deploymentId = story.deployment.receipt.deployment.id;
 const registryItem = story.plugins.items[0].summary;
 const registry = { kind: registryItem.kind, sourceId: registryItem.sourceId, itemId: registryItem.itemId };
 const [ , permissionAction ] = DECISION_ACTION_IDS;
+
+it('advertises bundled plugin UI and projects the packaged Tasks aliases in Demo', async () => {
+    const features = await backend.fetch(new URL('/v1/features', location.origin)).then(response => response.json());
+    expect(readServerEnabledBit(features, 'plugins.ui.reactNativeBundles')).toBe(true);
+    const projection = readPluginAccountAvailability(scope).readAccountUiProjection();
+    const tasks = Object.values(projection?.surfacePlacementsById ?? {}).find(placement =>
+        placement.binding.container === 'appPage' && placement.binding.destination.pluginId === triage.id
+        && placement.binding.destination.localId === 'tasks');
+    expect(tasks?.routeAliases?.map(alias => alias.pathname)).toEqual(['/zen', '/zen/new', '/zen/view', '/zen/[id]']);
+});
 
 async function action(id: ActionId, input: unknown, errorCode?: string,
     caller: Parameters<DemoActionDispatch>[2] = context, options?: Parameters<DemoActionDispatch>[3]) {
