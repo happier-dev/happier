@@ -23,7 +23,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/meth
 import { buildRunScopedExecutionPermissionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
-import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readAuthenticatedServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 import type { CliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
 import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
@@ -34,6 +34,8 @@ type LifecycleHookSessionContext = Readonly<{
     workspaceId?: string;
   }>;
 export type SessionRpcAuthority = Pick<Parameters<typeof callSessionRpc>[0], 'authorityCeiling' | 'externalAction'>;
+type SessionActionTransportResolution = (ResolvedSessionTransport & Readonly<{ homeServerIdentityId: string | null }>)
+  | Readonly<{ ok: false; code: string; candidates?: string[] }>;
 
 export function createSessionRpcAuthority(
   params: Pick<CliActionDepsParams, 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'>,
@@ -58,11 +60,7 @@ export type CliSessionActionTransport = Readonly<{
   sessionRpcAuthority: (effectActionId: string, context?: ActionExecutorContext) => SessionRpcAuthority;
   readTransportSessionOwnerMetadata: (transport: ResolvedSessionTransport) => ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
   readCurrentMachineControlIdentity: () => Promise<CurrentMachineControlIdentity>;
-  resolveTransportForSession: (idOrPrefix: string, signal?: AbortSignal, caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>, expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']) => Promise<ResolvedSessionTransport | Readonly<{
-    ok: false;
-    code: string;
-    candidates?: string[];
-  }>>;
+  resolveTransportForSession: (idOrPrefix: string, signal?: AbortSignal, caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>, expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']) => Promise<SessionActionTransportResolution>;
   resumeInactiveSessionTransport: (input: Readonly<{
     transport: ResolvedSessionTransport;
     localId: string;
@@ -136,11 +134,7 @@ export function createCliSessionActionTransport(
 
   const resolveTransportForSession = async (idOrPrefix: string, signal?: AbortSignal,
     caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>,
-    expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']): Promise<ResolvedSessionTransport | Readonly<{
-    ok: false;
-    code: string;
-    candidates?: string[];
-  }>> => {
+    expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']): Promise<SessionActionTransportResolution> => {
     signal?.throwIfAborted();
     if (!params.credentials) {
       return { ok: false, code: 'not_authenticated' };
@@ -186,7 +180,7 @@ export function createCliSessionActionTransport(
 
     // A Session can move or lose access between Actions and between capability
     // preflight and admission. Resolve its current transport at each boundary.
-    return resolved;
+    return { ...resolved, homeServerIdentityId: readAuthenticatedServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot) };
   };
 
   const resumeInactiveSessionTransport = async (input: Readonly<{

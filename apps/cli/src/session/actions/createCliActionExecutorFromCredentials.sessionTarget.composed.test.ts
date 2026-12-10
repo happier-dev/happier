@@ -1,21 +1,27 @@
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios, { AxiosError } from 'axios';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveAccountMachineKeyFromRecoverySecret, deriveBoxPublicKeyFromSeed, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
-import { ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { configuration } from '@/configuration';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { writeDaemonState } from '@/persistence';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { reconcileExternalActionTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { createCurrentSessionProjectionRecordFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createCurrentSessionProjectionRecordFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { decryptSessionPayload, encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
+import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 
 const network = vi.hoisted(() => ({ observe: undefined as
     ((auth: Record<string, unknown>) => ReturnType<typeof createApiSessionSocketStub>) | undefined }));
@@ -65,13 +71,15 @@ describe('original CLI Session Action delivery', () => {
     });
 
     it.each(['editor', 'inactive editor', 'viewer', 'outsider', 'archived editor', 'owner',
+        'standalone MCP owner with recovered Home identity',
         'terminal owner after Machine use withdrawal',
         'terminal owner reply-wait after Machine use withdrawal'] as const)(
         'sends to a live shared encrypted Session with the correct admission route for %s', async role => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-cli-shared-send-' }, async () => {
             const replyWait = role === 'terminal owner reply-wait after Machine use withdrawal';
             const withdrawn = role === 'terminal owner after Machine use withdrawal' || replyWait;
-            const owner = role === 'owner' || withdrawn;
+            const standaloneMcp = role === 'standalone MCP owner with recovered Home identity';
+            const owner = role === 'owner' || standaloneMcp || withdrawn;
             const accountId = owner ? 'alice' : 'bob';
             const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 4,
                 provenance: withdrawn ? { v: 1, kind: 'terminal', authority: 'account_automation' }
@@ -97,16 +105,27 @@ describe('original CLI Session Action delivery', () => {
             const actionId = 'session.message.send';
             const input = { sessionId, message: 'Shared Bot request',
                 reply: replyWait ? 'wait' : 'none', localId: 'shared-input',
-                ...(replyWait ? {} : { requestedAction: { v: 1, kind: 'enqueue' } }) };
+                ...(replyWait ? {} : { requestedAction: { v: 1, kind: standaloneMcp ? 'steer_now' : 'enqueue' } }) };
             const restoredInputPath = `/v2/sessions/${sessionId}/messages/by-local-id/restored-input`;
             const replyProgress = { v: 1, mode: 'wait', disposition: 'observing', outcome: { kind: 'pass' } };
             const reads = vi.spyOn(axios, 'get').mockImplementation(async url => {
+                if (standaloneMcp && url.endsWith('/v1/machines/alice-machine')) {
+                    return { status: 200, data: { machine: { id: 'alice-machine', active: true, activeAt: Date.now(),
+                        revokedAt: null, replacedByMachineId: null, managedMachineRef: null, installationId: 'owner-installation',
+                        installationPublicKey: Buffer.from(publicKey).toString('base64'),
+                        access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage',
+                            resourceMode: 'e2ee', accessState: 'ready' } } } };
+                }
                 if (url.endsWith(`/v2/sessions/${sessionId}`)) {
                     if (role === 'outsider') return { status: 404, data: { error: 'session-not-found' } };
                     return { status: 200, data: { session } };
                 }
                 if (role === 'outsider' && /\/v2\/sessions(?:\/archived)?\?/.test(url)) {
                     return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
+                }
+                if (standaloneMcp && url.endsWith('/v1/account/encryption/currentness')) {
+                    return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee',
+                        contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey) }) };
                 }
                 if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'e2ee', version: 1,
                     signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
@@ -132,6 +151,19 @@ describe('original CLI Session Action delivery', () => {
                     expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
                     expect(body).toEqual({ kind: 'inline' });
                     return { status: 200, data: { v: 1, ok: true, progress: { ...replyProgress, disposition: 'inline' } } };
+                }
+                if (standaloneMcp && url.endsWith(`/v1/actions/${actionId}/execution-authorization`)) {
+                    expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+                    const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                    const { envelope } = request;
+                    if (envelope.v !== 2) throw new Error('Expected encrypted Machine admission');
+                    const target = { kind: 'machine' as const, machineId: 'alice-machine' };
+                    expect(envelope.target).toEqual(target);
+                    const binding = { serverIdentityId: 'srv_home', accountId,
+                        authentication: { kind: 'account' as const, tokenEpoch: 4 }, actionId, requestId: envelope.requestId, target };
+                    expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                        envelope, binding, material: { type: 'dataKey', machineKey } })?.input).toEqual(input);
+                    return { status: 403, data: { error: 'credential_scope_denied' } };
                 }
                 if (role === 'owner') {
                     expect(url).toBe(`https://home.test/v1/actions/${actionId}`);
@@ -171,6 +203,34 @@ describe('original CLI Session Action delivery', () => {
                 actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({
                     v: 1, approvalWaivedSurfaces: { [actionId]: ['cli'] },
                 }) } });
+            if (standaloneMcp) {
+                vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+                    if (String(url).endsWith('/v1/features/authenticated')) {
+                        return Response.json({ features: { sessions: { enabled: true } },
+                            capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } });
+                    }
+                    throw new Error(`Unexpected Home request: ${String(url)}`);
+                }));
+                const { mcp } = runWithServerHttpBaseUrl('https://home.test', () => createExternalMcpServer({
+                    credentials, machineId: 'alice-machine', defaultSessionId: sessionId,
+                    serverFeaturesSnapshot: { status: 'error', reason: 'network' }, daemonControlTarget: null,
+                }));
+                const [server, transport] = InMemoryTransport.createLinkedPair();
+                const client = new Client({ name: 'standalone-encrypted-steer', version: '1' });
+                await mcp.connect(server);
+                await client.connect(transport);
+                try {
+                    const response = await client.callTool({ name: 'session_message_send', arguments: input }, CallToolResultSchema);
+                    const receipt = response.content[0];
+                    if (receipt?.type !== 'text') throw new Error('Missing MCP receipt');
+                    expect(JSON.parse(receipt.text)).toMatchObject({ errorCode: 'credential_scope_denied', effectAttempted: false });
+                    expect(delivered).toHaveBeenCalledOnce();
+                    return;
+                } finally {
+                    await client.close();
+                    await mcp.close();
+                }
+            }
             const result = await executor.execute(actionId, input, { surface: 'cli' });
             if (withdrawn) {
                 expect(result, JSON.stringify(result)).toMatchObject({ ok: true,

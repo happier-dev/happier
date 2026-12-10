@@ -1,6 +1,5 @@
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import type { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionSpecs';
 import { isScmRefineInputPurposeV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -42,6 +41,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import type { CliSessionActionTransport } from '@/session/transport/cliActionTransport';
 type ResolvedSessionTransport = Extract<Awaited<ReturnType<typeof resolveSessionTransportContext>>, Readonly<{ ok: true }>>;
 type LifecycleHookSessionContext = Readonly<{
     machineId?: string;
@@ -83,7 +83,7 @@ export function createCliMessageActionDeps(
   { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome }: Readonly<{
     assertProjectRequesterCurrent: (context?: ActionExecutorContext) => Promise<void>;
     callSessionActionRpc: (transport: ResolvedSessionTransport, method: string, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
-    callSessionRpcForTransport: import('@/session/transport/cliActionTransport').CliSessionActionTransport['callSessionRpcForTransport'];
+    callSessionRpcForTransport: CliSessionActionTransport['callSessionRpcForTransport'];
     dispatchSessionLifecycleHookEvent: (event: Readonly<{
     eventId: SessionBridgeLifecycleHookEventIdV1;
     happySessionId: string;
@@ -94,11 +94,7 @@ export function createCliMessageActionDeps(
     projectAccountAdmission: (serverId?: string, context?: ActionExecutorContext) => Promise<Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }> | null>;
     readServerFeaturesSnapshot: () => Promise<CliServerFeaturesSnapshot | undefined>;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
-    resolveTransportForSession: (idOrPrefix: string, signal?: AbortSignal, caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>, expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']) => Promise<ResolvedSessionTransport | Readonly<{
-    ok: false;
-    code: string;
-    candidates?: string[];
-  }>>;
+    resolveTransportForSession: CliSessionActionTransport['resolveTransportForSession'];
     withProjectHome: <T>(operation: () => Promise<T>) => Promise<T>;
   }>,
 ): MessageActionDeps {
@@ -307,7 +303,7 @@ export function createCliMessageActionDeps(
         const { projectExternalActionRequesterInvocationV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
         const accountId = readAccountIdFromToken(credentials.token);
         const homeId = context?.serverId ?? params.serverId ?? configuration.activeServerId;
-        const serverIdentityId = context?.serverIdentityId ?? params.serverIdentityId;
+        const serverIdentityId = context?.serverIdentityId ?? params.serverIdentityId ?? transport.homeServerIdentityId ?? undefined;
         const invocation = accountId ? projectExternalActionRequesterInvocationV1({
           actionId: 'session.message.send',
           context: { ...context, surface: callerSurface ?? context?.surface ?? 'cli', actionCaller: actionCaller ?? { kind: 'host' } },
