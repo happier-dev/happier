@@ -53,7 +53,7 @@ export { usageSourceTitle, usageAgentTitle, usageDimensionLabel } from '@/sync/d
 import { useUsageWidgetPageHasCoverageDetail, useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
 import { useShallow } from 'zustand/react/shallow';
 import { useProjectAccountRows, type ProjectAccountRowsSnapshot } from '@/sync/domains/workspaces/projectAccountRows';
-import { useAllMachines } from '@/sync/domains/state/storage';
+import { useActiveMachineNameInventory } from '@/sync/domains/state/storage';
 import { useSessionListRowsByServerId, useSessionSelector, type SessionListRowChanges } from '@/sync/store/hooks';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { selectProjectChoiceMachineNames } from '@/sync/domains/machines/identity/projectChoiceMachineNames';
@@ -324,8 +324,8 @@ export function useUsageProjectOptionFacts(serverId: string, enabled = true) {
 }
 
 export function useUsageProjectChoiceMachineNames(enabled = true) {
-  return useAllMachines(React.useCallback(machines => enabled
-    ? Object.fromEntries(selectProjectChoiceMachineNames(machines)) : {}, [enabled]));
+  const machines = useActiveMachineNameInventory(enabled);
+  return React.useMemo(() => Object.fromEntries(selectProjectChoiceMachineNames(machines)), [machines]);
 }
 
 /** Names and checkout context stay in the opened Account projection; accounting carries Project anchors. */

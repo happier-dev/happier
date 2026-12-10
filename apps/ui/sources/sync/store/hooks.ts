@@ -2876,6 +2876,14 @@ export function useActiveMachineFacts(enabled = true, presented = true): Machine
   return usePresentedMachineInventory(select, presented || !enabled);
 }
 
+/** Active Home inventory held stable until inputs to Machine display naming change. */
+export function useActiveMachineNameInventory(enabled = true): readonly Machine[] {
+  const owner = machineInventoryPresentation(getStorage());
+  const select = React.useCallback((state: StorageState) => enabled
+    ? owner.active(state, 'name') : emptyArray, [enabled, owner]);
+  return useStorage(select, enabled ? MACHINE_INVENTORY_SCOPE : EMPTY_STORAGE_SCOPE);
+}
+
 /**
  * One fact derived from one Home's visible inventory. A reader that needs only a name, a count or a boolean
  * selects it here and redraws only when that value changes. Without field demand, `select` reads the inventory

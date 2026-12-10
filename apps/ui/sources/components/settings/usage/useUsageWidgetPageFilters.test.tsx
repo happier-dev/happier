@@ -118,13 +118,13 @@ it('keeps filter consumers quiet through Machine runtime changes while names, lo
         scope = readUsageWidgetPageScope(normalizeUsageQuery({ machines: ['machine-0', 'machine-1', 'missing'] }));
         await hook.rerender();
         expect(naming).toHaveBeenCalled();
-        naming.mockRestore();
         const expected = () => machineNames.resolveMachineDisplayNames([
             ...Object.values(storage.getState().machines), { id: 'missing', absence: 'unlisted' as const },
         ]);
         const labels = () => new Map(hook.getCurrent().options.map(option => [option.id, option.label]));
         expect(labels().get('machine-0')).toBe(expected().get('machine-0'));
         expect(labels().get('machine-0')).not.toBe(labels().get('machine-1'));
+        naming.mockClear();
         counter.reset();
         for (let index = 0; index < 20; index++) {
             await act(async () => {
@@ -133,12 +133,14 @@ it('keeps filter consumers quiet through Machine runtime changes while names, lo
             });
         }
         expect(counter.read()).toEqual({ renders: 0, commits: 0 });
+        expect(naming.mock.calls.length, 'runtime-only arrivals do not requalify the Machine list').toBe(0);
         await act(async () => {
             const current = storage.getState().machines;
             storage.setState({ machines: { ...current, 'machine-0': { ...current['machine-0']!,
                 metadata: { ...current['machine-0']!.metadata!, displayName: 'Build box' } } } });
         });
         expect(labels().get('machine-0')).toBe('Build box');
+        expect(naming.mock.calls.length, 'a visible name change requalifies the Machine list once').toBe(1);
         expect(counter.read().commits).toBeGreaterThan(0);
         await act(async () => {
             const current = storage.getState().machines;

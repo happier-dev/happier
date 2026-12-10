@@ -5,7 +5,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { readUsageProjectOptionTitles, readUsageProjectScopeMachines,
     readUsageScopeOptions, usageUnnamedProjectTitle } from '@happier-dev/protocol/usage/usageFilterOptions';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { useAllMachines } from '@/sync/domains/state/storage';
+import { useActiveMachineNameInventory } from '@/sync/domains/state/storage';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
 import type { UsageWidgetPageContextState } from './useUsageWidgetPageContext';
@@ -221,13 +221,14 @@ export function useUsageWidgetPageFilters(page: UsageWidgetPageContextState, fal
     const referencedMachineIds = useUsageWidgetBatchInventorySelection(selectMachineIds, sameStrictJsonValue);
     // Filters consume names, not Machine runtime/presence. Select the canonical
     // display strings so those publications cannot invalidate every chart's drill.
-    const machineNames = useAllMachines(React.useCallback(machines => {
+    const machines = useActiveMachineNameInventory(referencedMachineIds.length > 0);
+    const machineNames = React.useMemo(() => {
         // Before inventory names any choices, there is nothing to disambiguate.
         if (referencedMachineIds.length === 0) return {};
         const listed = new Set(machines.map(machine => machine.id));
         return Object.fromEntries(resolveMachineDisplayNames([...machines,
             ...referencedMachineIds.filter(id => !listed.has(id)).map(id => ({ id, absence: 'unlisted' as const }))]));
-    }, [referencedMachineIds]));
+    }, [machines, referencedMachineIds]);
     // Only opened checkout facts can supply a baseline Machine to project titles.
     const projectMachineNames = useUsageProjectChoiceMachineNames(!sessionScoped && Boolean(projectFacts?.size));
     const retained = React.useRef<Readonly<{ setScope: typeof setScope; filters: readonly UsageWidgetPageFilter[] }> | null>(null);
