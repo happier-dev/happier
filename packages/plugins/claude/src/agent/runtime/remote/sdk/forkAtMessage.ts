@@ -45,8 +45,8 @@ export async function forkClaudeSdkSessionAtMessage(input: Readonly<{
     };
     const outcome = await new Promise<ClaudeForkAtMessageWorkerOutcome>(resolveOutcome => {
         try {
-            // File-backed private entry in both source and packaged plugin hosts.
-            const packageRequire = typeof require === 'function' ? require : createRequire(import.meta.url);
+            // ESM bundles may share a require shim rooted in another chunk.
+            const packageRequire = import.meta.url ? createRequire(import.meta.url) : require;
             const worker = new Worker(packageRequire.resolve('#claude-fork-at-message-worker'), {
                 env: { CLAUDE_CONFIG_DIR: configDir }, workerData,
             });

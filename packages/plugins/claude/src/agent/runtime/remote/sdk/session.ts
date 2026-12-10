@@ -1952,7 +1952,7 @@ export function createClaudeAgentSdkTurnOperations(
     ): void {
         const file = completion.readFileCheckpoint();
         const providerCheckpoint = file
-            ? { kind: 'claude_sdk_user_message_id', userMessageId: file.userMessageId,
+            ? { kind: 'claude_sdk_user_message_id' as const, userMessageId: file.userMessageId,
                 ...(assistantMessageId ? { assistantMessageId } : {}) }
             : assistantMessageId;
         if (!turnId || !providerCheckpoint) return;

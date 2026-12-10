@@ -6,6 +6,10 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "imports": {
+    "#claude-fork-at-message": {
+      "happier-source": "./src/agent/runtime/remote/sdk/forkAtMessage.ts",
+      "default": "./dist/agent/runtime/remote/sdk/forkAtMessage.js"
+    },
     "#claude-fork-at-message-worker": {
       "happier-source": "./src/agent/runtime/remote/sdk/forkAtMessageWorker.ts",
       "default": "./dist/agent/runtime/remote/sdk/forkAtMessageWorker.js"
