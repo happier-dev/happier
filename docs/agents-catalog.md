@@ -1246,12 +1246,13 @@ Gemini pre-session probes receive the host's native `CI=1` control to suppress O
 cached authentication remains usable, while missing authentication reports discovery unavailable.
 
 In development source, the OpenCode V2 native catalog client waits for the selected project's
-plugin activation through `GET /api/integration` before reading commands or skills. The released
-2.0.15 and 2.0.20 integration-list handlers await activation; command and skill readers alone can
-return a cold, empty registry. Pre-session discovery, existing-session catalogs, refresh, and legacy
-skill lookup use that same client owner. Discovery creates no Happier session and sends no native
-prompt or inference request; readiness failures propagate instead of publishing an unverified empty
-catalog. OpenCode V1 retains its direct native catalog reads.
+plugin inventory through `GET /api/plugin` before reading models, commands, or skills. OpenCode
+can return empty catalogs while activating a cold location. The client follows the activation
+wait used by the OpenCode V2 CLI, then reads the native catalog for that location. Startup model
+reconciliation, pre-session discovery, existing-session catalogs, refresh, and legacy skill lookup
+use the same client. Discovery creates no Happier session and sends no native prompt or inference
+request. OpenCode V1 retains its direct native catalog reads.
+[OpenCode V2 CLI activation wait](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/cli/src/services/plugin-startup.ts)
 
 The current development Copilot plugin probes `copilot --acp` through that host-owned JSON-RPC
 client, passing the host-selected working directory to `session/new`. It projects observed effort

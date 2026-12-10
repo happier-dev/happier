@@ -31,9 +31,9 @@ function fixture(options: Readonly<{ generation?: string; version?: string; vers
           const route = new URL(request.pathAndQuery, 'http://opencode.invalid');
           const v2 = route.pathname.startsWith('/api/');
           if (v2) expect(route.searchParams.get('location[directory]')).toBe(context.cwd);
-          if (route.pathname === '/api/integration') {
+          if (route.pathname === '/api/plugin') {
             ready = true;
-            return { ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' }, body: new Response(JSON.stringify({ data: [] })).body };
+            return { ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' }, body: new Response(JSON.stringify({ data: [{ id: 'models-dev' }] })).body };
           }
           if (options.failSkills && route.pathname.endsWith('/skill')) throw new Error('skill transport failed');
           if (route.pathname === '/agent' || route.pathname === '/api/agent') {

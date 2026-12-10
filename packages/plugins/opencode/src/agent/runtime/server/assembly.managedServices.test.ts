@@ -358,6 +358,9 @@ describe('OpenCode server managed-service assembly', () => {
           } });
           return { ok: true, status: 200, headers: { 'content-type': 'text/event-stream' }, body };
         }
+        if (path === '/api/plugin') {
+          return { ok: true, status: 200, headers: {}, body: new Response(JSON.stringify({ data: [{ id: 'models-dev' }] })).body };
+        }
         const failed = (unavailable && path === '/api/model') || (agentUnavailable && path === '/api/agent');
         const response = path === '/api/session'
           ? { data: { id: 'oc-catalog' } }
@@ -451,6 +454,7 @@ describe('OpenCode server managed-service assembly', () => {
         const data = path === '/api/session' ? { id: 'oc-selection' }
           : path === '/api/session/oc-selection' ? { id: 'oc-selection', ...savedSelection }
           : path === '/api/session/oc-selection/prompt' ? { id: 'oc-selection-input' }
+          : path === '/api/plugin' ? [{ id: 'models-dev' }]
           : path === '/api/provider' ? [{ id: 'openai' }]
           : path === '/api/model' ? [
             { ...model, name: 'Luna', variants: [{ id: 'medium' }, { id: 'high' }] },
@@ -523,6 +527,8 @@ describe('OpenCode server managed-service assembly', () => {
         if (path.endsWith('/agent') && input.method === 'POST' && !rejected) nativeAgent = (body as { agent: string }).agent;
         const response = path === '/api/session'
           ? { data: { id: 'oc-session-zero-turn' } }
+          : path === '/api/plugin'
+            ? { data: [{ id: 'models-dev' }] }
           : path === '/api/provider'
             ? { data: [{ id: 'openai' }] }
             : path === '/api/model'

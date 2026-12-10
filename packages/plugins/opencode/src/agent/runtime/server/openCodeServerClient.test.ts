@@ -49,6 +49,7 @@ describe('OpenCode public model and delivery configuration', () => {
         status: 'active', capabilities: { input: ['text'] } }));
       if (path === '/provider') return createJsonResponse({ all: [{ id: 'example',
         models: Object.fromEntries(models.map(model => [model.id, model])) }], connected: ['example'], default: {} });
+      if (path === '/api/plugin') return createJsonResponse({ data: [{ id: 'models-dev' }] });
       if (path === '/api/provider') return createJsonResponse({ data: [{ id: 'example' }] });
       if (path === '/api/model') return createJsonResponse({ data: models });
       if (path.endsWith('/config')) return createJsonResponse({ model: 'example/first' });
@@ -616,7 +617,9 @@ describe('createOpenCodeServerClient', () => {
 
   it.each(['v1', 'v2'] as const)('rejects malformed %s provider/model inventories but accepts empty', async (dialect) => {
     let payload: unknown = {};
-    const request: ManagedServiceHandle['request'] = async () => createJsonResponse(payload);
+    const request: ManagedServiceHandle['request'] = async ({ pathAndQuery }) => createJsonResponse(
+      pathAndQuery.split('?')[0] === '/api/plugin' ? { data: [{ id: 'models-dev' }] } : payload,
+    );
     const client = createClient({ request, dialect });
     await expect(client.providersList()).rejects.toThrow(/provider inventory/i);
     payload = dialect === 'v1' ? { all: [{}] } : { data: [{}] };
@@ -903,10 +906,10 @@ describe('createOpenCodeServerClient', () => {
     let ready = false;
     const request = vi.fn<ManagedServiceHandle['request']>(async (input) => {
       requests.push(input);
-      if (input.pathAndQuery.startsWith('/api/integration?')) {
-        expect(input.pathAndQuery).toBe('/api/integration?location%5Bdirectory%5D=%2Fother');
+      if (input.pathAndQuery.startsWith('/api/plugin?')) {
+        expect(input.pathAndQuery).toBe('/api/plugin?location%5Bdirectory%5D=%2Fother');
         ready = true;
-        return createJsonResponse({ data: [] });
+        return createJsonResponse({ data: [{ id: 'commands' }] });
       }
       return createJsonResponse(dialect === 'v2' ? { data: ready ? commands : [] } : commands);
     });
@@ -1894,10 +1897,10 @@ describe('createOpenCodeServerClient (OpenCode V2 beta dialect)', () => {
     let skills = [{ name: 'review', location: '/repo/.opencode/skills/review', content: '' }];
     const request = vi.fn<ManagedServiceHandle['request']>(async (input) => {
       requests.push(input);
-      if (input.pathAndQuery.startsWith('/api/integration?')) {
-        expect(input.pathAndQuery).toBe('/api/integration?location%5Bdirectory%5D=%2Frepo');
+      if (input.pathAndQuery.startsWith('/api/plugin?')) {
+        expect(input.pathAndQuery).toBe('/api/plugin?location%5Bdirectory%5D=%2Frepo');
         ready = true;
-        return createJsonResponse({ data: [] });
+        return createJsonResponse({ data: [{ id: 'skills' }] });
       }
       return createJsonResponse({ location: { directory: '/repo' }, data: ready ? skills : [] });
     });
@@ -1917,11 +1920,37 @@ describe('createOpenCodeServerClient (OpenCode V2 beta dialect)', () => {
     const requests: ManagedServiceRequest[] = [];
     const client = createClient({ directory: '/repo', dialect: 'v2', request: async (input) => {
       requests.push(input);
-      return input.pathAndQuery.startsWith('/api/integration?')
+      return input.pathAndQuery.startsWith('/api/plugin?')
         ? createErrorResponse(503, 'Service Unavailable') : createJsonResponse({ data: [] });
     } });
     await expect(client.appSkills({ directory: '/repo' })).rejects.toMatchObject({ status: 503 });
     expect(requests.some((request) => request.pathAndQuery.startsWith('/api/skill?'))).toBe(false);
+  });
+
+  it('loads the Zen model on the first inventory read of a cold V2 location', async () => {
+    let pluginReads = 0;
+    const request: ManagedServiceHandle['request'] = async ({ pathAndQuery }) => {
+      const url = new URL(pathAndQuery, 'http://127.0.0.1');
+      expect(url.searchParams.get('location[directory]')).toBe('/repo');
+      switch (url.pathname) {
+        case '/api/plugin':
+          pluginReads += 1;
+          return createJsonResponse({ data: pluginReads > 1 ? [{ id: 'models-dev' }] : [] });
+        case '/api/provider':
+          return createJsonResponse({ data: pluginReads > 1 ? [{ id: 'opencode' }] : [] });
+        case '/api/model':
+          return createJsonResponse({ data: pluginReads > 1 ? [
+            { id: 'big-pickle', providerID: 'opencode', name: 'Big Pickle', status: 'active' },
+          ] : [] });
+        default:
+          throw new Error(`Unexpected OpenCode route: ${url.pathname}`);
+      }
+    };
+    const client = createClient({ request, directory: '/repo', dialect: 'v2' });
+
+    await expect(client.providersList()).resolves.toMatchObject([{ id: 'opencode', models: {
+      'big-pickle': { id: 'big-pickle', providerID: 'opencode' },
+    } }]);
   });
 
   it('combines the separate V2 provider and model inventories into one provider list', async () => {
@@ -1959,6 +1988,7 @@ describe('createOpenCodeServerClient (OpenCode V2 beta dialect)', () => {
       },
     ]);
     expect(requests.map((entry) => entry.pathAndQuery)).toEqual([
+      '/api/plugin?location%5Bdirectory%5D=%2Frepo',
       '/api/provider?location%5Bdirectory%5D=%2Frepo',
       '/api/model?location%5Bdirectory%5D=%2Frepo',
     ]);
