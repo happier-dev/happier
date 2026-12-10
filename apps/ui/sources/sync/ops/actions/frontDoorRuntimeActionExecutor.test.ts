@@ -306,6 +306,57 @@ describe('composed UI Action front-door adapters', () => {
         expect(transport).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { operation: 'replay', kind: 'requeued', confirm: true },
+        { operation: 'discard', kind: 'discarded', confirm: true },
+        { operation: 'replay', kind: 'requeued', confirm: false },
+    ] as const)('settles mounted Webhook $operation with the native confirmation (accepted=$confirm)', async ({ operation, kind, confirm }) => {
+        const serverId = await homes.addHome({ name: 'Webhook Home', serverUrl: 'https://webhook-recovery.test',
+            serverIdentityId: 'webhook-recovery', accountId: 'alice' });
+        const path = `/v1/plugins/webhooks/deliveries/${operation}`;
+        const input = { deliveryId: 'delivery-1', expectedRevision: 3 };
+        homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 0 }) });
+        homes.answer(serverId, '/v1/account/entity-rows/profiles/transfer', { body: { status: 'absent' } });
+        homes.answer(serverId, '/v2/account/settings/history', { body: { snapshots: [] } });
+        homes.answer(serverId, `POST ${path}`, { body: { kind, revision: 4 } });
+        await import('@/components/approvals/ActionConfirmationReview');
+        const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
+        const { createPluginWebhookAdministrationHttpClient } = await import('@/sync/api/plugins/webhooks/endpointActions');
+        const hook = await renderHook(() => useMountedActionExecution({
+            serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'alice',
+        }));
+        await vi.waitFor(() => expect(hook.getCurrent().ready).toBe(true));
+        const client = createPluginWebhookAdministrationHttpClient({ executeAction: hook.getCurrent().executeValue });
+        let answer: ((confirmed: boolean) => void) | undefined;
+        publicLinkModal.show.mockImplementation(config => {
+            answer = (config as { props?: { onAnswer?: (confirmed: boolean) => void } }).props?.onAnswer;
+            return 'webhook-confirmation';
+        });
+        try {
+            const pending = operation === 'replay' ? client.replayDelivery(input) : client.discardDelivery(input);
+            const settlement = pending.then(value => ({ value }), error => ({ error }));
+            await vi.waitFor(() => {
+                expect(publicLinkModal.show).toHaveBeenCalledTimes(1);
+                expect(answer).toBeDefined();
+            }, { timeout: 7000 });
+            expect(publicLinkModal.show).toHaveBeenCalledWith(expect.objectContaining({
+                chrome: expect.objectContaining({ testID: 'actions.confirmation-review.modal' }),
+                props: expect.objectContaining({ actionId: `plugin.webhook.delivery.${operation}`, actionArgs: input }),
+            }));
+            expect(homes.requestsFor(path)).toHaveLength(0);
+            expect(homes.artifacts(serverId).list()).toHaveLength(0);
+            await act(async () => { answer!(confirm); await settlement; });
+            expect(await settlement).toMatchObject(confirm ? { value: { kind, revision: 4 } }
+                : { error: { code: 'approval_canceled' } });
+            expect(homes.requestsFor(path)).toEqual(confirm ? [expect.objectContaining({ input })] : []);
+            expect(homes.artifacts(serverId).list()).toHaveLength(0);
+        } finally {
+            answer?.(false);
+            hook.getCurrent().cancel();
+            await hook.unmount();
+        }
+    });
+
     it.each(['ui', 'scoped', 'mounted'] as const)('executes a confirmed present-user delete through %s while the Agent caller still asks through the real policy', async bridge => {
         const serverId = await homes.addHome({ name: 'MCP', serverUrl: 'https://confirmed-mcp.test',
             serverIdentityId: 'confirmed-mcp', accountId: 'alice' });
