@@ -118,7 +118,7 @@ describe('the release caption on Home', () => {
     expect(screen.findByTestId('atmosphere.credit')).not.toBeNull();
     await screen.pressByTestIdAsync('atmosphere.credit');
     await screen.pressByTestIdAsync('atmosphere.caption.backdrop');
-    expect(screen.findByTestId('look-popover')).not.toBeNull();
+    await vi.waitFor(() => expect(screen.findByTestId('look-popover')).not.toBeNull());
     await screen.unmount();
   });
 
@@ -184,7 +184,7 @@ describe('the release caption on Home', () => {
 
     await screen.pressByTestIdAsync('atmosphere.credit');
     await screen.pressByTestIdAsync('atmosphere.caption.backdrop');
-    expect(screen.findByTestId('look-popover')).not.toBeNull();
+    await vi.waitFor(() => expect(screen.findByTestId('look-popover')).not.toBeNull());
     expect(screen.findByTestId('atmosphere.caption.whats-new')).toBeNull();
   });
 
@@ -203,6 +203,6 @@ describe('the release caption on Home', () => {
     expect(screen.getTextContent()).toContain(photo.credit.author);
     expect(screen.findByTestId('atmosphere.caption.whats-new')).toBeNull();
     await screen.pressByTestIdAsync('atmosphere.caption.backdrop');
-    expect(screen.findByTestId('look-popover')).not.toBeNull();
+    await vi.waitFor(() => expect(screen.findByTestId('look-popover')).not.toBeNull());
   });
 });
