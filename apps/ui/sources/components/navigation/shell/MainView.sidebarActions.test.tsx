@@ -181,7 +181,8 @@ vi.mock('@/components/sessions/shell/ExternalSessionsEmptyState', () => ({
 }));
 
 vi.mock('@/components/sessions/shell/SessionsListPaneContent', () => ({
-    SessionsListPaneContent: 'SessionsListPaneContent',
+    SessionsListPaneContent: ({ leading, ...props }: React.ComponentProps<typeof import('@/components/sessions/shell/SessionsListPaneContent').SessionsListPaneContent>) =>
+        React.createElement('SessionsListPaneContent', props, leading),
 }));
 
 vi.mock('@/components/navigation/Header', async (importOriginal) => ({
