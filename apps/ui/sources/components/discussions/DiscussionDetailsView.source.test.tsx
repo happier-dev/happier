@@ -108,8 +108,11 @@ it.each(['readable', 'deferred', 'alias', 'foreign_home', 'archived', 'missing',
         expect(screen.findHostByTestId('session-discussion-header')).not.toBeNull();
         return;
     }
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.collaboration.discussion.participants.invitedOnly')));
     try {
+    // The roster is acquired when Participants opens, independently of the source Session read.
+    await screen.pressByTestIdAsync('discussion-participants-toggle');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.collaboration.discussion.participants.invitedOnly')));
+    await screen.pressByTestIdAsync('discussion-participants-done');
     await vi.waitFor(() => expect(homes.requests.some(request => new URL(request.path, serverUrl).pathname === `/v2/sessions/${sourceId}`)).toBe(true));
     await entered.promise;
     if (mode === 'deferred') {
