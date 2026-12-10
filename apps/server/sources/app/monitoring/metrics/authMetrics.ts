@@ -1,6 +1,13 @@
 import { Counter, Histogram } from "prom-client";
 
-import { getOrCreateMetric, register } from "./registry";
+import {
+    bindFastCounterLabels,
+    bindFastHistogramLabels,
+    getOrCreateMetric,
+    register,
+    type FastCounterHandle,
+    type FastHistogramHandle,
+} from "./registry";
 
 type LoginEligibilityCacheName = "positive_result" | "inflight";
 type LoginEligibilityCacheResult = "hit" | "miss";
@@ -22,14 +29,37 @@ export const authLoginEligibilityStageDurationHistogram = getOrCreateMetric("aut
     registers: [register],
 }));
 
+const loginEligibilityCacheHandles: Readonly<Record<LoginEligibilityCacheName, Readonly<Record<LoginEligibilityCacheResult, FastCounterHandle>>>> = {
+    positive_result: {
+        hit: bindFastCounterLabels(authLoginEligibilityCacheCounter, { cache: "positive_result", result: "hit" }),
+        miss: bindFastCounterLabels(authLoginEligibilityCacheCounter, { cache: "positive_result", result: "miss" }),
+    },
+    inflight: {
+        hit: bindFastCounterLabels(authLoginEligibilityCacheCounter, { cache: "inflight", result: "hit" }),
+        miss: bindFastCounterLabels(authLoginEligibilityCacheCounter, { cache: "inflight", result: "miss" }),
+    },
+};
+
+const loginEligibilityStageHandles: Readonly<Record<LoginEligibilityStage, Readonly<Record<LoginEligibilityStageResult, FastHistogramHandle>>>> = {
+    account_lookup: {
+        ok: bindFastHistogramLabels(authLoginEligibilityStageDurationHistogram, { stage: "account_lookup", result: "ok" }),
+        error: bindFastHistogramLabels(authLoginEligibilityStageDurationHistogram, { stage: "account_lookup", result: "error" }),
+    },
+    provider_checks: {
+        ok: bindFastHistogramLabels(authLoginEligibilityStageDurationHistogram, { stage: "provider_checks", result: "ok" }),
+        error: bindFastHistogramLabels(authLoginEligibilityStageDurationHistogram, { stage: "provider_checks", result: "error" }),
+    },
+    total: {
+        ok: bindFastHistogramLabels(authLoginEligibilityStageDurationHistogram, { stage: "total", result: "ok" }),
+        error: bindFastHistogramLabels(authLoginEligibilityStageDurationHistogram, { stage: "total", result: "error" }),
+    },
+};
+
 export function recordLoginEligibilityCache(params: Readonly<{
     cache: LoginEligibilityCacheName;
     result: LoginEligibilityCacheResult;
 }>): void {
-    authLoginEligibilityCacheCounter.inc({
-        cache: params.cache,
-        result: params.result,
-    });
+    loginEligibilityCacheHandles[params.cache][params.result].inc();
 }
 
 export function observeLoginEligibilityStage(params: Readonly<{
@@ -37,11 +67,5 @@ export function observeLoginEligibilityStage(params: Readonly<{
     result: LoginEligibilityStageResult;
     durationMs: number;
 }>): void {
-    authLoginEligibilityStageDurationHistogram.observe(
-        {
-            stage: params.stage,
-            result: params.result,
-        },
-        params.durationMs / 1000,
-    );
+    loginEligibilityStageHandles[params.stage][params.result].observe(params.durationMs / 1000);
 }

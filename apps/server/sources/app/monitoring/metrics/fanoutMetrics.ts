@@ -1,6 +1,13 @@
 import { Counter, Histogram } from "prom-client";
 
-import { getOrCreateMetric, register } from "./registry";
+import {
+    bindFastCounterLabels,
+    bindFastHistogramLabels,
+    getOrCreateMetric,
+    register,
+    type FastCounterHandle,
+    type FastHistogramHandle,
+} from "./registry";
 import type { SocketRoomEventName } from "@/app/events/socketRoomEmitter";
 
 export const eventFanoutEmitsCounter = getOrCreateMetric("event_fanout_emits_total", () => new Counter({
@@ -35,52 +42,108 @@ export const eventFanoutDropsCounter = getOrCreateMetric("event_fanout_drops_tot
 
 const MAX_CACHED_FANOUT_HANDLES = 512;
 
-const fanoutEmitCounterHandles = new Map<string, ReturnType<typeof eventFanoutEmitsCounter.labels>>();
-const fanoutTargetCountHandles = new Map<string, ReturnType<typeof eventFanoutTargetCountHistogram.labels>>();
-const fanoutPayloadBytesHandles = new Map<string, ReturnType<typeof eventFanoutPayloadBytesHistogram.labels>>();
-const fanoutDropCounterHandles = new Map<string, ReturnType<typeof eventFanoutDropsCounter.labels>>();
+type DispatchMode = "room" | "local";
+type TargetKind = "room" | "connection";
+type DropReason = "io_unavailable" | "no_connections" | "no_matching_connections";
 
-function getFanoutEmitCounterHandle(eventName: SocketRoomEventName, filterType: string, dispatchMode: "room" | "local") {
-    const key = `${eventName}\0${filterType}\0${dispatchMode}`;
-    let handle = fanoutEmitCounterHandles.get(key);
-    if (handle === undefined) {
-        handle = eventFanoutEmitsCounter.labels(eventName, filterType, dispatchMode);
-        if (fanoutEmitCounterHandles.size < MAX_CACHED_FANOUT_HANDLES) {
-            fanoutEmitCounterHandles.set(key, handle);
+type CachedEmitTupleHandles = {
+    readonly emitCounter: FastCounterHandle;
+    targetRoom?: FastHistogramHandle;
+    targetConnection?: FastHistogramHandle;
+    readonly payloadBytesByType: Map<string, FastHistogramHandle>;
+};
+
+let emitTupleCount = 0;
+let payloadBytesHandleCount = 0;
+let dropHandleCount = 0;
+const emitTuplesByEvent = new Map<string, Map<string, { room?: CachedEmitTupleHandles; local?: CachedEmitTupleHandles }>>();
+const dropHandlesByEvent = new Map<string, Partial<Record<DropReason, FastCounterHandle>>>();
+
+function getFanoutEmitTupleHandles(
+    eventName: SocketRoomEventName,
+    filterType: string,
+    dispatchMode: DispatchMode,
+): CachedEmitTupleHandles {
+    let byFilter = emitTuplesByEvent.get(eventName);
+    let byMode = byFilter?.get(filterType);
+    let tuple = dispatchMode === "room" ? byMode?.room : byMode?.local;
+    if (tuple !== undefined) return tuple;
+
+    tuple = {
+        emitCounter: bindFastCounterLabels(eventFanoutEmitsCounter, {
+            event_name: eventName,
+            filter_type: filterType,
+            dispatch_mode: dispatchMode,
+        }),
+        payloadBytesByType: new Map(),
+    };
+    if (emitTupleCount < MAX_CACHED_FANOUT_HANDLES) {
+        if (byFilter === undefined) {
+            byFilter = new Map();
+            emitTuplesByEvent.set(eventName, byFilter);
         }
+        if (byMode === undefined) {
+            byMode = {};
+            byFilter.set(filterType, byMode);
+        }
+        if (dispatchMode === "room") byMode.room = tuple;
+        else byMode.local = tuple;
+        emitTupleCount += 1;
     }
-    return handle;
+    return tuple;
 }
 
 function getFanoutTargetCountHandle(
+    tuple: CachedEmitTupleHandles,
     eventName: SocketRoomEventName,
     filterType: string,
-    dispatchMode: "room" | "local",
-    targetKind: "room" | "connection",
-) {
-    const key = `${eventName}\0${filterType}\0${dispatchMode}\0${targetKind}`;
-    let handle = fanoutTargetCountHandles.get(key);
-    if (handle === undefined) {
-        handle = eventFanoutTargetCountHistogram.labels(eventName, filterType, dispatchMode, targetKind);
-        if (fanoutTargetCountHandles.size < MAX_CACHED_FANOUT_HANDLES) {
-            fanoutTargetCountHandles.set(key, handle);
+    dispatchMode: DispatchMode,
+    targetKind: TargetKind,
+): FastHistogramHandle {
+    if (targetKind === "room") {
+        let handle = tuple.targetRoom;
+        if (handle === undefined) {
+            handle = bindFastHistogramLabels(eventFanoutTargetCountHistogram, {
+                event_name: eventName,
+                filter_type: filterType,
+                dispatch_mode: dispatchMode,
+                target_kind: "room",
+            });
+            tuple.targetRoom = handle;
         }
+        return handle;
+    }
+    let handle = tuple.targetConnection;
+    if (handle === undefined) {
+        handle = bindFastHistogramLabels(eventFanoutTargetCountHistogram, {
+            event_name: eventName,
+            filter_type: filterType,
+            dispatch_mode: dispatchMode,
+            target_kind: "connection",
+        });
+        tuple.targetConnection = handle;
     }
     return handle;
 }
 
 function getFanoutPayloadBytesHandle(
+    tuple: CachedEmitTupleHandles,
     eventName: SocketRoomEventName,
     filterType: string,
-    dispatchMode: "room" | "local",
+    dispatchMode: DispatchMode,
     payloadType: string,
-) {
-    const key = `${eventName}\0${filterType}\0${dispatchMode}\0${payloadType}`;
-    let handle = fanoutPayloadBytesHandles.get(key);
+): FastHistogramHandle {
+    let handle = tuple.payloadBytesByType.get(payloadType);
     if (handle === undefined) {
-        handle = eventFanoutPayloadBytesHistogram.labels(eventName, filterType, dispatchMode, payloadType);
-        if (fanoutPayloadBytesHandles.size < MAX_CACHED_FANOUT_HANDLES) {
-            fanoutPayloadBytesHandles.set(key, handle);
+        handle = bindFastHistogramLabels(eventFanoutPayloadBytesHistogram, {
+            event_name: eventName,
+            filter_type: filterType,
+            dispatch_mode: dispatchMode,
+            payload_type: payloadType,
+        });
+        if (payloadBytesHandleCount < MAX_CACHED_FANOUT_HANDLES) {
+            tuple.payloadBytesByType.set(payloadType, handle);
+            payloadBytesHandleCount += 1;
         }
     }
     return handle;
@@ -88,14 +151,22 @@ function getFanoutPayloadBytesHandle(
 
 function getFanoutDropCounterHandle(
     eventName: SocketRoomEventName,
-    reason: "io_unavailable" | "no_connections" | "no_matching_connections",
-) {
-    const key = `${eventName}\0${reason}`;
-    let handle = fanoutDropCounterHandles.get(key);
+    reason: DropReason,
+): FastCounterHandle {
+    let byReason = dropHandlesByEvent.get(eventName);
+    let handle = byReason?.[reason];
     if (handle === undefined) {
-        handle = eventFanoutDropsCounter.labels(eventName, reason);
-        if (fanoutDropCounterHandles.size < MAX_CACHED_FANOUT_HANDLES) {
-            fanoutDropCounterHandles.set(key, handle);
+        handle = bindFastCounterLabels(eventFanoutDropsCounter, {
+            event_name: eventName,
+            reason,
+        });
+        if (dropHandleCount < MAX_CACHED_FANOUT_HANDLES) {
+            if (byReason === undefined) {
+                byReason = {};
+                dropHandlesByEvent.set(eventName, byReason);
+            }
+            byReason[reason] = handle;
+            dropHandleCount += 1;
         }
     }
     return handle;
@@ -104,18 +175,19 @@ function getFanoutDropCounterHandle(
 export function recordEventFanoutEmit(params: Readonly<{
     eventName: SocketRoomEventName;
     filterType: string;
-    dispatchMode: "room" | "local";
-    targetKind: "room" | "connection";
+    dispatchMode: DispatchMode;
+    targetKind: TargetKind;
     targetCount: number;
     payloadType?: string;
     payloadBytes?: number;
 }>): void {
-    getFanoutEmitCounterHandle(params.eventName, params.filterType, params.dispatchMode).inc();
-    getFanoutTargetCountHandle(params.eventName, params.filterType, params.dispatchMode, params.targetKind).observe(
+    const tuple = getFanoutEmitTupleHandles(params.eventName, params.filterType, params.dispatchMode);
+    tuple.emitCounter.inc();
+    getFanoutTargetCountHandle(tuple, params.eventName, params.filterType, params.dispatchMode, params.targetKind).observe(
         params.targetCount > 0 ? params.targetCount : 0,
     );
     if (params.payloadType && typeof params.payloadBytes === "number") {
-        getFanoutPayloadBytesHandle(params.eventName, params.filterType, params.dispatchMode, params.payloadType).observe(
+        getFanoutPayloadBytesHandle(tuple, params.eventName, params.filterType, params.dispatchMode, params.payloadType).observe(
             params.payloadBytes > 0 ? params.payloadBytes : 0,
         );
     }
@@ -123,7 +195,7 @@ export function recordEventFanoutEmit(params: Readonly<{
 
 export function recordEventFanoutDrop(params: Readonly<{
     eventName: SocketRoomEventName;
-    reason: "io_unavailable" | "no_connections" | "no_matching_connections";
+    reason: DropReason;
 }>): void {
     getFanoutDropCounterHandle(params.eventName, params.reason).inc();
 }

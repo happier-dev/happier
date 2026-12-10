@@ -8,19 +8,21 @@ function isThenable(value: unknown): value is Thenable {
     return typeof value === "object" && value !== null && typeof (value as Thenable).then === "function";
 }
 
-async function awaitObservedRedisResult<T>(
-    pending: Promise<T> | Thenable<T>,
+function observePendingRedisPromise<T>(
+    pending: Promise<T>,
     observer: RedisCommandObserver,
     startedAt: number,
 ): Promise<T> {
-    try {
-        const resolved = await (pending instanceof Promise ? pending : Promise.resolve(pending as PromiseLike<T>));
-        observer.ok(Date.now() - startedAt);
-        return resolved;
-    } catch (error) {
-        observer.error(Date.now() - startedAt, error);
-        throw error;
-    }
+    return pending.then(
+        (resolved) => {
+            observer.ok(Date.now() - startedAt);
+            return resolved;
+        },
+        (error: unknown) => {
+            observer.error(Date.now() - startedAt, error);
+            throw error;
+        },
+    );
 }
 
 export function instrumentRedisClient<TClient extends object>(client: TClient): TClient {
@@ -39,25 +41,54 @@ export function instrumentRedisClient<TClient extends object>(client: TClient): 
 
             const observer = createRedisCommandObserver(String(property));
             const fn = value as (...args: unknown[]) => unknown;
-            const wrapped = function wrappedRedisMethod(a0?: unknown, a1?: unknown, a2?: unknown) {
+            const wrapped = function wrappedRedisMethod(
+                a0?: unknown,
+                a1?: unknown,
+                a2?: unknown,
+                a3?: unknown,
+                a4?: unknown,
+                a5?: unknown,
+                a6?: unknown,
+            ) {
                 const startedAt = Date.now();
                 const argCount = arguments.length;
 
                 try {
                     let result: unknown;
-                    if (argCount === 1) {
-                        result = fn.call(target, a0);
-                    } else if (argCount === 2) {
-                        result = fn.call(target, a0, a1);
-                    } else if (argCount === 0) {
-                        result = fn.call(target);
-                    } else if (argCount === 3) {
-                        result = fn.call(target, a0, a1, a2);
-                    } else {
-                        result = fn.apply(target, arguments as unknown as unknown[]);
+                    switch (argCount) {
+                        case 0:
+                            result = fn.call(target);
+                            break;
+                        case 1:
+                            result = fn.call(target, a0);
+                            break;
+                        case 2:
+                            result = fn.call(target, a0, a1);
+                            break;
+                        case 3:
+                            result = fn.call(target, a0, a1, a2);
+                            break;
+                        case 4:
+                            result = fn.call(target, a0, a1, a2, a3);
+                            break;
+                        case 5:
+                            result = fn.call(target, a0, a1, a2, a3, a4);
+                            break;
+                        case 6:
+                            result = fn.call(target, a0, a1, a2, a3, a4, a5);
+                            break;
+                        case 7:
+                            result = fn.call(target, a0, a1, a2, a3, a4, a5, a6);
+                            break;
+                        default:
+                            result = fn.apply(target, arguments as unknown as unknown[]);
+                            break;
                     }
-                    if (result instanceof Promise || isThenable(result)) {
-                        return awaitObservedRedisResult(result, observer, startedAt);
+                    if (result instanceof Promise) {
+                        return observePendingRedisPromise(result, observer, startedAt);
+                    }
+                    if (isThenable(result)) {
+                        return observePendingRedisPromise(Promise.resolve(result as PromiseLike<unknown>), observer, startedAt);
                     }
                     observer.ok(Date.now() - startedAt);
                     return result;

@@ -10,6 +10,12 @@ import {
     trackRuntimeHttpRequest,
 } from "@/app/monitoring/metrics/index";
 import {
+    bindFastCounterLabels,
+    bindFastHistogramLabels,
+    type FastCounterHandle,
+    type FastHistogramHandle,
+} from "@/app/monitoring/metrics/registry";
+import {
     createHealthyMonitoringResponse,
     createShuttingDownMonitoringResponse,
     type DatabaseReadinessProbe,
@@ -50,10 +56,10 @@ const COMMON_HTTP_STATUS_STRINGS: Readonly<Record<number, string>> = Object.free
 });
 
 type CachedHttpMetricHandles = Readonly<{
-    baseCounter: ReturnType<typeof httpRequestsCounter.labels>;
-    baseHistogram: ReturnType<typeof httpRequestDurationHistogram.labels>;
-    hotCounter: ReturnType<typeof httpHotEndpointRequestsCounter.labels> | null;
-    hotHistogram: ReturnType<typeof httpHotEndpointRequestDurationHistogram.labels> | null;
+    baseCounter: FastCounterHandle;
+    baseHistogram: FastHistogramHandle;
+    hotCounter: FastCounterHandle | null;
+    hotHistogram: FastHistogramHandle | null;
 }>;
 
 // Bounded by finite registered Fastify route templates × HTTP methods × status codes
@@ -81,11 +87,11 @@ function getCachedHttpMetricHandles(method: string, route: string, statusCode: n
         }
     }
     const baseLabels = { method, route, status };
-    const baseCounter = httpRequestsCounter.labels(baseLabels);
-    const baseHistogram = httpRequestDurationHistogram.labels(baseLabels);
+    const baseCounter = bindFastCounterLabels(httpRequestsCounter, baseLabels);
+    const baseHistogram = bindFastHistogramLabels(httpRequestDurationHistogram, baseLabels);
     const hotLabels = family ? { family, method, route, status } : null;
-    const hotCounter = hotLabels ? httpHotEndpointRequestsCounter.labels(hotLabels) : null;
-    const hotHistogram = hotLabels ? httpHotEndpointRequestDurationHistogram.labels(hotLabels) : null;
+    const hotCounter = hotLabels ? bindFastCounterLabels(httpHotEndpointRequestsCounter, hotLabels) : null;
+    const hotHistogram = hotLabels ? bindFastHistogramLabels(httpHotEndpointRequestDurationHistogram, hotLabels) : null;
     const entry: CachedHttpMetricHandles = {
         baseCounter,
         baseHistogram,

@@ -1,6 +1,6 @@
 import { Gauge, Histogram } from "prom-client";
 
-import { getOrCreateMetric, register } from "./registry";
+import { getOrCreateMetric, optimizeZeroLabelHistogram, register } from "./registry";
 
 /**
  * Database driver metrics. Prisma 7 removed `$metrics`, so the storage owner reports the
@@ -56,10 +56,10 @@ export const databasePoolBusyGauge = poolGauge(
 export const databaseQueriesWaitingGauge = poolGauge(
     "prisma_client_queries_wait", "Queries waiting for a database connection", (stats) => stats.waiting);
 
-export const databaseQueryDurationHistogram = getOrCreateMetric("prisma_datasource_queries_duration_histogram_ms", () => new Histogram({
+export const databaseQueryDurationHistogram = optimizeZeroLabelHistogram(getOrCreateMetric("prisma_datasource_queries_duration_histogram_ms", () => new Histogram({
     name: "prisma_datasource_queries_duration_histogram_ms",
     help: "Duration of SQL statements sent to the database, in milliseconds",
     // Prisma 6's bucket boundaries, so existing quantile panels keep their resolution.
     buckets: [0, 1, 5, 10, 50, 100, 500, 1000, 5000, 50000],
     registers: [register],
-}));
+})));

@@ -41,7 +41,7 @@ export class LRUSet<T> {
         
         if (existingNode) {
             // Move to front (most recently used)
-            this.moveToFront(existingNode);
+            if (existingNode !== this.head) this.moveToFront(existingNode);
             return;
         }
 
@@ -68,7 +68,7 @@ export class LRUSet<T> {
     has(value: T): boolean {
         const node = this.map.get(value);
         if (node) {
-            this.moveToFront(node);
+            if (node !== this.head) this.moveToFront(node);
             return true;
         }
         return false;
@@ -125,7 +125,7 @@ class TtlNode<K, V> {
 export class LRUTtlMap<K, V> {
     private readonly maxSize: number;
     private readonly ttlMs: number | null;
-    private readonly now: NowFn;
+    private readonly customNow: NowFn | null;
     private readonly map = new Map<K, TtlNode<K, V>>();
     /** Most recently accessed node. */
     private head: TtlNode<K, V> | null = null;
@@ -139,7 +139,7 @@ export class LRUTtlMap<K, V> {
         }
         this.maxSize = maxSize;
         this.ttlMs = typeof ttlMs === "number" && Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : null;
-        this.now = now ?? Date.now;
+        this.customNow = now ?? null;
     }
 
     get size(): number {
@@ -215,7 +215,7 @@ export class LRUTtlMap<K, V> {
 
     pruneExpired(): void {
         if (this.ttlMs === null || this.tail === null) return;
-        this.pruneExpiredWithNow(this.now());
+        this.pruneExpiredWithNow(this.customNow === null ? Date.now() : this.customNow());
     }
 
     peekOldestAccessedAt(): number | null {
@@ -233,34 +233,37 @@ export class LRUTtlMap<K, V> {
 
     get(key: K): V | undefined {
         if (this.map.size === 0) return undefined;
-        if (this.ttlMs === null) {
+        const ttlMs = this.ttlMs;
+        if (ttlMs === null) {
             const node = this.map.get(key);
             if (!node) return undefined;
-            this.moveToHead(node);
+            if (node !== this.head) this.moveToHead(node);
             return node.value;
         }
-        const nowMs = this.now();
-        if (this.tail !== null && this.tail.lastAccessedAt <= nowMs - this.ttlMs) {
+        const nowMs = this.customNow === null ? Date.now() : this.customNow();
+        const tail = this.tail;
+        if (tail !== null && tail.lastAccessedAt <= nowMs - ttlMs) {
             this.pruneExpiredWithNow(nowMs);
         }
         const node = this.map.get(key);
         if (!node) return undefined;
         // Refresh LRU position + idle TTL window without hash-table delete/reinsert churn.
         node.lastAccessedAt = nowMs;
-        this.moveToHead(node);
+        if (node !== this.head) this.moveToHead(node);
         return node.value;
     }
 
     set(key: K, value: V): void {
-        const nowMs = this.now();
-        if (this.ttlMs !== null && this.tail !== null && this.tail.lastAccessedAt <= nowMs - this.ttlMs) {
+        const nowMs = this.customNow === null ? Date.now() : this.customNow();
+        const ttlMs = this.ttlMs;
+        if (ttlMs !== null && this.tail !== null && this.tail.lastAccessedAt <= nowMs - ttlMs) {
             this.pruneExpiredWithNow(nowMs);
         }
         const existing = this.map.get(key);
         if (existing !== undefined) {
             existing.value = value;
             existing.lastAccessedAt = nowMs;
-            this.moveToHead(existing);
+            if (existing !== this.head) this.moveToHead(existing);
             return;
         }
         const node = new TtlNode(key, value, nowMs);

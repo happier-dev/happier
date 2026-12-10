@@ -1,4 +1,4 @@
-import { decodeStoredSessionMessage, decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
+import { decodeSessionMessageContentFromStorage, decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Prisma } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
@@ -293,8 +293,11 @@ export async function readSessionMessagePage(input: Readonly<{
                 if (accessDecision.status !== "allowed") {
                     return { status: 404, body: { error: 'Session not found' } };
                 }
-                // Single pass capped at `limit`: skip normalizing and base64-decoding the discarded (limit + 1) overflow row.
-                const resultMessages: NonNullable<ReturnType<typeof decodeStoredSessionMessage<ReturnType<typeof normalizePostgresSessionMessageRawRow>>>>[] = [];
+                // Single pass capped at `limit`: normalize and decode directly into one row object
+                // (avoids 3 intermediate object allocations and rest-destructuring per message row).
+                const resultMessages: (ReturnType<typeof normalizePostgresSessionMessageRawRow> extends infer N
+                    ? Omit<N, "content" | "contentBytes"> & { content: PrismaJson.SessionMessageContent }
+                    : never)[] = [];
                 let hasMore = false;
                 for (let i = 0; i < rawRows.length; i += 1) {
                     const row = rawRows[i]!;
@@ -303,30 +306,57 @@ export async function readSessionMessagePage(input: Readonly<{
                         hasMore = true;
                         break;
                     }
-                    resultMessages.push(decodeStoredSessionMessage(normalizePostgresSessionMessageRawRow({
+                    const rawSeq = row.msg_seq!;
+                    const rawExpired = row.msg_toolOutputExpiredAfterDays;
+                    const rawCreatedAt = row.msg_createdAt!;
+                    const rawUpdatedAt = row.msg_updatedAt!;
+                    const rawSourceCreatedAt = row.msg_sourceCreatedAt;
+                    const rawSourceUpdatedAt = row.msg_sourceUpdatedAt;
+                    const rawContentBytes = row.msg_contentBytes;
+                    const normalizedBytes = rawContentBytes === null
+                        ? null
+                        : rawContentBytes instanceof Uint8Array
+                            ? (rawContentBytes as Uint8Array<ArrayBuffer>)
+                            : (new Uint8Array(rawContentBytes) as Uint8Array<ArrayBuffer>);
+                    const decodedContent = decodeSessionMessageContentFromStorage({
+                        content: row.msg_content!,
+                        contentBytes: normalizedBytes,
+                    });
+                    resultMessages.push({
                         id: row.msg_id,
                         sessionId: row.msg_sessionId!,
-                        seq: row.msg_seq!,
+                        seq: typeof rawSeq === "number" ? rawSeq : Number(rawSeq),
                         localId: row.msg_localId,
                         sidechainId: row.msg_sidechainId,
                         messageRole: row.msg_messageRole,
-                        contentBytes: row.msg_contentBytes,
-                        content: row.msg_content!,
-                        toolOutputExpiredAfterDays: row.msg_toolOutputExpiredAfterDays,
+                        content: decodedContent,
+                        toolOutputExpiredAfterDays: rawExpired === null
+                            ? null
+                            : typeof rawExpired === "number"
+                                ? rawExpired
+                                : Number(rawExpired),
                         deliveryResolution: row.msg_deliveryResolution,
                         acceptedTurnKind: row.msg_acceptedTurnKind,
                         acceptedTurnId: row.msg_acceptedTurnId,
                         turnStartWitnessId: row.msg_turnStartWitnessId,
-                        createdAt: row.msg_createdAt!,
-                        updatedAt: row.msg_updatedAt!,
-                        sourceCreatedAt: row.msg_sourceCreatedAt,
-                        sourceUpdatedAt: row.msg_sourceUpdatedAt,
+                        createdAt: rawCreatedAt instanceof Date ? rawCreatedAt : new Date(rawCreatedAt),
+                        updatedAt: rawUpdatedAt instanceof Date ? rawUpdatedAt : new Date(rawUpdatedAt),
+                        sourceCreatedAt: rawSourceCreatedAt === null
+                            ? null
+                            : rawSourceCreatedAt instanceof Date
+                                ? rawSourceCreatedAt
+                                : new Date(rawSourceCreatedAt),
+                        sourceUpdatedAt: rawSourceUpdatedAt === null
+                            ? null
+                            : rawSourceUpdatedAt instanceof Date
+                                ? rawSourceUpdatedAt
+                                : new Date(rawSourceUpdatedAt),
                         transcriptObservationProvenance: row.msg_transcriptObservationProvenance,
                         surfaceItemReference: row.msg_surfaceItemReference,
                         inputAdmissionReceipt: row.msg_inputAdmissionReceipt,
                         authorAccountId: row.msg_authorAccountId,
-                        hasToolOutput: Boolean(row.msg_hasToolOutput),
-                    })));
+                        hasToolOutput: row.msg_hasToolOutput === true,
+                    });
                 }
                 const availableToolOutputIds = sessionListPreviewProjection
                     ? undefined

@@ -14,6 +14,7 @@ import type { VerifiedAuthToken } from "@/app/auth/auth";
 // without re-reading HomeSettings every second; Home sign-in policy changes and
 // OIDC offboarding still invalidate immediately, and Account status/epoch stay uncached.
 const DEFAULT_LOGIN_ELIGIBILITY_CACHE_TTL_MS = 15_000;
+const LOGIN_ELIGIBILITY_OK: LoginEligibilityResult = Object.freeze({ ok: true });
 const DEFAULT_LOGIN_ELIGIBILITY_CACHE_MAX_ENTRIES = 20_000;
 
 let loginEligibilityPositiveCache: LRUTtlMap<string, true> | null = null;
@@ -201,7 +202,7 @@ export async function enforceLoginEligibility(params: {
             result: "ok",
             durationMs: Date.now() - startedAt,
         });
-        return { ok: true };
+        return LOGIN_ELIGIBILITY_OK;
     }
     recordLoginEligibilityCache({ cache: "positive_result", result: "miss" });
 

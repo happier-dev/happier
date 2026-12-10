@@ -1,6 +1,13 @@
 import { Counter, Histogram } from "prom-client";
 
-import { getOrCreateMetric, register } from "./registry";
+import {
+    bindFastCounterLabels,
+    bindFastHistogramLabels,
+    getOrCreateMetric,
+    register,
+    type FastCounterHandle,
+    type FastHistogramHandle,
+} from "./registry";
 
 type CreateSessionMessageStage = "access" | "persist" | "change_tracking" | "total";
 type CreateSessionMessageResult = "ok" | "error";
@@ -27,29 +34,27 @@ export const sessionMessageRoleMismatchCounter = getOrCreateMetric("session_mess
     registers: [register],
 }));
 
-type BoundHistogramHandle = ReturnType<typeof createSessionMessageDurationHistogram.labels>;
-
-const createSessionMessageStageHandles: Readonly<Record<CreateSessionMessageStage, Readonly<Record<CreateSessionMessageResult, BoundHistogramHandle>>>> = {
+const createSessionMessageStageHandles: Readonly<Record<CreateSessionMessageStage, Readonly<Record<CreateSessionMessageResult, FastHistogramHandle>>>> = {
     access: {
-        ok: createSessionMessageDurationHistogram.labels("access", "ok"),
-        error: createSessionMessageDurationHistogram.labels("access", "error"),
+        ok: bindFastHistogramLabels(createSessionMessageDurationHistogram, { stage: "access", result: "ok" }),
+        error: bindFastHistogramLabels(createSessionMessageDurationHistogram, { stage: "access", result: "error" }),
     },
     persist: {
-        ok: createSessionMessageDurationHistogram.labels("persist", "ok"),
-        error: createSessionMessageDurationHistogram.labels("persist", "error"),
+        ok: bindFastHistogramLabels(createSessionMessageDurationHistogram, { stage: "persist", result: "ok" }),
+        error: bindFastHistogramLabels(createSessionMessageDurationHistogram, { stage: "persist", result: "error" }),
     },
     change_tracking: {
-        ok: createSessionMessageDurationHistogram.labels("change_tracking", "ok"),
-        error: createSessionMessageDurationHistogram.labels("change_tracking", "error"),
+        ok: bindFastHistogramLabels(createSessionMessageDurationHistogram, { stage: "change_tracking", result: "ok" }),
+        error: bindFastHistogramLabels(createSessionMessageDurationHistogram, { stage: "change_tracking", result: "error" }),
     },
     total: {
-        ok: createSessionMessageDurationHistogram.labels("total", "ok"),
-        error: createSessionMessageDurationHistogram.labels("total", "error"),
+        ok: bindFastHistogramLabels(createSessionMessageDurationHistogram, { stage: "total", result: "ok" }),
+        error: bindFastHistogramLabels(createSessionMessageDurationHistogram, { stage: "total", result: "error" }),
     },
 };
 
 const MAX_CACHED_RETRY_PROVIDER_HANDLES = 32;
-const databaseTransactionRetryHandles = new Map<string, ReturnType<typeof databaseTransactionRetriesCounter.labels>>();
+const databaseTransactionRetryHandles = new Map<string, FastCounterHandle>();
 
 export function observeCreateSessionMessageStage(params: Readonly<{
     stage: CreateSessionMessageStage;
@@ -62,7 +67,7 @@ export function observeCreateSessionMessageStage(params: Readonly<{
 export function recordDatabaseTransactionRetry(provider: string): void {
     let handle = databaseTransactionRetryHandles.get(provider);
     if (handle === undefined) {
-        handle = databaseTransactionRetriesCounter.labels(provider);
+        handle = bindFastCounterLabels(databaseTransactionRetriesCounter, { provider });
         if (databaseTransactionRetryHandles.size < MAX_CACHED_RETRY_PROVIDER_HANDLES) {
             databaseTransactionRetryHandles.set(provider, handle);
         }

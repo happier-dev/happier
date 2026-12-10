@@ -698,11 +698,97 @@ export function orderAsDeclared<T extends object>(schema: object, value: T): T {
 const FAST_RESPONSE_INVALID = Symbol('fast-response-invalid');
 type FastResponseValidator = (value: unknown) => unknown;
 
+type FastFieldKind =
+    | 0 // generic validator function
+    | 1 // any string (no length bounds)
+    | 2 // finite number (no bounds)
+    | 3 // boolean
+    | 4 // unknown/any (identity)
+    | 5; // nullable any string
+
 type CompiledResponseField = Readonly<{
     key: string;
     optional: boolean;
+    kind: FastFieldKind;
     validate: FastResponseValidator;
 }>;
+
+function classifyFastFieldKind(schema: object): FastFieldKind {
+    const def = readDefinition(schema);
+    if (!def) return 0;
+    const type = def.type;
+    const hasChecks = Array.isArray(def.checks) && def.checks.length > 0;
+    if (type === 'optional' || type === 'readonly') {
+        if (hasChecks || def.innerType === null || typeof def.innerType !== 'object') return 0;
+        return classifyFastFieldKind(def.innerType);
+    }
+    if (type === 'string' && !hasChecks) return 1;
+    if (type === 'number' && !hasChecks) return 2;
+    if (type === 'boolean' && !hasChecks) return 3;
+    if ((type === 'unknown' || type === 'any') && !hasChecks) return 4;
+    if (type === 'nullable' && !hasChecks && def.innerType !== null && typeof def.innerType === 'object') {
+        const innerDef = readDefinition(def.innerType);
+        if (innerDef && innerDef.type === 'string' && !(Array.isArray(innerDef.checks) && innerDef.checks.length > 0)) {
+            return 5;
+        }
+    }
+    return 0;
+}
+
+function tryExtractObjectDiscriminator(
+    options: readonly unknown[],
+): Readonly<{ key: string; armValues: readonly (string | number | boolean | null)[] }> | null {
+    if (options.length < 2) return null;
+    const first = options[0];
+    if (first === null || typeof first !== 'object') return null;
+    const firstDef = readDefinition(first);
+    if (!firstDef || firstDef.type !== 'object' || firstDef.shape === null || typeof firstDef.shape !== 'object') {
+        return null;
+    }
+    const firstShape = firstDef.shape as Record<string, unknown>;
+    const candidateKeys = Object.keys(firstShape);
+    for (let k = 0; k < candidateKeys.length; k += 1) {
+        const key = candidateKeys[k]!;
+        const armValues: (string | number | boolean | null)[] = [];
+        const seen = new Set<string | number | boolean | null>();
+        let valid = true;
+        for (let i = 0; i < options.length; i += 1) {
+            const opt = options[i];
+            if (opt === null || typeof opt !== 'object') { valid = false; break; }
+            const optDef = readDefinition(opt);
+            if (!optDef || optDef.type !== 'object' || optDef.shape === null || typeof optDef.shape !== 'object') {
+                valid = false;
+                break;
+            }
+            const field = (optDef.shape as Record<string, unknown>)[key];
+            if (field === null || typeof field !== 'object') { valid = false; break; }
+            const fieldDef = readDefinition(field);
+            if (
+                !fieldDef
+                || fieldDef.type !== 'literal'
+                || (Array.isArray(fieldDef.checks) && fieldDef.checks.length > 0)
+                || !Array.isArray(fieldDef.values)
+                || fieldDef.values.length !== 1
+            ) {
+                valid = false;
+                break;
+            }
+            const lit = fieldDef.values[0];
+            if (
+                (lit !== null && typeof lit !== 'string' && typeof lit !== 'number' && typeof lit !== 'boolean')
+                || (typeof lit === 'number' && Number.isNaN(lit))
+                || seen.has(lit)
+            ) {
+                valid = false;
+                break;
+            }
+            seen.add(lit);
+            armValues.push(lit);
+        }
+        if (valid) return { key, armValues };
+    }
+    return null;
+}
 
 function extractSimpleLengthBounds(def: Record<string, unknown>): { min: number; max: number } | null {
     const checks = def.checks;
@@ -834,6 +920,86 @@ function tryCompileFastResponseValidator(schema: object, depth = 0): FastRespons
         return (v) => (v === undefined ? undefined : FAST_RESPONSE_INVALID);
     }
 
+    if (type === 'unknown' || type === 'any') {
+        if (hasChecks) return null;
+        return (v) => v;
+    }
+
+    if (type === 'never') {
+        if (hasChecks) return null;
+        return () => FAST_RESPONSE_INVALID;
+    }
+
+    if (type === 'lazy') {
+        if (hasChecks || typeof def.getter !== 'function') return null;
+        const getter = def.getter as () => unknown;
+        const target = getter();
+        if (target === null || typeof target !== 'object') return null;
+        return tryCompileFastResponseValidator(target, depth + 1);
+    }
+
+    if (type === 'record') {
+        if (hasChecks || def.keyType === null || typeof def.keyType !== 'object' || def.valueType === null || typeof def.valueType !== 'object') {
+            return null;
+        }
+        const keyValidator = tryCompileFastResponseValidator(def.keyType, depth + 1);
+        const valueValidator = tryCompileFastResponseValidator(def.valueType, depth + 1);
+        if (keyValidator === null || valueValidator === null) return null;
+        return (v) => {
+            if (v === null || typeof v !== 'object' || Array.isArray(v)) return FAST_RESPONSE_INVALID;
+            if (!isSafeFlatObjectPrototype(Object.getPrototypeOf(v))) return FAST_RESPONSE_INVALID;
+            const record = v as Record<string, unknown>;
+            let out: Record<string, unknown> | undefined;
+            for (const key in record) {
+                if (keyValidator(key) === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                const raw = record[key];
+                const validated = valueValidator(raw);
+                if (validated === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                if (validated !== raw) {
+                    if (out === undefined) out = { ...record };
+                    out[key] = validated;
+                }
+            }
+            return out ?? record;
+        };
+    }
+
+    if (type === 'union') {
+        if (hasChecks || !Array.isArray(def.options) || def.options.length === 0 || def.options.length > 16) {
+            return null;
+        }
+        const options = def.options as unknown[];
+        const armValidators: FastResponseValidator[] = new Array(options.length);
+        for (let i = 0; i < options.length; i += 1) {
+            const opt = options[i];
+            if (opt === null || typeof opt !== 'object') return null;
+            const compiled = tryCompileFastResponseValidator(opt, depth + 1);
+            if (compiled === null) return null;
+            armValidators[i] = compiled;
+        }
+        const disc = tryExtractObjectDiscriminator(options);
+        if (disc !== null) {
+            const discKey = disc.key;
+            const byTag = new Map<unknown, FastResponseValidator>();
+            for (let i = 0; i < armValidators.length; i += 1) {
+                byTag.set(disc.armValues[i]!, armValidators[i]!);
+            }
+            return (v) => {
+                if (v === null || typeof v !== 'object' || Array.isArray(v)) return FAST_RESPONSE_INVALID;
+                const arm = byTag.get((v as Record<string, unknown>)[discKey]);
+                return arm !== undefined ? arm(v) : FAST_RESPONSE_INVALID;
+            };
+        }
+        const armCount = armValidators.length;
+        return (v) => {
+            for (let i = 0; i < armCount; i += 1) {
+                const validated = armValidators[i]!(v);
+                if (validated !== FAST_RESPONSE_INVALID) return validated;
+            }
+            return FAST_RESPONSE_INVALID;
+        };
+    }
+
     if (type === 'literal') {
         if (hasChecks || !Array.isArray(def.values) || def.values.length === 0) return null;
         const literals = def.values as unknown[];
@@ -941,8 +1107,9 @@ function tryCompileFastResponseValidator(schema: object, depth = 0): FastRespons
             const optional = fieldDef.type === 'optional';
             const validate = tryCompileFastResponseValidator(fieldSchema, depth + 1);
             if (validate === null) return null;
+            const kind = classifyFastFieldKind(fieldSchema);
             keyIndices[key] = i;
-            fields[i] = { key, optional, validate };
+            fields[i] = { key, optional, kind, validate };
         }
         return (v) => {
             if (v === null || typeof v !== 'object' || Array.isArray(v)) return FAST_RESPONSE_INVALID;
@@ -973,18 +1140,36 @@ function tryCompileFastResponseValidator(schema: object, depth = 0): FastRespons
                 const raw = record[field.key];
                 if (raw === undefined) {
                     if (!field.optional) return FAST_RESPONSE_INVALID;
-                    if (field.key in record && out !== undefined) {
+                    if (out !== undefined && Object.hasOwn(record, field.key)) {
                         out[field.key] = undefined;
                     }
                     continue;
                 }
-                const validated = field.validate(raw);
-                if (validated === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                let validated: unknown;
+                const kind = field.kind;
+                if (kind === 1) {
+                    if (typeof raw !== 'string') return FAST_RESPONSE_INVALID;
+                    validated = raw;
+                } else if (kind === 2) {
+                    if (typeof raw !== 'number' || !Number.isFinite(raw)) return FAST_RESPONSE_INVALID;
+                    validated = raw;
+                } else if (kind === 3) {
+                    if (typeof raw !== 'boolean') return FAST_RESPONSE_INVALID;
+                    validated = raw;
+                } else if (kind === 4) {
+                    validated = raw;
+                } else if (kind === 5) {
+                    if (raw !== null && typeof raw !== 'string') return FAST_RESPONSE_INVALID;
+                    validated = raw;
+                } else {
+                    validated = field.validate(raw);
+                    if (validated === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                }
                 if (validated !== raw && out === undefined) {
                     out = {};
                     for (let j = 0; j < i; j += 1) {
                         const prevKey = fields[j]!.key;
-                        if (prevKey in record) out[prevKey] = record[prevKey];
+                        if (Object.hasOwn(record, prevKey)) out[prevKey] = record[prevKey];
                     }
                 }
                 if (out !== undefined) {

@@ -1,6 +1,6 @@
 import { Counter, Histogram } from "prom-client";
 
-import { getOrCreateMetric, register } from "./registry";
+import { bindFastCounterLabels, bindFastHistogramLabels, getOrCreateMetric, register } from "./registry";
 
 type RedisFailureReason = "connection" | "timeout" | "unknown";
 
@@ -58,13 +58,13 @@ export function createRedisCommandObserver(command: string): RedisCommandObserve
     const cached = commandObserverCache.get(command);
     if (cached !== undefined) return cached;
 
-    const okCounter = redisCommandsCounter.labels(command, "ok");
-    const errorCounter = redisCommandsCounter.labels(command, "error");
-    const okDuration = redisCommandDurationHistogram.labels(command, "ok");
-    const errorDuration = redisCommandDurationHistogram.labels(command, "error");
-    const connectionFailureCounter = redisCommandFailuresCounter.labels(command, "connection");
-    const timeoutFailureCounter = redisCommandFailuresCounter.labels(command, "timeout");
-    const unknownFailureCounter = redisCommandFailuresCounter.labels(command, "unknown");
+    const okCounter = bindFastCounterLabels(redisCommandsCounter, { command, result: "ok" });
+    const errorCounter = bindFastCounterLabels(redisCommandsCounter, { command, result: "error" });
+    const okDuration = bindFastHistogramLabels(redisCommandDurationHistogram, { command, result: "ok" });
+    const errorDuration = bindFastHistogramLabels(redisCommandDurationHistogram, { command, result: "error" });
+    const connectionFailureCounter = bindFastCounterLabels(redisCommandFailuresCounter, { command, reason: "connection" });
+    const timeoutFailureCounter = bindFastCounterLabels(redisCommandFailuresCounter, { command, reason: "timeout" });
+    const unknownFailureCounter = bindFastCounterLabels(redisCommandFailuresCounter, { command, reason: "unknown" });
 
     const observer: RedisCommandObserver = {
         ok(durationMs: number): void {

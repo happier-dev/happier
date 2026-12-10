@@ -151,8 +151,18 @@ export function projectSessionDisplayForRecipient(params: Readonly<{
         metadataVersion: session.metadataVersion,
         metadataLayoutVersion: session.metadataLayoutVersion,
     };
-    const sharedProjection: Record<string, unknown> = { ...stored };
-    delete sharedProjection.owner;
+    const storedRecord = stored as Record<string, unknown>;
+    let sharedProjection: Record<string, unknown>;
+    if ("owner" in storedRecord) {
+        sharedProjection = {};
+        for (const key in storedRecord) {
+            if (key !== "owner" && Object.hasOwn(storedRecord, key)) {
+                sharedProjection[key] = storedRecord[key];
+            }
+        }
+    } else {
+        sharedProjection = storedRecord;
+    }
     const shared = validateSessionDisplayProjectionV1({ ...context, projection: sharedProjection });
     if (!shared.ok) return undefined;
     const isOwner = recipient.type !== 'shared' && recipient.accountId === session.accountId;
@@ -306,38 +316,43 @@ export function projectSessionMetadataForRecipient(params: Readonly<{
     recipient: SessionMetadataRecipientAuthority;
     onDocumentProjection?: (descriptor: ReturnType<typeof projectSessionMetadataDocumentDescriptorForRecipient>) => void;
 }>): SessionMetadataRecipientProjection {
-    const { session, recipient } = params;
-    const descriptor = projectSessionMetadataDocumentDescriptorForRecipient(params);
+    const { session, recipient, onDocumentProjection } = params;
     const isOwner =
         recipient.type !== "shared"
         && recipient.accountId === session.accountId;
-    const agentState = projectSessionAgentStateForAccount(session, isOwner ? recipient.accountId : null);
     const metadataLayoutVersion = session.metadataLayoutVersion ?? 0;
 
     if (metadataLayoutVersion === 0) {
         if (
-            session.ownerMetadata !== null
-            && session.ownerMetadata !== undefined
+            !isOwner
+            || (session.ownerMetadata !== null && session.ownerMetadata !== undefined)
         ) {
             throw new SessionMetadataPrivacyUpgradeRequiredError();
         }
-        if (!isOwner) {
-            throw new SessionMetadataPrivacyUpgradeRequiredError();
+        if (onDocumentProjection !== undefined) {
+            onDocumentProjection(projectSessionMetadataDocumentDescriptorForRecipient(params));
         }
-
-        params.onDocumentProjection?.(descriptor);
         return {
             metadata: session.metadata,
             metadataVersion: session.metadataVersion,
             metadataLayoutVersion: 0,
-            agentState,
+            agentState: session.agentState,
             agentStateVersion: session.agentStateVersion,
         };
     }
 
-    if (metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1) {
+    if (metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1 || recipient.type === "legacy_owner") {
         throw new SessionMetadataPrivacyUpgradeRequiredError();
     }
+    const ownerAccountMode = recipient.type === "owner"
+        ? recipient.accountMode
+        : recipient.ownerAccountMode;
+    if (ownerAccountMode === undefined) {
+        throw new SessionMetadataPrivacyUpgradeRequiredError();
+    }
+    const displayProjectionV1 = session.displayProjectionV1
+        ? projectSessionDisplayForRecipient(params)
+        : undefined;
     if (session.encryptionMode === "plain") {
         let sharedMetadata: unknown;
         try {
@@ -349,16 +364,6 @@ export function projectSessionMetadataForRecipient(params: Readonly<{
             throw new SessionMetadataPrivacyUpgradeRequiredError();
         }
     }
-
-    if (recipient.type === "legacy_owner") {
-        throw new SessionMetadataPrivacyUpgradeRequiredError();
-    }
-    const ownerAccountMode = recipient.type === "owner"
-        ? recipient.accountMode
-        : recipient.ownerAccountMode;
-    if (ownerAccountMode === undefined) {
-        throw new SessionMetadataPrivacyUpgradeRequiredError();
-    }
     const validatedOwnerMetadata = assertSessionOwnerMetadataCurrentness({
         metadataLayoutVersion, ownerMetadata: session.ownerMetadata ?? null,
         accountMode: ownerAccountMode, isOwner,
@@ -367,36 +372,48 @@ export function projectSessionMetadataForRecipient(params: Readonly<{
     const botPausedAt = session.botPausedAt === undefined
         ? undefined
         : session.botPausedAt === null ? null : Number(session.botPausedAt);
-    params.onDocumentProjection?.(descriptor);
+    if (onDocumentProjection !== undefined) {
+        onDocumentProjection({
+            ...(displayProjectionV1 ? { displayProjectionV1 } : {}),
+            documents: "omitted" as const,
+            metadataAudience: isOwner ? "owner" as const : "shared" as const,
+            agentStateDocument: isOwner ? "omitted" as const : "redacted" as const,
+            metadataLayoutVersion,
+            metadataVersion: session.metadataVersion,
+            agentStateVersion: session.agentStateVersion,
+        });
+    }
     if (isOwner) {
         if (recipient.type !== "owner") {
             throw new SessionMetadataPrivacyUpgradeRequiredError();
         }
-        return {
+        const out: Record<string, unknown> = {
             metadata: session.metadata,
             metadataVersion: session.metadataVersion,
             metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
             ownerMetadata: validatedOwnerMetadata,
-            ...(descriptor.displayProjectionV1 ? { displayProjectionV1: descriptor.displayProjectionV1 } : {}),
-            ...(session.projectKey !== undefined ? { projectKey: session.projectKey } : {}),
-            ...(session.workspaceId !== undefined ? { workspaceId: session.workspaceId } : {}),
-            ...(botPausedAt !== undefined ? { botPausedAt } : {}),
-            agentState,
-            agentStateVersion: session.agentStateVersion,
         };
+        if (displayProjectionV1) out.displayProjectionV1 = displayProjectionV1;
+        if (session.projectKey !== undefined) out.projectKey = session.projectKey;
+        if (session.workspaceId !== undefined) out.workspaceId = session.workspaceId;
+        if (botPausedAt !== undefined) out.botPausedAt = botPausedAt;
+        out.agentState = session.agentState;
+        out.agentStateVersion = session.agentStateVersion;
+        return out as SessionMetadataRecipientProjectionV1;
     }
 
-    return {
+    const out: Record<string, unknown> = {
         metadata: session.metadata,
         metadataVersion: session.metadataVersion,
         metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
-        ...(session.projectKey !== undefined ? { projectKey: session.projectKey } : {}),
-        ...(session.workspaceId !== undefined ? { workspaceId: session.workspaceId } : {}),
-        ...(botPausedAt !== undefined ? { botPausedAt } : {}),
-        agentState: null,
-        ...(descriptor.displayProjectionV1 ? { displayProjectionV1: descriptor.displayProjectionV1 } : {}),
-        agentStateVersion: session.agentStateVersion,
     };
+    if (session.projectKey !== undefined) out.projectKey = session.projectKey;
+    if (session.workspaceId !== undefined) out.workspaceId = session.workspaceId;
+    if (botPausedAt !== undefined) out.botPausedAt = botPausedAt;
+    out.agentState = null;
+    if (displayProjectionV1) out.displayProjectionV1 = displayProjectionV1;
+    out.agentStateVersion = session.agentStateVersion;
+    return out as SessionMetadataRecipientProjectionV1;
 }
 
 export function isSessionMetadataPrivacyUpgradeRequiredError(
