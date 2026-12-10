@@ -178,19 +178,14 @@ async function withCountedLoginSheet(
     }
 }
 
-it('uses the invoking Machine for pending sign-in recovery without starting authentication', async () => {
+it('opens an Account token form without contacting the invoking Machine', async () => {
     await withCountedLoginSheet(({ scope, service, target }) => ({ scope, service, initialMachineTarget: target, intent: 'link' }),
-        async ({ screen, nativeCommands, modal, result, target }) => {
-            await vi.waitFor(() => expect(screen.findByTestId('connected-service-setup:method:manual'),
-                JSON.stringify({ nativeCommands, text: screen.getTextContent() })).not.toBeNull());
-            await vi.waitFor(() => expect(nativeCommands).toEqual([
-                expect.objectContaining({ machineId: target.machineId, operation: 'listPendingAttempts' }),
-            ]));
+        async ({ screen, nativeCommands, modal, result }) => {
+            await vi.waitFor(() => expect(screen.findByTestId('connected-service-setup:method:manual')).not.toBeNull());
+            expect(nativeCommands).toEqual([]);
             await screen.pressByTestIdAsync('connected-service-setup:method:manual');
             await vi.waitFor(() => expect(screen.findByTestId('connected-account-manual:token')).not.toBeNull());
-            expect(nativeCommands.filter(command => command.operation !== 'describeService'
-                && command.operation !== 'listPendingAttempts')).toEqual([]);
-            expect([...new Set(nativeCommands.map(command => command.machineId))]).toEqual([target.machineId]);
+            expect(nativeCommands).toEqual([]);
             modal.onRequestClose?.();
             await expect(result).resolves.toEqual({ kind: 'dismissed' });
         });
