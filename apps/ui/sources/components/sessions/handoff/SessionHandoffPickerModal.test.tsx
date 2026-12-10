@@ -26,6 +26,8 @@ const pathBrowserModuleLoadedMock = vi.fn();
 // This renderer has no DOM; the real modal host uses the shared platform boundary.
 vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('@/components/ui/popover', async (importOriginal) => createInlinePopoverModuleMock(importOriginal));
+// The native recycler is a platform boundary; the picker and its rows remain real.
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 const handoffCapabilityRpc = vi.fn();
 let activeServerIdState = '';
 
@@ -743,8 +745,9 @@ describe('SessionHandoffPickerModal', () => {
         expect(onResolve).toHaveBeenCalledWith({
             targetMachineId: 'machine_target',
             targetMachineLabel: 'Target machine',
-            // The names the sheet shows, for the progress dialog's route line.
-            sessionLabel: 'happier',
+            // The names the sheet shows, for the progress dialog's route line. A Session's name is the held row's
+            // Home-qualified title (this fixture's row is deliberately the home-relative '~'), not its path basename.
+            sessionLabel: '~',
             sourceMachineLabel: 'Source machine',
             targetPath: '/home/target/happier',
             stateTransfer: 'transfer',
@@ -1282,8 +1285,9 @@ describe('SessionHandoffPickerModal', () => {
         expect(onResolve).toHaveBeenCalledWith({
             targetMachineId: 'machine_target',
             targetMachineLabel: 'Target machine',
-            // The names the sheet shows, for the progress dialog's route line.
-            sessionLabel: 'happier',
+            // The names the sheet shows, for the progress dialog's route line. A Session's name is the held row's
+            // Home-qualified title (this fixture's row is deliberately the home-relative '~'), not its path basename.
+            sessionLabel: '~',
             sourceMachineLabel: 'Source machine',
             sourceRootPath: '~/projects/happier',
             targetSessionStorageMode: 'persisted',

@@ -34,9 +34,8 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 const modalState = vi.hoisted(() => ({ current: null as ReturnType<typeof createModalModuleMock> | null }));
 vi.mock('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons', Octicons: 'Octicons' }));
-vi.mock('react-native-safe-area-context', () => ({
-    initialWindowMetrics: null, useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
+vi.mock('react-native-safe-area-context', async () =>
+    (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock({ top: 0, bottom: 0, left: 0, right: 0 }));
 vi.mock('expo-router/build/react-navigation/native/index', () => ({
     ...createReactNavigationNativeMock(), useFocusEffect: () => {}, useIsFocused: () => true,
 }));
