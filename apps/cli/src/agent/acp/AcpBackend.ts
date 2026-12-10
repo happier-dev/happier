@@ -515,7 +515,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private supervised: SupervisedPluginProcess | null = null;
   private stderrArtifactPath: string | null = null;
   private recentStderrDiagnostics: string[] = [];
-  private lastProcessExitDetail: string | null = null;
+  private lastProcessExit: Readonly<{ code: number | null; signal: NodeJS.Signals | null }> | null = null;
   private readonly summarizeStderrForLogs = createAcpStderrLogSummarizer();
   private readonly sessionUpdateShapeLogger = createEventShapeLoggerForLog({ logger, scope: 'acp-backend' });
   private connection: AcpClientConnection | null = null;
@@ -847,8 +847,9 @@ export class AcpBackend implements CatalogAcpBackend {
 
   private buildStartupFailureDiagnosticSuffix(): string {
     const parts: string[] = [];
-    if (this.lastProcessExitDetail) {
-      parts.push(`process exit: ${this.lastProcessExitDetail}`);
+    if (this.lastProcessExit) {
+      const { code, signal } = this.lastProcessExit;
+      parts.push(signal ? `process exit: Signal: ${signal}` : `process exit: Exit code: ${code ?? 1}`);
     }
     if (this.recentStderrDiagnostics.length > 0) {
       parts.push(`recent stderr: ${this.recentStderrDiagnostics.join(' | ')}`);
@@ -858,6 +859,31 @@ export class AcpBackend implements CatalogAcpBackend {
     }
     if (parts.length === 0) return '';
     return ` (${parts.map(truncateStartupDiagnostic).join('; ')})`;
+  }
+
+  private projectStartupTransportFailure(error: unknown): unknown {
+    if (this.disposed || !(error instanceof Error) || error.name === 'AbortError'
+      || 'diagnostic' in error || 'failureCause' in error) {
+      return error;
+    }
+    // The holder records the native status before publishing transcript-credit completion.
+    const signal = this.process?.signalCode ?? this.lastProcessExit?.signal;
+    const exitCode = this.process?.exitCode ?? this.lastProcessExit?.code;
+    if (!isClosedNodeStreamWriteError(error)
+      && ('code' in error || !(this.connection?.signal.aborted || signal || exitCode != null))) {
+      return error;
+    }
+    const nativeOsError = /\(os error (\d+)\)/u.exec(this.recentStderrDiagnostics.join(' | '))?.[1];
+    const providerErrorCode = nativeOsError ? `os_error_${nativeOsError}` : signal ?? exitCode;
+    return Object.assign(new Error(AGENT_STARTUP_FAILURE_PREVIEWS.agent_startup_transport_failed, { cause: error }), {
+      code: 'agent_startup_transport_failed' as const,
+      failureCause: {
+        phase: 'client_start' as const,
+        failureReason: 'unclassified_provider_error' as const,
+        ...readNativeStartupFailureDetail(new Error(`${error.message}${this.buildStartupFailureDiagnosticSuffix()}`)),
+        ...(providerErrorCode == null ? {} : { providerErrorCode }),
+      },
+    });
   }
 
   private createStartupTimeoutError(operation: string, timeoutMs: number): Error {
@@ -1009,7 +1035,7 @@ export class AcpBackend implements CatalogAcpBackend {
       });
 
       this.recentStderrDiagnostics = [];
-      this.lastProcessExitDetail = null;
+      this.lastProcessExit = null;
       this.stderrArtifactPath = null;
 
       // Host-finalized Agent launches are held exactly like Exec Agent launches. A
@@ -1059,7 +1085,7 @@ export class AcpBackend implements CatalogAcpBackend {
           if (!this.disposed && (hasSignal || hasNonZeroCode || hasUnknownExit)) {
             logger.debug(`[AcpBackend] Process exited with code ${code}, signal ${signal}`);
             const detail = hasSignal ? `Signal: ${signal}` : `Exit code: ${typeof code === 'number' ? code : 1}`;
-            this.lastProcessExitDetail = detail;
+            this.lastProcessExit = { code, signal };
             this.failPendingResponseWait(new Error(detail));
             this.emit({ type: 'status', status: 'error', detail });
           }
@@ -1645,20 +1671,7 @@ export class AcpBackend implements CatalogAcpBackend {
     );
     // A native write can report the closed pipe before the ACP peer aborts.
     // Preserve explicit RPC/auth refusals and cancellation.
-    const nativeOsError = /\(os error (\d+)\)/u.exec(this.recentStderrDiagnostics.join(' | '))?.[1];
-    const failure = !this.disposed && error instanceof Error && error.name !== 'AbortError'
-      && (isClosedNodeStreamWriteError(error) || (this.connection?.signal.aborted && !('code' in error)))
-      ? Object.assign(new Error(AGENT_STARTUP_FAILURE_PREVIEWS.agent_startup_transport_failed, { cause: error }),
-        { code: 'agent_startup_transport_failed' as const,
-          // The closed connection loses the process's native refusal. Reuse the
-          // startup owner's sanitized stderr/exit projection before cleanup.
-          failureCause: { phase: 'client_start' as const, failureReason: 'unclassified_provider_error' as const,
-            ...readNativeStartupFailureDetail(new Error(`${error.message}${this.buildStartupFailureDiagnosticSuffix()}`)),
-            // Native OS errors are content-free evidence that survives the
-            // startup attestation's removal of private native prose.
-            ...(nativeOsError ? { providerErrorCode: `os_error_${nativeOsError}` } : {}) },
-        })
-      : error;
+    const failure = this.projectStartupTransportFailure(error);
     await this.cleanupInitializedProcessConnection({ graceMs: 250 });
     throw failure;
   }
@@ -1739,13 +1752,14 @@ export class AcpBackend implements CatalogAcpBackend {
         '[AcpBackend] Error starting session:',
         createAcpRequestFailureLogRecord({ operation: 'StartSession', error }),
       );
+      const failure = this.projectStartupTransportFailure(error);
       this.emit({ 
         type: 'status', 
         status: 'error', 
         detail: error instanceof Error ? error.message : String(error) 
       });
       await this.cleanupInitializedProcessConnection({ graceMs: 250 });
-      throw error;
+      throw failure;
     }
   }
 
@@ -1795,13 +1809,14 @@ export class AcpBackend implements CatalogAcpBackend {
         '[AcpBackend] Error loading session:',
         createAcpRequestFailureLogRecord({ operation: 'LoadSession', error }),
       );
+      const failure = this.projectStartupTransportFailure(error);
       this.emit({
         type: 'status',
         status: 'error',
         detail: error instanceof Error ? error.message : String(error)
       });
       await this.cleanupInitializedProcessConnection({ graceMs: 250 });
-      throw error;
+      throw failure;
     }
   }
 
@@ -1908,13 +1923,14 @@ export class AcpBackend implements CatalogAcpBackend {
         '[AcpBackend] Error forking session:',
         createAcpRequestFailureLogRecord({ operation: 'ForkSession', error }),
       );
+      const failure = this.projectStartupTransportFailure(error);
       this.emit({
         type: 'status',
         status: 'error',
         detail: error instanceof Error ? error.message : String(error),
       });
       await this.cleanupInitializedProcessConnection({ graceMs: 250 });
-      throw error;
+      throw failure;
     }
   }
 

@@ -6,6 +6,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { writeExecutableScript } from '@/capabilities/probes/agentModelsProbe.testkit';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
+import { readHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { createStablePluginExecService, issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
 import { assertStartupFailureThroughCli } from '@/session/services/createSpawnedSession.startupFailure.testkit';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createPublicAcpSession } from './createPublicAcpSession';
@@ -56,6 +58,65 @@ it('retains a non-ACP executable transport refusal in the public startup diagnos
       expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: refusal })).toMatchObject({
         code: 'agent_startup_transport_failed', source: 'agent_session_error', status: 'failed',
         failureCause: { phase: 'client_start' },
+      });
+    } finally { lifetime.abort(); publications.dispose(); }
+  });
+});
+
+it.skipIf(process.platform === 'win32')('carries the held native child signal when retained ACP Session open loses its process', async () => {
+  await withTempDir('acp-native-retained-open-exit-', async directory => {
+    const requestLog = join(directory, 'methods.log');
+    const script = writeAcpTestAgentScript({ dir: directory, fileName: 'retained-exit.mjs', source: `
+      import { createInterface } from 'node:readline';
+      import { appendFileSync } from 'node:fs';
+      for await (const line of createInterface({ input: process.stdin })) {
+        const request = JSON.parse(line);
+        if (request.id === undefined) continue;
+        appendFileSync(${JSON.stringify(requestLog)}, request.method + '\\n');
+        if (request.method === 'session/load') {
+          process.kill(process.pid, 'SIGKILL');
+          continue;
+        }
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id,
+          result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } }) + '\\n');
+      }
+    ` });
+    const lifetime = new AbortController();
+    const publications = createNativeAgentSessionPublications({ agentId: 'acp-start-canary', session: null,
+      signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted, supportsInFlightSteer: false });
+    const sessionId = 'c1234567890123456789012345';
+    const exec = createStablePluginExecService({
+      signal: lifetime.signal, isOccurrenceCurrent: () => !lifetime.signal.aborted,
+      prepareAgentNativeLaunch: async () => undefined,
+      resolveExecutable: async () => { throw new Error('Already resolved the native executable'); },
+      resolvePath: async () => directory,
+    });
+    try {
+      const refusal: unknown = await runAddedHostedSession({ environment: { ...process.env }, workingDirectory: directory, end() {} }, async () => {
+        readHostedSessionScope()!.sessionId = sessionId;
+        const session = await createPublicAcpSession({ kind: 'resume',
+          sessionId, providerSessionId: 'native-retained', cwd: directory }, {
+          transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'native-cli' }, args: [] },
+        }, {
+          pluginId: 'acme.start-canary', agentId: 'acp-start-canary', signal: lifetime.signal,
+          isCurrent: () => !lifetime.signal.aborted, exec,
+          nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec, undefined, undefined, undefined, 'primary'),
+          resolveHostLaunch: () => ({ command: process.execPath, args: [script], env: {}, unsetEnv: [], timeouts: {}, release() {} }),
+          systemTools: { resolve: async () => { throw new Error('Already resolved the native executable'); } },
+          interactions: { async request() { throw new Error('Unexpected ACP interaction'); } },
+          media: { async registerSourceRoot() { throw new Error('Unexpected ACP media'); } },
+          models: publications.services.models, modes: publications.services.modes,
+        });
+        await session.dispose();
+        throw new Error('Killed ACP process unexpectedly opened');
+      }).catch(error => error);
+      expect((await readFile(requestLog, 'utf8')).trim().split('\n')).toEqual(['initialize', 'session/load']);
+      const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error',
+        error: sanitizeNativeAgentSessionBoundaryError(refusal, true) });
+      expect(issue).toMatchObject({ code: 'agent_startup_transport_failed', source: 'agent_session_error', status: 'failed',
+        failureCause: { phase: 'client_start', providerErrorCode: 'SIGKILL' } });
+      expect(projectRuntimeIssueForServer(issue)).toMatchObject({
+        failureCause: { phase: 'client_start', providerErrorCode: 'SIGKILL' },
       });
     } finally { lifetime.abort(); publications.dispose(); }
   });
