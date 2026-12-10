@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readReanimatedFrameCallbacks, resetReanimatedFrameCallbacks } from '@/dev/testkit/mocks/reanimated';
@@ -146,7 +147,7 @@ describe('SessionListIdentity', () => {
             />,
         );
 
-        expect(screen.tree.root.findByType(SessionAgentCatalogIdentityIcon).props).toMatchObject({
+        expect(screen.findByType(SessionAgentCatalogIdentityIcon).props).toMatchObject({
             agentId: 'codex',
             machineId: 'machine-a',
             serverId: 'server-a',
@@ -170,7 +171,7 @@ describe('SessionListIdentity', () => {
         for (const session of [full, compact, restored]) {
             const screen = await renderScreen(<SessionListIdentity session={session} display="agentLogo"
                 serverId="home" color="currentColor" avatarSize={28} agentLogoSize={22} connected={true} />);
-            expect(screen.tree.root.findByType(SessionAgentCatalogIdentityIcon).props.agentId).toBe(expected ?? '');
+            expect(screen.findByType(SessionAgentCatalogIdentityIcon).props.agentId).toBe(expected ?? '');
             await screen.unmount();
         }
     });
@@ -188,7 +189,7 @@ describe('SessionListIdentity', () => {
 
         const both = await render('projectWithAgent', favicon);
         expect(both.tree.root.findByProps({ testID: 'identity-project-favicon' }).props.source).toEqual({ uri: favicon.uri });
-        const badge = both.tree.root.findByType(SessionAgentCatalogIdentityIcon).props;
+        const badge = both.findByType(SessionAgentCatalogIdentityIcon).props;
         expect(badge).toMatchObject({ agentId: 'codex', machineId: 'machine-a', serverId: 'server-a' });
         expect(badge.size).toBeLessThan(16);
         await both.unmount();
@@ -197,13 +198,23 @@ describe('SessionListIdentity', () => {
         const fallback = await render('projectWithAgent', null);
         expect(fallback.tree.root.findAllByProps({ testID: 'identity-project-favicon' })).toHaveLength(0);
         expect(fallback.tree.root.findAllByProps({ testID: 'identity-project-fallback' }).length).toBeGreaterThan(0);
-        expect(fallback.tree.root.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(1);
+        expect(fallback.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(1);
         await fallback.unmount();
+
+        // A column row's 14 px mark is one glyph (owner 2026-12-10): no badge cut out of it, the Project alone.
+        const column = await renderScreen(
+            <SessionListIdentity session={session} display="projectWithAgent" projectFavicon={favicon}
+                serverId="server-a" color="currentColor" avatarSize={28} agentLogoSize={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph}
+                connected={true} testID="identity" />,
+        );
+        expect(column.tree.root.findAllByProps({ testID: 'identity-project-favicon' }).length).toBeGreaterThan(0);
+        expect(column.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(0);
+        await column.unmount();
 
         // Project alone: the favicon leads and the Agent stays in accessible detail only.
         const project = await render('project', favicon);
         expect(project.tree.root.findAllByProps({ testID: 'identity-project-favicon' }).length).toBeGreaterThan(0);
-        expect(project.tree.root.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(0);
+        expect(project.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(0);
         await project.unmount();
     });
 
@@ -255,7 +266,7 @@ describe('SessionListIdentity', () => {
                 avatarSize={28} agentLogoSize={16} connected testID="identity" />,
                 { createNodeMock: node => node.type === 'canvas' ? { getContext: () => ({ putImageData() {} }) } : null });
             expect(screen.findByType(BotFace).props.size).toBe(16);
-            expect(screen.tree.root.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(0);
+            expect(screen.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(0);
             await screen.unmount();
         }
         vi.unstubAllGlobals();
@@ -286,7 +297,7 @@ describe('SessionListIdentity', () => {
         }
         // The Agent badge of a Project-led mark keeps its corner.
         const both = await render('projectWithAgent', true);
-        expect(both.tree.root.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(1);
+        expect(both.findAllByType(SessionAgentCatalogIdentityIcon)).toHaveLength(1);
         await both.unmount();
     });
 
@@ -305,7 +316,7 @@ describe('SessionListIdentity', () => {
             />,
         );
         const logoColor = (screen: Awaited<ReturnType<typeof render>>) =>
-            screen.tree.root.findByType(SessionAgentCatalogIdentityIcon).props.color;
+            screen.findByType(SessionAgentCatalogIdentityIcon).props.color;
 
         expect(logoColor(await render(createSessionFixture({ active: true }), true))).toBe(lightTheme.colors.text.secondary);
         expect(logoColor(await render(createSessionFixture({ active: false }), true))).toBe(lightTheme.colors.text.tertiary);
@@ -355,7 +366,7 @@ describe('SessionListIdentity', () => {
             />,
         );
 
-        expect(screen.tree.root.findByType(SessionAgentCatalogIdentityIcon).props).toMatchObject({
+        expect(screen.findByType(SessionAgentCatalogIdentityIcon).props).toMatchObject({
             agentId: '',
             machineId: 'machine-b',
             serverId: 'server-b',

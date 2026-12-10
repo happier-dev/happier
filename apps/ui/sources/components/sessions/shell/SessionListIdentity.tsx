@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { useUnistyles } from 'react-native-unistyles';
 import { ACCOUNT_SETTING_DEFINITIONS, SessionListIdentityDisplaySchema, type SessionListIdentityDisplay } from '@happier-dev/protocol/account/settings/accountSettings';
 
@@ -125,7 +126,11 @@ export const SessionListIdentity = React.memo(function SessionListIdentity(props
     }
 
     if (props.display === 'project' || props.display === 'projectWithAgent') {
-        const badge = props.display === 'projectWithAgent' ? (
+        // A column row's mark is one 14 px glyph (owner, 2026-12-10): a badge cut out of it would be a few pixels of
+        // noise that also overhangs the icon column, so a mark that small draws the Project alone. The Agent stays
+        // in the row's name and in every larger mark (the comfortable and detailed rows, previews).
+        const badgeFits = props.agentLogoSize > HAPPIER_COLLECTION_LIST_METRICS.rowGlyph;
+        const badge = props.display === 'projectWithAgent' && badgeFits ? (
             <SessionAgentCatalogIdentityIcon
                 agentId={agentId ?? ''}
                 machineId={machineId ?? null}
