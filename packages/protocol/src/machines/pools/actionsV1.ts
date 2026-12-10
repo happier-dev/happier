@@ -1,5 +1,5 @@
-import { MACHINE_POOL_ACTION_IDS_V1 } from './actionIdsV1.js';
-export { MACHINE_POOL_ACTION_IDS_V1 } from './actionIdsV1.js';
+import { MACHINE_POOL_ACTION_IDS_V1, isMachinePoolActionIdV1, type MachinePoolActionIdV1 } from './actionIdsV1.js';
+export { MACHINE_POOL_ACTION_IDS_V1, isMachinePoolActionIdV1, type MachinePoolActionIdV1 } from './actionIdsV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -31,8 +31,6 @@ import {
   type MachinePoolCreateActionInputV1,
   type MachinePoolUpdateActionInputV1,
 } from './v1.js';
-
-export type MachinePoolActionIdV1 = typeof MACHINE_POOL_ACTION_IDS_V1[number];
 
 export const MachinePoolActionIdV1Schema = lazyZodSchema(() => z.enum(MACHINE_POOL_ACTION_IDS_V1));
 

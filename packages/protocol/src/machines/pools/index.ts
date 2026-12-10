@@ -63,6 +63,7 @@ export {
 } from './machinePoolPlacement.js';
 export {
     MACHINE_POOL_ACTION_IDS_V1,
+    isMachinePoolActionIdV1,
     MachinePoolActionIdV1Schema,
     MachinePoolActionInputSchemasV1,
     MachinePoolActionOutputSchemasV1,

@@ -12,3 +12,11 @@ export const MACHINE_POOL_ACTION_IDS_V1 = [
   'machines.pools.delete',
   'machines.pools.resolve',
 ] as const;
+
+export type MachinePoolActionIdV1 = typeof MACHINE_POOL_ACTION_IDS_V1[number];
+
+const MACHINE_POOL_ACTION_ID_SET: ReadonlySet<string> = new Set(MACHINE_POOL_ACTION_IDS_V1);
+
+export function isMachinePoolActionIdV1(value: string): value is MachinePoolActionIdV1 {
+  return MACHINE_POOL_ACTION_ID_SET.has(value);
+}

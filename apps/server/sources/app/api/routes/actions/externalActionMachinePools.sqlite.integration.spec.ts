@@ -8,6 +8,7 @@ import { ExternalActionHttpErrorSchema, parseExternalActionResponseEnvelopeV1 } 
 import { MachinePoolListOutputV1Schema, MachinePoolPrivateViewV1Schema } from "@happier-dev/protocol/machines/pools/v1";
 
 import type { Fastify as AppFastify } from "@/app/api/types";
+import { executeAdmittedHomeDomainAction } from "@/app/api/routes/actions/executeAdmittedHomeDomainAction";
 import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
 import { registerMachinePoolRoutes } from "@/app/api/routes/machines/pools/registerMachinePoolRoutes";
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
@@ -16,7 +17,7 @@ import { auth } from "@/app/auth/auth";
 import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { preparePlainAccountApiTokenLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { plainPrivateLabel, preparePlainAccountApiTokenLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 
 function presenceOf(accountId: string, connectedMachineIds: readonly string[]): MachineDaemonPresenceSocketServer {
     return {
@@ -68,6 +69,8 @@ describe("External Action Machine Pool Home-domain dispatch (SQLite)", () => {
             () => db.accountChange.deleteMany(),
             () => db.machinePoolMember.deleteMany(),
             () => db.machinePool.deleteMany(),
+            () => db.teamMembership.deleteMany(),
+            () => db.team.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.accountApiToken.deleteMany(),
             () => db.account.deleteMany(),
@@ -200,6 +203,173 @@ describe("External Action Machine Pool Home-domain dispatch (SQLite)", () => {
             expect(directRes.json()).toEqual({ error: "present_user_required" });
 
             // None of the Account-scoped Home-domain Pool calls should ever reach the daemon dispatcher.
+            expect(dispatch).not.toHaveBeenCalled();
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("supports admitted Home-domain PAT create (sealed plain label), custodian-only delete, and cross-Team / non-member PAT get isolation", async () => {
+        const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+        const teammate = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+        const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "Build Team" } });
+        await db.teamMembership.createMany({
+            data: [
+                { teamId: team.id, accountId: custodian.id, role: "admin" },
+                { teamId: team.id, accountId: teammate.id, role: "member" },
+            ],
+        });
+        const machineId = randomUUID();
+        await db.machine.create({
+            data: { id: machineId, accountId: custodian.id, metadata: "{}", active: true },
+        });
+
+        const makePoolPat = async (accountId: string, label: string, ids: readonly string[]) => (
+            auth.createApiToken({
+                accountId,
+                tokenId: randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(accountId, label),
+                grant: ApiTokenGrantV1Schema.parse({
+                    ...API_TOKEN_FULL_GRANT_V1,
+                    actions: { families: [], ids: [...ids] },
+                    targets: null,
+                }),
+            })
+        );
+        const custodianPat = await makePoolPat(custodian.id, "Custodian pool manage PAT", [
+            "machines.pools.create",
+            "machines.pools.get",
+            "machines.pools.delete",
+        ]);
+        const teammatePat = await makePoolPat(teammate.id, "Teammate pool PAT", [
+            "machines.pools.get",
+            "machines.pools.delete",
+        ]);
+        const outsiderPat = await makePoolPat(outsider.id, "Outsider pool PAT", [
+            "machines.pools.get",
+        ]);
+
+        const dispatch = vi.fn<ExternalActionDaemonDispatcher>(async () => ({
+            kind: "placement_error",
+            code: "target_required",
+        }));
+        const app = createTestApp(dispatch, presenceOf(custodian.id, [machineId]));
+        // Test-only harness invoking the real admitted Home-domain dispatcher with a verified PAT request.
+        app.post<{ Body: { actionId: "machines.pools.create" | "machines.pools.delete"; input: unknown } }>(
+            "/__test/admitted-home-pool",
+            {
+                preHandler: [app.authenticate],
+                config: { allowApiToken: true, allowScopedApiToken: true },
+            },
+            async (request, reply) => {
+                const res = await executeAdmittedHomeDomainAction(
+                    app,
+                    request,
+                    request.body.actionId,
+                    request.body.input,
+                );
+                return reply.send(res);
+            },
+        );
+        await app.ready();
+        try {
+            const poolId = randomUUID();
+
+            // 1. Unsealed plaintext label is refused at Home HTTP binding.
+            const unsealedCreate = await app.inject({
+                method: "POST",
+                url: "/__test/admitted-home-pool",
+                headers: { authorization: `Bearer ${custodianPat.token}` },
+                payload: {
+                    actionId: "machines.pools.create",
+                    input: {
+                        poolId,
+                        name: "Unsealed Pool Name",
+                        audience: { kind: "team", teamId: team.id },
+                        members: [{ machineId, priorityTier: 0, enabled: true }],
+                    },
+                },
+            });
+            expect(unsealedCreate.statusCode).toBe(200);
+            expect(unsealedCreate.json()).toMatchObject({ ok: false, errorCode: "invalid_parameters" });
+
+            // 2. Sealed plain label succeeds via admitted Home-domain create.
+            const sealedCreate = await app.inject({
+                method: "POST",
+                url: "/__test/admitted-home-pool",
+                headers: { authorization: `Bearer ${custodianPat.token}` },
+                payload: {
+                    actionId: "machines.pools.create",
+                    input: {
+                        poolId,
+                        name: plainPrivateLabel("Team Builders"),
+                        audience: { kind: "team", teamId: team.id },
+                        members: [{ machineId, priorityTier: 0, enabled: true }],
+                    },
+                },
+            });
+            expect(sealedCreate.statusCode).toBe(200);
+            expect(sealedCreate.json()).toMatchObject({
+                ok: true,
+                result: { pool: { id: poolId, revision: 0 } },
+            });
+
+            // 3. Team member PAT reads the Team-shared Pool via /v1/actions/machines.pools.get.
+            const teammateGet = await app.inject({
+                method: "POST",
+                url: "/v1/actions/machines.pools.get",
+                headers: { authorization: `Bearer ${teammatePat.token}` },
+                payload: { v: 1, requestId: "team-member-get", input: { poolId } },
+            });
+            expect(teammateGet.statusCode).toBe(200);
+            expect(parseExternalActionResponseEnvelopeV1(teammateGet.json())?.execution).toMatchObject({
+                ok: true,
+                result: { pool: { id: poolId } },
+            });
+
+            // 4. Cross-Team / non-member PAT fails closed with pool_not_found.
+            const outsiderGet = await app.inject({
+                method: "POST",
+                url: "/v1/actions/machines.pools.get",
+                headers: { authorization: `Bearer ${outsiderPat.token}` },
+                payload: { v: 1, requestId: "outsider-get", input: { poolId } },
+            });
+            expect(outsiderGet.statusCode).toBe(200);
+            expect(parseExternalActionResponseEnvelopeV1(outsiderGet.json())?.execution).toMatchObject({
+                ok: false,
+                errorCode: "pool_not_found",
+            });
+
+            // 5. Non-custodian Team member PAT cannot delete the Pool (custodian-only).
+            const teammateDelete = await app.inject({
+                method: "POST",
+                url: "/__test/admitted-home-pool",
+                headers: { authorization: `Bearer ${teammatePat.token}` },
+                payload: {
+                    actionId: "machines.pools.delete",
+                    input: { poolId, expectedRevision: 0 },
+                },
+            });
+            expect(teammateDelete.statusCode).toBe(200);
+            expect(teammateDelete.json()).toMatchObject({ ok: false, errorCode: "pool_not_found" });
+
+            // 6. Custodian PAT deletes the Pool cleanly.
+            const custodianDelete = await app.inject({
+                method: "POST",
+                url: "/__test/admitted-home-pool",
+                headers: { authorization: `Bearer ${custodianPat.token}` },
+                payload: {
+                    actionId: "machines.pools.delete",
+                    input: { poolId, expectedRevision: 0 },
+                },
+            });
+            expect(custodianDelete.statusCode).toBe(200);
+            expect(custodianDelete.json()).toMatchObject({
+                ok: true,
+                result: { poolId, deleted: true },
+            });
+
             expect(dispatch).not.toHaveBeenCalled();
         } finally {
             await app.close();

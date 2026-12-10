@@ -100,13 +100,6 @@ function loadOpenSessionDataKeyModule() {
   return openSessionDataKeyModulePromise;
 }
 
-const MACHINE_POOL_LABEL_OUTPUT_ACTION_IDS = new Set<string>([
-  'machines.pools.list',
-  'machines.pools.get',
-  'machines.pools.create',
-  'machines.pools.update',
-]);
-
 let machinePoolOutputModulesPromise: Promise<readonly [
   typeof import('@happier-dev/protocol/machines/pools/actionsV1'),
   typeof import('@happier-dev/protocol/machines/pools/v1'),
@@ -837,6 +830,19 @@ function createClient(
     },
   } satisfies HappierApiTokens);
 
+  let accountEncryptionModePromise: Promise<'plain' | 'e2ee'> | undefined;
+  const readAccountEncryptionMode = async (signal?: AbortSignal): Promise<'plain' | 'e2ee' | null> => {
+    accountEncryptionModePromise ??= apiTokens.self(signal ? { signal } : undefined)
+      .then((self) => self.accountEncryptionMode);
+    try {
+      return await accountEncryptionModePromise;
+    } catch (error) {
+      accountEncryptionModePromise = undefined;
+      if (error instanceof HappierClientClosedError || signal?.aborted) throw error;
+      return null;
+    }
+  };
+
   const shouldInvalidateMachineMaterial = (error: unknown): boolean => (
     error instanceof HappierTransportError && (
       error.code === 'invalid_encrypted_envelope'
@@ -1205,52 +1211,59 @@ function createClient(
       let output = outputSchema
         ? outputSchema.safeParse(externalActionResponse.execution.result)
         : { success: false as const };
-      if (!output.success && outputSchema && MACHINE_POOL_LABEL_OUTPUT_ACTION_IDS.has(actionId)) {
+      if (!output.success && outputSchema && actionId.startsWith('machines.pools.')) {
         const [
-          { MachinePoolWireOutputSchemasV1, openMachinePoolActionOutputV1 },
+          { isMachinePoolActionIdV1, MachinePoolWireOutputSchemasV1, openMachinePoolActionOutputV1 },
           { MachinePoolViewV1Schema },
           { openPrivateLabelV1 },
         ] = await loadMachinePoolOutputModules();
-        const wireSchema = MachinePoolWireOutputSchemasV1[actionId as keyof typeof MachinePoolWireOutputSchemasV1];
-        const wire = wireSchema.safeParse(externalActionResponse.execution.result);
-        if (wire.success) {
-          let encryptedUnavailable = false;
-          const opened = await openMachinePoolActionOutputV1(wire.data, (view) => {
-            const readPolicy = view.pool.audience?.kind === 'team'
-              ? { kind: 'team-resource' as const }
-              : { kind: 'account-owned' as const, contentEncryptionMode: 'plain' as const };
-            const openField = (field: 'name' | 'description', projection: typeof view.pool.name): string | null => {
-              if (projection.kind !== 'available') return null;
-              if (projection.label.content.t === 'encrypted') {
-                encryptedUnavailable = true;
-                return null;
-              }
-              return openPrivateLabelV1({
-                binding: { entity: 'machine_pool', field, id: view.pool.id },
-                label: projection.label,
-                readPolicy,
+        if (isMachinePoolActionIdV1(actionId)) {
+          const wire = MachinePoolWireOutputSchemasV1[actionId].safeParse(externalActionResponse.execution.result);
+          if (wire.success && ('pool' in wire.data || 'pools' in wire.data)) {
+            const views = 'pools' in wire.data ? wire.data.pools : [wire.data];
+            const needsAccountMode = views.some((view) => view.pool.audience?.kind !== 'team');
+            const accountEncryptionMode = needsAccountMode ? await readAccountEncryptionMode(options?.signal) : null;
+            let encryptedUnavailable = false;
+            const opened = await openMachinePoolActionOutputV1(wire.data, (view) => {
+              const openField = (field: 'name' | 'description', projection: typeof view.pool.name): string | null => {
+                if (projection.kind !== 'available') return null;
+                if (projection.label.content.t === 'encrypted') {
+                  encryptedUnavailable = true;
+                  return null;
+                }
+                const readPolicy = view.pool.audience?.kind === 'team'
+                  ? { kind: 'team-resource' as const }
+                  : accountEncryptionMode === null
+                    ? null
+                    : { kind: 'account-owned' as const, contentEncryptionMode: accountEncryptionMode };
+                if (readPolicy === null) return null;
+                return openPrivateLabelV1({
+                  binding: { entity: 'machine_pool', field, id: view.pool.id },
+                  label: projection.label,
+                  readPolicy,
+                });
+              };
+              const name = openField('name', view.pool.name);
+              const description = view.pool.description === null ? null : openField('description', view.pool.description);
+              if (name === null || (view.pool.description !== null && description === null)) return null;
+              const parsedView = MachinePoolViewV1Schema.safeParse({
+                ...view,
+                pool: { ...view.pool, name, description },
               });
-            };
-            const name = openField('name', view.pool.name);
-            const description = view.pool.description === null ? null : openField('description', view.pool.description);
-            if (name === null || (view.pool.description !== null && description === null)) return null;
-            const parsedView = MachinePoolViewV1Schema.safeParse({
-              ...view,
-              pool: { ...view.pool, name, description },
+              return parsedView.success ? parsedView.data : null;
             });
-            return parsedView.success ? parsedView.data : null;
-          });
-          if (opened === null) {
-            throw new HappierActionError(
-              encryptedUnavailable ? 'e2ee_machine_required' : 'private_label_unavailable',
-              encryptedUnavailable
-                ? `The ${actionId} Action returned encrypted Machine Pool labels that cannot be opened without E2EE key material.`
-                : `The ${actionId} Action returned Machine Pool labels that could not be opened.`,
-              undefined,
-              requestId,
-            );
+            if (opened === null) {
+              throw new HappierActionError(
+                encryptedUnavailable ? 'e2ee_machine_required' : 'private_label_unavailable',
+                encryptedUnavailable
+                  ? `The ${actionId} Action returned encrypted Machine Pool labels that cannot be opened without E2EE key material.`
+                  : `The ${actionId} Action returned Machine Pool labels that could not be opened.`,
+                undefined,
+                requestId,
+              );
+            }
+            output = outputSchema.safeParse(opened);
           }
-          output = outputSchema.safeParse(opened);
         }
       }
       if (!output.success) {
