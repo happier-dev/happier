@@ -2174,7 +2174,10 @@ describe('createPiRuntimeOperations', () => {
     expect(events.filter((event) => event.kind === 'input-accepted')).toHaveLength(1);
   });
 
-  it.each(['newTurn', 'followUp'] as const)('preserves exact %s acceptance when pre-admission record buffering fails', async (kind) => {
+  it.each([
+    ['newTurn', false],
+    ['followUp', true],
+  ] as const)('keeps %s admitted when committed output exceeds the pre-admission buffer (terminal after ACK: %s)', async (kind, terminalAfterAck) => {
     const capture: Capture = { specs: [], written: [] };
     const runtime = await createRuntime(capture);
     const events: AgentSessionRuntimeEvent[] = [];
@@ -2187,30 +2190,42 @@ describe('createPiRuntimeOperations', () => {
         : { kind, turnId: 'pi-turn-buffer-failure' },
     });
     await waitForWrittenCount(capture, 1);
-    await emit(capture, {
+    const delta = {
       type: 'message_update',
-      assistantMessageEvent: { type: 'text_delta', delta: 'must not replay' },
-      message: { role: 'assistant', content: [{ type: 'text', text: 'must not replay' }] },
+      assistantMessageEvent: { type: 'text_delta', delta: 'partial' },
+      message: { role: 'assistant', content: [{ type: 'text', text: 'partial' }] },
+    };
+    const { preWatchReplayBufferMaxEvents } = AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.p0MeasuredCandidates;
+    for (let index = 0; index < preWatchReplayBufferMaxEvents; index += 1) {
+      await emit(capture, delta);
+    }
+    await emit(capture, {
+      type: 'message_end',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Complete answer' }] },
     });
-    const invalidRecord: Record<string, unknown> = { type: 'agent_start' };
-    invalidRecord.self = invalidRecord;
-    await emit(capture, invalidRecord);
+    const end = { type: 'agent_end', willRetry: false };
+    if (!terminalAfterAck) await emit(capture, end);
     await ackLastCommand(capture);
 
-    await expect(prompt).resolves.toMatchObject({ status: 'rejected' });
-    expect(events.filter((event) => event.kind === 'input-accepted')).toEqual([
+    await expect(prompt).resolves.toEqual({ status: 'admitted' });
+    if (terminalAfterAck) {
+      expect(events.some((event) => event.kind === 'turn-failed' || event.kind === 'turn-complete')).toBe(false);
+      await emit(capture, end);
+    }
+    expect(events.filter((event) => event.kind.startsWith('input-'))).toEqual([
       expect.objectContaining({
+        kind: 'input-accepted',
         inputIds: ['pi-input-buffer-failure'],
         delivery: { kind, turnId: 'pi-turn-buffer-failure' },
       }),
     ]);
-    expect(AgentSessionRuntimeEventSchema.parse(events.find((event) => event.kind === 'input-delivery-failed')))
+    expect(events.findIndex((event) => event.kind === 'input-accepted'))
+      .toBeLessThan(events.findIndex((event) => event.kind === 'message-delta'));
+    expect(AgentSessionRuntimeEventSchema.parse(events.at(-1)))
       .toMatchObject({
-        kind: 'input-delivery-failed', inputIds: ['pi-input-buffer-failure'],
-        delivery: { kind, turnId: 'pi-turn-buffer-failure' },
+        kind: 'turn-failed', turnId: 'pi-turn-buffer-failure',
+        diagnostic: { code: 'agent_session_pre_admission_output_incomplete' },
       });
-    expect(events.some((event) => event.kind === 'input-rejected')).toBe(false);
-    expect(events.some((event) => event.kind === 'message-delta')).toBe(false);
     await runtime.dispose();
   });
 

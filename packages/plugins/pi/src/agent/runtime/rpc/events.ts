@@ -105,7 +105,7 @@ function extractToolText(value: unknown): string | null {
   return text.length > 0 ? text : null;
 }
 
-function extractAssistantText(message: unknown): string | null {
+export function extractAssistantText(message: unknown): string | null {
   const record = isRecord(message) ? message : null;
   if (!record || record.role !== 'assistant' || !Array.isArray(record.content)) return null;
   let text = '';

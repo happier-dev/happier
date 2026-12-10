@@ -37,9 +37,9 @@ import {
 import {
   AgentInputImageUnavailableError,
   createAgentSessionPreAdmissionBuffer,
+  createAgentSessionPreAdmissionOutput,
   publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
-  type AgentSessionPreAdmissionBufferResult,
   readAgentInputImageReferences,
   resolveVerifiedAgentInputImages,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -58,6 +58,7 @@ import {
 } from './client.js';
 import {
   createPiRuntimeEventProjector,
+  extractAssistantText,
   readPiProviderTurnId,
   readPiRuntimeRecordType,
   type PiRuntimeEvent,
@@ -257,7 +258,6 @@ type PendingPromptAdmission = {
     record: Readonly<Record<string, unknown>>;
     observedAtMs: number;
   }>>;
-  bufferFailure: Exclude<AgentSessionPreAdmissionBufferResult, { status: 'accepted' }> | null;
   /**
    * Cancellation reason once an abort for this exact admission has been
    * acknowledged while the admission was still awaiting its own prompt
@@ -572,6 +572,9 @@ function createRuntimeOperations(params: Readonly<{
   adoptsHeldAgent?: boolean;
 }>): RuntimeOperationsWithRecordHandler {
   const runtimeEventProjector = createPiRuntimeEventProjector();
+  const admissionOutput = createAgentSessionPreAdmissionOutput((event, emittedAtMs = Date.now()) => {
+    params.publishRuntimeEvent({ ...event, emittedAtMs });
+  });
   const mcpServerNames = new Set(params.mcpServerNames);
   const nativeMcpCalls = new Map<string, string>();
   const nativeMcpToolAliases = new Map<string, string>();
@@ -702,14 +705,14 @@ function createRuntimeOperations(params: Readonly<{
   ): boolean {
     const providerFailure = activeTurnProviderFailure;
     // A joined turn's earlier answer went to the runner that started it.
-    if ((activeTurnAssistantMessageObserved || activeTurnJoinedInProgress) && !providerFailure) return false;
+    if (!providerFailure && (activeTurnAssistantMessageObserved || activeTurnJoinedInProgress
+      || admissionOutput.hasIncompleteOutput(turn.turnId))) return false;
     const emittedAtMs = Date.now();
     settledTurnFailure = new Error(providerFailure?.diagnostic.sanitizedPreview
       ?? 'Pi completed the turn without returning an assistant message. Check provider credentials, model availability, and Pi logs.');
     if (providerFailure?.failureCause) Object.assign(settledTurnFailure, { failureCause: providerFailure.failureCause });
-    params.publishRuntimeEvent({
+    admissionOutput.emit({
       kind: 'turn-failed',
-      emittedAtMs,
       turnId: turn.turnId,
       ...(agentTurnId ? { agentTurnId } : {}),
       diagnostic: diagnostic(
@@ -718,7 +721,7 @@ function createRuntimeOperations(params: Readonly<{
           ?? 'Pi completed the turn without returning an assistant message. Check provider credentials, model availability, and Pi logs.',
         providerFailure ?? undefined,
       ),
-    });
+    }, emittedAtMs);
     if (providerFailure) {
       params.logger.warn('[PiRuntime] Provider turn failed', {
         classification: providerFailure.diagnostic.classification,
@@ -769,12 +772,11 @@ function createRuntimeOperations(params: Readonly<{
         providerCheckpoint: activeTurnCheckpoint,
       });
     }
-    params.publishRuntimeEvent({
+    admissionOutput.emit({
         kind: 'turn-complete',
-        emittedAtMs: Date.now(),
         turnId: turn.turnId,
         ...(terminalProviderTurnId ? { agentTurnId: terminalProviderTurnId } : {}),
-      });
+      }, Date.now());
     settledTurnFailure = null;
     clearActiveTurn();
     completion?.resolve();
@@ -784,12 +786,11 @@ function createRuntimeOperations(params: Readonly<{
     const turn = activeTurn;
     if (!turn) return;
     const completion = pendingCompletion;
-    params.publishRuntimeEvent({
+    admissionOutput.emit({
       kind: 'turn-complete',
-      emittedAtMs: Date.now(),
       turnId: turn.turnId,
       ...(turn.agentTurnId ? { agentTurnId: turn.agentTurnId } : {}),
-    });
+    }, Date.now());
     settledTurnFailure = null;
     clearActiveTurn();
     completion?.resolve();
@@ -803,9 +804,8 @@ function createRuntimeOperations(params: Readonly<{
     if (!turn || turn.turnId !== turnId) return;
     const completion = pendingCompletion;
     const providerFailure = activeTurnProviderFailure ?? retryingTurnProviderFailure;
-    params.publishRuntimeEvent({
+    admissionOutput.emit({
       kind: 'turn-cancelled',
-      emittedAtMs: Date.now(),
       turnId: turn.turnId,
       ...(turn.agentTurnId ? { agentTurnId: turn.agentTurnId } : {}),
       cause: reason,
@@ -818,7 +818,7 @@ function createRuntimeOperations(params: Readonly<{
           ),
         }
         : {}),
-    });
+    }, Date.now());
     settledTurnFailure = null;
     clearActiveTurn();
     completion?.resolve();
@@ -979,13 +979,12 @@ function createRuntimeOperations(params: Readonly<{
     const turn = activeTurn;
     const completion = pendingCompletion;
     if (turn) {
-      params.publishRuntimeEvent({
+      admissionOutput.emit({
         kind: 'turn-failed',
-        emittedAtMs: event.emittedAtMs,
         turnId: turn.turnId,
         ...(event.cause !== 'protocolError' && turn.agentTurnId ? { agentTurnId: turn.agentTurnId } : {}),
         diagnostic: event.diagnostic,
-      });
+      }, event.emittedAtMs);
     }
     settledTurnFailure = failure;
     clearActiveTurn();
@@ -1112,26 +1111,23 @@ function createRuntimeOperations(params: Readonly<{
         turnId,
         turnStartedAtMs: Date.now(),
         onAccepted,
-        bufferedRecords: createAgentSessionPreAdmissionBuffer(),
-        bufferFailure: null,
+        bufferedRecords: createAgentSessionPreAdmissionBuffer({
+          turnId,
+          readEvent: ({ record }) => {
+            const kind = readPiRuntimeRecordType(record);
+            if (kind === 'message_end' && extractAssistantText(record.message) !== null) {
+              return { kind: 'transcript-message-committed', turnId };
+            }
+            if (classifyPiAgentEndBoundary(record) === 'final' || (kind === 'auto_retry_end' && record.success === false)) {
+              return { kind: 'turn-complete', turnId };
+            }
+            return { kind: kind ?? '' };
+          },
+        }),
         cancelledReason: null,
       };
       pendingPromptAdmission = admission;
       const providerNativeCommand = params.resolveProviderNativeCommand(prompt);
-      const accept = () => {
-        admission.onAccepted();
-        readOrBeginTurn(null, admission.turnId, 'host', admission.turnStartedAtMs);
-        // The provider did accept the prompt, so the input stays admitted; the
-        // turn it begins terminalizes cancelled instead of resurrecting an
-        // already aborted admission.
-        if (admission.cancelledReason !== null && activeTurn?.turnId === admission.turnId) {
-          settleTurnCancelled(admission.turnId, admission.cancelledReason);
-        }
-      };
-      const replayBufferedRecords = () => {
-        const records = admission.bufferedRecords.drain();
-        for (const { record, observedAtMs } of records) handleRuntimeRecordNow(record, observedAtMs);
-      };
       try {
         // Pi queues this response behind an in-progress context compaction. In that state
         // the process lifecycle bounds admission; otherwise retain the ordinary response-
@@ -1145,43 +1141,9 @@ function createRuntimeOperations(params: Readonly<{
           afterMs: 30_000,
           deferWhile: () => piCompactionInProgress,
         });
-        accept();
-        if (admission.bufferFailure !== null) {
-          const failure = admission.bufferFailure;
-          throw new Error(
-            `Pi pre-admission record buffer rejected a record (${failure.status}${failure.status === 'overflow' ? `:${failure.reason}` : ''})`,
-          );
-        }
-        pendingPromptAdmission = null;
-        replayBufferedRecords();
-        admission.bufferedRecords.dispose();
-        const completion = pendingCompletion?.promise;
-        const providerNativeCommandKnownBeforeTurnSettled = await Promise.race([
-          providerNativeCommand,
-          ...(completion
-            ? [completion.then(
-                () => false,
-                () => false,
-              )]
-            : []),
-        ]);
-        if (providerNativeCommandKnownBeforeTurnSettled && activeTurn && !activeTurnStartObserved) {
-          const state = await params.rpc.send({ type: 'get_state' }, 30_000)
-            .then((response) => isRecord(response.data) ? response.data as PiRpcStateData : null)
-            .catch(() => null);
-          if (
-            activeTurn
-            && !activeTurnStartObserved
-            && state !== null
-            && state.isStreaming === false
-            && state.isCompacting === false
-          ) {
-            settleProviderNativeCommandWithoutAgentTurn();
-          }
-        }
       } catch (error) {
         const promptError = error instanceof Error ? error : new Error(String(error));
-        if (admission.bufferFailure !== null) {
+        if (admission.bufferedRecords.readFailure() !== null) {
           admission.bufferedRecords.dispose();
           pendingPromptAdmission = null;
           const submissionError = classifyPiRpcSubmissionFailure(promptError);
@@ -1202,6 +1164,44 @@ function createRuntimeOperations(params: Readonly<{
         const submissionError = classifyPiRpcSubmissionFailure(promptError);
         rejectActiveTurn(submissionError);
         throw submissionError;
+      }
+
+      // A positive ACK admits the input. Lost output belongs to the exact turn's terminal.
+      pendingPromptAdmission = null;
+      admission.onAccepted();
+      readOrBeginTurn(null, admission.turnId, 'host', admission.turnStartedAtMs);
+      if (admission.cancelledReason !== null && activeTurn?.turnId === admission.turnId) {
+        admission.bufferedRecords.dispose();
+        settleTurnCancelled(admission.turnId, admission.cancelledReason);
+        return;
+      }
+      const replay = admissionOutput.prepareReplay(admission.bufferedRecords, ({ record, observedAtMs }) => {
+        handleRuntimeRecordNow(record, observedAtMs);
+      });
+      replay();
+      const completion = pendingCompletion?.promise;
+      const providerNativeCommandKnownBeforeTurnSettled = await Promise.race([
+        providerNativeCommand,
+        ...(completion
+          ? [completion.then(
+              () => false,
+              () => false,
+            )]
+          : []),
+      ]);
+      if (providerNativeCommandKnownBeforeTurnSettled && activeTurn && !activeTurnStartObserved) {
+        const state = await params.rpc.send({ type: 'get_state' }, 30_000)
+          .then((response) => isRecord(response.data) ? response.data as PiRpcStateData : null)
+          .catch(() => null);
+        if (
+          activeTurn
+          && !activeTurnStartObserved
+          && state !== null
+          && state.isStreaming === false
+          && state.isCompacting === false
+        ) {
+          settleProviderNativeCommandWithoutAgentTurn();
+        }
       }
     },
     async steerInFlightTurn(message: string, images?: PiRpcImage[]): Promise<void> {
@@ -1336,11 +1336,7 @@ function createRuntimeOperations(params: Readonly<{
         handleRuntimeRecordNow(record, observedAtMs);
         return;
       }
-      const result = admission.bufferedRecords.admit({ record, observedAtMs });
-      if (result.status !== 'accepted' && admission.bufferFailure === null) {
-        admission.bufferFailure = result;
-        admission.bufferedRecords.dispose();
-      }
+      admission.bufferedRecords.admit({ record, observedAtMs });
     },
     handleProcessExit,
     handleRuntimeFailure,

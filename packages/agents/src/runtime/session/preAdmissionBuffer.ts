@@ -164,10 +164,12 @@ export function createAgentSessionPreAdmissionOutput(
   publish: (event: RuntimeEventInput, emittedAtMs?: number) => void,
 ): Readonly<{
   emit(event: RuntimeEventInput, emittedAtMs?: number): void;
+  hasIncompleteOutput(turnId: string): boolean;
   prepareReplay<T>(buffer: AgentSessionPreAdmissionBuffer<T> | null, emit: (entry: T) => void): () => void;
 }> {
   let incompleteTurnId: string | null = null;
   return {
+    hasIncompleteOutput: turnId => incompleteTurnId === turnId,
     emit(event, emittedAtMs) {
       if (incompleteTurnId !== null
         && (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled')
