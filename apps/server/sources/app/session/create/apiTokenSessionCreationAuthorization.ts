@@ -3,7 +3,7 @@ import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev
 import { ApiTokenOperationError } from "@/app/auth/auth";
 import { verifyCurrentExternalActionPrincipalInTx } from "@/app/auth/externalActionExecutionAuthorization";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
-import type { Tx } from "@/storage/inTx";
+import { getTransactionContext, type Tx } from "@/storage/inTx";
 import { DiscussionModelSessionCreationProofV1Schema, buildDiscussionModelSessionCreationProofPayloadV1,
     SessionActionChildCreationProofV1Schema, buildSessionActionChildCreationProofPayloadV1,
     deriveDeploymentPrepareSessionCreationIdentityV1,
@@ -99,8 +99,16 @@ async function isDeploymentPrepareBirthInTx(tx: Tx, accountId: string,
             payload: buildSessionActionChildCreationProofPayloadV1({ sourceExecution, machineAdmission, body }) });
 }
 
+type VerifiedExternalActionPrincipalResult = NonNullable<Awaited<ReturnType<typeof verifyCurrentExternalActionPrincipalInTx>>>;
+
+const sessionCreationApiTokenIdSymbol = Symbol("session-creation-api-token-id");
+type SessionCreationApiTokenIdTxContext = {
+    [sessionCreationApiTokenIdSymbol]?: Map<SessionCreationExecutionAuthorization, Map<string, string | null>>;
+};
+
 async function isCurrentDiscussionModelBirthInTx(tx: Tx, accountId: string,
-    authorization: Extract<SessionCreationExecutionAuthorization, { modelBirth: unknown }>): Promise<boolean> {
+    authorization: Extract<SessionCreationExecutionAuthorization, { modelBirth: unknown }>,
+    verifiedPrincipal?: VerifiedExternalActionPrincipalResult): Promise<boolean> {
     const { binding, modelBirth } = authorization;
     const parsed = DiscussionModelSessionCreationProofV1Schema.safeParse(modelBirth.proof);
     const ref = SessionDiscussionParticipantV1Schema.safeParse(modelBirth.body.discussionParticipant);
@@ -164,7 +172,7 @@ async function isCurrentDiscussionModelBirthInTx(tx: Tx, accountId: string,
     if (binding.sessionActionOrigin && (!binding.sessionActionSource
         || !await hasCurrentSessionActionRpcSourceBindingInTx(tx, { accountId, ...binding.sessionActionSource,
             sourceSessionId: binding.sessionActionOrigin.caller.sessionId }))) return false;
-    const principal = await verifyCurrentExternalActionPrincipalInTx(tx, binding);
+    const principal = verifiedPrincipal ?? await verifyCurrentExternalActionPrincipalInTx(tx, binding);
     if (!principal) return false;
     return (await readDiscussionParticipantBirthAdmissionInTx(tx, { accountId, discussionParticipant: ref.data, launch: launch.data,
         authentication: { env: modelBirth.env, authority: principal.authority,
@@ -178,12 +186,17 @@ export async function readSessionCreationApiTokenIdInTx(
     authorization: SessionCreationExecutionAuthorization | undefined,
 ): Promise<string | null> {
     if (authorization === undefined) return null;
+    const txContext = getTransactionContext(tx, { optional: true }) as SessionCreationApiTokenIdTxContext | undefined;
+    const admittedByAccount = txContext?.[sessionCreationApiTokenIdSymbol]?.get(authorization);
+    if (admittedByAccount?.has(accountId)) {
+        return admittedByAccount.get(accountId)!;
+    }
     await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "content");
     const binding = 'binding' in authorization ? authorization.binding : authorization;
     const principal = await verifyCurrentExternalActionPrincipalInTx(tx, binding);
     if (binding.accountId !== accountId || !principal || ('prepareBirth' in authorization
         ? !await isDeploymentPrepareBirthInTx(tx, accountId, authorization) : 'modelBirth' in authorization
-        ? !await isCurrentDiscussionModelBirthInTx(tx, accountId, authorization)
+        ? !await isCurrentDiscussionModelBirthInTx(tx, accountId, authorization, principal)
         : binding.actionId !== 'session.spawn_new')) {
         throw new ApiTokenOperationError("invalid_token");
     }
@@ -200,5 +213,15 @@ export async function readSessionCreationApiTokenIdInTx(
     // This attribution proves that a newly created Session belongs to the
     // spawn-only child that may request a Session-scoped child credential.
     // Root PATs are revocation authorities, not creation-attribution subjects.
-    return 'credentialId' in principal && principal.parentTokenId !== null ? principal.credentialId : null;
+    const createdByApiTokenId = 'credentialId' in principal && principal.parentTokenId !== null ? principal.credentialId : null;
+    if (txContext) {
+        const byAuth = txContext[sessionCreationApiTokenIdSymbol] ??= new Map();
+        let byAccount = byAuth.get(authorization);
+        if (!byAccount) {
+            byAccount = new Map();
+            byAuth.set(authorization, byAccount);
+        }
+        byAccount.set(accountId, createdByApiTokenId);
+    }
+    return createdByApiTokenId;
 }

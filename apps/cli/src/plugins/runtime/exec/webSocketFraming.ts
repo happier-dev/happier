@@ -1,6 +1,6 @@
 import type { Socket } from 'node:net';
 import { Duplex } from 'node:stream';
-import WebSocket from 'ws';
+import type WebSocketType from 'ws';
 
 /** WebSocket framing over a supervised process's private binary stdio. */
 export function attachWebSocketFrameReader(params: Readonly<{
@@ -18,39 +18,58 @@ export function attachWebSocketFrameReader(params: Readonly<{
     const onData = (chunk: Buffer) => { if (!stream.push(chunk)) params.stdout.pause(); };
     const onEnd = () => { stream.push(null); };
     const onError = (error: Error) => { stream.destroy(error); };
+    params.stdout.pause();
     params.stdout.on('data', onData);
     params.stdout.once('end', onEnd);
     params.stdout.once('error', onError);
-    const socket = new WebSocket('ws://localhost/', {
-        // ws and Node's HTTP agent accept a Duplex; @types/ws narrows this external boundary to Socket.
-        createConnection: () => stream as Socket,
-        perMessageDeflate: false,
-        // Keep ws's existing transport allocation ceiling. Below that boundary,
-        // the JSON-RPC owner rejects oversized responses by correlation.
-    });
+
     let disposed = false;
+    let socket: WebSocketType | null = null;
+    let resolveReady!: () => void;
     let rejectReady!: (error: Error) => void;
     const ready = new Promise<void>((resolve, reject) => {
+        resolveReady = resolve;
         rejectReady = reject;
-        socket.once('open', () => resolve());
     });
     // Connection failure may precede the first protocol write.
     void ready.catch(() => undefined);
-    socket.on('message', frame => params.onFrame(frame.toString()));
-    socket.on('error', error => {
+
+    void import('ws').then((wsModule) => {
+        if (disposed) return;
+        const WebSocketCtor = (wsModule.default ?? wsModule) as typeof WebSocketType;
+        const connected = new WebSocketCtor('ws://localhost/', {
+            // ws and Node's HTTP agent accept a Duplex; @types/ws narrows this external boundary to Socket.
+            createConnection: () => stream as Socket,
+            perMessageDeflate: false,
+            // Keep ws's existing transport allocation ceiling. Below that boundary,
+            // the JSON-RPC owner rejects oversized responses by correlation.
+        });
+        socket = connected;
+        connected.once('open', () => resolveReady());
+        connected.on('message', frame => params.onFrame(frame.toString()));
+        connected.on('error', error => {
+            rejectReady(error);
+            if (!disposed) params.onError(error);
+        });
+        connected.on('close', () => {
+            const error = new Error('WebSocket process transport closed');
+            rejectReady(error);
+            if (!disposed) params.onError(error);
+        });
+        params.stdout.resume();
+    }, (cause) => {
+        const error = cause instanceof Error ? cause : new Error(String(cause));
         rejectReady(error);
         if (!disposed) params.onError(error);
     });
-    socket.on('close', () => {
-        const error = new Error('WebSocket process transport closed');
-        rejectReady(error);
-        if (!disposed) params.onError(error);
-    });
+
     return {
         async write(frame: string): Promise<void> {
             await ready;
+            if (!socket) throw new Error('WebSocket process transport disposed');
+            const activeSocket = socket;
             await new Promise<void>((resolve, reject) => {
-                socket.send(frame, { binary: false }, error => error ? reject(error) : resolve());
+                activeSocket.send(frame, { binary: false }, error => error ? reject(error) : resolve());
             });
         },
         dispose() {
@@ -60,7 +79,7 @@ export function attachWebSocketFrameReader(params: Readonly<{
             params.stdout.removeListener('data', onData);
             params.stdout.removeListener('end', onEnd);
             params.stdout.removeListener('error', onError);
-            socket.terminate();
+            socket?.terminate();
             stream.destroy();
         },
     };

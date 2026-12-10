@@ -39,7 +39,7 @@ function resolveIdentityCompileCache(): string {
   }
   // Earlier releases let Node create this directory with the process umask.
   if (uid !== undefined && (entry.mode & 0o077) !== 0) chmodSync(directory, 0o700);
-  accessSync(directory, fsConstants.R_OK | fsConstants.W_OK | fsConstants.X_OK);
+  accessSync(directory, uid !== undefined ? (fsConstants.R_OK | fsConstants.W_OK | fsConstants.X_OK) : (fsConstants.R_OK | fsConstants.W_OK));
   return directory;
 }
 

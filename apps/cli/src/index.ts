@@ -80,6 +80,8 @@ if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) 
     const args = readCliProcessArgs();
     const releaseChannel = normalizePublicReleaseRingId(args[2]);
     if (args.length !== 3 || !releaseChannel) throw new Error('workspace_sync_engine_channel_invalid');
+    const { enableCliCompileCache } = await import('./cli/compileCache');
+    enableCliCompileCache({ quiet: true });
     const { resolveWorkspaceSyncNativeRuntime } = await import('./workspaces/sync/workspaceSyncNativeRuntime');
     await resolveWorkspaceSyncNativeRuntime({ releaseChannel });
   })().catch(() => { process.stderr.write('workspace_sync_engine_prepare_failed\n'); process.exitCode = 1; });
@@ -160,6 +162,8 @@ if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) 
     const args = readCliProcessArgs();
     if (args[0] === ORGANIZATION_POLICY_CLI_ROOT) {
       try {
+        const { enableCliCompileCache } = await import('./cli/compileCache');
+        enableCliCompileCache({ quiet: true });
         const { runOrganizationPolicyCli } = await import('./cli/actions/adapters/organizationPolicy');
         await runOrganizationPolicyCli(args);
       } catch {

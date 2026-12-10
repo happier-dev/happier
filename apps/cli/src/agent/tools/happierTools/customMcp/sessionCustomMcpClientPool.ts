@@ -1,11 +1,11 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 
 import type { McpServerConfig } from '@/agent';
 import { MCP_APP_CLIENT_CAPABILITIES } from '@/mcp/mcpAppClientCapabilities';
 import { isRemoteMcpRequestAuthFailure, RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
-import { connectRemoteMcpClient, createRemoteMcpOutputRedaction, type RemoteBridgeConfig } from '@/mcp/bridges/connectRemoteMcpClient';
+import type { RemoteBridgeConfig } from '@/mcp/bridges/connectRemoteMcpClient';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import type { PrepareMcpStdioTransport } from '@/mcp/runtime/supervisedStdioTransport';
 import type { z } from 'zod/mini';
@@ -121,6 +121,7 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
       signal.throwIfAborted();
     }
     if (resolved.kind === 'remote') {
+      const { connectRemoteMcpClient, createRemoteMcpOutputRedaction } = await import('@/mcp/bridges/connectRemoteMcpClient');
       const lease = createRemoteMcpOutputRedaction(resolved.config);
       const redactError = (error: unknown) => projectRemoteError(error, lease.redact);
       try {
@@ -148,6 +149,7 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
     // The native launch owner already handles requester custody and supervises
     // the child's real stdio. The pool changes only the connection lifetime.
     let transport: Transport | undefined;
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const client = new Client({ name: 'happier-session-tools', version: '1.0.0' }, { capabilities });
     try {
       transport = await createCustomMcpClientTransport(resolved.config, input.processEnv,

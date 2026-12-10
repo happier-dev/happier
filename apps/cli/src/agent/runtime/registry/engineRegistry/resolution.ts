@@ -5,9 +5,6 @@ import type {
 } from '@/plugins/projection/registry/types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createMissingCliEngineAdapter } from '../createCliRuntimeCore';
-import {
-    resolveBackendExecutionSurfacesFromNativeAgentRuntime,
-} from '../backendEngineSurfaceBindings';
 import { resolvePluginBackendSurfaceHandlers } from '../resolvePluginBackendSurfaceHandlers';
 import {
     createEmptyBackendExecutionSurfaces,
@@ -25,9 +22,9 @@ import {
     toEngineSelectedSource,
 } from './contributions';
 import { resolveLeasedAgentRuntime } from './agentRuntimeLease';
-import { resolveAccountConfiguredAcpLaunchForAgent } from './accountConfiguredAcp';
+import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { createAgentExternalSessionsExecutionSurface } from '../agentExternalSessionsExecutionSurface';
+import type { createAgentExternalSessionsExecutionSurface } from '../agentExternalSessionsExecutionSurface';
 import type { ExternalSessionExecutionSurface } from '@/session/external/providerOps';
 import type {
     ResolveEngineRegistryParams,
@@ -59,7 +56,7 @@ function declaresAgentExternalSessionSurface(
             ?.externalSession !== undefined;
 }
 
-function resolveRegisteredAgentAuxiliarySurfaces(
+async function resolveRegisteredAgentAuxiliarySurfaces(
     engineEntry: Readonly<{
         pluginId: string;
         occurrenceId: string;
@@ -81,23 +78,27 @@ function resolveRegisteredAgentAuxiliarySurfaces(
     const writerSafety = agent.richDefinition?.definition
         .surfaces?.externalSession.externalLinkedTakeover?.writerSafety
         ?? 'unsupported';
-    return (
+    if (
         runnerRetainedExternalSession
         && declaresAgentExternalSessionSurface(agent)
-    )
-        ? {
+    ) {
+        return {
             ...surfaces,
             externalSession: runnerRetainedExternalSession,
-        }
-        : engineEntry?.externalSessions
-        ? {
-            ...surfaces,
-            externalSession: createAgentExternalSessionsExecutionSurface(
-                engineEntry.externalSessions,
-                writerSafety,
-            ),
-        }
-        : surfaces;
+        };
+    }
+    if (!engineEntry?.externalSessions) {
+        return surfaces;
+    }
+    const { createAgentExternalSessionsExecutionSurface: createSurface } =
+        await import('../agentExternalSessionsExecutionSurface');
+    return {
+        ...surfaces,
+        externalSession: createSurface(
+            engineEntry.externalSessions,
+            writerSafety,
+        ),
+    };
 }
 
 /**
@@ -286,7 +287,7 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
     const diagnostics = [...pluginRuntimeDiagnostics.diagnostics];
     const declaredAgentSurfaceFamilies = resolveDeclaredAgentSurfaceFamilies(agent);
     const engineSurfaces = leasedRuntime
-        ? resolveBackendExecutionSurfacesFromNativeAgentRuntime({
+        ? (await import('../backendEngineSurfaceBindings')).resolveBackendExecutionSurfacesFromNativeAgentRuntime({
             backend,
             runtime: leasedRuntime,
             agentId: engineEntry!.agentId,
@@ -299,7 +300,7 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
                 .createNativeAgentFeatureService(runtimeRegistry),
         })
         : createEmptyBackendExecutionSurfaces();
-    const registeredAgentSurfaces = resolveRegisteredAgentAuxiliarySurfaces(
+    const registeredAgentSurfaces = await resolveRegisteredAgentAuxiliarySurfaces(
         engineEntry,
         agent,
         runnerRuntimeSource
@@ -309,8 +310,8 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
         ...engineSurfaces,
         externalSession: registeredAgentSurfaces.externalSession,
     };
-    const configuredLaunch = agent.identity
-        ? await resolveAccountConfiguredAcpLaunchForAgent({
+    const configuredLaunch = agent.identity && isCustomAcpAgentContributionIdentityV1(agent.identity)
+        ? await (await import('./accountConfiguredAcp')).resolveAccountConfiguredAcpLaunchForAgent({
             identity: agent.identity,
             agentTarget: params.agentTarget,
             startupRuntimeDescriptorV1,

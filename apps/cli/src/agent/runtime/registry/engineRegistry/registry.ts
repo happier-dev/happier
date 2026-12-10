@@ -23,10 +23,6 @@ import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '@happ
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { activateAgentRuntimeContributionOnDemand } from '../activationDemand';
-import {
-    buildExecutionRunProfileCatalog,
-    readRuntimeExecutionRunProfileContributions,
-} from '@/agent/executionRuns/profiles/intentRegistry';
 
 export { createPluginExecInstallablesRegistry };
 
@@ -136,6 +132,10 @@ export async function resolveCliEngineRegistry(
         async resolveExecutionRunProfileCatalog(options = {}) {
             const runtimeRegistryHandle = await resolveRuntimeRegistry();
             try {
+                const {
+                    buildExecutionRunProfileCatalog,
+                    readRuntimeExecutionRunProfileContributions,
+                } = await import('@/agent/executionRuns/profiles/intentRegistry');
                 return buildExecutionRunProfileCatalog(
                     readRuntimeExecutionRunProfileContributions(runtimeRegistryHandle.registry),
                     options,

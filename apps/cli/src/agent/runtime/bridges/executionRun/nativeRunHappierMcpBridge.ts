@@ -1,4 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { parsePluginHostActionInvocation } from '@happier-dev/plugin-sdk/actions';
@@ -12,11 +12,7 @@ import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/creat
 import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
 import { resolveHappierMcpServerConfig } from '@/agent/runtime/createHappierMcpBridge';
 import { sessionMcpAgentLaunchContextFile } from '@/daemon/agentIsolation/agentLaunchMaterials';
-import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
-import { registerSessionMcpEndpointSession } from '@/mcp/runtime/sessionMcpHostEndpoint';
-import { serveSessionMcpRelayUpgrade } from '@/mcp/runtime/sessionMcpRelayEndpoint';
-import { createManagedMcpNativeRequestServer, type ManagedSessionMcpToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
-import { createStatelessMcpRequestHandler } from '@/mcp/runtime/statelessMcpRequestHandler';
+import type { ManagedSessionMcpToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
 import type { HostAgentNativeMcpPlacement } from '@/plugins/runtime/invocation/services/exec';
 
 /** Present the Run's existing invocation Actions; the endpoint never grants authority. */
@@ -67,8 +63,23 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
         surface: 'agent', defaultSessionMachineId: input.machineId, defaultSessionRootPath: input.directory,
         defaultSessionWorkspace: input.sessionWorkspace,
     });
+    const [
+        { McpServer: McpServerCtor },
+        { registerHappierMcpBuiltInTools },
+        { createManagedMcpNativeRequestServer },
+        { createStatelessMcpRequestHandler },
+        { registerSessionMcpEndpointSession },
+        { serveSessionMcpRelayUpgrade },
+    ] = await Promise.all([
+        import('@modelcontextprotocol/sdk/server/mcp.js'),
+        import('@/mcp/server/registerHappierMcpBuiltInTools'),
+        import('@/mcp/runtime/sessionMcpToolsBridge'),
+        import('@/mcp/runtime/statelessMcpRequestHandler'),
+        import('@/mcp/runtime/sessionMcpHostEndpoint'),
+        import('@/mcp/runtime/sessionMcpRelayEndpoint'),
+    ]);
     const createServer = (signal: AbortSignal) => {
-        const mcp = new McpServer({ name: 'Happier', version: '1.0.0' });
+        const mcp = new McpServerCtor({ name: 'Happier', version: '1.0.0' });
         registerHappierMcpBuiltInTools(mcp, {
             surface: 'agent', workingDirectory: input.directory, sessionMachineId: input.machineId,
             sessionWorkspace: input.sessionWorkspace,

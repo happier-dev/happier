@@ -48,7 +48,18 @@ delete process.env.HAPPIER_CLI_PACKAGE_ROOT;
 let index = 2;
 while (argv[index] === '--no-warnings' || argv[index] === '--no-deprecation') index += 1;
 const script = argv[index];
-if (script !== undefined && isAbsolute(script) && /\\.[cm]?js$/u.test(script) && existsSync(script)) {
+const isDirectScript = script !== undefined && isAbsolute(script) && /\\.[cm]?js$/u.test(script) && existsSync(script);
+const firstCliArg = argv[2];
+const isTopLevelVersion = !isDirectScript && argv.length === 3 && (firstCliArg === '--version' || firstCliArg === '-v' || firstCliArg === '-V');
+if (process.env.HAPPIER_CLI_DIST_INTEGRITY_PROBE !== '1' && !isTopLevelVersion) {
+  const shim = resolveManagedCliShimInstall(process.execPath, process.env);
+  const ring = shim?.channel ?? 'stable';
+  enableNodeCompileCacheForHappyHome({
+    resolveDefaultDirectory: () => resolveHappyHomeCompileCacheDir(resolveHappyHomeDirFromEnvironment(process.env, ring)),
+    quiet: true,
+  });
+}
+if (isDirectScript) {
   argv.splice(1, index - 1);
 } else {
   argv[1] = join(packageRoot, 'package-dist', 'index.mjs');
@@ -61,7 +72,13 @@ export async function buildNodeSingleExecutableMain(): Promise<string> {
   const { build } = await import('esbuild');
   const result = await build({
     stdin: {
-      contents: `import { resolveSelfContainedCliRuntimeRootPath } from '../firstPartyRuntime/resolveSelfContainedCliRuntimeRoot.ts';\n${NODE_SINGLE_EXECUTABLE_MAIN}`,
+      contents: [
+        "import { resolveSelfContainedCliRuntimeRootPath } from '../firstPartyRuntime/resolveSelfContainedCliRuntimeRoot.ts';",
+        "import { resolveManagedCliShimInstall } from '../firstPartyRuntime/managedCliShimInstall.ts';",
+        "import { enableNodeCompileCacheForHappyHome, resolveHappyHomeCompileCacheDir } from '../firstPartyRuntime/nodeCompileCache.ts';",
+        "import { resolveHappyHomeDirFromEnvironment } from '../agents/resolveHappyHomeDir.ts';",
+        NODE_SINGLE_EXECUTABLE_MAIN,
+      ].join("\n"),
       resolveDir: dirname(fileURLToPath(import.meta.url)),
       sourcefile: 'nodeSingleExecutableMain.ts',
       loader: 'ts',
@@ -208,7 +225,7 @@ export async function compileNodeSingleExecutable({
       output: blobPath,
       disableExperimentalSEAWarning: true,
       useSnapshot: false,
-      useCodeCache: false,
+      useCodeCache: true,
       execArgv: ['--no-warnings', '--no-deprecation'],
     }));
     await runCommand(nodeBinary, ['--experimental-sea-config', configPath], { cwd: workDir });
