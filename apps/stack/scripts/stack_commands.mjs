@@ -76,7 +76,6 @@ import { assertRuntimeProducerCanBeRemoved } from './build/runtime_retention.mjs
 import { getHomeEnvLocalPath } from './utils/env/config.mjs';
 import { isSandboxed, sandboxAllowsGlobalSideEffects } from './utils/env/sandbox.mjs';
 import { getEnvValue, getEnvValueAny } from './utils/env/values.mjs';
-import { sanitizeDnsLabel } from './utils/net/dns.mjs';
 import {
   getStackRuntimeStatePath,
   isPidAlive,
@@ -137,17 +136,8 @@ const STACK_EDIT_MANAGED_ENV_KEYS = [
   'HAPPIER_STACK_SERVER_BACKEND_PORT',
   'HAPPIER_STACK_PG_PORT',
   'HAPPIER_STACK_REDIS_PORT',
-  'HAPPIER_STACK_MINIO_PORT',
-  'HAPPIER_STACK_MINIO_CONSOLE_PORT',
   'DATABASE_URL',
   'REDIS_URL',
-  'S3_ACCESS_KEY',
-  'S3_SECRET_KEY',
-  'S3_BUCKET',
-  'S3_HOST',
-  'S3_PORT',
-  'S3_USE_SSL',
-  'S3_PUBLIC_URL',
 ];
 
 async function cmdNew({ rootDir, argv, emit = true }) {
@@ -357,10 +347,6 @@ async function cmdNew({ rootDir, argv, emit = true }) {
     const pgUser = wantsManagedPostgres ? 'handy' : null;
     const pgPassword = wantsManagedPostgres ? randomToken(24) : null;
     const pgDb = wantsManagedPostgres ? 'handy' : null;
-    const s3Bucket = sanitizeDnsLabel(`happier-${stackName}`, { fallback: 'happier' });
-    const s3AccessKey = randomToken(12);
-    const s3SecretKey = randomToken(24);
-
     stackEnv.HAPPIER_STACK_MANAGED_INFRA = stackEnv.HAPPIER_STACK_MANAGED_INFRA ?? '1';
     if (wantsManagedPostgres) {
       stackEnv.HAPPIER_STACK_PG_USER = pgUser;
@@ -368,9 +354,6 @@ async function cmdNew({ rootDir, argv, emit = true }) {
       stackEnv.HAPPIER_STACK_PG_DATABASE = pgDb;
     }
     stackEnv.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE = join(baseDir, 'happier-server', 'handy-master-secret.txt');
-    stackEnv.S3_ACCESS_KEY = s3AccessKey;
-    stackEnv.S3_SECRET_KEY = s3SecretKey;
-    stackEnv.S3_BUCKET = s3Bucket;
 
 	    // If user explicitly pinned the server port, also pin the rest of the ports + derived URLs for reproducibility.
 	    if (port != null) {
@@ -384,19 +367,11 @@ async function cmdNew({ rootDir, argv, emit = true }) {
 	      const redisBase = dbPort != null ? dbPort + 1 : baseInfraPort;
 	      const redisPort = await pickNextFreePort(redisBase, { reservedPorts });
 	      reservedPorts.add(redisPort);
-	      const minioPort = await pickNextFreePort(redisPort + 1, { reservedPorts });
-	      reservedPorts.add(minioPort);
-	      const minioConsolePort = await pickNextFreePort(minioPort + 1, { reservedPorts });
-
-	      const s3PublicUrl = `http://127.0.0.1:${minioPort}/${s3Bucket}`;
-
 	      stackEnv.HAPPIER_STACK_SERVER_BACKEND_PORT = String(backendPort);
 	      if (dbPort != null) {
 	        stackEnv.HAPPIER_STACK_PG_PORT = String(dbPort);
 	      }
 	      stackEnv.HAPPIER_STACK_REDIS_PORT = String(redisPort);
-	      stackEnv.HAPPIER_STACK_MINIO_PORT = String(minioPort);
-	      stackEnv.HAPPIER_STACK_MINIO_CONSOLE_PORT = String(minioConsolePort);
 
 	      // Vars consumed by happier-server:
 	      if (databaseUrlOverride) {
@@ -405,10 +380,6 @@ async function cmdNew({ rootDir, argv, emit = true }) {
 	        stackEnv.DATABASE_URL = `postgresql://${encodeURIComponent(pgUser)}:${encodeURIComponent(pgPassword)}@127.0.0.1:${dbPort}/${encodeURIComponent(pgDb)}`;
 	      }
 		      stackEnv.REDIS_URL = `redis://127.0.0.1:${redisPort}`;
-		      stackEnv.S3_HOST = '127.0.0.1';
-	      stackEnv.S3_PORT = String(minioPort);
-	      stackEnv.S3_USE_SSL = 'false';
-	      stackEnv.S3_PUBLIC_URL = s3PublicUrl;
 	    }
   }
 
@@ -611,6 +582,10 @@ async function cmdEdit({ rootDir, argv }) {
   }
   if (dbTransition.databaseUrl) next.DATABASE_URL = dbTransition.databaseUrl;
   if (serverComponent === 'happier-server') {
+    // Retain operator-selected disk paths when updating the server profile.
+    for (const key of ['HAPPIER_SERVER_LIGHT_DATA_DIR', 'HAPPIER_SERVER_LIGHT_FILES_DIR']) {
+      if (existingEnv[key]) next[key] = existingEnv[key];
+    }
     // Persist stable infra credentials. Ports are ephemeral unless explicitly pinned.
     const existingDatabaseUrl = String(existingEnv.DATABASE_URL ?? '').trim();
     const wantsManagedPostgres = effectiveDbProvider === 'postgres' && (
@@ -620,12 +595,6 @@ async function cmdEdit({ rootDir, argv }) {
     const pgUser = wantsManagedPostgres ? (existingEnv.HAPPIER_STACK_PG_USER ?? 'handy').trim() || 'handy' : null;
     const pgPassword = wantsManagedPostgres ? (existingEnv.HAPPIER_STACK_PG_PASSWORD ?? '').trim() || randomToken(24) : null;
     const pgDb = wantsManagedPostgres ? (existingEnv.HAPPIER_STACK_PG_DATABASE ?? 'handy').trim() || 'handy' : null;
-    const s3Bucket =
-      (existingEnv.S3_BUCKET ?? sanitizeDnsLabel(`happier-${stackName}`, { fallback: 'happier' })).trim() ||
-      sanitizeDnsLabel(`happier-${stackName}`, { fallback: 'happier' });
-    const s3AccessKey = (existingEnv.S3_ACCESS_KEY ?? '').trim() || randomToken(12);
-    const s3SecretKey = (existingEnv.S3_SECRET_KEY ?? '').trim() || randomToken(24);
-
     next.HAPPIER_STACK_MANAGED_INFRA = (existingEnv.HAPPIER_STACK_MANAGED_INFRA ?? '1').trim() || '1';
     if (wantsManagedPostgres) {
       next.HAPPIER_STACK_PG_USER = pgUser;
@@ -634,9 +603,6 @@ async function cmdEdit({ rootDir, argv }) {
     }
     next.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE =
       (existingEnv.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE ?? '').trim() || join(baseDir, 'happier-server', 'handy-master-secret.txt');
-    next.S3_ACCESS_KEY = s3AccessKey;
-    next.S3_SECRET_KEY = s3SecretKey;
-    next.S3_BUCKET = s3Bucket;
     if (dbTransition.databaseUrl) next.DATABASE_URL = dbTransition.databaseUrl;
 
     if (port != null) {
@@ -657,21 +623,9 @@ async function cmdEdit({ rootDir, argv }) {
         ? Number(existingEnv.HAPPIER_STACK_REDIS_PORT.trim())
         : await pickNextFreePort(pgPort != null ? pgPort + 1 : port + 1000, { reservedPorts });
       reservedPorts.add(redisPort);
-      const minioPort = existingEnv.HAPPIER_STACK_MINIO_PORT?.trim()
-        ? Number(existingEnv.HAPPIER_STACK_MINIO_PORT.trim())
-        : await pickNextFreePort(redisPort + 1, { reservedPorts });
-      reservedPorts.add(minioPort);
-      const minioConsolePort = existingEnv.HAPPIER_STACK_MINIO_CONSOLE_PORT?.trim()
-        ? Number(existingEnv.HAPPIER_STACK_MINIO_CONSOLE_PORT.trim())
-        : await pickNextFreePort(minioPort + 1, { reservedPorts });
-
-      const s3PublicUrl = `http://127.0.0.1:${minioPort}/${s3Bucket}`;
-
       next.HAPPIER_STACK_SERVER_BACKEND_PORT = String(backendPort);
       if (pgPort != null) next.HAPPIER_STACK_PG_PORT = String(pgPort);
       next.HAPPIER_STACK_REDIS_PORT = String(redisPort);
-      next.HAPPIER_STACK_MINIO_PORT = String(minioPort);
-      next.HAPPIER_STACK_MINIO_CONSOLE_PORT = String(minioConsolePort);
 
       next.DATABASE_URL = wantsManagedPostgres
         ? `postgresql://${encodeURIComponent(pgUser)}:${encodeURIComponent(pgPassword)}@127.0.0.1:${pgPort}/${encodeURIComponent(pgDb)}`
@@ -679,10 +633,6 @@ async function cmdEdit({ rootDir, argv }) {
           ? dbTransition.databaseUrl
           : existingDatabaseUrl;
       next.REDIS_URL = `redis://127.0.0.1:${redisPort}`;
-      next.S3_HOST = '127.0.0.1';
-      next.S3_PORT = String(minioPort);
-      next.S3_USE_SSL = 'false';
-      next.S3_PUBLIC_URL = s3PublicUrl;
     }
   }
 
@@ -811,15 +761,13 @@ async function cmdAudit({ rootDir, argv }) {
         // Managed infra ports.
         'HAPPIER_STACK_PG_PORT',
         'HAPPIER_STACK_REDIS_PORT',
-        'HAPPIER_STACK_MINIO_PORT',
-        'HAPPIER_STACK_MINIO_CONSOLE_PORT',
       ];
       if (serverComponent === 'happier-server') {
         // These are derived from the ports above; safe to re-compute at start time.
         if (managedPostgresBeforePortRepair) {
           remove.push('DATABASE_URL');
         }
-        remove.push('REDIS_URL', 'S3_PORT', 'S3_PUBLIC_URL');
+        remove.push('REDIS_URL');
       }
       await ensureEnvFilePruned({ envPath, removeKeys: remove });
       raw = await readExistingEnv(envPath);
@@ -1098,16 +1046,9 @@ async function cmdAudit({ rootDir, argv }) {
           if (pgPort != null) planned.add(pgPort);
           const redisPort = await pickNextFreePort(pgPort != null ? pgPort + 1 : newServerPort + 1000, { reservedPorts: planned });
           planned.add(redisPort);
-          const minioPort = await pickNextFreePort(redisPort + 1, { reservedPorts: planned });
-          planned.add(minioPort);
-          const minioConsolePort = await pickNextFreePort(minioPort + 1, { reservedPorts: planned });
-          planned.add(minioConsolePort);
-
           updates.push({ key: 'HAPPIER_STACK_SERVER_BACKEND_PORT', value: String(backendPort) });
           if (pgPort != null) updates.push({ key: 'HAPPIER_STACK_PG_PORT', value: String(pgPort) });
           updates.push({ key: 'HAPPIER_STACK_REDIS_PORT', value: String(redisPort) });
-          updates.push({ key: 'HAPPIER_STACK_MINIO_PORT', value: String(minioPort) });
-          updates.push({ key: 'HAPPIER_STACK_MINIO_CONSOLE_PORT', value: String(minioConsolePort) });
 
           // Update only the managed Postgres URL; MySQL authority is external and exact.
           if (managedPostgres && pgPort != null) {
@@ -1127,9 +1068,6 @@ async function cmdAudit({ rootDir, argv }) {
             updates.push({ key: 'DATABASE_URL', value: databaseUrl });
           }
           updates.push({ key: 'REDIS_URL', value: `redis://127.0.0.1:${redisPort}` });
-          updates.push({ key: 'S3_PORT', value: String(minioPort) });
-          const bucket = getEnvValue(env, 'S3_BUCKET') || sanitizeDnsLabel(`happier-${stackName}`, { fallback: 'happier' });
-          updates.push({ key: 'S3_PUBLIC_URL', value: `http://127.0.0.1:${minioPort}/${bucket}` });
         }
 
         await ensureEnvFileUpdated({ envPath: entry.envPath, updates });

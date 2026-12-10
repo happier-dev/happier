@@ -24,7 +24,7 @@ const sharedS3EnvKeys = ['S3_HOST', 'S3_PORT', 'S3_USE_SSL', 'S3_BUCKET', 'S3_PR
 
 export function resolveServerFilesBackend({ env = {}, serverComponentName = env.HAPPIER_STACK_SERVER_COMPONENT } = {}) {
   return readServerConfig(env, SERVER_CONFIG.HAPPIER_FILES_BACKEND)
-    ?? (serverComponentName === 'happier-server' ? 's3' : 'local');
+    ?? (serverComponentName === 'happier-server' && env.HAPPIER_STACK_MANAGED_INFRA === '0' ? 's3' : 'local');
 }
 
 export function applySharedDatabaseSourceEnv({ env }) {

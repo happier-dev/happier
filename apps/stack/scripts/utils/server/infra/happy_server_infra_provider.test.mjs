@@ -71,11 +71,9 @@ test('mysql managed infra keeps shared services without allocating or waiting fo
       stackName: 'mysql-provider-test',
       baseDir,
       serverPort: 3005,
-      publicServerUrl: 'http://127.0.0.1:3005',
       envPath,
       env: { HAPPIER_DB_PROVIDER: 'mysql', DATABASE_URL: databaseUrl },
       quiet: true,
-      skipMinioInit: true,
     },
     {
       ensureDockerComposeImpl: async () => {},
@@ -93,21 +91,20 @@ test('mysql managed infra keeps shared services without allocating or waiting fo
   const compose = await readFile(result.composePath, 'utf8');
   const persistedEnv = await readFile(envPath, 'utf8');
   assert.equal(result.env.DATABASE_URL, databaseUrl);
+  assert.equal(result.env.HAPPIER_FILES_BACKEND, 'local');
   assert.equal(postgresWaits, 0);
   assert.equal(redisWaits, 1);
-  assert.equal(allocatedStarts.length, 3);
+  assert.equal(allocatedStarts.length, 1);
   assert.ok(allocationReservations.every((ports) => !ports.has(45_432)));
   assert.equal(dockerCalls.length, 1);
   assert.doesNotMatch(compose, /^  postgres:/m);
   assert.match(compose, /^  redis:/m);
-  assert.match(compose, /^  minio:/m);
+  assert.doesNotMatch(compose, /^  minio(?:-init)?:/m);
   assert.equal(parseEnvText(persistedEnv).DATABASE_URL, databaseUrl);
   assert.doesNotMatch(persistedEnv, /^HAPPIER_STACK_PG_/m);
   assert.doesNotMatch(persistedEnv, /^HAPPIER_STACK_REDIS_PORT=/m);
   assert.match(persistedEnv, /^HAPPIER_STACK_HANDY_MASTER_SECRET_FILE=/m);
-  assert.match(persistedEnv, /^S3_ACCESS_KEY=/m);
-  assert.match(persistedEnv, /^S3_SECRET_KEY=/m);
-  assert.match(persistedEnv, /^S3_BUCKET=/m);
+  assert.doesNotMatch(persistedEnv, /^S3_/m);
 });
 
 test('external postgres authority keeps shared services without allocating or waiting for managed postgres', async (t) => {
@@ -120,10 +117,18 @@ test('external postgres authority keeps shared services without allocating or wa
   let postgresWaits = 0;
   let redisWaits = 0;
   const databaseUrl = 'postgresql://operator:secret@db.example/happier?sslmode=require';
+  const storage = {
+    HAPPIER_FILES_BACKEND: 's3',
+    S3_HOST: 's3.example.test',
+    S3_PORT: '9443',
+    S3_BUCKET: 'public',
+    S3_PUBLIC_URL: 'https://files.example.test/public',
+  };
   const envPath = join(baseDir, 'env');
   await writeFile(envPath, [
     'HAPPIER_DB_PROVIDER=postgres',
     `DATABASE_URL=${databaseUrl}`,
+    ...Object.entries(storage).map(([key, value]) => `${key}=${value}`),
     'HAPPIER_STACK_PG_PORT=45432',
     'HAPPIER_STACK_PG_USER=stale-postgres-user',
     'HAPPIER_STACK_PG_PASSWORD=stale-postgres-password',
@@ -136,11 +141,9 @@ test('external postgres authority keeps shared services without allocating or wa
       stackName: 'external-postgres-provider-test',
       baseDir,
       serverPort: 3005,
-      publicServerUrl: 'http://127.0.0.1:3005',
       envPath,
       env: { HAPPIER_DB_PROVIDER: 'postgres', DATABASE_URL: databaseUrl },
       quiet: true,
-      skipMinioInit: true,
     },
     {
       ensureDockerComposeImpl: async () => {},
@@ -160,19 +163,22 @@ test('external postgres authority keeps shared services without allocating or wa
   assert.equal(result.env.DATABASE_URL, databaseUrl);
   assert.equal(postgresWaits, 0);
   assert.equal(redisWaits, 1);
-  assert.equal(allocatedStarts.length, 3);
+  assert.equal(allocatedStarts.length, 1);
   assert.ok(allocationReservations.every((ports) => !ports.has(45_432)));
   assert.equal(dockerCalls.length, 1);
   assert.doesNotMatch(compose, /^  postgres:/m);
   assert.match(compose, /^  redis:/m);
-  assert.match(compose, /^  minio:/m);
+  assert.doesNotMatch(compose, /^  minio(?:-init)?:/m);
   assert.equal(parseEnvText(persistedEnv).DATABASE_URL, databaseUrl);
   assert.doesNotMatch(persistedEnv, /^HAPPIER_STACK_PG_/m);
   assert.doesNotMatch(persistedEnv, /^HAPPIER_STACK_REDIS_PORT=/m);
   assert.match(persistedEnv, /^HAPPIER_STACK_HANDY_MASTER_SECRET_FILE=/m);
-  assert.match(persistedEnv, /^S3_ACCESS_KEY=/m);
-  assert.match(persistedEnv, /^S3_SECRET_KEY=/m);
-  assert.match(persistedEnv, /^S3_BUCKET=/m);
+  const effective = { ...parseEnvText(persistedEnv), ...result.env };
+  for (const [key, value] of Object.entries(storage)) {
+    assert.equal(effective[key], value);
+  }
+  assert.equal(effective.S3_ACCESS_KEY, undefined);
+  assert.equal(effective.S3_SECRET_KEY, undefined);
 });
 
 for (const { caseName, stateDirectory, major, mountPath } of [
@@ -206,11 +212,9 @@ for (const { caseName, stateDirectory, major, mountPath } of [
         stackName: 'main',
         baseDir,
         serverPort: 3005,
-        publicServerUrl: 'http://127.0.0.1:3005',
         envPath,
         env: { HAPPIER_DB_PROVIDER: 'postgres' },
         quiet: true,
-        skipMinioInit: true,
       },
       {
         ensureDockerComposeImpl: async () => {},
@@ -226,7 +230,7 @@ for (const { caseName, stateDirectory, major, mountPath } of [
 
     const compose = await readFile(result.composePath, 'utf8');
     const persistedEnv = await readFile(envPath, 'utf8');
-    assert.deepEqual(allocatedStarts, [4_005, 42_001, 42_002, 42_003]);
+    assert.deepEqual(allocatedStarts, [4_005, 42_001]);
     assert.equal(postgresWaits.length, 1);
     assert.equal(postgresWaits[0].pgUser, 'postgres-user');
     assert.equal(postgresWaits[0].pgDb, 'postgres-database');
@@ -235,7 +239,7 @@ for (const { caseName, stateDirectory, major, mountPath } of [
     assert.match(compose, new RegExp(`^    image: postgres:${major}-alpine@sha256:[a-f0-9]{64}$`, 'm'));
     assert.ok(compose.includes(`    - "${statePath}:${mountPath}"`));
     assert.match(compose, /^  redis:/m);
-    assert.match(compose, /^  minio:/m);
+    assert.doesNotMatch(compose, /^  minio(?:-init)?:/m);
     assert.equal(
       result.env.DATABASE_URL,
       'postgresql://postgres-user:postgres-password@127.0.0.1:42000/postgres-database',
@@ -256,11 +260,9 @@ for (const { caseName, stateDirectory, major, mountPath } of [
         stackName: 'main',
         baseDir,
         serverPort: 3005,
-        publicServerUrl: 'http://127.0.0.1:3005',
         envPath,
         env: parseEnvText(persistedEnv),
         quiet: true,
-        skipMinioInit: true,
       },
       {
         ensureDockerComposeImpl: async () => {},
@@ -293,7 +295,6 @@ test('managed postgres does not start when both versioned data directories are p
     stackName: 'main',
     baseDir,
     serverPort: 3005,
-    publicServerUrl: 'http://127.0.0.1:3005',
     env: { HAPPIER_DB_PROVIDER: 'postgres' },
   }, {
     ensureDockerComposeImpl: async () => {},
@@ -322,4 +323,23 @@ test('applyHappyServerMigrations delegates every provider to one canonical dispa
       quiet,
     }]);
   }
+});
+
+test('managed infra requires an explicit storage choice before replacing a Compose project with retained MinIO data', async (t) => {
+  const baseDir = await mkdtemp(join(tmpdir(), 'happier-legacy-minio-infra-'));
+  t.after(() => rm(baseDir, { recursive: true, force: true }));
+  const legacyDir = join(baseDir, 'happier-server', 'infra', 'minio');
+  await mkdir(legacyDir, { recursive: true });
+  const retained = join(legacyDir, 'fixture');
+  await writeFile(retained, 'retained object');
+
+  await assert.rejects(ensureHappyServerManagedInfra({
+    stackName: 'legacy-minio',
+    baseDir,
+    serverPort: 3005,
+    env: { HAPPIER_DB_PROVIDER: 'postgres' },
+  }, {
+    ensureDockerComposeImpl: async () => assert.fail('storage admission must precede Docker'),
+  }), /retained MinIO data/);
+  assert.equal(await readFile(retained, 'utf8'), 'retained object');
 });

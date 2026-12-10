@@ -1043,19 +1043,15 @@ async function cmdCopyFrom({ argv, json }) {
       const managed = (targetEnv.HAPPIER_STACK_MANAGED_INFRA ?? '1').toString().trim() !== '0';
       if (targetServerComponent === 'happier-server' && targetDbProvider === 'postgres' && withInfra && managed) {
         const { port } = await getAuthServerEndpoint();
-        const publicServerUrl = await preferStackLocalhostUrl(`http://localhost:${port}`, { stackName });
         const envPath = resolveStackEnvPath(stackName).envPath;
         const infra = await ensureHappyServerManagedInfra({
           stackName,
           baseDir: targetBaseDir,
           serverPort: port,
-          publicServerUrl,
           envPath,
           env: targetEnv,
           dbProvider: targetDbProvider,
           quiet: json,
-          // Auth seeding only needs Postgres; don't block on Minio bucket init.
-          skipMinioInit: true,
         });
         targetDatabaseUrl = infra?.env?.DATABASE_URL ?? '';
       } else {

@@ -815,7 +815,7 @@ async function cmdSetup({ rootDir, argv }) {
             `- ${cyan('login')}: guided login (recommended)`,
             '',
             dim(
-              `Tip: ${cyan('Happier Self-Host default')} is the simplest local install (no Docker). ${cyan('Happier Self-Host full stack')} needs Docker (Postgres/Redis/Minio).`,
+              `Tip: ${cyan('Happier Self-Host default')} is the simplest local install (no Docker). ${cyan('Happier Self-Host full stack')} needs Docker (Postgres/Redis).`,
             ),
           ]
         : [
@@ -873,7 +873,7 @@ async function cmdSetup({ rootDir, argv }) {
           title: `${bold('Server flavor')}\n${dim('Pick the backend you want to run locally. You can switch later.')}`,
           options: [
             { label: `Happier Self-Host default (${green('recommended')}) — simplest local install (SQLite)`, value: 'happier-server-light' },
-            { label: `Happier Self-Host full stack — full server (Postgres/Redis/Minio via Docker)`, value: 'happier-server' },
+            { label: `Happier Self-Host full stack — full server (Postgres/Redis via Docker)`, value: 'happier-server' },
           ],
           defaultIndex: serverComponent === 'happier-server' ? 1 : 0,
         });
@@ -886,7 +886,7 @@ async function cmdSetup({ rootDir, argv }) {
     const docker = await detectDockerSupport();
     if (!docker.installed || !docker.running) {
       throw new Error(
-        `[setup] --server=happier-server requires Docker (Postgres/Redis/Minio).\n` +
+        `[setup] --server=happier-server requires Docker (Postgres/Redis).\n` +
           `Docker is ${!docker.installed ? 'not installed' : 'not running'}.\n` +
           `Fix: use --server=happier-server-light (simplest), or start Docker and retry.`
       );

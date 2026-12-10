@@ -864,7 +864,6 @@ export async function startDevServer({
         stackName: autostart.stackName,
         baseDir: autostart.baseDir,
         serverPort,
-        publicServerUrl,
         envPath,
         env: serverEnv,
         dbProvider,

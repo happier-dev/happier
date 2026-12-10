@@ -9,8 +9,9 @@ import { readEnvObjectFromFile } from './utils/env/read.mjs';
 import { getComponentDir, getRootDir, resolveStackEnvPath } from './utils/paths/paths.mjs';
 import { ensureDepsInstalled } from './utils/proc/pm.mjs';
 import { ensureHappyServerManagedInfra, applyHappyServerMigrations } from './utils/server/infra/happy_server_infra.mjs';
-import { runCapture } from './utils/proc/proc.mjs';
 import { pickNextFreeTcpPort } from './utils/net/ports.mjs';
+import { resolveServerFilesBackend } from './utils/server/apply_runtime_server_database_env.mjs';
+import { resolvePersonalHomeRuntimeLayout } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/layout';
 import { getEnvValue } from './utils/env/values.mjs';
 import { runServerDatabaseTask } from './utils/server/server_database_task.mjs';
 import { resolveEffectiveDbProvider } from './utils/server/effective_db_provider.mjs';
@@ -24,7 +25,7 @@ function usage() {
     'Notes:',
     '- This migrates chat data from happier-server-light (PG_Light via embedded PGlite) to happier-server (Docker Postgres).',
     '- It preserves IDs, so existing session URLs keep working on the new server.',
-    '- If --include-files is set, it mirrors server-light local files into Minio (S3) in the target stack.',
+    '- If --include-files is set, it copies public files into the target stack’s local files directory.',
   ].join('\n');
 }
 
@@ -93,6 +94,11 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     }
   }
 
+  const targetEnv = { ...process.env, ...toEnv };
+  if (includeFiles && resolveServerFilesBackend({ env: targetEnv, serverComponentName: toFlavor }) === 's3') {
+    throw new Error('[migrate] For an external S3 backend, copy public files to your bucket separately and omit --include-files.');
+  }
+
   // Ensure target secret is the same as source so auth tokens remain valid after migration.
   const sourceSecretPath = join(fromDataDir, 'handy-master-secret.txt');
   const targetSecretPath = getEnvValue(toEnv, 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE') || join(to.baseDir, 'happier-server', 'handy-master-secret.txt');
@@ -114,11 +120,9 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     stackName: toStack,
     baseDir: to.baseDir,
     serverPort: toPort,
-    publicServerUrl: `http://127.0.0.1:${toPort}`,
     envPath: to.envPath,
     env: {
-      ...process.env,
-      ...toEnv,
+      ...targetEnv,
       ...(toEphemeral ? { HAPPIER_STACK_EPHEMERAL_PORTS: '1' } : {}),
     },
     dbProvider: toProvider.provider,
@@ -167,30 +171,12 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     ...(json ? {} : { streamLabel: 'migrate' }),
   });
 
+  let toFilesDir;
   if (includeFiles) {
-    // Mirror server-light local files (public/*) into Minio bucket root.
-    // This assumes server-light stored public files under HAPPIER_SERVER_LIGHT_FILES_DIR/public/...
-    // (Matches happier-server Minio object keys).
-    const { composePath, projectName } = infra;
-    await runCapture('docker', [
-      'compose',
-      '-f',
-      composePath,
-      '-p',
-      projectName,
-      'run',
-      '--rm',
-      '-T',
-      '-v',
-      `${fromFilesDir}:/src:ro`,
-      'minio-init',
-      'sh',
-      '-lc',
-      [
-        `mc alias set local http://minio:9000 ${infra.env.S3_ACCESS_KEY} ${infra.env.S3_SECRET_KEY}`,
-        `mc mirror --overwrite /src local/${infra.env.S3_BUCKET}`,
-      ].join(' && '),
-    ]);
+    ({ publicFilesDir: toFilesDir } = resolvePersonalHomeRuntimeLayout({
+      env: { ...targetEnv, ...infra.env, DATABASE_URL: '' },
+    }));
+    await cp(fromFilesDir, toFilesDir, { recursive: true, force: true });
   }
 
   printResult({
@@ -209,7 +195,7 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
       `[migrate] to:   ${toStack} (${toFlavor})`,
       `[migrate] pglite snapshot dir: ${snapshotDbDir}`,
       `[migrate] messages: ${migratedCounts.messages}`,
-      includeFiles ? `[migrate] files: mirrored from ${fromFilesDir} -> minio bucket ${infra.env.S3_BUCKET}` : `[migrate] files: skipped`,
+      includeFiles ? `[migrate] files: copied from ${fromFilesDir} to ${toFilesDir}` : `[migrate] files: skipped`,
     ].join('\n'),
   });
 }

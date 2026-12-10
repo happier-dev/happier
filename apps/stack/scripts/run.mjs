@@ -812,7 +812,6 @@ async function main() {
           stackName: autostart.stackName,
           baseDir: autostart.baseDir,
           serverPort,
-          publicServerUrl,
           envPath,
           env: serverEnv,
           dbProvider,
@@ -874,8 +873,6 @@ async function main() {
           join(rootDir, 'scripts', 'ui_gateway.mjs'),
           `--port=${serverPort}`,
           `--backend-url=${backendUrl}`,
-          `--minio-port=${infra.env.S3_PORT}`,
-          `--bucket=${infra.env.S3_BUCKET}`,
         ];
         const gateway = spawnProc('ui', process.execPath, gatewayArgs, { ...backendEnv, PORT: String(serverPort) }, { cwd: rootDir });
         children.push(gateway);

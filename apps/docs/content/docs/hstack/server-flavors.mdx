@@ -42,7 +42,7 @@ Note: `HAPPIER_SERVER_LIGHT_DB_DIR` defaults to `.../server-light/pglite` for hi
 
 ### `happier-server` (full server)
 
-- Docker-managed infra per stack (Postgres + Redis + Minio/S3)
+- Docker-managed Postgres and Redis per stack, with files stored on local disk by default
 - Closer to “production-like” behavior
 - Useful when you need Redis/S3 semantics or want to reproduce full-server-only issues
 
@@ -75,10 +75,8 @@ Under the hood, this sets `HAPPIER_DB_PROVIDER` in the stack env file. For `mysq
 
 - Postgres (`DATABASE_URL`)
 - Redis (`REDIS_URL`)
-- S3-compatible object storage (`S3_*`)
 
-hstack can **manage this for you automatically per stack** using Docker Compose (Postgres + Redis + Minio),
-so you **do not need AWS S3**.
+Hstack can manage Postgres and Redis per stack using Docker Compose. Files use local disk by default. To use an external S3-compatible service, set `HAPPIER_FILES_BACKEND=s3` and the [S3 settings](/self-hosting/env).
 
 This happens automatically when you run `hstack start/dev --server=happier-server` (or when a stack uses `happier-server`),
 unless you disable it with:
@@ -87,7 +85,11 @@ unless you disable it with:
 export HAPPIER_STACK_MANAGED_INFRA=0
 ```
 
-If disabled, you must provide `DATABASE_URL`, `REDIS_URL`, and `S3_*` yourself.
+If disabled, provide `DATABASE_URL` and `REDIS_URL` and select a files backend explicitly.
+
+### Existing stacks with bundled MinIO
+
+Before replacing the old Compose project, copy public and private objects to their matching local files directories or to an external S3 service. Set `HAPPIER_FILES_BACKEND` to the destination backend. Keep the original `happier-server/infra/minio` directory until you verify that existing files open.
 
 ## UI serving with `happier-server`
 
@@ -98,7 +100,7 @@ For a “one URL” UX (especially with Tailscale), hstack starts a lightweight 
 - serves the built UI at `/` (if a build exists)
 - reverse-proxies API calls to the backend server
 - reverse-proxies realtime websocket upgrades (`/v1/updates`)
-- reverse-proxies public files (to local Minio)
+- reverse-proxies public file requests to the backend server
 
 This means `hstack start --server=happier-server` can still work end-to-end without requiring AWS S3 or a separate nginx setup.
 
@@ -120,11 +122,13 @@ hstack includes an **experimental** migration helper that can copy core chat dat
 hstack migrate light-to-server --from-stack=main --to-stack=full1
 ```
 
-Optional: include local public files (server-light `files/`) by mirroring them into Minio:
+To copy public files to the target stack’s local files directory, add `--include-files`:
 
 ```bash
 hstack migrate light-to-server --from-stack=main --to-stack=full1 --include-files
 ```
+
+For an external S3 destination, copy public files to the configured bucket separately.
 
 Notes:
 - This preserves IDs (session URLs remain valid on the target server).

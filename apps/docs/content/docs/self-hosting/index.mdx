@@ -94,8 +94,9 @@ so it has a page per provider rather than one long one.
 Both flavors run the same API and the same logic. The difference is only which
 storage backends they use.
 
-- **Full** — external Postgres (default) or MySQL 8.0.17+, with S3 or a
-  compatible store (default; `HAPPIER_FILES_BACKEND=local` switches to disk).
+- **Full** — external Postgres (default) or MySQL 8.0.17+, with local
+  disk for files in the single-process Compose setup. Set
+  `HAPPIER_FILES_BACKEND=s3` to use an external S3-compatible store.
   A single `all` process can use the in-memory socket adapter.
 - **Light** — SQLite (default) or embedded Postgres (PGlite) on disk, with local
   file storage served by the server at `GET /files/*`.

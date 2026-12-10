@@ -1,10 +1,14 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
+import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { ensureEnvFileMutated } from '../../env/env_file.mjs';
 import { readEnvObjectFromFile } from '../../env/read.mjs';
+import { getServerLightDataDirFromEnvOrDefault } from '../../stack/dirs.mjs';
+import { resolveServerFilesBackend } from '../apply_runtime_server_database_env.mjs';
 import { sanitizeDnsLabel } from '../../net/dns.mjs';
 import { pickNextFreeTcpPort } from '../../net/ports.mjs';
 import { pmExecScript } from '../../proc/pm.mjs';
@@ -66,11 +70,6 @@ function buildComposeYaml({
   pgPassword,
   pgDb,
   redisPort,
-  minioPort,
-  minioConsolePort,
-  s3AccessKey,
-  s3SecretKey,
-  s3Bucket,
 }) {
   // Keep it explicit (no env substitution); we generate this file per stack.
   const postgresService = postgres ? `  postgres:
@@ -104,29 +103,6 @@ ${postgresService}  redis:
       interval: 2s
       timeout: 3s
       retries: 30
-
-  minio:
-    image: minio/minio:latest
-    command: ["server", "/data", "--console-address", ":9001"]
-    environment:
-      MINIO_ROOT_USER: ${s3AccessKey}
-      MINIO_ROOT_PASSWORD: ${s3SecretKey}
-    ports:
-      - "127.0.0.1:${minioPort}:9000"
-      - "127.0.0.1:${minioConsolePort}:9001"
-    volumes:
-      - "${join(infraDir, 'minio')}:/data"
-
-  minio-init:
-    image: minio/mc:latest
-    depends_on:
-      - minio
-    entrypoint: ["/bin/sh", "-lc"]
-    command: >
-      mc alias set local http://minio:9000 ${s3AccessKey} ${s3SecretKey} &&
-      mc mb -p local/${s3Bucket} || true &&
-      mc anonymous set download local/${s3Bucket} || true
-    restart: "no"
 `;
 }
 
@@ -255,34 +231,13 @@ async function waitForHealthyRedis({ composePath, projectName }) {
   throw new Error('[infra] timed out waiting for redis to become ready');
 }
 
-async function waitForMinioReady({ composePath, projectName }) {
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    try {
-      // Minio doesn't ship a healthcheck in our compose; exec'ing a trivial command is a good enough
-      // readiness proxy for running/accepting execs before we run minio-init.
-      await runCapture('docker', ['compose', '-f', composePath, '-p', projectName, 'exec', '-T', 'minio', 'sh', '-lc', 'echo ok'], {
-        timeoutMs: 5_000,
-      });
-      return;
-    } catch {
-      // ignore
-    }
-    // eslint-disable-next-line no-await-in-loop
-    await delay(600);
-  }
-  throw new Error('[infra] timed out waiting for minio to become ready');
-}
-
 export async function ensureHappyServerManagedInfra({
   stackName,
   baseDir,
   serverPort,
-  publicServerUrl,
   envPath,
   env = process.env,
   quiet = false,
-  skipMinioInit = false,
   dbProvider,
 }, {
   ensureDockerComposeImpl = ensureDockerCompose,
@@ -290,7 +245,6 @@ export async function ensureHappyServerManagedInfra({
   dockerComposeImpl = dockerCompose,
   waitForHealthyPostgresImpl = waitForHealthyPostgres,
   waitForHealthyRedisImpl = waitForHealthyRedis,
-  waitForMinioReadyImpl = waitForMinioReady,
 } = {}) {
   const effectiveDbProvider = applyEffectiveDbProviderEnv({
     serverComponentName: 'happier-server',
@@ -299,6 +253,11 @@ export async function ensureHappyServerManagedInfra({
   });
   const infraDir = join(baseDir, 'happier-server', 'infra');
   const existingEnv = envPath ? await readEnvObject(envPath) : {};
+  const storageEnv = { ...existingEnv, ...env };
+  const filesBackend = resolveServerFilesBackend({ env: storageEnv, serverComponentName: 'happier-server' });
+  if (!readServerConfig(storageEnv, SERVER_CONFIG.HAPPIER_FILES_BACKEND) && existsSync(join(infraDir, 'minio'))) {
+    throw new Error('[infra] This stack has retained MinIO data. Migrate its objects and explicitly select local storage or configure an external S3 backend before starting.');
+  }
   const reservedPorts = new Set();
   const explicitDatabaseUrl = env.DATABASE_URL ?? existingEnv.DATABASE_URL;
   const normalizedExplicitDatabaseUrl = String(explicitDatabaseUrl ?? '').trim();
@@ -361,24 +320,9 @@ export async function ensureHappyServerManagedInfra({
   const redisPort =
     coercePort(existingEnv.HAPPIER_STACK_REDIS_PORT ?? env.HAPPIER_STACK_REDIS_PORT) ??
     (await pickNextFreeTcpPortImpl(pgPort != null ? pgPort + 1 : serverPort + 1000, { reservedPorts }));
-  reservedPorts.add(redisPort);
-  const minioPort =
-    coercePort(existingEnv.HAPPIER_STACK_MINIO_PORT ?? env.HAPPIER_STACK_MINIO_PORT) ??
-    (await pickNextFreeTcpPortImpl(redisPort + 1, { reservedPorts }));
-  reservedPorts.add(minioPort);
-  const minioConsolePort =
-    coercePort(existingEnv.HAPPIER_STACK_MINIO_CONSOLE_PORT ?? env.HAPPIER_STACK_MINIO_CONSOLE_PORT) ??
-    (await pickNextFreeTcpPortImpl(minioPort + 1, { reservedPorts }));
-  reservedPorts.add(minioConsolePort);
-
   const pgUser = managedPostgres ? (existingEnv.HAPPIER_STACK_PG_USER ?? env.HAPPIER_STACK_PG_USER ?? 'handy').trim() || 'handy' : null;
   const pgPassword = managedPostgres ? (existingEnv.HAPPIER_STACK_PG_PASSWORD ?? env.HAPPIER_STACK_PG_PASSWORD ?? '').trim() || randomToken(24) : null;
   const pgDb = managedPostgres ? (existingEnv.HAPPIER_STACK_PG_DATABASE ?? env.HAPPIER_STACK_PG_DATABASE ?? 'handy').trim() || 'handy' : null;
-
-  const s3Bucket =
-    (existingEnv.S3_BUCKET ?? env.S3_BUCKET ?? '').trim() || sanitizeDnsLabel(`happier-${stackName}`, { fallback: 'happier' });
-  const s3AccessKey = (existingEnv.S3_ACCESS_KEY ?? env.S3_ACCESS_KEY ?? '').trim() || randomToken(12);
-  const s3SecretKey = (existingEnv.S3_SECRET_KEY ?? env.S3_SECRET_KEY ?? '').trim() || randomToken(24);
 
   const secretFile = (existingEnv.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE ?? env.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE ?? '').trim()
     ? (existingEnv.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE ?? env.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE).trim()
@@ -391,14 +335,6 @@ export async function ensureHappyServerManagedInfra({
     ? `postgresql://${encodeURIComponent(pgUser)}:${encodeURIComponent(pgPassword)}@127.0.0.1:${pgPort}/${encodeURIComponent(pgDb)}`
     : explicitDatabaseUrl;
   const redisUrl = `redis://127.0.0.1:${redisPort}`;
-  const s3Host = '127.0.0.1';
-  const s3UseSsl = 'false';
-  const pub = String(publicServerUrl ?? '').trim().replace(/\/+$/, '');
-  if (!pub) {
-    throw new Error('[infra] publicServerUrl is required for managed infra (to set S3_PUBLIC_URL)');
-  }
-  const s3PublicUrl = `${pub}/files`;
-
   if (envPath) {
     // Ephemeral stacks should not pin ports in env files. In stack runtime, callers set
     // HAPPIER_STACK_EPHEMERAL_PORTS=1 (via stack.runtime.json overlay) while the stack owner is alive.
@@ -408,9 +344,7 @@ export async function ensureHappyServerManagedInfra({
     const runtimeEphemeral = (env.HAPPIER_STACK_EPHEMERAL_PORTS ?? '').toString().trim() === '1';
     const alreadyPinnedPorts =
       (managedPostgres && Boolean((existingEnv.HAPPIER_STACK_PG_PORT ?? '').trim())) ||
-      Boolean((existingEnv.HAPPIER_STACK_REDIS_PORT ?? '').trim()) ||
-      Boolean((existingEnv.HAPPIER_STACK_MINIO_PORT ?? '').trim()) ||
-      Boolean((existingEnv.HAPPIER_STACK_MINIO_CONSOLE_PORT ?? '').trim());
+      Boolean((existingEnv.HAPPIER_STACK_REDIS_PORT ?? '').trim());
     const ephemeralPorts = runtimeEphemeral || (stackName !== 'main' && !alreadyPinnedPorts);
     await ensureEnvFileMutated({
       envPath,
@@ -423,31 +357,22 @@ export async function ensureHappyServerManagedInfra({
             'HAPPIER_STACK_PG_DATABASE',
           ],
       updates: [
-        // Stable credentials/files: persist these so restarts keep the same DB/user and S3 creds.
+        // Stable credentials/files: persist these so restarts keep the same DB credentials.
         ...(managedPostgres ? [
           { key: 'HAPPIER_STACK_PG_USER', value: pgUser },
           { key: 'HAPPIER_STACK_PG_PASSWORD', value: pgPassword },
           { key: 'HAPPIER_STACK_PG_DATABASE', value: pgDb },
         ] : []),
         { key: 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE', value: secretFile },
-        { key: 'S3_ACCESS_KEY', value: s3AccessKey },
-        { key: 'S3_SECRET_KEY', value: s3SecretKey },
-        { key: 'S3_BUCKET', value: s3Bucket },
         // Ports + derived URLs: persist only when ports are explicitly pinned (non-ephemeral mode).
         ...(ephemeralPorts
           ? []
           : [
               ...(managedPostgres ? [{ key: 'HAPPIER_STACK_PG_PORT', value: String(pgPort) }] : []),
               { key: 'HAPPIER_STACK_REDIS_PORT', value: String(redisPort) },
-              { key: 'HAPPIER_STACK_MINIO_PORT', value: String(minioPort) },
-              { key: 'HAPPIER_STACK_MINIO_CONSOLE_PORT', value: String(minioConsolePort) },
               // Vars consumed by happier-server:
               { key: 'DATABASE_URL', value: databaseUrl },
               { key: 'REDIS_URL', value: redisUrl },
-              { key: 'S3_HOST', value: s3Host },
-              { key: 'S3_PORT', value: String(minioPort) },
-              { key: 'S3_USE_SSL', value: s3UseSsl },
-              { key: 'S3_PUBLIC_URL', value: s3PublicUrl },
             ]),
       ],
     });
@@ -463,11 +388,6 @@ export async function ensureHappyServerManagedInfra({
     pgPassword,
     pgDb,
     redisPort,
-    minioPort,
-    minioConsolePort,
-    s3AccessKey,
-    s3SecretKey,
-    s3Bucket,
   });
   await writeFile(composePath, yaml, 'utf-8');
 
@@ -483,19 +403,6 @@ export async function ensureHappyServerManagedInfra({
   }
   await waitForHealthyRedisImpl({ composePath, projectName });
 
-  if (!skipMinioInit) {
-    // Ensure bucket exists (idempotent). This can race with Minio startup; retry a few times.
-    await waitForMinioReadyImpl({ composePath, projectName });
-    await dockerComposeImpl({
-      composePath,
-      projectName,
-      args: ['run', '--rm', '--no-deps', 'minio-init'],
-      options: { cwd: baseDir, stdio: quiet ? 'ignore' : 'inherit' },
-      quiet,
-      retries: 3,
-    });
-  }
-
   return {
     composePath,
     projectName,
@@ -503,13 +410,16 @@ export async function ensureHappyServerManagedInfra({
     env: {
       DATABASE_URL: databaseUrl,
       REDIS_URL: redisUrl,
-      S3_HOST: s3Host,
-      S3_PORT: String(minioPort),
-      S3_USE_SSL: s3UseSsl,
-      S3_ACCESS_KEY: s3AccessKey,
-      S3_SECRET_KEY: s3SecretKey,
-      S3_BUCKET: s3Bucket,
-      S3_PUBLIC_URL: s3PublicUrl,
+      HAPPIER_FILES_BACKEND: filesBackend,
+      ...(filesBackend === 'local' ? {
+        HAPPIER_SERVER_LIGHT_DATA_DIR: getServerLightDataDirFromEnvOrDefault({
+          stackBaseDir: baseDir,
+          env: {
+            ...storageEnv,
+            HAPPIER_SERVER_LIGHT_DATA_DIR: storageEnv.HAPPIER_SERVER_LIGHT_DATA_DIR || storageEnv.HAPPY_SERVER_LIGHT_DATA_DIR,
+          },
+        }),
+      } : {}),
       HANDY_MASTER_SECRET: handyMasterSecret,
     },
   };

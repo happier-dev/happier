@@ -203,8 +203,6 @@ export async function withStackEnv({
     applyPort('SERVER_BACKEND_PORT', ports.backend);
     applyPort('PG_PORT', ports.pg);
     applyPort('REDIS_PORT', ports.redis);
-    applyPort('MINIO_PORT', ports.minio);
-    applyPort('MINIO_CONSOLE_PORT', ports.minioConsole);
 
     // Mark ephemeral mode for downstream helpers (e.g. infra should not persist ports).
     if (runtimeState?.ephemeral) {

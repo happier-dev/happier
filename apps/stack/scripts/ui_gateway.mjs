@@ -7,30 +7,17 @@ import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 function usage() {
   return [
     '[ui-gateway] usage:',
-    '  node scripts/ui_gateway.mjs --port=<port> --backend-url=<url> --minio-port=<port> --bucket=<name>',
+    '  node scripts/ui_gateway.mjs --port=<port> --backend-url=<url>',
     '',
     'Reverse-proxy gateway. Configure UI serving on the backend with HAPPIER_SERVER_UI_DIR and HAPPIER_SERVER_UI_PREFIX.',
     '',
     'Always proxies:',
-    '- UI, API, health and metrics requests to backend-url, preserving paths and headers',
+    '- UI, API, files, health and metrics requests to backend-url, preserving paths and headers',
     '- /v1/updates websocket upgrades to backend-url (socket.io)',
-    '- /files/* to local Minio (http://127.0.0.1:<minio-port>/<bucket>/...)',
   ].join('\n');
 }
 
-function normalizePublicPath(path) {
-  const p = String(path ?? '').replace(/\\/g, '/').replace(/^\/+/, '');
-  const parts = p.split('/').filter(Boolean);
-  if (parts.some((part) => part === '..')) {
-    throw new Error('Invalid path');
-  }
-  if (p.includes(':') || p.startsWith('/')) {
-    throw new Error('Invalid path');
-  }
-  return parts.join('/');
-}
-
-function proxyHttp({ target, req, res, rewritePath = (p) => p }) {
+function proxyHttp({ target, req, res }) {
   const url = new URL(target);
   const method = req.method || 'GET';
   const headers = { ...req.headers };
@@ -43,7 +30,7 @@ function proxyHttp({ target, req, res, rewritePath = (p) => p }) {
       hostname: url.hostname,
       port: url.port,
       method,
-      path: rewritePath(req.url || '/'),
+      path: req.url || '/',
       headers,
     },
     (up) => {
@@ -92,35 +79,14 @@ async function main() {
 
   const portRaw = (kv.get('--port') ?? '').trim();
   const backendUrl = (kv.get('--backend-url') ?? '').trim();
-  const minioPortRaw = (kv.get('--minio-port') ?? '').trim();
-  const bucket = (kv.get('--bucket') ?? '').trim();
-
   const port = portRaw ? Number(portRaw) : NaN;
-  const minioPort = minioPortRaw ? Number(minioPortRaw) : NaN;
 
-  if (!backendUrl || !bucket || !Number.isFinite(port) || port <= 0 || !Number.isFinite(minioPort) || minioPort <= 0) {
+  if (!backendUrl || !Number.isFinite(port) || port <= 0) {
     throw new Error(usage());
   }
 
   const server = http.createServer((req, res) => {
     try {
-      const url = req.url || '/';
-
-      // Public files proxy (Minio path-style)
-      if (url.startsWith('/files/')) {
-        proxyHttp({
-          target: `http://127.0.0.1:${minioPort}`,
-          req,
-          res,
-          rewritePath: (p) => {
-            const raw = p.replace(/^\/files\/?/, '');
-            const safe = normalizePublicPath(raw);
-            return `/${encodeURIComponent(bucket)}/${safe}`;
-          },
-        });
-        return;
-      }
-
       // The backend's enableServeUi owns mounts, SPA readiness, sidecars and UI headers.
       proxyHttp({ target: backendUrl, req, res });
     } catch {

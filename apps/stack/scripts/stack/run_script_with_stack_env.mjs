@@ -1279,8 +1279,6 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 backend: parsePortOrNull(existingPorts.backend),
                 pg: parsePortOrNull(existingPorts.pg),
                 redis: parsePortOrNull(existingPorts.redis),
-                minio: parsePortOrNull(existingPorts.minio),
-                minioConsole: parsePortOrNull(existingPorts.minioConsole),
               }
             : null;
 
@@ -1288,7 +1286,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           candidatePorts &&
           candidatePorts.server &&
           (serverComponent !== 'happier-server' || candidatePorts.backend) &&
-          (!managedInfra || (candidatePorts.pg && candidatePorts.redis && candidatePorts.minio && candidatePorts.minioConsole));
+          (!managedInfra || (candidatePorts.pg && candidatePorts.redis));
 
         if (canReuse) {
           ports.server = candidatePorts.server;
@@ -1297,8 +1295,6 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             if (managedInfra) {
               ports.pg = candidatePorts.pg;
               ports.redis = candidatePorts.redis;
-              ports.minio = candidatePorts.minio;
-              ports.minioConsole = candidatePorts.minioConsole;
             }
           }
 
@@ -1369,10 +1365,6 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               reserved.add(ports.pg);
               ports.redis = await pickNextFreeTcpPort(ports.pg + 1, { reservedPorts: reserved });
               reserved.add(ports.redis);
-              ports.minio = await pickNextFreeTcpPort(ports.redis + 1, { reservedPorts: reserved });
-              reserved.add(ports.minio);
-              ports.minioConsole = await pickNextFreeTcpPort(ports.minio + 1, { reservedPorts: reserved });
-              reserved.add(ports.minioConsole);
             }
           }
         }
@@ -1395,8 +1387,6 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             ? {
                 HAPPIER_STACK_PG_PORT: String(ports.pg),
                 HAPPIER_STACK_REDIS_PORT: String(ports.redis),
-                HAPPIER_STACK_MINIO_PORT: String(ports.minio),
-                HAPPIER_STACK_MINIO_CONSOLE_PORT: String(ports.minioConsole),
               }
             : {}),
         };
