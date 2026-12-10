@@ -2,6 +2,10 @@ import { execFile } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
+import { readLocalJourneyRecords, startHostObserver } from './host-snapshot.mjs';
+import { parseBackendProfileRoles, writeBackendProfileArtifacts } from './backend-capture.mjs';
+import { readRequestOrigin } from '../../../../packages/protocol/src/telemetryRequestOrigin.ts';
+import { joinWholeFlow } from './whole-flow.mjs';
 import { summarizeAdemark } from './ademark.mjs';
 import { checkJustifications } from './justification.mjs';
 import { journeys, registeredBudgets } from './journeys/registry.mjs';
@@ -16,7 +20,8 @@ const options = Object.fromEntries([
   'journey',
   'suite', 'flow', 'compare', 'out', 'observations', 'samples', 'platform', 'fixture', 'revision', 'budgets',
   'cdp', 'page-id', 'ui', 'server', 'session', 'session-2', 'session-short', 'provider-connection',
-  'workflow', 'workflow-run', 'triage-entry', 'machine', 'server-id', 'deployment-project', 'deployment-environment', 'deployment-server', 'quiet-ms', 'max-ms', 'boot-ms', 'sql-header',
+  'stack', 'home-log', 'daemon-log', 'backend-profile', 'workflow', 'workflow-run', 'triage-entry', 'machine', 'server-id', 'deployment-project', 'deployment-environment', 'deployment-server',
+  'quiet-ms', 'max-ms', 'boot-ms', 'sql-header',
 ].map(name => [name, string]));
 const load = async path => JSON.parse(await readFile(path, 'utf8'));
 const revision = /^[a-f0-9]{40}$/u;
@@ -67,22 +72,25 @@ function compareSuite(run, baseline) {
     const notRun = flowNames.filter(flow => !Object.keys(timing[flow] ?? {}).length);
     return { ok: !notRun.length, timing, failures: [], notRun };
   }
-  const comparable = flowNames.filter(flow => baseline.flows?.[flow]?.status === 'ok' && Number.isSafeInteger(baseline.flows[flow].requests));
+  const wholeFlow = row => row?.wholeFlow?.status === 'captured';
+  const comparable = flowNames.filter(flow => baseline.flows?.[flow]?.status === 'ok' && Number.isSafeInteger(baseline.flows[flow].requests)
+    && wholeFlow(run.flows[flow]) === wholeFlow(baseline.flows[flow]));
   const absent = flowNames.filter(flow => !comparable.includes(flow));
   const baselineCensus = { flows: Object.fromEntries(comparable.map(flow => [flow, baseline.flows[flow]])) };
   const measureBytes = ['bytes', 'all', 'core'].includes(run.suite);
+  const byteMetrics = comparable.some(flow => wholeFlow(run.flows[flow])) ? ['httpBodyWire'] : ['httpEncoded', 'httpDecoded'];
   const unavailable = [];
   if (measureBytes) {
     for (const [flow, row] of Object.entries(baselineCensus.flows)) {
-      if (!Number.isSafeInteger(row.bytes?.httpEncoded) || !Number.isSafeInteger(row.bytes?.httpDecoded)
-        || Object.keys(row.routes ?? {}).some(route => !Number.isSafeInteger(row.routeBytes?.[route]?.encoded)
-          || !Number.isSafeInteger(row.routeBytes?.[route]?.decoded))) {
+      const fields = wholeFlow(row) ? ['bodyWire'] : ['encoded', 'decoded'];
+      if (byteMetrics.some(metric => !Number.isSafeInteger(row.bytes?.[metric]))
+        || Object.keys(row.routes ?? {}).some(route => fields.some(field => !Number.isSafeInteger(row.routeBytes?.[route]?.[field])))) {
         unavailable.push(flow);
         delete baselineCensus.flows[flow];
       }
     }
   }
-  const result = checkCensusBudgets(run, budgetsFromRuns([baselineCensus], run.fixture, measureBytes ? ['httpEncoded', 'httpDecoded'] : []));
+  const result = checkCensusBudgets(run, budgetsFromRuns([baselineCensus], run.fixture, measureBytes ? byteMetrics : []));
   const notRun = [...absent, ...unavailable, ...result.notRun];
   return { ok: result.ok && !notRun.length, timing, failures: result.failures, notRun };
 }
@@ -125,19 +133,70 @@ export async function runSuite(args, cwd = process.cwd()) {
   const configured = values.budgets ? await load(resolve(cwd, values.budgets))
     : requireCensus ? registeredBudgets(fixture, names, { allowUnbudgeted: true }) : null;
   if (configured && configured.bed !== fixture) throw new Error('Named fixture must match the measured budget');
-  const liveNames = cdp ? names.filter(name => journeys[name].browser) : [];
-  const live = liveNames.length ? await runLive({ ...values, flows: liveNames.join(','), requests: true }) : null;
-  const run = { version: 1, suite, platform, fixture, revision: rev, at: new Date().toISOString(), flows: {} };
+  const runs = resolve(cwd, '.happier/qa/perf/suites');
+  const at = new Date().toISOString();
+  const output = resolve(cwd, values.out ?? join(runs, at.replace(/[:.]/gu, '-') + '-' + process.pid + '.json'));
+  const roles = parseBackendProfileRoles(values['backend-profile']);
+  if (roles.length && (!values.stack || !cdp)) throw new Error('--backend-profile requires --stack and --cdp');
+  if (values.stack && !rev) throw new Error('--stack requires the full loaded --revision');
+  if (values.stack && (values['home-log'] || values['daemon-log'])) throw new Error('--stack and saved logs are separate capture sources');
+  const paths = [values['home-log'], values['daemon-log']].filter(Boolean).map(path => resolve(cwd, path));
+  const records = paths.length ? await readLocalJourneyRecords(paths, { wholeFlow: true }) : null;
+  const liveNames = cdp ? names.filter(name => journeys[name].browser && (!journeys[name].browser.explicit || flow)) : [];
+  const observer = values.stack ? await startHostObserver(values.stack) : null;
+  try {
+  const initial = observer?.readiness.initial;
+  const hasJoin = Boolean(observer || records);
+  const collectFlow = async (name, window, browser) => {
+    const profile = roles.length ? await observer.finishBackendProfiles() : null;
+    const snapshot = await observer?.sample({ ...window, wholeFlow: true });
+    if (snapshot) {
+      for (const role of ['server', 'daemon']) {
+        const identity = snapshot.identity.roles[role];
+        const before = initial.identity.roles[role];
+        if (!identity?.loaded || identity.selected !== identity.loaded || identity.loaded !== before?.loaded
+          || !snapshot[role] || snapshot[role].pid !== initial[role]?.pid) {
+          throw new Error(`${role} loaded runtime identity or PID changed during the capture`);
+        }
+      }
+    }
+    const joined = joinWholeFlow(snapshot?.logs.records ?? records, window, { browser });
+    let backendProfiles;
+    if (profile) {
+      const directory = join(output + '.profiles', name);
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      backendProfiles = await writeBackendProfileArtifacts(directory, profile);
+      joined.daemonTimeline.backendProfiles = backendProfiles;
+    }
+    const homeAvailable = snapshot ? snapshot.logs.homeLogAvailable : Boolean(values['home-log']);
+    return { ...joined, wholeFlow: { status: !homeAvailable || joined.unmeasuredHomeRequests || backendProfiles?.status === 'INCOMPLETE' ? 'incomplete' : 'captured',
+      unmeasuredHomeRequests: joined.unmeasuredHomeRequests,
+      source: snapshot ? 'stack' : 'logs', ...window,
+      ...(snapshot ? { runtimeRoles: Object.fromEntries(Object.entries(snapshot.identity.roles).filter(([role]) => snapshot[role])) } : {}) } };
+  };
+  const live = liveNames.length ? await runLive({ ...values, flows: liveNames.join(','), requests: true,
+    attribution: hasJoin,
+    beginFlow: roles.length ? async () => {
+      const begun = await observer.startBackendProfiles(roles);
+      if (begun.status !== 'RECORDING') throw new Error('Backend profile setup incomplete');
+    } : undefined,
+    collectFlow: hasJoin ? (name, window) => collectFlow(name, window, true) : undefined,
+  }) : null;
+  const run = { version: 1, suite, platform, fixture, revision: rev, at, flows: {} };
   const requireAde = suite === 'ademark';
   let incomplete = false;
   for (const name of names) {
     const input = observation?.flows?.[name];
+    const hasObservation = Array.isArray(input?.requests) && Array.isArray(input?.frames);
+    const joined = !live?.flows[name] && hasObservation && hasJoin
+      ? await collectFlow(name, input, input.requests.some(request => (typeof request.origin === 'string'
+        ? readRequestOrigin(request.origin)?.process : request.origin?.process ?? request.process) === 'ui')) : null;
     const { adeSample, ...browserRow } = live?.flows[name] ?? {};
-    const row = live?.flows[name] ? browserRow : (Array.isArray(input?.requests) && Array.isArray(input?.frames)
-      ? projectCensusObservation(name, input) : null);
+    const row = live?.flows[name] ? browserRow : (hasObservation ? projectCensusObservation(name, joined
+      ? { ...input, requests: [...input.requests, ...joined.requests], rpcCalls: joined.rpcCalls, wholeFlow: true } : input) : null);
     const ade = journeys[name].ade;
     const externalMarks = samplesCapture?.flows?.[name];
-    const capturedMarks = adeSample && fixture && rev ? { at: run.at, bed: fixture, rev } : null;
+    const capturedMarks = adeSample && fixture && rev ? { at, bed: fixture, rev } : null;
     const markSamples = externalMarks ?? (capturedMarks ? [adeSample] : null);
     const marks = ade && Array.isArray(markSamples) && markSamples.length
       ? summarizeAdemark({ ...(externalMarks ? samplesCapture : capturedMarks),
@@ -145,16 +204,18 @@ export async function runSuite(args, cwd = process.cwd()) {
     if (journeys[name].fixture && fixture !== journeys[name].fixture && input) {
       throw new Error('Journey ' + name + ' requires fixture ' + journeys[name].fixture);
     }
-    const status = (requireCensus && row?.status !== 'ok') || (requireAde && !marks) || (!row && !marks)
+    const status = input?.status === 'failed' ? 'failed' : (requireCensus && row?.status !== 'ok') || (requireAde && !marks) || (!row && !marks)
       ? row?.status === 'failed' ? 'failed' : 'not-run' : 'ok';
     run.flows[name] = { ...row, status, timing: timingRow(live?.flows[name] ?? input ?? {}), ade: marks };
     if (markSamples && marks) {
       run.flows[name].ade.samples = markSamples.map(sample => ({ [ade.start]: sample[ade.start], [ade.end]: sample[ade.end] }));
       if (!externalMarks) run.flows[name].ade.source = 'browser-paint';
     }
-    incomplete ||= status !== 'ok';
+    const flowReport = run.flows[name];
+    flowReport.wholeFlow = joined?.wholeFlow ?? row?.wholeFlow ?? { status: 'unavailable' };
+    if (joined) flowReport.daemonTimeline = joined.daemonTimeline;
+    incomplete ||= status !== 'ok' || (hasJoin && flowReport.wholeFlow.status !== 'captured');
   }
-  const runs = resolve(cwd, '.happier/qa/perf/suites');
   if (values.compare) {
     run.comparison = compareSuite(run, await loadComparison(values.compare, runs, cwd));
   }
@@ -165,8 +226,12 @@ export async function runSuite(args, cwd = process.cwd()) {
     const missing = values.budgets ? names.filter(name => !Object.hasOwn(flows, name)) : [];
     run.budgets = { ok: result.ok && !missing.length, failures: result.failures, notRun: [...result.notRun, ...missing] };
   }
+  if (observer) {
+    const cleanup = await observer.stop();
+    run.observer = { status: cleanup.status };
+    incomplete ||= cleanup.status !== 'CLOSED';
+  }
   const justification = requireCensus ? checkJustifications(run, journeys) : null;
-  const output = resolve(cwd, values.out ?? join(runs, run.at.replace(/[:.]/gu, '-') + '-' + process.pid + '.json'));
   await mkdir(dirname(output), { recursive: true });
   await writeFile(output, JSON.stringify(run, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
   if (justification?.output) console.log(justification.output);
@@ -194,4 +259,7 @@ export async function runSuite(args, cwd = process.cwd()) {
   console.log(output);
   if (justification?.failed || run.comparison?.failures.length || run.budgets?.failures.length) return 1;
   return incomplete || justification?.incomplete || run.comparison?.ok === false || run.budgets?.ok === false ? 2 : 0;
+  } finally {
+    if (observer) await observer.stop();
+  }
 }

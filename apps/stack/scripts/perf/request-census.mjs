@@ -35,8 +35,11 @@ const isByteCount = value => Number.isSafeInteger(value) && value >= 0;
 
 export function censusRouteKey(method, url) {
   const path = new URL(safeUrl(url), 'http://relative.invalid').pathname
-    .split('/').map(segment => (/^\d+$/.test(segment) ? ':n'
-      : segment.length >= 16 && /\d/.test(segment) && /^[A-Za-z0-9_-]+$/.test(segment) ? ':id' : segment)).join('/');
+    .split('/').map(segment => {
+      if (/^\d+$/.test(segment)) return ':n';
+      const id = segment.split(/:|%3a/iu).at(-1);
+      return id.length >= 16 && /\d/.test(id) && /^[A-Za-z0-9_-]+$/.test(id) ? ':id' : segment;
+    }).join('/');
   return `${method} ${path}`;
 }
 
@@ -55,13 +58,14 @@ function summarizeProbe(probe) {
 // One flow window: requests started inside it, socket frames received/sent inside
 // it and, when the browser probe ran, the React work it recorded.
 export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frames = [], probe = null, preflights = [], assets = [],
-  pushWindows = [], usableAt = null, includeRequests = false }) {
+  pushWindows = [], rpcCalls = [], usableAt = null, includeRequests = false, wholeFlow = false }) {
   const routes = {}, routeClasses = {}, socket = {}, wakeKinds = {}, routeBytes = {}, socketBytes = {}, routeFields = {}, socketFields = {};
   const bytes = { up: 0, httpEncoded: 0, httpDecoded: 0, preflights: preflights.length, preflightEncoded: 0,
     assets: assets.length, assetsCached: 0, assetEncoded: 0, assetDecoded: 0, wsUp: 0, wsDown: 0, wsFramesUp: 0, wsFramesDown: 0, wsDownMaxFrame: 0, wsDownFramesOver1KiB: 0,
     repeatedResponses: 0, repeatedEncoded: 0 };
   const seenBodies = new Set();
   const missingBodyWire = new Set();
+  const missingEncoded = new Set(), missingDecoded = new Set();
   let snapshotReads = 0, socketEvents = 0, firstSocketEventAt = Infinity;
   for (const request of requests) {
     const key = censusRouteKey(request.method, request.url);
@@ -75,6 +79,8 @@ export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frame
     row.count++; row.up += request.requestBytes ?? 0; row.encoded += request.encodedBytes ?? 0; row.decoded += request.decodedBytes ?? 0;
     if (isByteCount(request.responseBodyWireBytes)) row.bodyWire = (row.bodyWire ?? 0) + request.responseBodyWireBytes;
     else missingBodyWire.add(key);
+    if (!isByteCount(request.encodedBytes)) missingEncoded.add(key);
+    if (!isByteCount(request.decodedBytes)) missingDecoded.add(key);
     bytes.up += request.requestBytes ?? 0; bytes.httpEncoded += request.encodedBytes ?? 0; bytes.httpDecoded += request.decodedBytes ?? 0;
     // A response whose body equals an earlier one for the same route in this flow carried nothing new.
     if (request.bodyHash) {
@@ -86,7 +92,13 @@ export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frame
     if (SNAPSHOT_ROUTE_CLASSES.includes(routeClass)) snapshotReads++;
   }
   for (const route of missingBodyWire) delete routeBytes[route].bodyWire;
-  if (requests.length && !missingBodyWire.size) {
+  if (wholeFlow) {
+    for (const route of missingEncoded) delete routeBytes[route].encoded;
+    for (const route of missingDecoded) delete routeBytes[route].decoded;
+    if (missingEncoded.size) delete bytes.httpEncoded;
+    if (missingDecoded.size) delete bytes.httpDecoded;
+  }
+  if ((wholeFlow || requests.length) && !missingBodyWire.size) {
     bytes.httpBodyWire = Object.values(routeBytes).reduce((total, row) => total + row.bodyWire, 0);
   }
   for (const preflight of preflights) bytes.preflightEncoded += preflight.encodedBytes ?? 0;
@@ -121,13 +133,13 @@ export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frame
     }
   }
   const repeatReadsAfterSocket = repeatedReadsAfter(requests, firstSocketEventAt);
-  const { attribution, requestDetails } = summarizeRequestAttribution({ flow, requests, frames, pushWindows, usableAt, includeRequests });
+  const { attribution, requestDetails } = summarizeRequestAttribution({ flow, requests, frames, rpcCalls, pushWindows, usableAt, includeRequests });
   return { requests: requests.length, socketEvents, snapshotReads, routes, routeClasses, socket, wakeKinds, bytes, routeBytes, socketBytes, repeatReadsAfterSocket, attribution, ...(includeRequests ? { requestDetails } : {}), ...(Object.keys(routeFields).length ? { routeFields } : {}), ...(Object.keys(socketFields).length ? { socketFields } : {}), ...summarizeProbe(probe) };
 }
 
 const knownRpcMethods = new Set(Object.values(RPC_METHODS));
 const readOnlyMethods = new Set(['GET', 'HEAD']);
-const processRoles = new Set(['ui', 'cli', 'daemon', 'session-host']);
+const processRoles = new Set(['ui', 'cli', 'daemon', 'session-host', 'runner']);
 
 function attributedRpcCall(frame, salt) {
   if (frame.direction !== 'sent' || (frame.opcode ?? 1) !== 1) return null;
@@ -153,7 +165,7 @@ function attributedRpcCall(frame, salt) {
 // causal trigger can supply its code; a browser initiator type is separate.
 const captureCode = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,63}$/u.test(value) ? value : 'unobserved';
 
-const requestMeasurements = ['durationMs', 'requestBytes', 'encodedBytes', 'decodedBytes', 'responseBodyWireBytes', 'sqlStatements'];
+const requestMeasurements = ['durationMs', 'requestBytes', 'responseBytes', 'encodedBytes', 'decodedBytes', 'responseBodyWireBytes', 'sqlStatements'];
 const observedMetric = (request, metric) => metric === 'durationMs'
   ? Number.isFinite(request[metric]) && request[metric] >= 0 : isByteCount(request[metric]);
 
@@ -162,14 +174,14 @@ function compactInitiatorFrame(frame) {
     ?? /\/(?:_expo\/static\/js\/web\/)([a-z0-9._-]+\.js:[1-9]\d{0,7}:[1-9]\d{0,7})$/iu.exec(frame)?.[1];
 }
 
-function summarizeRequestAttribution({ flow, requests, frames, pushWindows, usableAt, includeRequests }) {
+function summarizeRequestAttribution({ flow, requests, frames, rpcCalls, pushWindows, usableAt, includeRequests }) {
   const requestDetails = [];
   const groups = new Map();
   const salt = randomBytes(16);
-  const rpcCalls = frames.map(frame => attributedRpcCall(frame, salt)).filter(Boolean);
+  const browserRpcCalls = frames.map(frame => attributedRpcCall(frame, salt)).filter(Boolean);
   const seenRequests = new Set();
   const order = request => Number.isFinite(request.timestamp) ? request.timestamp : Infinity;
-  for (const request of [...requests, ...rpcCalls].sort((a, b) => order(a) - order(b))) {
+  for (const request of [...requests, ...rpcCalls, ...browserRpcCalls].sort((a, b) => order(a) - order(b))) {
     const origin = typeof request.origin === 'string' ? readRequestOrigin(request.origin)
       : request.origin ? readRequestOrigin(encodeRequestOrigin(request.origin)) : undefined;
     const endpoint = request.endpoint ?? censusRouteKey(request.method, request.url);
@@ -488,6 +500,7 @@ function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false, 
     if (kind !== 'asset') lastRequestAt = Date.now();
     const requestBytes = postData === undefined ? event.request.hasPostData ? null : 0 : Buffer.byteLength(postData);
     const row = { method, url, timestamp: event.timestamp, requestBytes, cached: false };
+    if (Number.isFinite(event.wallTime)) window.epochOffset = event.wallTime * 1000 - event.timestamp * 1000;
     if (kind === 'request') {
       const header = Object.entries(event.request.headers ?? {}).find(([name]) => name.toLowerCase() === REQUEST_ORIGIN_HEADER)?.[1];
       row.origin = readRequestOrigin(header);
@@ -523,10 +536,15 @@ function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false, 
       if (isByteCount(statements)) entry.row.sqlStatements = statements;
     }
     entry.row.cached = Boolean(event.response.fromDiskCache || event.response.fromServiceWorker || event.response.fromPrefetchCache);
+    const length = Object.entries(event.response.headers ?? {}).find(([name]) => name.toLowerCase() === 'content-length')?.[1];
+    if (!entry.row.cached && typeof length === 'string' && /^\d+$/u.test(length) && isByteCount(Number(length))) entry.bodyLength = Number(length);
   });
   cdp.on('Network.dataReceived', event => {
     const entry = inflight.get(event.requestId);
-    if (entry) entry.decodedBytes = (entry.decodedBytes ?? 0) + event.dataLength;
+    if (entry) {
+      entry.decodedBytes = (entry.decodedBytes ?? 0) + event.dataLength;
+      if (event.encodedDataLength > 0) entry.bodyWireBytes = (entry.bodyWireBytes ?? 0) + event.encodedDataLength;
+    }
   });
   cdp.on('Network.loadingFinished', event => {
     const entry = inflight.get(event.requestId);
@@ -534,7 +552,9 @@ function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false, 
     inflight.delete(event.requestId);
     entry.row.encodedBytes = event.encodedDataLength;
     entry.row.durationMs = (event.timestamp - entry.row.timestamp) * 1000;
-    entry.row.decodedBytes = entry.row.method === 'HEAD' || [204, 304].includes(entry.row.status) ? 0 : entry.decodedBytes;
+    const emptyBody = entry.row.method === 'HEAD' || [204, 304].includes(entry.row.status);
+    entry.row.decodedBytes = emptyBody ? 0 : entry.decodedBytes;
+    entry.row.responseBodyWireBytes = emptyBody ? 0 : entry.bodyLength ?? entry.bodyWireBytes;
     if (entry.kind !== 'request' || isPolling(entry.row.url)) return;
     // Only a digest of the body is kept, to recognise a response repeated within the flow.
     entry.window.pending.push(cdp.send('Network.getResponseBody', { requestId: event.requestId })
@@ -560,32 +580,55 @@ function recorder(cdp, serverOrigin, { shapes = false, includeRequests = false, 
     async start(flow = window?.flow) {
       phase = 'action';
       window = { flow, salt: randomBytes(16), requests: [], preflights: [], assets: [], frames: [], pending: [],
-        pushWindows: [...push.values()].filter(active => active.openedAt !== undefined), startMs: performance.now() }; lastRequestAt = Date.now();
+        pushWindows: [...push.values()].filter(active => active.openedAt !== undefined), startMs: performance.now(), wallStartMs: Date.now() }; lastRequestAt = Date.now();
       await evaluate(cdp, 'globalThis.__happierPerfProbe?.reset()');
       window.includeRequests = includeRequests;
     },
     setPhase(value) { phase = value; },
     // A document load replaces the page, so its probe starts counting at the new document.
-    async stop() {
+    async stop(collectFlow) {
       const done = window; window = null;
       const windowMs = Math.floor(performance.now() - done.startMs);
+      const endMs = Date.now();
       await Promise.all(done.pending);
       const probe = await evaluate(cdp, 'globalThis.__happierPerfProbe ? (({ commits, renders, components, longTasks, diagnostics }) => ({ commits, renders, components, longTasks, diagnostics: diagnostics && { updateRoots: diagnostics.updateRoots } }))(globalThis.__happierPerfProbe.collect()) : null').catch(() => null);
+      let joined;
+      if (collectFlow) {
+        const startMs = done.wallStartMs;
+        joined = await collectFlow(done.flow, { startMs, endMs });
+        const epochOffset = done.epochOffset ?? 0;
+        for (const row of [...done.requests, ...done.frames]) row.timestamp = row.timestamp * 1000 + epochOffset;
+        done.pushWindows = done.pushWindows.map(push => ({ ...push, openedAt: push.openedAt * 1000 + epochOffset,
+          ...(push.closedAt === undefined ? {} : { closedAt: push.closedAt * 1000 + epochOffset }) }));
+        done.requests.push(...joined.requests);
+        done.rpcCalls = joined.rpcCalls;
+      }
       if (!probe) throw new Error('browser probe unavailable: reload the page after attaching');
-      return { ...summarizeCensusFlow({ ...done, probe }), windowMs };
+      return { ...summarizeCensusFlow({ ...done, probe, wholeFlow: Boolean(joined) }), windowMs,
+        ...(joined ? { daemonTimeline: joined.daemonTimeline, wholeFlow: joined.wholeFlow } : {}) };
     },
-    async quiet(quietMs, maxMs) {
+    async quiet(quietMs, maxMs, { drain = false } = {}) {
+      const isQuiet = () => Date.now() - lastRequestAt >= quietMs
+        && (!drain || ![...inflight.values()].some(entry => entry.kind !== 'asset' && !isPolling(entry.row.url)));
       const t0 = Date.now();
-      while (Date.now() - lastRequestAt < quietMs && Date.now() - t0 < maxMs) await delay(250);
-      return Date.now() - lastRequestAt >= quietMs;
+      while (!isQuiet() && Date.now() - t0 < maxMs) await delay(250);
+      return isQuiet();
     },
   };
 }
 
 const evaluate = async (cdp, expression) => (await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result?.value;
 // Retained surfaces keep hidden copies of a test id; act on the visible one.
-const visibleElement = testId => `[...document.querySelectorAll('[data-testid="${testId}"]')].find(e => e.getClientRects().length > 0)`;
+const matchingVisibleElement = selector => `[...document.querySelectorAll(${JSON.stringify(selector)})].find(e => e.getClientRects().length > 0)`;
+const visibleElement = testId => matchingVisibleElement(`[data-testid="${testId}"]`);
 const visible = testId => `!!(${visibleElement(testId)})`;
+
+const visibleRows = selector => `[...document.querySelectorAll(${JSON.stringify(selector)})].filter(row => {
+  const box = row.getBoundingClientRect();
+  return box.width > 0 && box.height > 0 && box.right > 0 && box.bottom > 0 &&
+    box.left < innerWidth && box.top < innerHeight &&
+    row.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+})`;
 
 // A second animation frame gives qualifying content a paint opportunity.
 const paintMark = (predicate, maxMs) => `new Promise(resolve => {
@@ -666,17 +709,18 @@ async function runAttached(options, cdp) {
     if (!selected.includes(flow)) return;
     process.stderr.write(`${flow} ... `);
     await cdp.send('Page.bringToFront');
-    await rec.start(flow);
     try {
+      if (options.beginFlow) await options.beginFlow();
+      await rec.start(flow);
       const detail = await action();
       if (await evaluate(cdp, 'document.visibilityState') !== 'visible') throw new Error('page was hidden during the flow');
-      flows[flow] = { status: 'ok', ...(await rec.stop()), ...detail };
+      flows[flow] = { status: 'ok', ...(await rec.stop(options.collectFlow)), ...detail };
       console.error(`requests ${flows[flow].requests}, socket events ${flows[flow].socketEvents}, snapshot reads ${flows[flow].snapshotReads}, commits ${flows[flow].commits}, renders ${flows[flow].renders}, blocked ${flows[flow].blockedMs} ms`);
       for (const [route, count] of Object.entries(flows[flow].repeatReadsAfterSocket)) {
         console.error(`  Repeated after socket event: ${route} ×${count}`);
       }
     } catch (error) {
-      const partial = await rec.stop().catch(() => ({}));
+      const partial = await rec.stop(options.collectFlow).catch(() => ({}));
       flows[flow] = { status: 'failed', reason: String(error.message).slice(0, 120), ...partial };
       console.error(`FAILED (${flows[flow].reason})`);
     }
@@ -880,18 +924,20 @@ export function formatCensusTable(run) {
   return lines.join('\n');
 }
 
-const kib = value => (value / 1024).toFixed(1);
+const kib = value => Number.isFinite(value) ? (value / 1024).toFixed(1) : '—';
 export function formatBytesTable(run) {
-  const lines = ['| flow | ready ms (composer / first row / first streamed text) | requests | preflights | up KiB | HTTP down wire KiB | HTTP down decoded KiB | repeated responses (KiB) | assets (cached) | asset wire KiB | WS frames down/up (≥1 KiB, max B) | WS down KiB | WS down if deflated KiB (per msg / shared ctx) | WS up KiB | top routes by wire KiB | top socket types by KiB |',
+  const lines = ['| flow | ready ms (composer / first row / first streamed text) | requests | preflights | up KiB | HTTP down wire KiB (whole-flow body) | HTTP down decoded KiB | repeated responses (KiB) | assets (cached) | asset wire KiB | WS frames down/up (≥1 KiB, max B) | WS down KiB | WS down if deflated KiB (per msg / shared ctx) | WS up KiB | top routes by wire KiB | top socket types by KiB |',
     '|---|---:|---:|---:|---:|---:|---:|---|---|---:|---|---:|---|---:|---|---|'];
   for (const [flow, row] of Object.entries(run.flows)) {
     if (row.status !== 'ok' || !row.bytes) { lines.push(`| ${flow} | ${row.status} |`); continue; }
     const b = row.bytes;
-    const topRoutes = Object.entries(row.routeBytes ?? {}).sort((x, y) => y[1].encoded - x[1].encoded).slice(0, 4)
-      .map(([key, value]) => `${key} ×${value.count} ${kib(value.encoded)}/${kib(value.decoded)}`).join('; ');
+    const wholeFlow = row.wholeFlow?.status === 'captured' || row.wholeFlow?.status === 'incomplete';
+    const wire = wholeFlow ? 'bodyWire' : 'encoded';
+    const topRoutes = Object.entries(row.routeBytes ?? {}).sort((x, y) => (y[1][wire] ?? -1) - (x[1][wire] ?? -1)).slice(0, 4)
+      .map(([key, value]) => `${key} ×${value.count} ${kib(value[wire])}/${kib(value.decoded)}`).join('; ');
     const topSocket = Object.entries(row.socketBytes ?? {}).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([key, value]) => `${key} ${kib(value)}`).join('; ');
     const ready = [row.readyMs, row.firstRowMs && `row ${row.firstRowMs}`, row.firstTextMs && `text ${row.firstTextMs}`].filter(v => v != null && v !== '').join(' / ');
-    lines.push(`| ${flow} | ${ready} | ${row.requests} | ${b.preflights} | ${kib(b.up)} | ${kib(b.httpEncoded)} | ${kib(b.httpDecoded)} | ${b.repeatedResponses} (${kib(b.repeatedEncoded)}) | ${b.assets} (${b.assetsCached}) | ${kib(b.assetEncoded)} | ${b.wsFramesDown}/${b.wsFramesUp} (${b.wsDownFramesOver1KiB}, ${b.wsDownMaxFrame}) | ${kib(b.wsDown)} | ${kib(b.wsDownDeflatedAlone)} / ${kib(b.wsDownDeflatedShared)} | ${kib(b.wsUp)} | ${topRoutes} | ${topSocket} |`);
+    lines.push(`| ${flow} | ${ready} | ${row.requests} | ${b.preflights} | ${kib(b.up)} | ${kib(wholeFlow ? b.httpBodyWire : b.httpEncoded)} | ${kib(b.httpDecoded)} | ${b.repeatedResponses} (${kib(b.repeatedEncoded)}) | ${b.assets} (${b.assetsCached}) | ${kib(b.assetEncoded)} | ${b.wsFramesDown}/${b.wsFramesUp} (${b.wsDownFramesOver1KiB}, ${b.wsDownMaxFrame}) | ${kib(b.wsDown)} | ${kib(b.wsDownDeflatedAlone)} / ${kib(b.wsDownDeflatedShared)} | ${kib(b.wsUp)} | ${topRoutes} | ${topSocket} |`);
   }
   return lines.join('\n');
 }
@@ -912,12 +958,12 @@ export function formatAttributionTable(run) {
 
 export function formatRequestDetailsTable(run) {
   const lines = [
-    '| flow | request | phase | trigger | initiator | endpoint | process | purpose | call site | stack | request B | response wire B | decoded B | duration ms | SQL |',
-    '|---|---:|---|---|---|---|---|---|---|---|---:|---:|---:|---:|---:|',
+    '| flow | request | phase | trigger | initiator | endpoint | process | owner | purpose | call site | stack | request B | response wire B | decoded B | duration ms | SQL |',
+    '|---|---:|---|---|---|---|---|---|---|---|---|---:|---:|---:|---:|---:|',
   ];
   for (const [flow, capture] of Object.entries(run.flows)) {
     for (const row of capture.requestDetails ?? []) {
-      lines.push(`| ${flow} | ${row.order} | ${row.phase} | ${row.trigger} | ${row.initiator} | ${row.endpoint} | ${row.process} | ${row.purpose} | ${row.callSite} | ${row.initiatorStack?.join(' ← ') || '—'} | ${row.requestBytes ?? '—'} | ${row.responseBodyWireBytes ?? row.encodedBytes ?? '—'} | ${row.decodedBytes ?? '—'} | ${row.durationMs?.toFixed(1) ?? '—'} | ${row.sqlStatements ?? '—'} |`);
+      lines.push(`| ${flow} | ${row.order} | ${row.phase} | ${row.trigger} | ${row.initiator} | ${row.endpoint} | ${row.process} | ${row.owner} | ${row.purpose} | ${row.callSite} | ${row.initiatorStack?.join(' ← ') || '—'} | ${row.requestBytes ?? '—'} | ${row.responseBodyWireBytes ?? row.encodedBytes ?? row.responseBytes ?? '—'} | ${row.decodedBytes ?? '—'} | ${row.durationMs?.toFixed(1) ?? '—'} | ${row.sqlStatements ?? '—'} |`);
     }
   }
   return lines.length > 2 ? lines.join('\n') : '';

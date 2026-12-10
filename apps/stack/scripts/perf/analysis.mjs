@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { encodeRequestOrigin, projectRequestOriginForLog } from '../../../../packages/protocol/src/telemetryRequestOrigin.ts';
+import { RPC_METHODS } from '../../../../packages/protocol/src/rpc/methods.ts';
 // This checkout-only diagnostic tool consumes the current source owner. Node
 // 22.18+ strips this syntax-only TS module; no workspace dist publication needed.
 import { redactPublicShareCapabilityUrl } from '../../../../packages/protocol/src/crypto/publicShareCapabilityUrl.ts';
@@ -245,7 +247,7 @@ function projectJourneyPhase(module, atMs, event) {
   return phase;
 }
 
-const JOURNEY_GAP_LIMIT_MS = 100;
+export const JOURNEY_GAP_LIMIT_MS = 100;
 const JOURNEY_FREEZE_LIMIT_MS = 500;
 const JOURNEY_BOUNDARY_PHASES = new Set([
   'ui_start_to_acceptance', 'mutation_applied', 'runner_wait_for_webhook', 'runner_webhook',
@@ -276,7 +278,7 @@ function projectHomeFreeze(atMs, durationMs, httpRoutes, socketEvents) {
     ...(operations.length ? { operations } : {}) };
 }
 
-function readJourneyInterval(span) {
+export function readJourneyInterval(span) {
   const durationMs = span.durationMs ?? 0;
   const startMs = span.startedAtMs ?? span.atMs - durationMs;
   const endMs = span.startedAtMs !== undefined && span.durationMs !== undefined ? startMs + durationMs : span.atMs;
@@ -406,6 +408,33 @@ export function summarizeJourneyPhases(records) {
   }).sort((left, right) => left.startMs - right.startMs);
 }
 
+const rpcMethods = new Set(Object.values(RPC_METHODS));
+const countFields = (source, names) => Object.fromEntries(names.flatMap(name =>
+  Number.isSafeInteger(source[name]) && source[name] >= 0 ? [[name, source[name]]] : []));
+
+function projectHomeTraffic(event, atMs, prefix) {
+  const projection = event.res ?? event;
+  const rawOrigin = projection.requestOrigin;
+  const origin = rawOrigin && typeof rawOrigin === 'object'
+    ? projectRequestOriginForLog(encodeRequestOrigin(rawOrigin)) : undefined;
+  if ((event.msg === 'request completed' || /\brequest completed\b/u.test(prefix))
+    && Number.isFinite(event.responseTime) && event.responseTime >= 0) {
+    if (!/^[A-Z]+$/u.test(projection.method) || !/^\/[a-z0-9_/:.*-]*$/iu.test(projection.route)) {
+      return { module: 'home-http-unmeasured', atMs, durationMs: event.responseTime, origin };
+    }
+    return { module: 'home-http', atMs, method: projection.method, url: projection.route,
+      durationMs: event.responseTime, origin,
+      ...countFields(projection, ['requestBytes', 'responseBodyWireBytes', 'sqlStatements']) };
+  }
+  if (event.module === 'websocket-rpc' && origin && origin.process !== 'ui'
+    && ['rpc-call-completed', 'machine-rpc-relay-completed'].includes(event.event)
+    && Number.isFinite(event.durationMs) && event.durationMs >= 0) {
+    const method = typeof event.method === 'string' ? event.method.slice(event.method.indexOf(':') + 1) : '';
+    return { module: 'home-rpc', atMs, endpoint: `RPC ${rpcMethods.has(method) ? method : 'other'}`,
+      durationMs: event.durationMs, origin, ...countFields(event, ['requestBytes', 'responseBytes']) };
+  }
+}
+
 export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) {
   const records = [];
   let pretty, prettyHomeInput, prettyHomeFreeze;
@@ -443,10 +472,13 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
         if (journeyModule === 'session-runtime' && event.sessionId === undefined && hostedSuffix) {
           event.sessionId = hostedSuffix[1];
         }
-        const time = event.time ?? event.timestamp ?? iso ?? (date && clock ? `${date}T${clock}Z` : undefined);
+        const prettyEmittedAt = prefix.match(/\|\s*\[(\d+)\]/u)?.[1];
+        const time = event.time ?? event.timestamp ?? (prettyEmittedAt ? Number(prettyEmittedAt) : undefined) ?? iso ?? (date && clock ? `${date}T${clock}Z` : undefined);
         const atMs = typeof time === 'number' ? time : Date.parse(time) + (event.time === undefined && !event.timestamp && !iso && clock ? timezoneOffsetMinutes * 60000 : 0);
         if (Number.isFinite(atMs)) {
           flush();
+          const traffic = projectHomeTraffic(event, atMs, prefix);
+          if (traffic) { records.push(traffic); continue; }
           const record = project({ ...event, atMs });
           if (isFreeze
               && ['daemon', 'session-host'].includes(event.processRole)

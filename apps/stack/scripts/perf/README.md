@@ -585,9 +585,19 @@ Use a fixture-bound copy for `transcriptScrollOlder`, `transcriptFindOlder`,
 the initial state described in each definition. The Billing fixture-response
 flow executes Home's configured `GET /v1/plans` and validates a seeded plan.
 
-The per-request table contains the normalized endpoint, call site, browser
-initiator, available project-relative stack frames, observed trigger, phase,
-byte sizes, duration and physical SQL statement count. On the selected Home,
+With `--stack`, the report joins browser CDP traffic with Home completions
+from the daemon, CLI, Session host and runner in the action window. It also
+includes tagged outgoing daemon RPCs, available daemon and CLI log spans,
+daemon event-loop freezes, and daemon spans over 100 ms. Run it on a registered,
+colocated disposable QA bed. Add `--backend-profile=server,daemon` to a CDP
+run for CPU and event-loop capture through the host observer.
+Artifacts are written beside the report in
+`REPORT.json.profiles/FLOW`. `--home-log` and `--daemon-log` can replay saved
+logs. A browser-only capture reports `wholeFlow.status: unavailable`.
+
+The per-request table contains the normalized endpoint, process role, owner,
+call site, browser initiator, available project-relative stack frames,
+observed trigger, phase, byte sizes, duration and physical SQL statement count. On the selected Home,
 `HAPPIER_SQL_TELEMETRY=1` emits `x-happier-sql-stats`. The recorder reads its
 `sql` field by default. `--sql-header` selects an alternate header, including
 legacy numeric values. Fixture-side observations can supply `sqlStatements`.
@@ -601,8 +611,16 @@ Workflow create/run, Deployment create and Sandbox/Machine create currently
 consume fixture-side observations. Use first text for Session birth, saved
 readback and terminal run state for Workflows, and the operational receipt for
 Deployment and Sandbox/Machine create. For birth use the registry's `small`
-and `large` fixtures, respectively. A missing capture is reported as
-`not-run`.
+and `large` fixtures, respectively. For whole-flow joins, include `startMs`
+and `endMs` as Unix milliseconds on the Home clock. The supplied request
+array should contain browser observations only. Align capture clocks and
+use a dedicated fixture so concurrent traffic cannot be mistaken for flow
+work. Completions are joined by request start. Allow the fixture to settle
+before taking a saved log. Declared UI traffic is counted through CDP when
+CDP is available. An undeclared Home row keeps its `unattributed` label.
+Home byte fields come from measured response metadata where available.
+Whole-flow byte comparisons use `httpBodyWire` and report missing
+measurements. A missing capture is reported as `not-run`.
 
 Machine creation and enrollment flows are fixture-side and take their capture
 through `--observations`: `machineEnroll` (Add This Computer through daemon

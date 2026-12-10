@@ -1,0 +1,43 @@
+import { JOURNEY_GAP_LIMIT_MS, readJourneyInterval, shouldIncludeLogRecord } from './analysis.mjs';
+
+export function isWholeFlowRecord(record, startMs, endMs) {
+  if (record.module === 'home-http' || record.module === 'home-http-unmeasured' || record.module === 'home-rpc') {
+    const startedAt = record.atMs - record.durationMs;
+    return startedAt >= startMs && startedAt < endMs;
+  }
+  if (record.phase) {
+    const interval = readJourneyInterval({ ...record, durationMs: record.durationMs ?? record.elapsedMs });
+    return interval.endMs >= startMs && interval.startMs < endMs;
+  }
+  return shouldIncludeLogRecord(record, startMs, endMs);
+}
+
+export function joinWholeFlow(records, { startMs, endMs }, { browser = false } = {}) {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+    throw new Error('Whole-flow capture requires startMs and endMs on the Home wall clock');
+  }
+  const requests = [], rpcCalls = [], spans = [], cliSpans = [], freezes = [];
+  let unmeasuredHomeRequests = 0;
+  for (const record of records) {
+    if (!isWholeFlowRecord(record, startMs, endMs)) continue;
+    const { role, module, atMs, file, ...fields } = record;
+    if (role === 'server' && module === 'home-http-unmeasured') {
+      if (!browser || fields.origin?.process !== 'ui') unmeasuredHomeRequests++;
+    } else if (role === 'server' && (module === 'home-http' || module === 'home-rpc')) {
+      const timestamp = atMs - fields.durationMs;
+      if (browser && fields.origin?.process === 'ui') continue;
+      const row = { ...fields, timestamp, fingerprint: null };
+      if (module === 'home-http') requests.push(row);
+      else rpcCalls.push(row);
+    } else if (module === 'event-loop-freeze' && fields.processRole === 'daemon') {
+      freezes.push({ atMs, operation: fields.operation, maxDelayMs: fields.maxDelayMs, sampleStartedAtMs: fields.sampleStartedAtMs });
+    } else if (fields.phase && (role === 'daemon' || role === 'cli') && (module !== 'web-latency' || fields.status !== 'started')) {
+      const interval = readJourneyInterval({ ...record, durationMs: fields.durationMs ?? fields.elapsedMs });
+      (role === 'daemon' ? spans : cliSpans).push({ ...interval, durationMs: interval.endMs - interval.startMs });
+    }
+  }
+  spans.sort((a, b) => a.startMs - b.startMs);
+  cliSpans.sort((a, b) => a.startMs - b.startMs);
+  return { requests, rpcCalls, unmeasuredHomeRequests, daemonTimeline: { spans, cliSpans, freezes,
+    longSpans: spans.filter(span => span.durationMs > JOURNEY_GAP_LIMIT_MS) } };
+}

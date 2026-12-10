@@ -7,18 +7,20 @@ import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { isLogRecordStart, parseLogRecords, shouldIncludeLogRecord } from './analysis.mjs';
 import { isPidOwnedByStack } from '../utils/proc/ownership.mjs';
+import { isWholeFlowRecord } from './whole-flow.mjs';
 import { startBackendCapture } from './backend-capture.mjs';
 import { readPerfStackRuntime } from './stack-runtime.mjs';
 
 const cliPhaseModules = new Set(['session-launch', 'session-runtime', 'session-turn', 'workflow-run', 'event-loop-freeze']);
 const sessionLogFileName = /^\d{4}-\d\d-\d\d-\d\d-\d\d-\d\d-pid-\d+\.log$/;
+const homeLogFileName = /^server\.log(?:\.\d+)?$/;
 
-async function projectLines(lines, { path, startMs, endMs = Infinity, dateHint = new Date(startMs), onRecord }) {
+async function projectLines(lines, { path, startMs, endMs = Infinity, dateHint = new Date(startMs), wholeFlow = false, onRecord }) {
   let date = basename(path).match(/^(\d{4}-\d\d-\d\d)/)?.[1] ?? dateHint.toISOString().slice(0, 10);
   let previousClock = '', block = '';
   const flush = () => {
     for (const record of parseLogRecords(block, { date, timezoneOffsetMinutes: new Date().getTimezoneOffset() })) {
-      if (shouldIncludeLogRecord(record, startMs, endMs)) onRecord({ ...record, file: path,
+      if (wholeFlow ? isWholeFlowRecord(record, startMs, endMs) : shouldIncludeLogRecord(record, startMs, endMs)) onRecord({ ...record, file: path,
         role: sessionLogFileName.test(basename(path)) ? 'cli' : basename(path).endsWith('-daemon.log') ? 'daemon' : 'server' });
     }
     block = '';
@@ -38,15 +40,15 @@ async function projectLines(lines, { path, startMs, endMs = Infinity, dateHint =
   flush();
 }
 
-export async function readLocalJourneyRecords(paths) {
+export async function readLocalJourneyRecords(paths, { wholeFlow = false } = {}) {
   const records = [];
   for (const path of paths) {
     const stats = statSync(path);
     if (!stats.isFile()) throw new Error('Expected a local log file');
     const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
-    await projectLines(lines, { path, startMs: -Infinity, dateHint: stats.mtime,
+    await projectLines(lines, { path, startMs: -Infinity, dateHint: stats.mtime, wholeFlow,
       onRecord: record => {
-        if (cliPhaseModules.has(record.module)) records.push(record);
+        if (wholeFlow || cliPhaseModules.has(record.module)) records.push(record);
       } });
   }
   return records;
@@ -64,7 +66,7 @@ export function processSnapshot(pid) {
   } catch { return null; }
 }
 
-export async function snapshotHost({ stackBaseDir, stack, startMs, endMs, sessionLogsOnly = false }) {
+export async function snapshotHost({ stackBaseDir, stack, startMs, endMs, sessionLogsOnly = false, wholeFlow = false }) {
   const root = resolve(stackBaseDir);
   const state = readPerfStackRuntime({ stackBaseDir, stack });
   const sampledAtMs = Date.now();
@@ -74,13 +76,15 @@ export async function snapshotHost({ stackBaseDir, stack, startMs, endMs, sessio
   }) ? processSnapshot(pid) : null;
   const server = await ownedProcess(serverPid), daemon = await ownedProcess(daemonPid);
   const files = [];
+  let homeLogAvailable = false;
   for (const directory of [join(root, 'logs'), join(root, 'cli', 'logs')]) {
     if (!existsSync(directory)) continue;
     for (const name of readdirSync(directory)) {
       const sessionLog = endMs !== undefined && directory === join(root, 'cli', 'logs') && sessionLogFileName.test(name);
-      const serverOrDaemonLog = /^(?:server\.log(?:\.\d+)?|.*-daemon\.log)$/.test(name);
+      const serverOrDaemonLog = homeLogFileName.test(name) || name.endsWith('-daemon.log');
       if (!sessionLog && (sessionLogsOnly || !serverOrDaemonLog)) continue;
       const path = join(directory, name);
+      if (directory === join(root, 'logs') && name === 'server.log') homeLogAvailable = true;
       const stat = statSync(path);
       if (stat.mtimeMs >= startMs) files.push(path);
     }
@@ -90,8 +94,10 @@ export async function snapshotHost({ stackBaseDir, stack, startMs, endMs, sessio
     // Stream lines and retain only diagnostics; raw request/SQL/auth bodies
     // never leave this process or get copied to an evidence directory.
     const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
-    await projectLines(lines, { path, startMs, endMs, onRecord: record => {
-      if (record.role !== 'cli' || cliPhaseModules.has(record.module)) records.push(record);
+    await projectLines(lines, { path, startMs, endMs, wholeFlow, onRecord: record => {
+      const traffic = record.module === 'home-http' || record.module === 'home-http-unmeasured' || record.module === 'home-rpc';
+      if (wholeFlow ? traffic || cliPhaseModules.has(record.module) || record.module === 'web-latency'
+        : !traffic && (record.role !== 'cli' || cliPhaseModules.has(record.module))) records.push(record);
     } });
   }
   return { atMs: sampledAtMs, host: os.hostname(), platform: process.platform, arch: process.arch,
@@ -100,7 +106,7 @@ export async function snapshotHost({ stackBaseDir, stack, startMs, endMs, sessio
     identity: { mode: state?.runtimeMode, sourceUi: state?.sourceUi, uiDir: state?.sourceUiLaunch?.uiDir,
       roles: Object.fromEntries(['server', 'daemon'].map(role => [role, { selected: state?.sourceRuntimeIdentities?.[role]?.selected, loaded: state?.sourceRuntimeIdentities?.[role]?.loaded }])), startedAt: state?.startedAt },
     server, daemon,
-    logs: { files, records } };
+    logs: { files, records, homeLogAvailable } };
 }
 
 // Keep the existing projection at the source while debug logs rotate. Raw log
@@ -152,13 +158,15 @@ async function observeHost(options) {
       let message; try { message = JSON.parse(line); } catch { continue; }
       if (message.op === 'stop') break;
       if (message.op === 'sample') {
-        const { startMs, endMs } = message.bracket ?? {};
+        const { startMs, endMs, wholeFlow } = message.bracket ?? {};
         emit('SAMPLE', { id: message.id, snapshot: await snapshotHost({
-          ...options, startMs: startMs ?? Date.now(), endMs, sessionLogsOnly: endMs !== undefined,
+          ...options, startMs: startMs ?? Date.now(), endMs, wholeFlow, sessionLogsOnly: endMs !== undefined && !wholeFlow,
         }) });
       }
       if (message.op === 'profiles.start') {
         if (backendCapture) throw new Error('Backend profiles already started');
+        profilesReturned = false;
+        backendProfiles = undefined;
         backendCapture = await startBackendCapture({ ...options, roles: message.roles, signal: lifetime.signal,
           expected: Object.fromEntries(['server', 'daemon'].map(role => [role, { pid: initial[role]?.pid, loaded: initial.identity.roles[role]?.loaded }])) });
         emit('PROFILE_STARTED', { id: message.id, status: backendCapture.status });
@@ -166,6 +174,7 @@ async function observeHost(options) {
       if (message.op === 'profiles.stop') {
         emit('PROFILE_RESULT', { id: message.id, result: await finishProfiles() });
         profilesReturned = true;
+        backendCapture = undefined;
       }
     }
   } finally {
