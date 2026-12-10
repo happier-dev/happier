@@ -4,7 +4,7 @@ import { Dimensions, View, useWindowDimensions, type LayoutChangeEvent, type Sty
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { useOptionalModal } from '@/modal';
+import { useModalKeyboardLiftSuppressedStore } from '@/modal/ModalProvider';
 import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
 import { useReportSessionCockpitComposerChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { ComposerKeyboardProvider } from './ComposerKeyboardContext';
@@ -48,15 +48,14 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
     const [availablePanelMaxHeight, setAvailablePanelMaxHeight] = React.useState<number | undefined>(undefined);
-    const modal = useOptionalModal();
+    const modalKeyboardLiftStore = useModalKeyboardLiftSuppressedStore();
     const isInsideModalBoundary = useIsInsideModalBoundary();
-    const modalKeyboardLiftSuppressed = modal?.isKeyboardLiftSuppressedByModal === true;
-    const keyboardLiftSuppressed = props.keyboardLiftSuppressed === true
-        || (!isInsideModalBoundary && modalKeyboardLiftSuppressed);
+    const keyboardLiftSuppressed = props.keyboardLiftSuppressed === true;
     const layout = useComposerKeyboardLayout({
         availablePanelMaxHeight,
         headerHeight: props.headerHeight,
         keyboardLiftSuppressed,
+        keyboardLiftSuppressedStore: isInsideModalBoundary ? null : modalKeyboardLiftStore,
         layoutBottomInset: props.layoutBottomInset,
         safeAreaBottom: props.safeAreaBottom,
     });

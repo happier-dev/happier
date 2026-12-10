@@ -31,6 +31,7 @@ import { useAddMachineAction } from '@/components/settings/machines/collection/u
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
+import { pluginDetailSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { openPluginAddModal } from './add/openPluginAddModal';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -125,12 +126,13 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const legacyDiscoveryHandoff = settingsHost && requestedView === 'browse';
     const { openItem, open: setOpenItem, close: closePane } = usePluginsOpenItem();
     const addressedItem = readPluginsOpenItem(routeParams);
+    const activeDetailItem = openItem ?? addressedItem;
     const state = usePluginSettingsScreenState({ focused: isFocused && !legacyDiscoveryHandoff,
-        ...(legacyDiscoveryHandoff ? { management: false } : (openItem ?? addressedItem) ? { management: true }
+        ...(legacyDiscoveryHandoff ? { management: false } : activeDetailItem ? { management: true }
             : requestedView === 'browse' ? { management: false } : {}),
         ...(requestedView === 'browse' ? { initialView: 'discover' } : {}),
-        // The collection uses only installed-package and Agent mark facts.
-        projectionSections: openItem || addressedItem ? 'complete' : DAEMON_AGENT_CATALOG_SECTIONS,
+        // The collection uses only installed-package and Agent mark facts; an open detail pane reads only its plugin slice.
+        projectionSections: activeDetailItem ? pluginDetailSections(activeDetailItem.pluginId) : DAEMON_AGENT_CATALOG_SECTIONS,
         paneListing: openItem?.kind === 'listing' ? openItem : undefined,
         initialCatalogSourceId: requestedView === 'browse' && !requestedPlugin && typeof requestedSource === 'string' ? requestedSource : undefined });
     const activeView = settingsHost ? 'installed' : state.activeView;

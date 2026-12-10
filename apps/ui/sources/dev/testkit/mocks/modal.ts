@@ -155,6 +155,11 @@ export function createModalModuleMock(options: ModalModuleMockOptions = {}) {
                 hideAllModals: spies.hideAll,
                 updateCustomModalProps: spies.update,
             }),
+            useModalKeyboardLiftSuppressed: (enabled = true) => enabled && (options.isKeyboardLiftSuppressedByModal ?? false),
+            useModalKeyboardLiftSuppressedStore: () => ({
+                getSnapshot: () => options.isKeyboardLiftSuppressedByModal ?? false,
+                subscribe: () => () => {},
+            }),
         },
     };
 }

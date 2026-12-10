@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Keyboard, Platform } from 'react-native';
 
-import { useOptionalModal } from '@/modal';
+import { useModalKeyboardLiftSuppressed } from '@/modal/ModalProvider';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 let sharedKeyboardVisible = false;
@@ -61,8 +61,8 @@ const readFalse = () => false;
 /** Both bar presenters yield Session gestures while text or a modal owns the phone. */
 export function useSessionSwitcherInputEnabled(): boolean {
     const deviceType = useDeviceType();
-    const modalOwnsInput = useOptionalModal()?.isKeyboardLiftSuppressedByModal === true;
     const eligible = Platform.OS !== 'web' && deviceType === 'phone';
+    const modalOwnsInput = useModalKeyboardLiftSuppressed(eligible);
     const keyboardVisible = React.useSyncExternalStore(
         eligible ? subscribeSharedKeyboardVisibility : subscribeNoop,
         eligible ? readSharedKeyboardVisibility : readFalse,

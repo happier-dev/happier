@@ -37,11 +37,8 @@ vi.mock('./useComposerKeyboardLayout.native', () => ({
     },
 }));
 
-vi.mock('@/modal', () => ({
-    useOptionalModal: () => ({
-        isKeyboardLiftSuppressedByModal: modalState.suppressed,
-        state: { modals: modalState.suppressed ? [{ id: 'modal', type: 'custom' }] : [] },
-    }),
+vi.mock('@/modal/ModalProvider', () => ({
+    useModalKeyboardLiftSuppressed: (enabled = true) => enabled && modalState.suppressed,
 }));
 
 vi.mock('@/modal/context/ModalBoundaryContext', () => ({

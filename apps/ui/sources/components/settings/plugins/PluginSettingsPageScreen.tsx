@@ -10,6 +10,7 @@ import { PluginSettingsPageHost } from '@/components/plugins/surfaces';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
+import { mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBackLayerBoundary';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
@@ -101,7 +102,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
         key={props.pluginId} pluginId={props.pluginId ?? ''} visible={isFocused}>
         <PageNavigationContextActionsProvider actions={executionChip}>
             {props.pluginId && props.pageId && props.subPath !== null ? <PluginSurfaceProjectionDemand
-                pluginId={props.pluginId} accountScope={appShell.accountLifetime?.scope ?? null}
+                pluginId={props.pluginId} sections={mountedPluginUiSections(props.pluginId)} accountScope={appShell.accountLifetime?.scope ?? null}
                 enabled={isFocused && (needsMachineExecution || !destination && (appShell.phase === 'establishing' || appShell.hasEstablishingMembers))} /> : null}
             <Stack.Screen options={headerOptions} />{body}
         </PageNavigationContextActionsProvider>

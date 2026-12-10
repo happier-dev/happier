@@ -14,7 +14,7 @@ export function InboxPluginAvailability(props: Readonly<{
     children?: React.ReactNode;
 }>) {
     const execution = useMountedActionExecution(props.serverId);
-    const availability = usePluginAccountAvailabilityReader(execution.binding?.scope ?? null, props.pluginId);
+    const availability = usePluginAccountAvailabilityReader(execution.binding?.scope ?? null, props.pluginId, { exact: true });
     const disabled = availability?.readCurrentAccountEnablement(props.pluginId) === false;
     const [failure, setFailure] = React.useState<Readonly<{ code?: string }> | null>(null);
     const enable = async () => {

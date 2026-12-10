@@ -17,6 +17,7 @@ import {
     type CapabilitiesInvokeRequest,
     type CapabilitiesInvokeResponse,
 } from '../api/capabilities/capabilitiesProtocol';
+import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { ScopedRpcSocketConnectionTimeoutError } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
 import { ServerFetchAbortedForServerSwitchError } from '@/sync/http/client';
@@ -30,6 +31,17 @@ export type {
     CapabilitiesInvokeRequest,
     CapabilitiesInvokeResponse,
 } from '../api/capabilities/capabilitiesProtocol';
+
+function canonicalJsonValue(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(canonicalJsonValue);
+    if (!isPlainObject(value)) return value;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+        const child = value[key];
+        if (child !== undefined) sorted[key] = canonicalJsonValue(child);
+    }
+    return sorted;
+}
 
 type CapabilityProbeError = Readonly<{
     name?: string;
@@ -64,6 +76,7 @@ export async function machineCapabilitiesDescribe(
             serverId: options?.serverId,
             accountId: options?.accountId,
             signal: options?.signal,
+            readAdmission: createMachineRpcReadAdmission([RPC_METHODS.CAPABILITIES_DESCRIBE, machineId]),
         });
         if (isRpcMethodNotFoundResult(result)) return { supported: false, reason: 'not-supported' };
         if (isPlainObject(result) && typeof result.error === 'string') return { supported: false, reason: 'error' };
@@ -89,12 +102,16 @@ export async function machineCapabilitiesDetect(
     options?: { timeoutMs?: number; serverId?: string | null; accountId?: string | null; signal?: AbortSignal },
 ): Promise<MachineCapabilitiesDetectResult> {
     try {
+        const readAdmission = request.bypassCache === true
+            ? undefined
+            : createMachineRpcReadAdmission([RPC_METHODS.CAPABILITIES_DETECT, machineId, canonicalJsonValue(request)]);
         const result = await machineRpcWithServerScope<unknown, CapabilitiesDetectRequest>({
             machineId,
             method: RPC_METHODS.CAPABILITIES_DETECT,
             payload: request,
             serverId: options?.serverId,
             accountId: options?.accountId,
+            ...(readAdmission ? { readAdmission } : {}),
             ...(typeof options?.timeoutMs === 'number'
                 ? { timeoutMs: options.timeoutMs }
                 : { operationTimeoutMs: null }),
@@ -135,12 +152,17 @@ export async function machineCapabilitiesInvoke(
         || request.method === 'probePassiveRealtimeSetup'
     );
     try {
+        const bypassCache = isPlainObject(request.params) && request.params.bypassCache === true;
+        const readAdmission = preflightOwnsOperation && !bypassCache
+            ? createMachineRpcReadAdmission([RPC_METHODS.CAPABILITIES_INVOKE, machineId, canonicalJsonValue(request)])
+            : undefined;
         const result = await machineRpcWithServerScope<unknown, CapabilitiesInvokeRequest>({
             machineId,
             method: RPC_METHODS.CAPABILITIES_INVOKE,
             payload: request,
             serverId: options?.serverId,
             accountId: options?.accountId,
+            ...(readAdmission ? { readAdmission } : {}),
             ...(options?.signal ? { signal: options.signal } : {}),
             ...(typeof options?.timeoutMs === 'number'
                 ? { timeoutMs: options.timeoutMs }

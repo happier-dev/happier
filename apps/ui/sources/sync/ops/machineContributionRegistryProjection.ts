@@ -832,6 +832,13 @@ export async function machinePluginSettingsGet(
             ...pluginRpcOperationOptions(opts),
             method: RPC_METHODS.DAEMON_PLUGIN_SETTINGS_GET,
             payload,
+            readAdmission: createMachineRpcReadAdmission([
+                RPC_METHODS.DAEMON_PLUGIN_SETTINGS_GET,
+                machineId,
+                opts.serverId,
+                opts.serverIdentityId,
+                opts.pluginId,
+            ]),
         });
         if (isRpcMethodNotFoundResult(response)) {
             return { supported: false, reason: 'not-supported' };

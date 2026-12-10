@@ -86,6 +86,28 @@ export function mountedPluginUiSections(pluginId: string): readonly string[] {
     }
     return sections;
 }
+/**
+ * One plugin's detail page or side pane: its own Actions, Resources and UI entries,
+ * plus settings, Agents and setup-relevant families without reading every other plugin's
+ * contribution inventory (`'complete'`).
+ */
+export const PLUGIN_DETAIL_BASE_SECTIONS = [
+    'agentsById',
+    'installedPackagesById',
+    'settingsById',
+    ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS,
+    'familiesById.mcp',
+    'familiesById.machineRecipes',
+] as const;
+const pluginDetailSectionsByPluginId = new Map<string, readonly string[]>();
+export function pluginDetailSections(pluginId: string): readonly string[] {
+    let sections = pluginDetailSectionsByPluginId.get(pluginId);
+    if (!sections) {
+        sections = Object.freeze([...PLUGIN_DETAIL_BASE_SECTIONS, ...pluginSliceSections(pluginId)]);
+        pluginDetailSectionsByPluginId.set(pluginId, sections);
+    }
+    return sections;
+}
 /** Session header, panes and runtime present Session plugins and their Browser and Account integrations. */
 export const SESSION_PLUGIN_UI_SECTIONS = sessionSlices([
     ...MOUNTED_PLUGIN_UI_SECTIONS, 'familiesById.pluginBrowser', ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS,

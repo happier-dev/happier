@@ -15,7 +15,15 @@ import { ModalCoveredProvider } from './context/ModalCoveredContext';
 import { ModalRoutePresentationContext } from './context/ModalRoutePresentationContext';
 import { normalizeCurrentRouteHref, useCurrentRouteHref } from '@/components/appShell/workspace/currentRouteLocation';
 
+export type ModalKeyboardLiftStore = Readonly<{
+    getSnapshot(): boolean;
+    subscribe(listener: () => void): () => void;
+}>;
+
 const ModalContext = createContext<ModalContextValue | undefined>(undefined);
+const ModalKeyboardLiftStoreContext = createContext<ModalKeyboardLiftStore | null>(null);
+const subscribeModalNoop = () => () => {};
+const readModalFalse = () => false;
 // Consumers that only need presentation context must not receive titles,
 // prompts, callbacks, or custom modal props from the modal host state.
 const VisibleModalKindContext = createContext<ModalType | null>(null);
@@ -71,6 +79,21 @@ export function useModal() {
 
 export function useOptionalModal() {
     return useContext(ModalContext);
+}
+
+/** Non-subscribing store handle for keyboard-lift suppression; avoids re-rendering callers on modal state churn. */
+export function useModalKeyboardLiftSuppressedStore(): ModalKeyboardLiftStore | null {
+    return useContext(ModalKeyboardLiftStoreContext);
+}
+
+/** Subscribes to `isKeyboardLiftSuppressedByModal` only when `enabled` is true. */
+export function useModalKeyboardLiftSuppressed(enabled = true): boolean {
+    const store = useContext(ModalKeyboardLiftStoreContext);
+    return React.useSyncExternalStore(
+        enabled && store ? store.subscribe : subscribeModalNoop,
+        enabled && store ? store.getSnapshot : readModalFalse,
+        readModalFalse,
+    );
 }
 
 /** Returns only the top visible dialog kind; modal content remains host-private. */
@@ -362,6 +385,24 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
 
     const topVisibleIndex = findLastIndex(state.modals, modal => modal.visible && !isSuspended(modal, routeHref));
     const presentingModal = topVisibleIndex >= 0;
+    const keyboardLiftSuppressedRef = React.useRef(presentingModal);
+    const keyboardLiftListenersRef = React.useRef<Set<() => void>>(new Set());
+    const keyboardLiftStore = React.useMemo<ModalKeyboardLiftStore>(() => ({
+        getSnapshot: () => keyboardLiftSuppressedRef.current,
+        subscribe: (listener) => {
+            keyboardLiftListenersRef.current.add(listener);
+            return () => {
+                keyboardLiftListenersRef.current.delete(listener);
+            };
+        },
+    }), []);
+    React.useLayoutEffect(() => {
+        if (keyboardLiftSuppressedRef.current === presentingModal) return;
+        keyboardLiftSuppressedRef.current = presentingModal;
+        for (const listener of keyboardLiftListenersRef.current) {
+            listener();
+        }
+    }, [presentingModal]);
     const contextValue = React.useMemo<ModalContextValue>(() => ({
         // Derived here rather than at each consumer so "a modal owns the keyboard" has one owner. Only a modal that
         // is showing owns it: one that is leaving stays in the stack for its exit (seconds on a busy JS thread), and
@@ -393,6 +434,7 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
             <VisibleModalKindContext.Provider value={visibleModalKind}>
             <VisibleModalIdContext.Provider value={visibleModalId}>
             <NestedVisibleModalReportContext.Provider value={reportNested}>
+                <ModalKeyboardLiftStoreContext.Provider value={keyboardLiftStore}>
                 <ModalContext.Provider value={contextValue}>
                     <ModalRouteHrefBridge
                         routeHrefRef={routeHrefRef}
@@ -415,6 +457,7 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
                         />
                     ) : null}
                 </ModalContext.Provider>
+                </ModalKeyboardLiftStoreContext.Provider>
             </NestedVisibleModalReportContext.Provider>
             </VisibleModalIdContext.Provider>
             </VisibleModalKindContext.Provider>

@@ -15,9 +15,11 @@ import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEnti
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { usePluginSurfaceExecutionOrigin } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import {
     useActivePluginAccountAvailabilityReader,
 } from '@/sync/domains/plugins/availability/projection';
+import { pluginDetailSections } from '@/sync/domains/plugins/ui/projectionSections';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
 import { t } from '@/text';
 
@@ -304,7 +306,10 @@ export const PluginDetailScreen = React.memo(function PluginDetailScreen(props: 
     const isFocused = useIsFocused();
     // Settings or the app page: a missing plugin falls back to the Plugins home of the same host.
     const host = usePluginsSurfaceHost();
-    const state = usePluginSettingsScreenState({ focused: isFocused });
+    const state = usePluginSettingsScreenState({
+        focused: isFocused,
+        projectionSections: props.pluginId ? pluginDetailSections(props.pluginId) : DAEMON_AGENT_CATALOG_SECTIONS,
+    });
     // Update's evaluated review opens on this page, where it was pressed.
     const approvalReview = useInPlaceApprovalReview(state.pluginActionApproval);
     if (!props.pluginId) {
@@ -328,7 +333,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     const requestedSetting = fieldId ? { fieldId, requestId: fieldId } : null;
     const { state } = props;
     const pageNoticeActive = usePageNoticeActive();
-    const accountAvailability = useActivePluginAccountAvailabilityReader(props.pluginId);
+    const accountAvailability = useActivePluginAccountAvailabilityReader(props.pluginId, { exact: true });
     const installed = state.installedPlugins.find(entry => entry.pluginId === props.pluginId) ?? null;
     const projection = props.pluginId ? (state.pluginProjectionById[props.pluginId] ?? null) : null;
     const accountSettingsDeclaration = usePluginSetupSettingsDeclaration(props.pluginId, projection, accountAvailability);

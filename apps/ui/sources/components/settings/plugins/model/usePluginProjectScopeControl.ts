@@ -12,7 +12,7 @@ import { useActivePluginAccountAvailabilityReader } from '@/sync/domains/plugins
 export function usePluginProjectScopeControl(pluginId: string) {
     const lifetime = useActiveServerAccountScopeLifetime();
     const execution = useMountedActionExecution(lifetime?.scope);
-    const reader = useActivePluginAccountAvailabilityReader(pluginId);
+    const reader = useActivePluginAccountAvailabilityReader(pluginId, { exact: true });
     const intent = reader?.readCurrentAccountIntent(pluginId);
     if (!lifetime || intent === undefined) return { kind: 'unavailable' } as const;
     const projectScope = intent?.projectScope ?? null;

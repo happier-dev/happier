@@ -26,7 +26,7 @@ export function usePluginMachineMatrix(params: Readonly<{
     includedWithHappierPluginIds?: ReadonlySet<string>;
 }> = {}): PluginMachineMatrixV1 {
     const { enabled = true, pluginId, includedWithHappierPluginIds } = params;
-    const reader = useActivePluginAccountAvailabilityReader(pluginId, { enabled });
+    const reader = useActivePluginAccountAvailabilityReader(pluginId, { enabled, exact: pluginId !== undefined });
     const machineSnapshots = useAllProfileMachineInventorySnapshots(enabled);
     const classifyRelease = reader?.classifyRelease ?? classifyUnavailablePluginRelease;
     const admission = React.useMemo(

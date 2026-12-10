@@ -8,8 +8,13 @@ import {
     resolveComposerBottomOffset,
     resolveKeyboardHeightWithinScaffold,
 } from './composerKeyboardGeometry';
+import type { ModalKeyboardLiftStore } from '@/modal/ModalProvider';
 import type { ComposerKeyboardLayout } from './ComposerKeyboardContext';
 import type { ComposerKeyboardLayoutOptions } from './useComposerKeyboardLayout.native';
+
+export type WebComposerKeyboardLayoutOptions = ComposerKeyboardLayoutOptions & Readonly<{
+    keyboardLiftSuppressedStore?: ModalKeyboardLiftStore | null;
+}>;
 
 function isEditableElementFocused(): boolean {
     if (typeof document === 'undefined') return false;
@@ -36,21 +41,26 @@ function readVisualViewportKeyboardInset(): number {
     });
 }
 
-export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions = {}): ComposerKeyboardLayout {
+export function useComposerKeyboardLayout(options: WebComposerKeyboardLayoutOptions = {}): ComposerKeyboardLayout {
     const dimensions = useWindowDimensions();
     const safeAreaBottom = options.safeAreaBottom ?? 0;
     const headerHeight = options.headerHeight ?? 0;
     const availablePanelMaxHeight = typeof options.availablePanelMaxHeight === 'number' && Number.isFinite(options.availablePanelMaxHeight)
         ? Math.max(0, options.availablePanelMaxHeight)
         : undefined;
-    const keyboardLiftSuppressed = options.keyboardLiftSuppressed === true;
+    const explicitKeyboardLiftSuppressed = options.keyboardLiftSuppressed === true;
+    const keyboardLiftSuppressedStore = options.keyboardLiftSuppressedStore ?? null;
+    const readKeyboardLiftSuppressed = React.useCallback(
+        () => explicitKeyboardLiftSuppressed || keyboardLiftSuppressedStore?.getSnapshot() === true,
+        [explicitKeyboardLiftSuppressed, keyboardLiftSuppressedStore],
+    );
     const layoutBottomInset = typeof options.layoutBottomInset === 'number' && Number.isFinite(options.layoutBottomInset)
         ? Math.max(0, options.layoutBottomInset)
         : 0;
     const availablePanelHeight = useSharedValue(0);
     const bottomInset = useSharedValue(resolveComposerBottomOffset({ keyboardHeight: 0, safeAreaBottom }));
     const composerHeight = useSharedValue(0);
-    const isKeyboardLiftSuppressed = useSharedValue(keyboardLiftSuppressed);
+    const isKeyboardLiftSuppressed = useSharedValue(readKeyboardLiftSuppressed());
     const keyboardHeightForInset = useSharedValue(0);
     const keyboardHeightLive = useSharedValue(0);
     const keyboardProgress = useSharedValue(0);
@@ -108,8 +118,9 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
     }, [listBottomInset]);
 
     const recompute = React.useCallback((keyboardHeight: number) => {
-        const effectiveKeyboardHeight = keyboardLiftSuppressed ? 0 : keyboardHeight;
-        isKeyboardLiftSuppressed.value = keyboardLiftSuppressed;
+        const suppressed = readKeyboardLiftSuppressed();
+        const effectiveKeyboardHeight = suppressed ? 0 : keyboardHeight;
+        isKeyboardLiftSuppressed.value = suppressed;
         keyboardHeightLive.value = keyboardHeight;
         keyboardHeightForInset.value = keyboardHeight;
         keyboardProgress.value = keyboardHeight > 0 ? 1 : 0;
@@ -138,7 +149,7 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
         isKeyboardLiftSuppressed,
         keyboardHeightForInset,
         keyboardHeightLive,
-        keyboardLiftSuppressed,
+        readKeyboardLiftSuppressed,
         keyboardProgress,
         layoutBottomInset,
         listBottomInset,
@@ -153,19 +164,21 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
             recompute(readVisualViewportKeyboardInset());
         };
         update();
-        if (typeof window === 'undefined') return undefined;
+        const unsubscribeModal = keyboardLiftSuppressedStore?.subscribe(update);
+        if (typeof window === 'undefined') return unsubscribeModal;
         const visualViewport = window.visualViewport;
         visualViewport?.addEventListener('resize', update, { passive: true });
         visualViewport?.addEventListener('scroll', update, { passive: true });
         window.addEventListener('focusin', update);
         window.addEventListener('focusout', update);
         return () => {
+            unsubscribeModal?.();
             visualViewport?.removeEventListener('resize', update);
             visualViewport?.removeEventListener('scroll', update);
             window.removeEventListener('focusin', update);
             window.removeEventListener('focusout', update);
         };
-    }, [recompute]);
+    }, [keyboardLiftSuppressedStore, recompute]);
 
     const setComposerMeasuredHeight = React.useCallback((height: number) => {
         const nextHeight = typeof height === 'number' && Number.isFinite(height) ? Math.max(0, Math.round(height)) : 0;

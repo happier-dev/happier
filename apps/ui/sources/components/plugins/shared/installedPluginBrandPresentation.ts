@@ -594,7 +594,7 @@ export function useInstalledPluginBrandPresentation(
     // every Account-wide availability publication.
     const readsPackageAssets = input.packageAssets === undefined && input.installedPackage != null
         && !usesDaemonBrandResource(input.installedPackage.source) && input.installedPackage.source.kind !== 'bundled';
-    const availabilityReader = useActivePluginAccountAvailabilityReader(input.installedPackage?.id, { enabled: readsPackageAssets });
+    const availabilityReader = useActivePluginAccountAvailabilityReader(input.installedPackage?.id, { enabled: readsPackageAssets, exact: true });
     const effectiveInput = React.useMemo<InstalledPluginBrandPresentationInput>(() => {
         if (!readsPackageAssets) return input;
         return {

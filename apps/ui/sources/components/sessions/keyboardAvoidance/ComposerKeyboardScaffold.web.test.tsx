@@ -33,10 +33,10 @@ vi.mock('./useComposerKeyboardLayout.web', () => ({
     },
 }));
 
-vi.mock('@/modal', () => ({
-    useOptionalModal: () => ({
-        isKeyboardLiftSuppressedByModal: modalState.suppressed,
-        state: { modals: modalState.suppressed ? [{ id: 'modal', type: 'custom' }] : [] },
+vi.mock('@/modal/ModalProvider', () => ({
+    useModalKeyboardLiftSuppressedStore: () => ({
+        getSnapshot: () => modalState.suppressed,
+        subscribe: () => () => {},
     }),
 }));
 
@@ -168,7 +168,7 @@ describe('ComposerKeyboardScaffold web', () => {
             </ComposerKeyboardScaffold>,
         );
 
-        expect(webScaffoldLayout.lastOptions?.keyboardLiftSuppressed).toBe(true);
+        expect((webScaffoldLayout.lastOptions as { keyboardLiftSuppressedStore?: { getSnapshot(): boolean } | null })?.keyboardLiftSuppressedStore?.getSnapshot()).toBe(true);
     });
 
     it('does not suppress keyboard lift for scaffolds rendered inside a modal boundary', async () => {
@@ -186,6 +186,7 @@ describe('ComposerKeyboardScaffold web', () => {
         );
 
         expect(webScaffoldLayout.lastOptions?.keyboardLiftSuppressed).toBe(false);
+        expect((webScaffoldLayout.lastOptions as { keyboardLiftSuppressedStore?: { getSnapshot(): boolean } | null })?.keyboardLiftSuppressedStore).toBeNull();
     });
 
     it('publishes where the composer band rests in the window, not counting the keyboard lift', async () => {

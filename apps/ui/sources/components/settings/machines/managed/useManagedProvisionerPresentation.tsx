@@ -196,7 +196,7 @@ export function useManagedProvisionerPresentation(input: Readonly<{
     onApprovalPending?: (registration: ActionApprovalRegistration) => void;
 }>) {
     const pluginId = input.provisioner?.contribution.pluginId ?? input.provider?.pluginId;
-    const accountReader = usePluginAccountAvailabilityReader(input.accountScope ?? null, pluginId, { enabled: !input.controller });
+    const accountReader = usePluginAccountAvailabilityReader(input.accountScope ?? null, pluginId, { enabled: !input.controller, exact: pluginId !== undefined });
     const accountSelection = !input.declarationsOnly && !input.controller && pluginId ? accountReader?.readCurrentAccountExecution(pluginId) : null;
     React.useEffect(() => {
         if (!input.declarationsOnly && !input.controller && pluginId && accountReader && accountSelection?.kind === 'unavailable'

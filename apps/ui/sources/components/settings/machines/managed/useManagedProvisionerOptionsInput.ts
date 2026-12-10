@@ -73,7 +73,7 @@ export function useManagedProvisionerOptionsInput(input: Readonly<{
 }>): ManagedProvisionerOptionsInput {
     const { binding, controller, provisioner, refreshKey } = input;
     const accountReader = usePluginAccountAvailabilityReader(binding?.scope ?? null, provisioner?.contribution.pluginId,
-        { enabled: !controller });
+        { enabled: !controller && provisioner?.contribution.pluginId !== undefined, exact: true });
     const localId = provisioner?.descriptor.actions.options;
     const identity = localId && provisioner ? { pluginId: provisioner.contribution.pluginId, localId } : null;
     const occurrenceId = provisioner?.occurrenceId;

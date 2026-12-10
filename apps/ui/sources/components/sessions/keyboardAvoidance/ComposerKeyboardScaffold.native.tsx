@@ -4,7 +4,7 @@ import { View, type LayoutChangeEvent } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { useOptionalModal } from '@/modal';
+import { useModalKeyboardLiftSuppressed } from '@/modal/ModalProvider';
 import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
 import { useReportSessionCockpitComposerChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { ComposerKeyboardProvider } from './ComposerKeyboardContext';
@@ -22,9 +22,10 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
     const composerPointer = resolveOverlayPointerEvents(props.composerPointerEvents ?? 'auto');
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
-    const modal = useOptionalModal();
     const isInsideModalBoundary = useIsInsideModalBoundary();
-    const modalKeyboardLiftSuppressed = modal?.isKeyboardLiftSuppressedByModal === true;
+    const modalKeyboardLiftSuppressed = useModalKeyboardLiftSuppressed(
+        !isInsideModalBoundary && props.keyboardLiftSuppressed !== true,
+    );
     const keyboardLiftSuppressed = props.keyboardLiftSuppressed === true
         || (!isInsideModalBoundary && modalKeyboardLiftSuppressed);
     // The composer is seated at this root's bottom, so the panel's room ends at the root's top in the window: a

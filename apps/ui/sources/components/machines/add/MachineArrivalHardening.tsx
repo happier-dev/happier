@@ -34,7 +34,7 @@ function AvailablePreset(props: Target & Readonly<{ onSkip: () => void }>) {
     const projection = useAppShellPluginUiDeclarationProjection();
     const localize = usePluginLocalizedTextResolver({ projection });
     const scope = useActiveServerAccountScope(props.serverId);
-    const reader = usePluginAccountAvailabilityReader(scope, MACHINE_RECIPES_PLUGIN_ID, { enabled: scope !== null });
+    const reader = usePluginAccountAvailabilityReader(scope, MACHINE_RECIPES_PLUGIN_ID, { enabled: scope !== null, exact: true });
     const declaration = reader?.readCurrentAccountExecution(MACHINE_RECIPES_PLUGIN_ID);
     const declarationPending = declaration?.kind === 'unavailable' && declaration.code === 'plugin_ui_declaration_pending';
     React.useEffect(() => {
