@@ -114,6 +114,15 @@ describe('the private neutral-schema bridge for Mini parents', () => {
       .toEqual({ payload: { value: 'kept' } });
   });
 
+  it('encodes a nested closed Protocol value with the same admission as decoding', () => {
+    const canonical = defineProtocolObject({ id: LaunchProfileIdV2ProtocolSchema }, { policy: 'closed' });
+    const response = mini.strictObject({ items: mini.array(asProtocolZod(canonical)) });
+    const wire = { items: [{ id: ' retained ' }] };
+
+    expect(mini.encode(response, wire)).toEqual({ items: [{ id: 'retained' }] });
+    expect(mini.safeEncode(response, { items: [{ id: 'retained', extra: true }] }).success).toBe(false);
+  });
+
   it('reads retained canonical contribution identity annotations without weakening known fields or fresh input', () => {
     const identity = { pluginId: 'happier.agent.codex', localId: 'codex' };
     const retained = { ...identity, retired: true };

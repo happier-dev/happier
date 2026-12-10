@@ -1,8 +1,23 @@
 import { describe, expect, it } from 'vitest';
 
+import { z } from '../../zodRuntimePolicy.js';
+import { ProviderPublicHeadersV1Schema } from '../publicHeadersSchema.js';
 import { ProviderApiKeyCredentialRequirementV1Schema, ProviderCredentialDestinationV1Schema } from './v1.js';
 
 describe('ProviderCredentialDestinationV1Schema', () => {
+  it('encodes native delivery addresses with the same header and query restrictions', () => {
+    expect(z.encode(ProviderPublicHeadersV1Schema, { 'X-Client': 'happier' })).toEqual({ 'x-client': 'happier' });
+    expect(z.safeEncode(ProviderPublicHeadersV1Schema, { Authorization: 'secret' }).success).toBe(false);
+    for (const [kind, name, canonical] of [
+      ['httpHeader', ' X-API-Key ', 'x-api-key'],
+      ['queryParam', ' API_KEY ', 'API_KEY'],
+    ] as const) {
+      expect(z.encode(ProviderCredentialDestinationV1Schema, { kind, name, format: 'raw' }))
+        .toEqual({ kind, name: canonical, format: 'raw' });
+      expect(z.safeEncode(ProviderCredentialDestinationV1Schema, { kind, name: '\r\n', format: 'raw' }).success).toBe(false);
+    }
+  });
+
   it('admits independent required companion secrets on one selected transport', () => {
     const result = ProviderApiKeyCredentialRequirementV1Schema.parse({
       kind: 'apiKey', transports: [{

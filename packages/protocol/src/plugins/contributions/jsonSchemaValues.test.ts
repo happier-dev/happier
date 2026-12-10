@@ -8,6 +8,14 @@ import { compilePluginJsonSchema } from '../actions/jsonSchemaValidation.js';
 import Ajv from 'ajv';
 
 describe('structural JSON schema', () => {
+  it('encodes nested plugin JSON through the same structural parser as decoding', () => {
+    const response = z.strictObject({ value: PluginJsonValueV2Schema });
+    const value = { value: { nested: [null, { id: 'paid-sandbox' }] } };
+
+    expect(z.encode(response, value)).toEqual(value);
+    expect(z.safeEncode(response, { value: { nested: [Infinity] } }).success).toBe(false);
+  });
+
   it('preserves admitted immutable schema identity without trusting caller-frozen documents', () => {
     const source = { type: 'object', properties: { name: { type: 'string' } }, additionalProperties: false };
     const admitted = normalizePluginJsonSchema(source);

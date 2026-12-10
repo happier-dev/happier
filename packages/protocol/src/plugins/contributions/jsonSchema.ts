@@ -47,7 +47,7 @@ const PluginJsonValueShallowSchema = lazyZodSchema(() => z.union([
 // Stored Workflow envelopes reach this structural JSON owner before their
 // purpose-specific schema. Parse its existing dialect without recursive calls;
 // strict normalization and transport byte limits remain separate owners.
-export const PluginJsonValueV2Schema: z.ZodMiniType<PluginJsonValueV2> = z.pipe(z.unknown(), z.transform((value, context): PluginJsonValueV2 => {
+function parsePluginJsonValue(value: unknown, context: z.core.ParsePayload): PluginJsonValueV2 {
   let output: unknown;
   let failed = false;
   const ancestors = new WeakSet<object>();
@@ -87,7 +87,12 @@ export const PluginJsonValueV2Schema: z.ZodMiniType<PluginJsonValueV2> = z.pipe(
     }
   }
   return failed ? z.NEVER : output as PluginJsonValueV2;
-}));
+}
+
+export const PluginJsonValueV2Schema: z.ZodMiniType<PluginJsonValueV2> = z.codec(
+  z.unknown(), z.custom<PluginJsonValueV2>(),
+  { decode: parsePluginJsonValue, encode: parsePluginJsonValue },
+);
 
 const PluginJsonValueProjectionSchema = z.lazy(() => z.union([
   z.null(), z.boolean(), z.number(), z.string(),

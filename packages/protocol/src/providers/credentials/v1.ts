@@ -20,18 +20,18 @@ export type ProviderCredentialFormatV1 = z.infer<typeof ProviderCredentialFormat
 export const ProviderCredentialFormatKindV1Schema = lazyZodSchema(() => z.enum(['raw', 'bearer', 'template']));
 export type ProviderCredentialFormatKindV1 = z.infer<typeof ProviderCredentialFormatKindV1Schema>;
 
-const CredentialHeaderNameSchema = lazyZodSchema(() => z.pipe(z.string(), z.transform((value, ctx) => {
-  try { return normalizeProviderCredentialHeaderName(value); } catch (error) {
-    ctx.issues.push({ code: 'custom', message: error instanceof Error ? error.message : 'Invalid credential header name', input: ctx.value });
-    return z.NEVER;
+function credentialNameCodec(normalize: (name: string) => string, fallbackMessage: string) {
+  function parse(name: string, context: z.core.ParsePayload<string>): string {
+    try { return normalize(name); } catch (error) {
+      context.issues.push({ code: 'custom', message: error instanceof Error ? error.message : fallbackMessage, input: name });
+      return z.NEVER;
+    }
   }
-})));
-const CredentialQueryNameSchema = lazyZodSchema(() => z.pipe(z.string(), z.transform((value, ctx) => {
-  try { return normalizeProviderQueryParameterName(value); } catch (error) {
-    ctx.issues.push({ code: 'custom', message: error instanceof Error ? error.message : 'Invalid credential query name', input: ctx.value });
-    return z.NEVER;
-  }
-})));
+  const name = z.string();
+  return z.codec(name, name, { decode: parse, encode: parse });
+}
+const CredentialHeaderNameSchema = lazyZodSchema(() => credentialNameCodec(normalizeProviderCredentialHeaderName, 'Invalid credential header name'));
+const CredentialQueryNameSchema = lazyZodSchema(() => credentialNameCodec(normalizeProviderQueryParameterName, 'Invalid credential query name'));
 
 export const ProviderCredentialDestinationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({

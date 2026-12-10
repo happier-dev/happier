@@ -75,13 +75,11 @@ export function asProtocolZod<TInput, TOutput>(
   if (existing) return existing as ProtocolZodSchema<TOutput, TInput>;
   const facade = mini.lazy(() => {
     const createAdapter = (safeParse: (value: unknown) => ProtocolSchemaSafeParseResult<TOutput>, projectJsonSchema: () => object) => {
-      // A native transform alone advertises optional input. The custom input
-      // boundary retains requiredness; only the final transform can refuse.
       // An absent field reaches this bridge as undefined from every object option a parent union
       // tries. Its outcome is a fixed fact of this immutable definition; deciding it per row
       // allocated a strict-JSON refusal and a validation error each time.
       let absent: ProtocolSchemaSafeParseResult<TOutput> | undefined;
-      const adapter = mini.pipe(mini.custom<TInput>(), mini.transform<TInput, TOutput>((value, context) => {
+      function parseValue(value: unknown, context: mini.core.ParsePayload): TOutput {
         const parsed = value === undefined ? absent ??= safeParse(undefined) : safeParse(value);
         if (parsed.success) return parsed.data;
         context.issues.push({
@@ -92,12 +90,13 @@ export function asProtocolZod<TInput, TOutput>(
         // Admission has failed. Preserve its original input for parent checks
         // explicitly opting in; no rejected value can become a parsed output.
         return value as unknown as TOutput;
-      }));
-      // The neutral parser is synchronous even in an async parent. Zod wraps
-      // transforms in promises there, and record keys require a direct result.
-      const parse = adapter._zod.parse;
-      adapter._zod.run = adapter._zod.parse = (payload, context) =>
-        parse(payload, context.async ? { ...context, async: false } : context);
+      }
+      // Input and output use the same wire contract. The neutral parser owns
+      // validation and canonicalization in both directions.
+      const adapter = mini.codec(mini.custom<unknown, TInput>(), mini.custom<TOutput>(), {
+        decode: parseValue,
+        encode: parseValue,
+      });
       // Each native adapter projects its own canonical write or stored-read
       // document only when a JSON exporter actually traverses it.
       adapter._zod.processJSONSchema = (_context, jsonSchema, params) => {
