@@ -11,7 +11,7 @@ import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { requesterAccountEncryptionMode, requesterActionContext, rebindRequesterAccountActionContext, createAdmittedRequesterAccountActionContext, createRequesterAccountContextRetiredError, createRequesterEncryptionResolver, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
@@ -507,7 +507,8 @@ async function projectAdmittedAccountCustody(
             ? formatQualifiedPluginActionId(read.action) : undefined;
           const telemetryReadDocument = root.actionId === ACTION_INVOKE_ACTION_ID_V1 && root.deploymentTelemetryRead !== undefined
             && (telemetryActionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1
-              || telemetryActionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1);
+              || telemetryActionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1
+              || telemetryActionId === TELEMETRY_FUNNEL_SET_ACTION_ID_V1);
           const signedDocument = appUpdate || setup || sourcePublication || acceptedSetup || telemetryReadDocument;
           const supplied = ExternalActionExecutionAuthorizationV1Schema.safeParse(options?.authorization);
           const http = options?.authorization?.requesterHttpProjection;

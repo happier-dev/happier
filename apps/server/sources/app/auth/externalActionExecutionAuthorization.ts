@@ -1,10 +1,10 @@
-import { readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readExternalSessionCloudActionScopeV1, createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ArtifactContentReadAdmission, ArtifactFullReadResult } from '@/app/artifacts/artifactAccessService';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { WIDGET_CATALOG_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, isLiveAgentInventoryActionIdV1, isContributedActionRoot } from '@happier-dev/protocol/actions/actionIds';
-import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { MACHINE_REMOVE_ACTION_ID_V1, MACHINE_REPLACEMENT_SET_ACTION_ID_V1, MACHINE_REPLACEMENT_CLEAR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
@@ -98,7 +98,7 @@ import { isDeploymentWorkspaceListHttpPurpose, isDeploymentPreparationHttpPurpos
     readAdmittedDeploymentCandidatePublicationInTx,
     readReviewedDeploymentCandidateArtifactPurpose,
     isDeploymentCandidatePublicationEffect,
-    isSetupDeploymentPreparationReadEffect, readFailedDeploymentRolloutForRecoveryInTx } from '@/app/deployments/deploymentPreparationAuthorization';
+    isSetupDeploymentPreparationReadEffect, readDeploymentPrivateCandidatePublicationHttpPurpose, readFailedDeploymentRolloutForRecoveryInTx } from '@/app/deployments/deploymentPreparationAuthorization';
 import { isScmRefineInputRpcPurposeV1, verifyScmRefineSavedSessionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { isProjectCheckoutRemovalActionIdV1, PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1, isProjectSetupSetChildActionIdV1, isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -2275,25 +2275,32 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         && isDeploymentBackupConfigureNativeAdmissionV1(binding.deploymentNativeAdmission);
     const telemetryBindings = setupBindingsChild && binding.actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1
         && isDeploymentTelemetryNativeAdmissionV1(binding.deploymentNativeAdmission);
-    const managedExecWake = readManagedExecWakePurpose(binding, effectActionId, proof);
     const databaseReadAccessBindings = binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && effectActionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1
         && readDeploymentDatabaseReadAccessBindingChildV1(binding, proof.reviewedChild) !== undefined;
-    const crossesEffectFamily = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || configureBindings || telemetryBindings || databaseReadAccessBindings || Boolean(rolloutRecovery)
+    const telemetryFunnelEnvironmentUpdate = binding.actionId === ACTION_INVOKE_ACTION_ID_V1
+        && (effectActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 || effectActionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1)
+        && binding.deploymentReadAdmission?.actionId === ACTION_INVOKE_ACTION_ID_V1
+        && 'telemetryCollector' in binding.deploymentReadAdmission
+        && formatQualifiedPluginActionId(binding.deploymentReadAdmission.action) === TELEMETRY_FUNNEL_SET_ACTION_ID_V1;
+    const managedExecWake = readManagedExecWakePurpose(binding, effectActionId, proof);
+    const crossesEffectFamily = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || configureBindings || telemetryBindings || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecovery)
         || setupPreparationRead || createPreparationEffect || movePreparationEffect || Boolean(targetRetentionPurpose)
         || reviewedMachineSetupChild || reviewedSessionAgentReadinessChild || reviewedSetupRead || reviewedDomainEffect
-        || teardownDomainContinuation || membershipDomainContinuation || prepareSession !== null || deploymentWorkspaceRead || reviewedManagedAcquirePurpose || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
+        || teardownDomainContinuation || membershipDomainContinuation || prepareSession !== null || deploymentWorkspaceRead || reviewedManagedAcquirePurpose
+        || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.projectExecutionPoolRead || sibling.projectSetupSet || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
     const effectFamilyAdmitted = (hasMatchingExecutionEffectFamily(binding.actionId, effectActionId) || crossesEffectFamily)
         && (binding.actionId === effectActionId || !binding.handoffContinuation && !binding.handoffPreflight
             && (isContributedActionRoot(binding.actionId)
                 || !('authentication' in binding) && binding.actionId === 'approval.request.create'
                 || Object.values(sibling).some(Boolean) || crossesEffectFamily || templateDeployEffect));
-    const usesRootCredential = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || Boolean(rolloutRecovery) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect
+    const usesRootCredential = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecovery) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect
         || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
         || sibling.declaredEffect || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
-        || sibling.publicProfile || prepareSession !== null || deploymentWorkspaceRead || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
+        || sibling.publicProfile || prepareSession !== null || deploymentWorkspaceRead
+        || sibling.projectSetupSet || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
     const analyticsWorkbenchRead = isAnalyticsWorkbenchHttpRead(binding, effectActionId, proof);
     const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead || analyticsWorkbenchRead;
-    return { managedProvisionerCatalog, effectFamilyAdmitted, usesRootCredential, usesPublicRootCredential, analyticsWorkbenchRead, machineGrantSetRead, managedExecWake, databaseReadAccessBindings,
+    return { managedProvisionerCatalog, effectFamilyAdmitted, usesRootCredential, usesPublicRootCredential, machineGrantSetRead, databaseReadAccessBindings, managedExecWake, analyticsWorkbenchRead,
         createPreparationEffect, targetRetentionPurpose, reviewedMachineSetupChild, reviewedSessionAgentReadinessChild, reviewedManagedAcquirePurpose,
         reviewedSetupRead, candidatePublication, rolloutRecovery, prepareSession, deploymentWorkspaceRead, deploymentReferenceRead, deploymentReferenceServices, sibling,
         nativeTransition: readDeploymentNativeTransition(binding, effectActionId, proof),
@@ -4172,13 +4179,55 @@ async function readDeploymentDataQueryHttpPurpose(verified: VerifiedSignedChildR
     if ('telemetryCollector' in admission) {
         const facts = verified.binding.deploymentTelemetryRead;
         if (!facts) return false;
-        const artifactId = verified.effectActionId === verified.binding.actionId ? readArtifactGetHttpPurpose(proof) : null;
+        const qualifiedTelemetryActionId = formatQualifiedPluginActionId(admission.action);
+        const funnelSet = qualifiedTelemetryActionId === TELEMETRY_FUNNEL_SET_ACTION_ID_V1;
+        if (funnelSet && (verified.effectActionId === verified.binding.actionId
+            || verified.effectActionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1)
+            && isAccountEncryptionCurrentnessHttpRead(proof)) return {};
+        const artifactId = (verified.effectActionId === verified.binding.actionId
+            || funnelSet && verified.effectActionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1)
+            ? readArtifactGetHttpPurpose(proof) : null;
         const environmentContent = artifactId && facts.find(fact => fact.environmentContent?.contentArtifactId === artifactId)?.environmentContent;
         if (environmentContent) {
             return { deploymentChildArtifactRead: { content: environmentContent, requesterAccountId: verified.binding.accountId } };
         }
+        if (funnelSet) {
+            if (admission.telemetryCollector.environmentIds.length !== 1) return false;
+            const environmentId = admission.telemetryCollector.environmentIds[0]!;
+            if ((verified.effectActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
+                || verified.effectActionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1)
+                && isAccountActionHttpOperation('deployments.environments.get', proof)) {
+                const input = DeploymentEnvironmentGetInputV1Schema.safeParse(proof.routeInput);
+                return input.success && input.data.serverId === admission.telemetryCollector.serverId
+                    && input.data.environmentId === environmentId ? {} : false;
+            }
+            if (verified.effectActionId !== DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1) return false;
+            const candidateId = createDeploymentEnvironmentContentArtifactIdV1({
+                ...verified.binding, actionId: DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, environmentId,
+            });
+            if (proof.method.toUpperCase() === 'PATCH'
+                && proof.path === `/v1/deployments/environments/${encodeURIComponent(environmentId)}`) {
+                const parsed = DeploymentEnvironmentUpdateStorageInputV1Schema.safeParse(proof.body);
+                if (!parsed.success) return false;
+                const body = parsed.data;
+                return body.serverId === admission.telemetryCollector.serverId
+                    && body.environmentId === environmentId
+                    && body.contentArtifactId === candidateId
+                    && body.contentHeaderVersion === 1 && body.contentBodyVersion === 1
+                    && (!body.patch || Object.keys(body.patch).length === 0)
+                    && body.preparedBindings === undefined
+                    && body.authoredInputDigest === undefined
+                    && body.cloudflareWorkerBuilds === undefined
+                    && body.mode === undefined
+                    && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, body))
+                    ? {} : false;
+            }
+            return await readDeploymentPrivateCandidatePublicationHttpPurpose(
+                db, environmentId, proof, candidateId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+            ) === true ? {} : false;
+        }
         // Compare uses settled receipt headers to choose its two sample windows.
-        if (formatQualifiedPluginActionId(admission.action) !== TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) return false;
+        if (qualifiedTelemetryActionId !== TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) return false;
         if (artifactId) {
             // Each Receipt's recorded source label is in that exact Receipt's own content.
             const receipt = await db.deployment.findFirst({ where: { contentArtifactId: artifactId,

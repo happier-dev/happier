@@ -112,6 +112,7 @@ export function telemetryCollectorActionSourceV1(id: string): 'source' | 'source
         case TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1:
         case TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1:
         case TELEMETRY_FUNNEL_READ_ACTION_ID_V1:
+        case TELEMETRY_FUNNEL_SET_ACTION_ID_V1:
         case TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1:
             return 'environment';
         case TELEMETRY_METRICS_READ_ACTION_ID_V1:

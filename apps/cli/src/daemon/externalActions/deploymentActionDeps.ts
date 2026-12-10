@@ -4,6 +4,8 @@ import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/re
 import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PROJECT_READINESS_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectReadinessActionIdsV1';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -19,7 +21,11 @@ export function needsDaemonDeploymentActionDeps(actionId: string, readAdmission:
     || actionId === PROJECT_READINESS_ACTION_IDS_V1[0]
     || actionId === MACHINE_SERVICE_ADOPT_ACTION_ID
     || actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1 || actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1
-    || actionId === ACTION_INVOKE_ACTION_ID_V1 && readDeploymentDatabaseReadAccessSetupV1(readAdmission)?.allowsBindingWrite === true;
+    || actionId === ACTION_INVOKE_ACTION_ID_V1 && (
+      readDeploymentDatabaseReadAccessSetupV1(readAdmission)?.allowsBindingWrite === true
+      || readAdmission !== undefined && 'telemetryCollector' in readAdmission
+        && formatQualifiedPluginActionId(readAdmission.action) === TELEMETRY_FUNNEL_SET_ACTION_ID_V1
+    );
 }
 
 type DeploymentDeps = ReturnType<typeof createDaemonDeploymentActionDeps>;

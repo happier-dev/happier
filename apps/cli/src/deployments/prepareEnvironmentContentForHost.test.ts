@@ -15,7 +15,14 @@ import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artif
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup/nativeComposeSource';
 import { ExternalActionExecutionAuthorizationV1Schema, createDeploymentEnvironmentContentArtifactIdV1,
+
     projectDeploymentNativeAdmissionV1, isDeploymentEnvironmentUpdateNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+
+/** These fixtures store inline JSON bodies; a blob reference would be a different contract. */
+function parseInlineBody(document: Readonly<{ body?: unknown }> | null | undefined): unknown {
+    if (typeof document?.body !== 'string') throw new Error('Expected an inline Artifact body');
+    return JSON.parse(document.body);
+}
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -24,7 +31,7 @@ const authoredPreviewTemplate = { v: 1, enabled: true, forkPreviews: 'off',
     runtimeTargetLinkId: 'runtime', domain: null, bindingBlueprints: [], data: [] } satisfies NonNullable<DeploymentEnvironmentContentV1['previewTemplate']>;
 
 describe('opened Environment content preparation', () => {
-    it.each(['plain', 'e2ee'] as const)('saves release settings, private exports and explicit source through the %s Environment update', async mode => {
+    it.each(['plain', 'e2ee'] as const)('saves release settings, private exports, source and funnel through the %s Environment update', async mode => {
         const detail = createDeploymentEnvironmentDetailV1();
         const originalDefinitionInput = { from: 'compose' as const,
             document: 'services: {app: {image: "example/app:1"}}', profiles: [], services: ['app'] };
@@ -82,14 +89,14 @@ describe('opened Environment content preparation', () => {
         const opened = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()][0]!, {
             prepareRecipients: false, includeSharedAudience: false,
         }));
-        expect(JSON.parse(opened!.body!)).toEqual({ ...detail.content, retainPreviousDeployments: 7,
+        expect(parseInlineBody(opened)).toEqual({ ...detail.content, retainPreviousDeployments: 7,
             ownServer: { ...detail.content.ownServer, ...patch.ownServer } });
         expect(await deps.deploymentAction!('deployments.environments.update', { ...input,
             patch: { ownServer: { autoRestorePreviousRelease: false } } }, {})).toMatchObject({ ok: true });
         const partial = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()].at(-1)!, {
             prepareRecipients: false, includeSharedAudience: false,
         }));
-        expect(JSON.parse(partial!.body!)).toEqual({ ...detail.content,
+        expect(parseInlineBody(partial)).toEqual({ ...detail.content,
             ownServer: { ...detail.content.ownServer, autoRestorePreviousRelease: false } });
         expect(created.size).toBe(2);
         const serviceExports = [{ key: 'database', service: 'app', containerPort: 5432, scheme: 'postgres',
@@ -104,7 +111,7 @@ describe('opened Environment content preparation', () => {
         const configured = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()].at(-1)!, {
             prepareRecipients: false, includeSharedAudience: false,
         }));
-        expect(JSON.parse(configured!.body!)).toEqual({ ...detail.content,
+        expect(parseInlineBody(configured)).toEqual({ ...detail.content,
             definition: { ...await normalizeStoredComposeDefinitionInput(definition), contentRevision: 5 },
             ownServer: { ...detail.content.ownServer, serviceExports } });
         expect(updates.at(-1)).toMatchObject({ patch: {} });
@@ -115,7 +122,7 @@ describe('opened Environment content preparation', () => {
         const cleared = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()].at(-1)!, {
             prepareRecipients: false, includeSharedAudience: false,
         }));
-        expect(JSON.parse(cleared!.body!).ownServer).toEqual({ ...detail.content.ownServer, serviceExports: [] });
+        expect(parseInlineBody(cleared)).toHaveProperty('ownServer', { ...detail.content.ownServer, serviceExports: [] });
         expect(created.size).toBe(4);
         expect(await deps.deploymentAction!('deployments.environments.update', { ...input,
             patch: { definition: originalDefinitionInput } }, {})).toMatchObject({ ok: true });
@@ -140,7 +147,7 @@ describe('opened Environment content preparation', () => {
         const initialized = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()].at(-1)!, {
             prepareRecipients: false, includeSharedAudience: false,
         }));
-        expect(JSON.parse(initialized!.body!)).toEqual({ ...detail.content, retainPreviousDeployments: 0,
+        expect(parseInlineBody(initialized)).toEqual({ ...detail.content, retainPreviousDeployments: 0,
             ownServer: createOwnServerEnvironmentConfigurationV1({ autoRestorePreviousRelease: false }) });
         expect(created.size).toBe(5);
         const updatesBeforeInvalidCandidate = updates.length;
@@ -148,6 +155,65 @@ describe('opened Environment content preparation', () => {
             patch: { ownServer: { rollout: 'startFirst' } } }, {})).toMatchObject({ ok: false, errorCode: 'deployment_invalid' });
         expect(created.size).toBe(5);
         expect(updates).toHaveLength(updatesBeforeInvalidCandidate);
+
+        const steps = [{ event: 'visit' }, { event: 'purchase', propertyFilter: { key: 'paid', value: true } }];
+        expect(await deps.deploymentAction!('deployments.environments.update', { ...input,
+            patch: { telemetryFunnel: { expectedRevision: 0, steps } } }, {})).toMatchObject({ ok: true });
+        const savedFunnel = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()].at(-1)!, {
+            prepareRecipients: false, includeSharedAudience: false,
+        }));
+        expect(parseInlineBody(savedFunnel)).toHaveProperty('telemetryFunnel', { revision: 1, steps });
+        expect(updates.at(-1)).toMatchObject({ patch: {} });
+        const rejectedAt = updates.length;
+        expect(await deps.deploymentAction!('deployments.environments.update', { ...input,
+            patch: { telemetryFunnel: { expectedRevision: 1, steps } } }, {}))
+            .toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+        expect(updates).toHaveLength(rejectedAt);
+        const funnels = [
+            { id: 'default', name: 'Conversion', steps },
+            { id: 'docs-cli', name: 'Docs to CLI', steps: [{ event: 'docs' }, { event: 'cli' }] },
+        ];
+        expect(await deps.deploymentAction!('deployments.environments.update', { ...input,
+            patch: { telemetryFunnel: { expectedRevision: 0, steps: funnels[1].steps, funnels } } }, {})).toMatchObject({ ok: true });
+        const namedFunnel = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()].at(-1)!, {
+            prepareRecipients: false, includeSharedAudience: false,
+        }));
+        expect(parseInlineBody(namedFunnel)).toHaveProperty('telemetryFunnel', { revision: 1, steps, funnels });
+        expect(updates.at(-1)).toMatchObject({ patch: {} });
+        detail.content.telemetryFunnel = { revision: 1, steps, funnels };
+        const nextSteps = [{ event: 'visit' }, { event: 'checkout' }];
+        expect(await deps.deploymentAction!('deployments.environments.update', { ...input,
+            patch: { telemetryFunnel: { expectedRevision: 1, steps: nextSteps } } }, {})).toMatchObject({ ok: true });
+        const legacyEdit = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()].at(-1)!, {
+            prepareRecipients: false, includeSharedAudience: false,
+        }));
+        expect(parseInlineBody(legacyEdit)).toHaveProperty('telemetryFunnel', {
+            revision: 2, steps: nextSteps, funnels: [{ ...funnels[0], steps: nextSteps }, funnels[1]],
+        });
+        const funnelSetAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-funnel-set', binding: {
+            accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'home',
+            machineId: 'controller', installationId: 'installed-controller', actionId: 'action.invoke',
+            requestId: 'funnel-set-1', requestEnvelopeDigest: 'F'.repeat(43),
+            target: { kind: 'machine', machineId: 'controller' }, accountEncryptionMode: mode,
+            deploymentReadAdmission: {
+                actionId: 'action.invoke',
+                action: { pluginId: 'happier.telemetry', localId: 'funnel/set' },
+                telemetryCollector: { serverId: 'home', environmentIds: [input.environmentId] },
+            },
+        } });
+        const funnelOnlyPrepared = await createPrepareEnvironmentContentForHost(host)({ actionId: 'deployments.environments.update',
+            input: { ...input, patch: { telemetryFunnel: { expectedRevision: 1, steps: nextSteps } } },
+            context: { externalActionExecutionAuthorization: funnelSetAuthorization } });
+        const funnelCandidateId = createDeploymentEnvironmentContentArtifactIdV1({
+            ...funnelSetAuthorization.binding, actionId: 'deployments.environments.update', environmentId: input.environmentId,
+        });
+        expect(funnelOnlyPrepared).toMatchObject({ input: { patch: {}, contentArtifactId: funnelCandidateId } });
+        expect(funnelOnlyPrepared).not.toHaveProperty('authoredInputDigest');
+        expect(created.has(funnelCandidateId)).toBe(true);
+        const widenedFunnelPatch = await createPrepareEnvironmentContentForHost(host)({ actionId: 'deployments.environments.update',
+            input: { ...input, patch: { telemetryFunnel: { expectedRevision: 1, steps: nextSteps }, protection: 'production' } },
+            context: { externalActionExecutionAuthorization: funnelSetAuthorization } });
+        expect(widenedFunnelPatch).toMatchObject({ ok: false, errorCode: 'action_forbidden' });
         detail.content.ownServer = createOwnServerEnvironmentConfigurationV1({ serviceExports: [] });
         for (const [index, privatePatch] of [
             { definition: originalDefinitionInput }, { ownServer: { serviceExports: [] } },
@@ -173,14 +239,14 @@ describe('opened Environment content preparation', () => {
                 const authoredExports = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(id, {
                     prepareRecipients: false, includeSharedAudience: false,
                 }));
-                expect(JSON.parse(authoredExports!.body!).ownServer)
-                    .toEqual({ ...detail.content.ownServer, serviceExports, rollout: 'startFirst' });
+                expect(parseInlineBody(authoredExports))
+                    .toHaveProperty('ownServer', { ...detail.content.ownServer, serviceExports, rollout: 'startFirst' });
             }
             if (index === 3) {
                 const authoredPreview = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(id, {
                     prepareRecipients: false, includeSharedAudience: false,
                 }));
-                expect(JSON.parse(authoredPreview!.body!).previewTemplate).toEqual(authoredPreviewTemplate);
+                expect(parseInlineBody(authoredPreview)).toHaveProperty('previewTemplate', authoredPreviewTemplate);
             }
         }
         detail.content.definition = { ...await normalizeStoredComposeDefinitionInput({ ...originalDefinitionInput,
@@ -211,14 +277,18 @@ describe('opened Environment content preparation', () => {
         const reconciled = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()].at(-1)!, {
             prepareRecipients: false, includeSharedAudience: false,
         }));
-        const reconciledContent = JSON.parse(reconciled!.body!);
-        expect(reconciledContent.template.data).toEqual([{ engine: 'redis', service: 'cache' }]);
-        expect(reconciledContent.template.services).toEqual(['cache']);
-        expect(reconciledContent.template.health).toEqual([{ service: 'cache', participates: true }]);
-        expect(Object.keys(reconciledContent.template.exports)).toEqual(['cache']);
-        expect(reconciledContent.ownServer.serviceExports).toHaveLength(1);
-        expect(reconciledContent.backup.sources).toEqual([detail.content.backup.sources[1]]);
-        expect(reconciledContent.backup.configRevision).toBe(2);
+        const reconciledContent = DeploymentEnvironmentContentV1Schema.parse(parseInlineBody(reconciled));
+        const reconciledBackup = reconciledContent.backup;
+        if (!reconciledBackup || 'notNeeded' in reconciledBackup || reconciledContent.definition.kind !== 'stored') {
+            throw new Error('Expected a configured backup over a stored definition');
+        }
+        expect(reconciledContent.template?.data).toEqual([{ engine: 'redis', service: 'cache' }]);
+        expect(reconciledContent.template?.services).toEqual(['cache']);
+        expect(reconciledContent.template?.health).toEqual([{ service: 'cache', participates: true }]);
+        expect(Object.keys(reconciledContent.template?.exports ?? {})).toEqual(['cache']);
+        expect(reconciledContent.ownServer?.serviceExports).toHaveLength(1);
+        expect(reconciledBackup.sources).toEqual([detail.content.backup.sources[1]]);
+        expect(reconciledBackup.configRevision).toBe(2);
         expect(reconciledContent.definition.document).toContain('data: {}');
         detail.content.backup.sources = [detail.content.backup.sources[0]!];
         expect(await deps.deploymentAction!('deployments.environments.update', { ...input, patch: { definition: removed } }, {}))
@@ -226,14 +296,14 @@ describe('opened Environment content preparation', () => {
         const retiredBackup = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()].at(-1)!, {
             prepareRecipients: false, includeSharedAudience: false,
         }));
-        expect(JSON.parse(retiredBackup!.body!).backup).toBeUndefined();
+        expect(parseInlineBody(retiredBackup)).not.toHaveProperty('backup');
         detail.content.backup = { notNeeded: true };
         expect(await deps.deploymentAction!('deployments.environments.update', { ...input, patch: { definition: removed } }, {}))
             .toMatchObject({ ok: true });
         const noBackupNeeded = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()].at(-1)!, {
             prepareRecipients: false, includeSharedAudience: false,
         }));
-        expect(JSON.parse(noBackupNeeded!.body!).backup).toEqual({ notNeeded: true });
+        expect(parseInlineBody(noBackupNeeded)).toHaveProperty('backup', { notNeeded: true });
     });
 
     it.each(['plain', 'e2ee'] as const)('admits only the current definition sub-revision before %s storage through requester custody', async mode => {

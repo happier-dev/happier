@@ -24,6 +24,12 @@ const readAdmission = (localId: string, input: Record<string, unknown>) =>
     input,
   });
 
+const telemetryReadAdmission = (localId: string, input: Record<string, unknown>) =>
+  projectDeploymentReadAdmissionV1('action.invoke', {
+    action: { pluginId: 'happier.telemetry', localId },
+    input,
+  });
+
 // #217: a browser-signed read setup root is `action.invoke`; its reviewed bindings child must reach the
 // daemon deployment owner instead of the generic original-root dispatch (`deployment_executor_unavailable`).
 it.each([
@@ -55,6 +61,26 @@ it.each([
   [
     'an ordinary database read',
     readAdmission('statement/run', { target, statement: 'select 1' }),
+    false,
+  ],
+  [
+    'telemetry funnel save',
+    telemetryReadAdmission('funnel/set', {
+      serverId: 'srv_home',
+      environmentId: 'environment',
+      expectedRevision: 0,
+      steps: [{ event: '$pageview' }],
+    }),
+    true,
+  ],
+  [
+    'telemetry funnel read',
+    telemetryReadAdmission('funnel/read', {
+      serverId: 'srv_home',
+      environmentId: 'environment',
+      since: 0,
+      until: 1000,
+    }),
     false,
   ],
   ['an unadmitted plugin Action', undefined, false],

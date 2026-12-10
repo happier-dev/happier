@@ -1668,7 +1668,7 @@ async function readDeploymentBindingsCandidatePublicationHttpPurpose(tx: Tx, bin
         publishesLink ? DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 : DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1);
 }
 
-async function readDeploymentPrivateCandidatePublicationHttpPurpose(tx: Tx, environmentId: string,
+export async function readDeploymentPrivateCandidatePublicationHttpPurpose(tx: Tx, environmentId: string,
     proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>,
     id: string, kind: string,
 ): Promise<boolean | null> {

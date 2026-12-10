@@ -14,7 +14,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createDeploymentReadScopeV1 } from '@happier-dev/protocol/actions/specs/deploymentReadScope';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DATABASE_CAPTURE_STATUS_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1,
-    TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+    TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
@@ -156,6 +156,19 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                     clearApproval: { purpose: row.purpose, dataAgentAccess: agentLevel.data,
                         ...(previewTemplateEnvironmentId ? { previewTemplateEnvironmentId } : {}),
                         ...(row.previewCompanionOfEnvironmentId ? { previewCompanionOfEnvironmentId: row.previewCompanionOfEnvironmentId } : {}) },
+                }] };
+            }
+            if (actionId === TELEMETRY_FUNNEL_SET_ACTION_ID_V1) {
+                const [environmentId] = environmentIds;
+                if (!environmentId || environmentIds.length !== 1) return null;
+                const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId, environmentId, authentication);
+                if (!loaded.ok || loaded.row.deletedAt || loaded.row.telemetryMachineId !== binding.machineId
+                    || !loaded.admission.canManage) return { ok: false, code: 'source_access_denied' };
+                const row = loaded.row;
+                return { ok: true, artifactIds: [], deploymentTelemetryRead: [{
+                    environmentId, revision: row.revision, capabilities: projectDeploymentTelemetryCapabilities(row),
+                    environmentContent: { contentArtifactId: row.contentArtifactId, contentHeaderVersion: row.contentHeaderVersion,
+                        contentBodyVersion: row.contentBodyVersion },
                 }] };
             }
             const includeAssignment = actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1;

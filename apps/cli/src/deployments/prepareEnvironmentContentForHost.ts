@@ -25,6 +25,9 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/a
 import { createDeploymentEnvironmentContentArtifactIdV1,
     isDeploymentEnvironmentUpdateNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 type LoadedEnvironment = Extract<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>;
 export type PreparedEnvironmentBindingContent = Readonly<{
@@ -258,17 +261,32 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
             if (preparedContent) {
                 const prepared = preparedContent;
                 const content = candidate.content;
-                if (binding && (binding.actionId !== request.actionId && child?.actionId !== request.actionId
+                const telemetryFunnelRoot = binding?.actionId === ACTION_INVOKE_ACTION_ID_V1
+                    && request.actionId === 'deployments.environments.update'
+                    && binding.deploymentReadAdmission?.actionId === ACTION_INVOKE_ACTION_ID_V1
+                    && 'telemetryCollector' in binding.deploymentReadAdmission
+                    && formatQualifiedPluginActionId(binding.deploymentReadAdmission.action) === TELEMETRY_FUNNEL_SET_ACTION_ID_V1
+                    && binding.deploymentReadAdmission.telemetryCollector.environmentIds.length === 1
+                    && binding.deploymentReadAdmission.telemetryCollector.environmentIds[0] === prepared.input.environmentId
+                    && request.input.patch?.telemetryFunnel !== undefined
+                    && Object.keys(request.input.patch).every(key => key === 'telemetryFunnel');
+                if (binding && !telemetryFunnelRoot && (binding.actionId !== request.actionId && child?.actionId !== request.actionId
                     || !isDeploymentEnvironmentUpdateNativeAdmissionV1(native)
                     || native.environmentId !== prepared.input.environmentId)) return { ok: false,
                     errorCode: 'action_forbidden', error: 'action_forbidden (deployment.environment.ingress_admission_missing)',
                     details: { requiredFact: 'admittedEnvironmentIngress' } };
+                const candidateArtifactId = binding && isDeploymentEnvironmentUpdateNativeAdmissionV1(native)
+                    ? createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId: native.environmentId })
+                    : binding && telemetryFunnelRoot
+                        ? createDeploymentEnvironmentContentArtifactIdV1({
+                            ...binding, actionId: 'deployments.environments.update', environmentId: prepared.input.environmentId,
+                        })
+                        : undefined;
                 const created = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createDeploymentArtifactForHost({
                     artifacts, owner: prepared.owner, publication: 'create',
                     assertCurrent: async () => { request.context.signal?.throwIfAborted(); },
-                    content: { ...(binding && isDeploymentEnvironmentUpdateNativeAdmissionV1(native) ? {
-                        artifactId: createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId: native.environmentId }),
-                    } : {}), header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name },
+                    content: { ...(candidateArtifactId ? { artifactId: candidateArtifactId } : {}),
+                        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name },
                         body: JSON.stringify(content), signal: request.context.signal,
                         beforeWrite: async () => { request.context.signal?.throwIfAborted(); },
                         authorizationHeaders: async transport => {
