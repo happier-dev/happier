@@ -178,7 +178,7 @@ const CLAUDE_AGENT_SETTINGS_FIELDS = [
       'Use Happier attribution for new Claude sessions, including Agent SDK runs. Off keeps runtime defaults.',
     ),
     schema: { type: 'boolean', description: 'Use Happier attribution for Claude session history' },
-    default: true,
+    default: false,
     analytics: BOOLEAN_ANALYTICS,
     presentation: { control: 'switch' },
   },
