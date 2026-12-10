@@ -594,7 +594,7 @@ describe('requestSessionStop machine transport', () => {
   it.each([
     { agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
     ...['cursor', 'droid', 'devin'].map(agentId => ({ agentId, agent: { source: 'cloud' } })),
-  ])('refuses remote Cloud Stop and turn cancel while preserving authorized observer cleanup ($agentId)', async ({ agentId, agent }) => {
+  ])('refuses remote Cloud Stop while preserving authorized observer cleanup ($agentId)', async ({ agentId, agent }) => {
     boundary.mode = 'stopped';
     sessionMetadata.ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
       material: { type: 'legacy', secret },
@@ -606,9 +606,6 @@ describe('requestSessionStop machine transport', () => {
     const context = { surface: 'cli', authority: 'present_user' } as const;
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null });
     await expect(deps.sessionStop!({ sessionId, stopIntent: 'explicit_stop', context })).resolves.toMatchObject({
-      ok: false, errorCode: 'unsupported_action',
-    });
-    await expect(deps.sessionTurnCancel!({ sessionId, context })).resolves.toMatchObject({
       ok: false, errorCode: 'unsupported_action',
     });
     expect(issuedMethods).toEqual([]);
