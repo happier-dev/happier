@@ -949,7 +949,11 @@ export async function submitManagedAcquire(canonical: ManagedControllerSubmitInp
 }
 
 /** Bound identity is saved before bootstrap, including an exact late cleanup identity. */
-export async function reportManagedAcquire(canonical: ManagedControllerReportV1, options: Readonly<{ requestAuthority?: 'creation' | 'intent'; cleanupReconciliation?: boolean }> = {}) {
+export async function reportManagedAcquire(canonical: ManagedControllerReportV1, options: Readonly<{
+    requestAuthority?: 'creation' | 'intent';
+    cleanupReconciliation?: boolean;
+    expectedPresetContentDigest?: string;
+}> = {}) {
     return await inManagedMachinePublicationTx(canonical, async (tx) => {
         const row = await requireCurrentManagedMachineInTx(tx, canonical, { requestAuthority: options.requestAuthority ?? 'creation',
             allowCanceledResourceReport: (canonical.result.kind === "bound" || canonical.result.kind === "pending") && options.requestAuthority !== 'intent',
@@ -957,6 +961,10 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
         if (options.cleanupReconciliation && row.allocation !== 'may-exist') throw new ManagedMachineError('intent_changed');
         if (isStoredOpaquePresetMachine(row)) {
             if (!('presetContent' in canonical)) throw new ManagedMachineError('invalid_request');
+            if (options.expectedPresetContentDigest !== undefined
+                && digestManagedControllerPresetContentV1(readManagedOpaquePresetContent(row).content) !== options.expectedPresetContentDigest) {
+                throw new ManagedMachineError('intent_changed');
+            }
             // A controller snapshots its locally validated opaque content.
             // Native provider identity, recovery and diagnostics stay in that
             // sealed snapshot; Home retains only lifecycle state.

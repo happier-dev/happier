@@ -5,6 +5,7 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { HOSTED_SANDBOX_DELETE_AFTER_MS } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { digestManagedControllerPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import {
     replaceManagedMachinePresetLaunchNameV1,
     sealManagedMachinePresetContentV1,
@@ -26,7 +27,8 @@ import {
     listHostedManagedMachineIdsForAccountInTx,
     sealHostedTeardownCopyDataKey,
 } from './hostedMachineCleanup';
-import { readManagedAdmissionState, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedRows';
+import { reportManagedAcquire } from './managedMutations';
+import { ManagedMachineError, readManagedAdmissionState, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedRows';
 import { reconcileMayExistHostedPresetOrphan } from '@/app/workers/hostedPresetWorker';
 
 const homeId = 'srv_hosted_cleanup_test_home_001';
@@ -576,4 +578,57 @@ it('F2 may-exist: keeps encrypted orphan in may-exist on transient destroy failu
     expect(after.allocation).toBe('confirmed-absent');
     expect(readStoredOpaquePresetLaunch(after.launch).content).toEqual(originalLaunchContent);
     expect(readManagedAdmissionState(after.admittedInput).hostedTeardownCopyDataKeySealed).toBeUndefined();
+});
+
+it('reportManagedAcquire rejects a mismatched expectedPresetContentDigest without mutating the row and succeeds when it matches', async () => {
+    const sandboxId = 'sbx-report-digest-contract';
+    const fixture = await createEncryptedHostedCleanupFixture({ sandboxId, allocation: 'may-exist' });
+    const originalContent = readStoredOpaquePresetLaunch(fixture.row.launch).content;
+    const nextPresetContent = replaceManagedMachinePresetLaunchNameV1({
+        presetId: fixture.presetId,
+        mode: 'e2ee',
+        content: originalContent,
+        dataKey: fixture.copyDataKey,
+        launchName: 'Scoped Copy E2B Sandbox',
+        randomBytes: n => new Uint8Array(randomBytes(n)),
+        nativeResult: {
+            kind: 'bound',
+            resource: {
+                origin: 'created',
+                contributionRef: { pluginId: 'happier.machine.e2b', localId: 'sandbox' },
+                schemaVersion: 1,
+                value: { sandboxId, managedId: fixture.row.id, timeoutSeconds: 300 },
+            },
+        },
+    });
+    if (!nextPresetContent) throw new Error('Expected replacement encrypted preset content');
+
+    const currentDigest = digestManagedControllerPresetContentV1(originalContent);
+    const staleDigest = digestManagedControllerPresetContentV1(nextPresetContent);
+    expect(staleDigest).not.toBe(currentDigest);
+
+    const canonical = {
+        homeId,
+        requestId: fixture.row.admittedActionRequestId,
+        managedId: fixture.row.id,
+        expectedIntentRevision: fixture.row.intentRevision,
+        presetContent: nextPresetContent,
+        result: { kind: 'bound' as const },
+    };
+
+    await expect(
+        reportManagedAcquire(canonical, { expectedPresetContentDigest: staleDigest }),
+    ).rejects.toSatisfy((error: unknown) => error instanceof ManagedMachineError && error.code === 'intent_changed');
+
+    const unchanged = await db.managedMachine.findUniqueOrThrow({ where: { id: fixture.row.id } });
+    expect(unchanged.allocation).toBe('may-exist');
+    expect(unchanged.intentRevision).toBe(fixture.row.intentRevision);
+    expect(readStoredOpaquePresetLaunch(unchanged.launch).content).toEqual(originalContent);
+
+    const reported = await reportManagedAcquire(canonical, { expectedPresetContentDigest: currentDigest });
+    expect(reported.machine.allocation).toBe('bound');
+
+    const updated = await db.managedMachine.findUniqueOrThrow({ where: { id: fixture.row.id } });
+    expect(updated.allocation).toBe('bound');
+    expect(readStoredOpaquePresetLaunch(updated.launch).content).toEqual(nextPresetContent);
 });
