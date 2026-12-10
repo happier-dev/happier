@@ -2103,19 +2103,24 @@ describe("external Action execution authorization", () => {
             expect.soft(() => seal(authorization)).toThrow(expect.objectContaining({
                 errorCode: 'requester_account_material_unavailable', effectAttempted: false,
             }));
-            const relay = await app.inject({
+            const guestBearer = await auth.createToken(guest.id, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const replayFullContext = () => app.inject({
                 method: 'POST', url: EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + actionId,
-                headers: { authorization: `Bearer ${await auth.createToken(guest.id, undefined,
-                    { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` },
+                headers: { authorization: `Bearer ${guestBearer}` },
                 payload: { v: 1, machineId: fixture.machine.id,
                     envelope: { ...fixture.envelope, input: { workspace, read: { kind: 'editor' } } },
                     executionAuthorization: { ...full, requesterAccountContext: fullContext } },
             });
+            const relay = await replayFullContext();
             expect.soft(relay.statusCode, relay.body).toBe(409);
             expect.soft(relay.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
             const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
             expect((await mint(outsider.id, 'projects.manifest.update')).statusCode).not.toBe(200);
             await db.machineGrant.delete({ where: { principalKind: 'team', machineId_teamId: { machineId: grant.machineId, teamId: grant.teamId } } });
+            const unresolved = await replayFullContext();
+            expect.soft(unresolved.statusCode, unresolved.body).toBe(409);
+            expect.soft(unresolved.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
             for (const actionId of PROJECT_DEFINITION_ACTION_IDS) expect((await mint(guest.id, actionId)).statusCode).not.toBe(200);
         } finally { await app.close(); }
     });

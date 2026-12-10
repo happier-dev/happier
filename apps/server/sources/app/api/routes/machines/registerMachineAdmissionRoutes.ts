@@ -19,7 +19,7 @@ import { verifyWorkspaceSyncHandoffSourceAuthorization, readCurrentWorkspaceSync
     prefetchWorkspaceSyncMachines } from '@/app/auth/externalActionExecutionAuthorization';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { buildMachineAdmissionFactsSelect, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission, resolveMachineAdmissionFromFactsInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
+import { buildMachineAdmissionFactsSelect, readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission, resolveMachineAdmissionFromFactsInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
 import { hasCurrentMachineWorkspaceSyncStorageInTx, readMachineDevcontainerWorkspaceSyncRouteInTx } from '@/app/machines/managed/managedRows';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol';
@@ -250,7 +250,7 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                     machineId: destination.id, actorAccountId: admitted.verified.binding.accountId,
                 }));
                 const refusal = readRestrictedRequesterAccountRefusalV1({
-                    restrictedTarget: destination.accessClass === 'restricted' || accessClass === 'restricted' ? true : undefined,
+                    restrictedTarget: readRestrictedTargetForAccountCustody(accessClass, destination.accessClass),
                 }, 'account_credentials');
                 if (refusal) return reply.code(409).send(refusal);
             }

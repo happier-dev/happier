@@ -22,7 +22,7 @@ import type { Server } from 'socket.io';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { ActionExecuteFailureSchema, ActionOperationAcceptedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx, resolveCurrentMachineRecipientAccountIdsInTx,
+import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx, resolveCurrentMachineRecipientAccountIdsInTx,
     resolveMachineAdmissionInTx, resolveMachineTargetAdmissionsInTx } from '@/app/machines/machineAccess';
 import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { auth } from '@/app/auth/auth';
@@ -98,7 +98,7 @@ export async function readCurrentManagedFiniteWakeCustodyInTx(tx: Tx, input: Rea
         machineId: controllerBinding.machineId, actorAccountId: binding.accountId,
     });
     const requesterAccountRefusal = readRestrictedRequesterAccountRefusalV1({
-        restrictedTarget: installed.accessClass === 'restricted' || effectiveClass === 'restricted' ? true : undefined,
+        restrictedTarget: readRestrictedTargetForAccountCustody(effectiveClass, installed.accessClass),
     }, 'account_credentials');
     // Enrollment may place another person's guest on this managed resource.
     // Guest disclosure covers its custodian once; only a new recipient needs another Ask.

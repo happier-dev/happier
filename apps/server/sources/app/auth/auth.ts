@@ -78,7 +78,7 @@ import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/mach
 import { projectExternalActionProjectSessionDefaultsAdmissionV1, projectExternalActionProjectSourceCheckoutIdV1, projectExternalActionGitHubAppCloneSelectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExternalActionBindingAuthority, verifyExternalActionMachineRequestV1, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
+import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareSessionHandoffFiniteCarrier } from '@/app/machines/peer/mediation/prepareSessionHandoffFiniteCarrier';
 import { hasAdmittedExternalActionHandoffScope, readAdmittedExternalActionHandoffMachineInTx } from './externalActionHandoffAdmission';
@@ -928,9 +928,10 @@ class AuthModule {
         const custodianDisplayName = input.actionId === 'session.spawn_new' && input.accountId !== machine.accountId
             ? resolveAccountDisplayLabelV1(await db.account.findUnique({ where: { id: machine.accountId }, select: { name: true, username: true } }) ?? {})
             : null;
+        const restrictedTarget = readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
         const bindingIdentity = { custodianAccountId: machine.accountId, installationId: machine.installationId, accountEncryptionMode,
             ...(custodianDisplayName ? { custodianDisplayName } : {}),
-            ...(machine.accessClass === 'restricted' || effectiveAccessClass === 'restricted' ? { restrictedTarget: true as const } : {}) };
+            ...(restrictedTarget ? { restrictedTarget } : {}) };
         const workflowRequesterConfirmation = context.workflowRequesterConfirmation;
         if (requiresWorkflowRequesterConfirmationV1({ ...input, ...bindingIdentity })) {
             if (!workflowRequesterConfirmation || !('authentication' in input) || input.authentication.kind !== 'account'
@@ -1463,9 +1464,10 @@ class AuthModule {
         if (!admittedPeer) throw refuse('machine', 'target_unavailable');
         const { machine, effectiveAccessClass } = admittedPeer;
         const { restrictedTarget: _originalAccessClass, ...originalBinding } = root;
+        const restrictedTarget = readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
         const binding = ExternalActionExecutionAuthorizationBindingV1Schema.parse({ ...originalBinding,
             machineId: machine.machineId, installationId: machine.installationId, custodianAccountId: machine.custodianAccountId,
-            ...(machine.accessClass === 'restricted' || effectiveAccessClass === 'restricted' ? { restrictedTarget: true } : {}),
+            ...(restrictedTarget ? { restrictedTarget } : {}),
             admittedMachineRole: machine.role,
             actionId: phase.actionId, target: { kind: 'machine', machineId: machine.machineId },
             requestEnvelopeDigest: phase.requestEnvelopeDigest,

@@ -1829,12 +1829,15 @@ describe('finite managed wake original Action authority (real storage)', () => {
         { actionId: 'daemon.filesystem.readFile', foreignController: true },
         { actionId: 'session.open', foreignController: true },
         { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, foreignController: true },
-    ] as const)('relays the original $actionId root with only the needed wake custody (foreign controller $foreignController)', async ({ actionId, foreignController }) => {
+        { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, foreignController: true, controllerAccessUnresolved: true },
+    ] as const)('relays the original $actionId root with only the needed wake custody (foreign controller $foreignController, unresolved access $controllerAccessUnresolved)', async (scenario) => {
+        const { actionId, foreignController } = scenario;
+        const controllerAccessUnresolved = 'controllerAccessUnresolved' in scenario;
         const test = await setup();
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });
         const requester = foreignController ? member : test.account;
         const sessionInput = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
-        for (const machine of sessionInput ? [test.guest] : [test.controller, test.guest]) {
+        for (const machine of controllerAccessUnresolved ? [test.guest] : [test.controller, test.guest]) {
             await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.account.id, machineId: machine.id,
                 principal: { kind: 'account', accountId: member.id }, level: sessionInput ? 'view' : 'admin' }));
         }
@@ -1972,6 +1975,12 @@ describe('finite managed wake original Action authority (real storage)', () => {
             const headers = { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` };
             const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
                 headers, payload: { v: 1, machineId: test.guest.id, envelope } });
+            if (controllerAccessUnresolved) {
+                expect(minted.statusCode, minted.body).toBe(409);
+                expect(minted.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
+                expect(methods).toEqual([]);
+                return;
+            }
             expect(minted.statusCode, minted.body).toBe(200);
             const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
             if (!root.managedFiniteWake) throw new Error('Actual Home must supply the controller custody recipient');

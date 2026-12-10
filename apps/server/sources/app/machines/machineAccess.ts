@@ -105,6 +105,14 @@ export async function resolveEffectiveMachineAccessClassInTx(tx: Tx, input: Mach
     return (await resolveEffectiveMachineAccessClassesInTx(tx, [input.machineId], input.actorAccountId)).get(input.machineId) ?? null;
 }
 
+/** Only a resolved Full grant can carry Account credentials to an installation. */
+export function readRestrictedTargetForAccountCustody(
+    effectiveClass: MachineAccessClassV1 | null,
+    installationClass?: MachineAccessClassV1 | null,
+): true | undefined {
+    return effectiveClass !== 'full' || installationClass === 'restricted' ? true : undefined;
+}
+
 export async function resolveEffectiveMachineAccessClassesInTx(
     tx: Tx, machineIds: readonly string[], actorAccountId: string,
 ): Promise<Map<string, MachineAccessClassV1>> {

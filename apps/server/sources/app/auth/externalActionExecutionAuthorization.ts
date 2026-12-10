@@ -337,7 +337,7 @@ import { readExternalActionDeploymentDomainPurpose, type DomainHttpPurpose } fro
 import { isAcceptedDeploymentDomainTransitionInTx, readAcceptedDeploymentDomainInTx, readAcceptedDeploymentTeardownDomainContentInTx } from '@/app/deployments/deploymentDomainService';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import { resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
+import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
 import { requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isWorkflowRequesterConfirmationCurrentInTx } from '@/app/workflows/workflowRequesterConfirmation';
 import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -2689,7 +2689,7 @@ async function verifyCommon(
         const effectiveAccessClass = await inReadSnapshot(tx => resolveEffectiveMachineAccessClassInTx(tx,
             { machineId: binding.machineId, actorAccountId: binding.accountId }));
         const refusal = readRestrictedRequesterAccountRefusalV1({
-            restrictedTarget: machine.accessClass === 'restricted' || effectiveAccessClass === 'restricted' ? true : undefined,
+            restrictedTarget: readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass),
         }, 'forwarded_context');
         if (refusal) return refuseExternalActionExecutionRequest('custody_before_principal', proof, refusal);
     }

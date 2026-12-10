@@ -51,7 +51,7 @@ import {
 import { ExternalActionAdmissionUnexpectedError } from '@/app/machines/managed/managedAcquire';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { auth, ApiTokenOperationError } from "@/app/auth/auth";
-import { readActiveMachineAdmissionInTx, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from "@/app/machines/machineAccess";
+import { readActiveMachineAdmissionInTx, readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from "@/app/machines/machineAccess";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
@@ -396,7 +396,7 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
         const effectiveAccessClass = root.restrictedTarget ? 'restricted' : await inReadSnapshot(tx =>
             resolveEffectiveMachineAccessClassInTx(tx, { machineId: root.machineId, actorAccountId: root.accountId }));
         const refusal = readRestrictedRequesterAccountRefusalV1({ ...root,
-            ...(effectiveAccessClass === 'restricted' ? { restrictedTarget: true as const } : {}),
+            restrictedTarget: readRestrictedTargetForAccountCustody(effectiveAccessClass),
         }, 'forwarded_context');
         if (refusal) return { kind: 'refused', refusalCode: refusal.errorCode };
     }
