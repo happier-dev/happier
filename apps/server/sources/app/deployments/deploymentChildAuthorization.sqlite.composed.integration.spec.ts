@@ -8358,9 +8358,16 @@ describe('deployment children retain their controller Action authority', () => {
     it.each([['plain', 'vercel'], ['e2ee', 'vercel'], ['plain', 'workers'], ['e2ee', 'workers']] as const)(
         'routes hosted telemetry enable and off through the reviewed bindings child on %s %s', async (contentMode, platformTarget) => {
             const f = await fixture('account', 'account', { contentMode, readableEnvironment: true, platformTarget });
+            const foreign = await fixture('account', 'account', { contentMode, platformTarget });
             const initialLinkContent = await f.content('deployment-target-link.v1', {});
             await db.deploymentTargetLink.update({ where: { id: f.link.id },
                 data: { ...initialLinkContent, targetKind: platformTarget === 'workers' ? 'cloudflare-workers' : 'vercel' } });
+            const nonRuntimeLink = await db.deploymentTargetLink.create({ data: {
+                environmentId: f.environment.id, createdByAccountId: f.account.id,
+                ...await f.content('deployment-target-link.v1', {}),
+                role: 'data', state: 'deployed', sourceKind: 'plugin', targetKind: 'platform',
+                pluginId: 'happier.deploy.railway', contributionLocalId: 'railway-postgres',
+            } });
             const actionId = 'deployments.environments.telemetry.set';
             const bindingAction = DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1;
             const role = 'telemetry.bindings';
@@ -8393,7 +8400,16 @@ describe('deployment children retain their controller Action authority', () => {
                     if (!rootHeaders) throw new Error('Expected signed root request');
                     const rootRead = await app.inject({ method: 'GET', url: path,
                         headers: { ...currentAccountStoredContentCompatibilityHeaders, ...rootHeaders } });
-                    expect(rootRead.statusCode).toBe(401);
+                    expect(rootRead.statusCode, rootRead.body).toBe(200);
+                    for (const refusedArtifactId of [foreign.link.contentArtifactId, nonRuntimeLink.contentArtifactId, f.receipt.contentArtifactId]) {
+                        const refusedPath = `/v1/artifacts/${refusedArtifactId}`;
+                        const refusedHeaders = await authorization.requesterHttpProjection.createRequestHeaders({
+                            effectActionId: actionId, method: 'GET', path: refusedPath });
+                        if (!refusedHeaders) throw new Error('Expected signed root request for refused artifact');
+                        const refusedRead = await app.inject({ method: 'GET', url: refusedPath,
+                            headers: { ...currentAccountStoredContentCompatibilityHeaders, ...refusedHeaders } });
+                        expect(refusedRead.statusCode, `${refusedArtifactId}: ${refusedRead.body}`).toBe(401);
+                    }
                     const childInput = { serverId, environmentId: environment.id, expectedRevision: environment.revision,
                         set: [], remove: [], telemetryMachineId };
                     await invokeHostReviewedChildV1({ parent: { actionId, input },

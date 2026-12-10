@@ -1422,11 +1422,11 @@ export async function readDeploymentEnvironmentSetupHttpPurpose(tx: Tx, binding:
         if (bindings || effectActionId === admission.actionId) {
             if (proof.path === '/v1/account/encryption' || proof.path === '/v1/account/encryption/currentness') return matches({});
             if (proof.path === `/v1/artifacts/${encodeURIComponent(environment.contentArtifactId)}`) return matches({ id: environment.contentArtifactId });
+            // Telemetry setup and its bindings writer open the current runtime Link (equal-Off check or rewrite).
+            const runtimeLinkArtifactId = telemetry ? environment.runtimeTargetLink?.contentArtifactId : undefined;
+            if (runtimeLinkArtifactId && proof.path === `/v1/artifacts/${encodeURIComponent(runtimeLinkArtifactId)}`)
+                return matches({ id: runtimeLinkArtifactId });
         }
-        // The telemetry bindings writer opens the current runtime Link it rewrites.
-        const runtimeLinkArtifactId = telemetry && bindings ? environment.runtimeTargetLink?.contentArtifactId : undefined;
-        if (runtimeLinkArtifactId && proof.path === `/v1/artifacts/${encodeURIComponent(runtimeLinkArtifactId)}`)
-            return matches({ id: runtimeLinkArtifactId });
         if (!bindings) {
             if (effectActionId === PROJECT_SOURCE_READ_ACTION_ID_V1) {
                 const source = readDeploymentSourceReadOperands(binding.serverIdentityId, proof);
