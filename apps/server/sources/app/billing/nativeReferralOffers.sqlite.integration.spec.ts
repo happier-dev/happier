@@ -48,8 +48,8 @@ describe('native customer referral offers', () => {
 
     it('assigns the one Apple code once, falls back on empty stock, and selects the configured Play offer', async () => {
         const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
-        const [referrer, appleFirst, appleSecond, play, unclaimed, paidInStore] = await Promise.all([
-            account(), account(), account(), account(), account(), account(),
+        const [referrer, appleFirst, appleSecond, play, unclaimed, paidInStore, appleReferrer] = await Promise.all([
+            account(), account(), account(), account(), account(), account(), account(),
         ]);
         const env = {
             POLAR_ACCESS_TOKEN: 'polar_oat_native_referral_fixture',
@@ -101,6 +101,13 @@ describe('native customer referral offers', () => {
         const claimAppleReward = (accountId: string) => post(accountId, '/v1/billing/referral-offer', {
             purpose: 'reward', store: 'app_store',
         });
+        const notify = async (event: object) => {
+            const response = await app.inject({
+                method: 'POST', url: '/v1/billing/revenuecat', payload: { event },
+                headers: { authorization: 'Bearer fixture-revenuecat-webhook' },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+        };
         try {
             const unearned = await claimAppleReward(referrer.id);
             expect(unearned.statusCode, unearned.body).toBe(200);
@@ -113,10 +120,14 @@ describe('native customer referral offers', () => {
             expect(machine.statusCode, machine.body).toBe(403);
             const link = await post(referrer.id, '/v1/account/referral-link', {});
             expect(link.statusCode, link.body).toBe(200);
-            for (const id of [appleFirst.id, appleSecond.id, play.id, paidInStore.id]) {
+            for (const id of [appleSecond.id, play.id, paidInStore.id]) {
                 const claim = await post(id, '/v1/account/referral-code', { referralCode: link.json().code });
                 expect(claim.statusCode, claim.body).toBe(200);
             }
+            const appleLink = await post(appleReferrer.id, '/v1/account/referral-link', {});
+            expect(appleLink.statusCode, appleLink.body).toBe(200);
+            const appleClaim = await post(appleFirst.id, '/v1/account/referral-code', { referralCode: appleLink.json().code });
+            expect(appleClaim.statusCode, appleClaim.body).toBe(200);
             const first = await offer(appleFirst.id, 'app_store');
             expect(first.statusCode, first.body).toBe(200);
             expect(first.headers['cache-control']).toBe('no-store');
@@ -125,6 +136,29 @@ describe('native customer referral offers', () => {
             expect((await offer(appleSecond.id, 'app_store')).json()).toEqual({ kind: 'web_discount' });
             expect((await offer(unclaimed.id, 'app_store')).json()).toEqual({ kind: 'none' });
             expect((await offer(paidInStore.id, 'play_store')).json()).toEqual({ kind: 'none' });
+            const applePurchaseAt = Date.now() + 1_000;
+            const appleReceipt = {
+                app_user_id: appleFirst.id, original_transaction_id: 'apple-first',
+                product_id: appleProductId, environment: 'PRODUCTION', store: 'APP_STORE',
+                is_family_share: false, currency: 'USD',
+            };
+            await notify({ ...appleReceipt, id: 'apple-payment-1', type: 'INITIAL_PURCHASE',
+                transaction_id: 'apple-first', purchased_at_ms: applePurchaseAt,
+                price_in_purchased_currency: 2.99, offer_code: 'fixture-friend-apple' });
+            const appleRenewal = { ...appleReceipt, id: 'apple-payment-2', type: 'RENEWAL',
+                transaction_id: 'apple-renewal', purchased_at_ms: applePurchaseAt + 30 * 86_400_000,
+                price_in_purchased_currency: 5.99 };
+            const appleRewards = () => db.customerReferralReward.findMany({ where: { referrerId: appleReferrer.id } });
+            await notify(appleRenewal);
+            await expect(appleRewards()).resolves.toEqual([expect.objectContaining({ state: 'qualified', friendAmountMinor: 599 })]);
+            const appleRefund = { ...appleRenewal, type: 'CANCELLATION', id: 'apple-refund', cancel_reason: 'CUSTOMER_SUPPORT',
+                price_in_purchased_currency: -5.99, event_timestamp_ms: appleRenewal.purchased_at_ms + 1_000 };
+            await notify(appleRefund);
+            await expect(appleRewards()).resolves.toEqual([expect.objectContaining({ state: 'revoked' })]);
+            await notify({ ...appleRenewal, type: 'REFUND_REVERSED', id: 'apple-refund-reversed',
+                event_timestamp_ms: appleRenewal.purchased_at_ms + 2_000 });
+            await notify(appleRefund);
+            await expect(appleRewards()).resolves.toEqual([expect.objectContaining({ state: 'qualified', friendAmountMinor: 599 })]);
             await db.account.delete({ where: { id: appleFirst.id } });
             expect((await offer(appleSecond.id, 'app_store')).json()).toEqual({ kind: 'web_discount' });
             expect((await offer(play.id, 'play_store')).json()).toEqual({
@@ -145,13 +179,6 @@ describe('native customer referral offers', () => {
                 ...nativeReceipt, id: 'fixture-payment-2', type: 'RENEWAL',
                 transaction_id: 'fixture-play-purchase-2', purchased_at_ms: firstPaidAt + 30 * 86_400_000,
                 price_in_purchased_currency: 5.99,
-            };
-            const notify = async (event: object) => {
-                const response = await app.inject({
-                    method: 'POST', url: '/v1/billing/revenuecat', payload: { event },
-                    headers: { authorization: 'Bearer fixture-revenuecat-webhook' },
-                });
-                expect(response.statusCode, response.body).toBe(200);
             };
             const rewards = () => db.customerReferralReward.findMany({ where: { referrerId: referrer.id } });
             await notify({ ...renewal, id: 'fixture-unrelated-2', original_transaction_id: 'fixture-other-chain' });

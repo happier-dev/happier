@@ -310,7 +310,18 @@ export async function recordVerifiedReferralMilestoneInTx(
     tx: Tx, firstOrderId: string, referralCode: string,
     renewal: Readonly<{ id: string; amount: number; at: Date }> | undefined,
 ) {
-    const existing = await tx.customerReferralReward.findUnique({ where: { firstOrderId }, select: { state: true } });
+    const existing = await tx.customerReferralReward.findUnique({
+        where: { firstOrderId }, select: { state: true, renewalOrderId: true },
+    });
+    if (existing?.state === 'revoked') {
+        // The native receipt owner verified both original milestones before requalifying an unused reward.
+        if (existing.renewalOrderId && existing.renewalOrderId !== renewal?.id) return;
+        if (!renewal) {
+            await tx.customerReferralReward.update({ where: { firstOrderId }, data: { state: 'pending' } });
+            return;
+        }
+        return recordVerifiedReferralMilestoneInternalInTx(tx, firstOrderId, referralCode, renewal, { state: 'pending' });
+    }
     return recordVerifiedReferralMilestoneInternalInTx(tx, firstOrderId, referralCode, renewal, existing);
 }
 

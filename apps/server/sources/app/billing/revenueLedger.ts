@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { isAccountIdForStorageKey } from '@happier-dev/protocol/auth/accountIdForStorageKey';
 
 import { resolveLimitTable } from '@/app/plans/accountLimits';
@@ -320,13 +321,31 @@ export async function recordRevenueCatEvent(event: RevenueCatWebhookEvent, env: 
             grossCents, feeCents, feeEstimated: true, netCents: grossCents - feeCents,
             currency, featureKey: nativeReferral?.productId ?? event.product_id ?? null, occurredAt,
             nativeReferralChain: milestone ? chain : null, nativeReferralMilestone: milestone,
-        }, update: {}, select: { accountId: true, nativeReferralChain: true, featureKey: true } });
-        if (isRefund && relatedEntryId) await revokeUnusedReferralRewardsForOrderInTx(tx, relatedEntryId);
+        }, update: {}, select: { accountId: true, nativeReferralChain: true, featureKey: true, relatedEntryId: true } });
+        if (entry.relatedEntryId) {
+            const purchase = await tx.billingRevenueEntry.findUnique({
+                where: { id: entry.relatedEntryId },
+                select: { accountId: true, nativeReferralChain: true, featureKey: true, corrections: latestNativeCorrection },
+            });
+            if (purchase?.corrections[0]?.kind === 'refund') {
+                await revokeUnusedReferralRewardsForOrderInTx(tx, entry.relatedEntryId);
+            } else if (purchase?.accountId && purchase.nativeReferralChain && purchase.featureKey) {
+                await earnNativeReferralRewardInTx(tx, purchase.accountId, purchase.nativeReferralChain, purchase.featureKey);
+            }
+        }
         if (entry.accountId && entry.nativeReferralChain && entry.featureKey) {
             await earnNativeReferralRewardInTx(tx, entry.accountId, entry.nativeReferralChain, entry.featureKey);
         }
-    }, { isolationLevel: nativeReferral || isRefund ? 'Serializable' : undefined });
+    }, { isolationLevel: nativeReferral || isRefund || isReversal ? 'Serializable' : undefined });
 }
+
+// The provider event timestamp decides the settlement, even when notifications are delivered out of order.
+const latestNativeCorrection = {
+    where: { kind: { in: ['refund', 'refund_reversed'] } },
+    orderBy: [{ occurredAt: 'desc' }, { kind: 'desc' }],
+    take: 1,
+    select: { kind: true },
+} satisfies NonNullable<Prisma.BillingRevenueEntrySelect['corrections']>;
 
 async function earnNativeReferralRewardInTx(tx: Tx, accountId: string, chain: string, productId: string) {
     const attribution = await tx.accountReferralAttribution.findUnique({
@@ -335,20 +354,20 @@ async function earnNativeReferralRewardInTx(tx: Tx, accountId: string, chain: st
     if (!attribution) return;
     const chainPurchases = {
         provider: 'revenuecat', kind: 'purchase', accountId, nativeReferralChain: chain, featureKey: productId,
-        currency: 'usd', corrections: { none: { kind: 'refund' } },
+        currency: 'usd',
     };
-    const first = await tx.billingRevenueEntry.findFirst({
-        where: { ...chainPurchases, nativeReferralMilestone: 'first', occurredAt: { gte: attribution.createdAt } },
+    const receipts = await tx.billingRevenueEntry.findMany({
+        where: { ...chainPurchases, nativeReferralMilestone: { in: ['first', 'renewal'] },
+            occurredAt: { gte: attribution.createdAt } },
         orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
-        select: { id: true, occurredAt: true, providerTransactionId: true },
+        select: { id: true, occurredAt: true, providerTransactionId: true, grossCents: true,
+            nativeReferralMilestone: true, corrections: latestNativeCorrection },
     });
+    const settled = receipts.filter(receipt => receipt.corrections[0]?.kind !== 'refund');
+    const first = settled.find(receipt => receipt.nativeReferralMilestone === 'first');
     if (!first) return;
-    const renewal = await tx.billingRevenueEntry.findFirst({
-        where: { ...chainPurchases, nativeReferralMilestone: 'renewal',
-            occurredAt: { gt: first.occurredAt }, providerTransactionId: { not: first.providerTransactionId } },
-        orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
-        select: { id: true, occurredAt: true, grossCents: true },
-    });
+    const renewal = settled.find(receipt => receipt.nativeReferralMilestone === 'renewal'
+        && receipt.occurredAt > first.occurredAt && receipt.providerTransactionId !== first.providerTransactionId);
     await recordVerifiedReferralMilestoneInTx(tx, first.id, attribution.referralCode,
         renewal ? { id: renewal.id, at: renewal.occurredAt, amount: renewal.grossCents } : undefined);
 }
