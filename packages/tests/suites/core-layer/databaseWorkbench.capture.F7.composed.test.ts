@@ -31,14 +31,18 @@ import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN, ScmWorktreeRemoveResponseSchem
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionTranscriptGetResultSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { SessionInputHandoffResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputHandoffV1';
 import { MachineResourcesPolicyGetResultV1Schema, MachineResourcesPolicyMutationResultV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { listPendingQueueV2DeliveryStatusesFromServer } from '../../../../apps/cli/src/api/session/pendingQueueV2Transport';
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { buildDatabaseFindingBriefV1 } from '../../../plugins/database-workbench/src/insights/brief';
 import { installDatabaseCapturePluginFixture, startDatabaseWorkbenchAgent, startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
-import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS } from '../../src/testkit/fakeClaude';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { repoRootDir } from '../../src/testkit/paths';
+import { releaseFakeClaudeRuntimeContinuityTurn, waitForFakeClaudeRuntimeContinuityEffect } from '../../src/testkit/providers/fakeClaudeContinuity';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { settleReviewedSessionMcpAction } from '../../src/testkit/sessionMcpAgent';
 import { waitFor } from '../../src/testkit/timing';
@@ -89,9 +93,13 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
   let imageBuilt = false;
   let agent: Awaited<ReturnType<typeof startDatabaseWorkbenchAgent>> | undefined;
   let startedFixture: Awaited<ReturnType<typeof startDatabaseWorkbenchInsightsFixture>> | undefined;
+  const releaseFile = join(testDir, 'release-active-turn');
   try {
     tls = image ? await createEphemeralTlsServerFixture() : undefined;
-    const fixture = startedFixture = await startDatabaseWorkbenchInsightsFixture({ testDir, postgresTls: tls, workspaceDir: checkouts?.selected });
+    const claude = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'capture-brief-recipient'), captureEnvironmentKeys: [],
+      logFullStdin: false, scenario: 'daemon-runtime-continuity', runtimeContinuityReleaseFile: releaseFile });
+    const fixture = startedFixture = await startDatabaseWorkbenchInsightsFixture({ testDir, postgresTls: tls,
+      workspaceDir: checkouts?.selected, daemonEnv: { NODE_ENV: process.env.NODE_ENV, HAPPIER_CLAUDE_PATH: claude.executablePath } });
     const serviceName = 'capture';
     const target = fixture.targets.selected;
     const pluginId = DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId;
@@ -111,6 +119,7 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       controlToken: fixture.machine.daemon.state.controlToken });
     const project = { serverId: fixture.serverId, machineId: fixture.machine.target.machineId, projectId: target.projectKey };
     const source = { kind: 'worktree' as const, ...project, workspaceId: target.workspace.workspaceId };
+    const telemetryServiceName = `${source.projectId}/${source.workspaceId}:${serviceName}`;
     async function capture(actionId: typeof DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1 | typeof DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1 | typeof DATABASE_CAPTURE_STATUS_ACTION_ID_V1
       | typeof DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1 | typeof DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1
       | typeof DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1 | typeof DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1
@@ -253,7 +262,11 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       expect(await orders.json()).toEqual({ ok: true });
       expect(await measurement()).toMatchObject({ requests: before.requests + 1, queries: before.queries + 3 });
       const exported = await fetch(new URL('/flush', endpoint));
-      expect(exported.ok).toBe(true);
+      if (!exported.ok) {
+        const status = await fetch(new URL('/export-status', endpoint));
+        const counters = status.ok ? await status.json() : null;
+        throw new Error(`F7 workload export refused (${exported.status}, exporter counts ${JSON.stringify(counters)})`);
+      }
       const sdkExport = await exported.json();
       expect(sdkExport).toMatchObject({ failedBatches: 0 });
       expect(sdkExport.exportedRecords).toBe(baselineExport.exportedRecords + 4);
@@ -264,7 +277,7 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
         const queries = DatabaseCaptureQueriesListResultV1Schema.parse(await capture(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
           { source, databaseTarget, page: { limit: 20 } }));
         return { status: status.ok ? { enabled: status.enabled, coverage: status.coverage } : { code: status.code },
-          traces: traces.ok ? traces.items.map(row => row.endpointRoute) : { code: traces.code },
+          traces: traces.ok ? traces.items.map(row => ({ route: row.endpointRoute, serviceName: row.serviceName })) : { code: traces.code },
           queries: queries.ok ? queries.items.map(row => ({ source: row.source, paired: !!row.executionIdentity })) : { code: queries.code } };
       };
       let traceId = '';
@@ -272,7 +285,10 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
         const requests = DatabaseCaptureTracesListResultV1Schema.parse(await capture(DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1,
           { source, page: { limit: 20 } }));
         if (!requests.ok) return false;
-        traceId = requests.items.find(row => row.endpointRoute === '/orders' && row.serviceName === serviceName)?.traceId ?? '';
+        const request = requests.items.find(row => row.endpointRoute === '/orders');
+        if (!request) return false;
+        expect(request.serviceName).toBe(telemetryServiceName);
+        traceId = request.traceId ?? '';
         return traceId.length > 0;
       }, { context: 'F7 SDK request visible through Traces Action' }).catch(async error => {
         const initial = await diagnostic();
@@ -317,15 +333,15 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
         }
         expect(await agent.execute(DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, { source, page }))
           .toMatchObject({ ok: true, result: { ok: true, source, items: expect.arrayContaining([
-            expect.objectContaining({ traceId, endpointRoute: '/orders', serviceName }),
+            expect.objectContaining({ traceId, endpointRoute: '/orders', serviceName: telemetryServiceName }),
           ]) } });
         expect(await agent.execute(DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, { source, page }))
           .toMatchObject({ ok: true, result: { ok: true, source, items: expect.arrayContaining([
-            expect.objectContaining({ serviceName, method: 'GET', route: '/orders', requestCount: 1, errorCount: 0 }),
+            expect.objectContaining({ serviceName: telemetryServiceName, method: 'GET', route: '/orders', requestCount: 1, errorCount: 0 }),
           ]) } });
-        expect(await agent.execute(DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1, { source, serviceName, page }))
+        expect(await agent.execute(DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1, { source, serviceName: telemetryServiceName, page }))
           .toMatchObject({ ok: true, result: { ok: true, source, items: expect.arrayContaining([
-            expect.objectContaining({ traceId, source: 'otlp', bodyPrefix: 'Orders query completed', serviceName }),
+            expect.objectContaining({ traceId, source: 'otlp', bodyPrefix: 'Orders query completed', serviceName: telemetryServiceName }),
           ]) } });
         expect(await fixture.executeDatabase(DATABASE_ACCESS_SET_ACTION_ID_V1, { target: databaseTarget, agentAccess: 'read' }))
           .toMatchObject({ ok: true, result: { ok: true, agentAccess: 'read' } });
@@ -333,13 +349,13 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       const endpoints = DatabaseCaptureEndpointsListResultV1Schema.parse(await capture(DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1,
         { source, page: { limit: 20 } }));
       expect(endpoints).toMatchObject({ ok: true, items: expect.arrayContaining([
-        expect.objectContaining({ serviceName, method: 'GET', route: '/orders', requestCount: 1, errorCount: 0 }),
+        expect.objectContaining({ serviceName: telemetryServiceName, method: 'GET', route: '/orders', requestCount: 1, errorCount: 0 }),
       ]) });
       const logs = DatabaseCaptureLogsListResultV1Schema.parse(await capture(DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1,
-        { source, serviceName, page: { limit: 20 } }));
+        { source, serviceName: telemetryServiceName, page: { limit: 20 } }));
       if (!logs.ok) throw new Error(`F7 selected logs read refused (${logs.code})`);
       const ordersLog = logs.items.find(row => row.traceId === traceId);
-      expect(ordersLog).toMatchObject({ source: 'otlp', bodyPrefix: 'Orders query completed', serviceName });
+      expect(ordersLog).toMatchObject({ source: 'otlp', bodyPrefix: 'Orders query completed', serviceName: telemetryServiceName });
       const traceAction = { pluginId, localId: databaseActionLocalIdV1(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1) };
       const traceInvocation = { action: traceAction, input: { source, traceId, page: { limit: 20 } } };
       const tracePlacement = { externalActionTarget: { kind: 'machine' as const, machineId: project.machineId } };
@@ -355,27 +371,57 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       expect(appWaterfall).toMatchObject({ ok: true, traceId,
         logCorrelations: expect.arrayContaining([expect.objectContaining({ logId: ordersLog?.id, traceId })]),
       });
-      const finding = appWaterfall.ok && appWaterfall.findings?.find(row => row.kind === 'suspected_n_plus_one');
-      if (!finding) throw new Error('F7 recorded request omitted its N+1 finding at the person boundary');
+      const finding = waterfall.findings?.find(row => row.kind === 'suspected_n_plus_one');
+      if (!finding) throw new Error('F7 selected database Capture omitted its N+1 finding');
+      expect(finding.verification.readBefore).toMatchObject({ input: { source, databaseTarget, traceId } });
+      const { title: findingTitle, evidenceIdentity } = finding;
       const brief = buildDatabaseFindingBriefV1(finding);
-      const handoff = await fixture.owner.execute(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
-        v: 1, sessionChoice: { kind: 'existing', session: captureSession.sessionId }, delivery: 'send',
-        input: { text: brief.text, forgeEvidence: brief.evidence }, idempotencyKey: randomUUID(),
-      });
-      if (!handoff.ok) throw new Error(`F7 finding handoff refused (${handoff.errorCode})`);
-      expect(SessionInputHandoffResultV1Schema.parse(handoff.result)).toMatchObject({
-        kind: 'sendResult', session: { sessionId: captureSession.sessionId }, result: { status: 'accepted' },
-      });
-      await waitFor(async () => {
+      const hold = 'DAEMON_RUNTIME_CONTINUITY_HOLD_F7';
+      const launch = await fixture.createSessionFromArgv(fixture.machine, [
+        '--machine-id', fixture.machine.target.machineId, '--agent', 'claude',
+        '--permission-mode', 'read-only', '--approval-profile', 'null', '--prompt', hold,
+      ], 'f7-capture-brief-recipient');
+      const created = isRecord(launch.data) && launch.data.created === true ? launch.data.session : null;
+      if (!launch.ok || launch.kind !== 'session_create' || !isRecord(created) || typeof created.id !== 'string' || !created.id) {
+        throw new Error('F7 enrolled CLI did not create its brief recipient');
+      }
+      const sessionId = created.id;
+      expect(launch.data).toMatchObject({ initialInput: { status: 'accepted' } });
+      async function deliveredBriefs() {
         const transcript = await fixture.owner.execute('session.transcript.get', {
-          sessionId: captureSession.sessionId, roles: ['user'], includeStructuredPayload: true,
+          sessionId, roles: ['user'], includeStructuredPayload: true,
         });
         if (!transcript.ok) throw new Error(`F7 transcript refused (${transcript.errorCode})`);
         const result = SessionTranscriptGetResultSchema.parse(transcript.result);
-        return result.ok && !('projection' in result) && result.items.some(item =>
-          item.text?.includes(finding.title) && JSON.stringify(item).includes(finding.evidenceIdentity));
-      }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS,
-        context: 'F7 selected Capture finding and its evidence reach the Agent Session' });
+        if (!result.ok || 'projection' in result) throw new Error('F7 Session transcript unavailable');
+        return result.items.filter(item =>
+          item.text?.includes(findingTitle) && JSON.stringify(item).includes(evidenceIdentity));
+      }
+      try {
+        await waitForFakeClaudeRuntimeContinuityEffect({ logPath: claude.logPath, promptMarker: hold });
+        const handoff = await fixture.owner.executeAsPerson(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+          v: 1, sessionChoice: { kind: 'existing', session: sessionId }, delivery: 'send',
+          input: { text: brief.text, forgeEvidence: brief.evidence }, idempotencyKey: randomUUID(),
+        });
+        if (!handoff.ok) throw new Error(`F7 finding handoff refused (${handoff.errorCode})`);
+        const sent = SessionInputHandoffResultV1Schema.parse(handoff.result);
+        if (sent.kind !== 'sendResult' || sent.result.status !== 'accepted') {
+          const code = sent.kind === 'sendResult' && sent.result.status === 'rejected' ? sent.result.code : sent.kind;
+          throw new Error(`F7 exact finding was not accepted into Pending (${code})`);
+        }
+        const { localId } = sent.result;
+        expect(sent.session.sessionId).toBe(sessionId);
+        const statuses = await runWithServerHttpBaseUrl(fixture.server.baseUrl, () =>
+          listPendingQueueV2DeliveryStatusesFromServer({ token: fixture.owner.credentials.token, sessionId }));
+        expect(statuses.find(row => row.localId === localId))
+          .toMatchObject({ requestedAction: { kind: 'enqueue' }, deliveryStatus: { status: 'queued' } });
+        expect(await deliveredBriefs()).toHaveLength(0);
+      } finally {
+        await releaseFakeClaudeRuntimeContinuityTurn(releaseFile);
+      }
+      await waitFor(async () => (await deliveredBriefs()).length === 1, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS,
+        context: 'F7 selected Capture finding reaches the busy Session once after its turn ends' });
+      console.info('F7 selected Capture brief queued during the held turn and reached the same Session once');
       expect(JSON.stringify({ queries, waterfall })).not.toContain('must-be-masked');
       extendedObserving = { requests: 1, executions: 3, retainedWireQueries: queries.items.filter(row => row.source === 'wire').length };
     }
