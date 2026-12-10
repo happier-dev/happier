@@ -105,7 +105,6 @@ import { resolveTeamCredentialCapabilities } from "@/app/teams/capabilities";
 import {
     ACCOUNT_DISPLAY_PROFILE_SELECT,
     projectAccountDisplayProfileV1,
-    type AccountDisplayProfileRow,
 } from "@/app/account/profile/accountDisplayProfile";
 import {
     decodeSensitiveContentFromAtRestStorage,
@@ -123,35 +122,7 @@ import {
     readSavedSecretAuthorizedAccountIdPageInTx,
 } from './savedSecretRecipientAudience';
 
-type StoredResourceRow = Readonly<{
-    id: string;
-    ownerAccountId: string;
-    displayName: string;
-    kind: string;
-    encryptionMode: string;
-    revision: number;
-    storedContent: string;
-    owner: AccountDisplayProfileRow;
-    accountGrants: readonly { accountId: string; account: AccountDisplayProfileRow }[];
-    teamGrants: readonly {
-        teamId: string;
-        team: { id: string; name: string; memberships: readonly { accountId: string; role: string }[] };
-    }[];
-    groupGrants: readonly {
-        teamGroupId: string;
-        teamGroup: {
-            id: string;
-            teamId: string;
-            name: string;
-            team: { id: string; name: string };
-            memberships: readonly { teamMembership: { accountId: string } }[];
-        };
-    }[];
-    keyEnvelopes?: readonly Readonly<{
-        encryptedDataKey: Uint8Array;
-        recipientContentPublicKeyFingerprint: string;
-    }>[];
-}>;
+type StoredResourceRow = Prisma.SavedSecretResourceGetPayload<{ select: ReturnType<typeof authorizedSavedSecretRowSelect> }>;
 
 type SavedSecretResourceReferenceCaptureInput = Readonly<{
     references: readonly string[];
