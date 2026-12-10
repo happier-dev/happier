@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { TeamCredentialRequestPolicySupportOutputV1Schema, type TeamCredentialBrokerPlacementV1, type TeamCredentialRequestPolicyModelSupportV1, type TeamCredentialRequestPolicyV1, type TeamCredentialRequestPolicySupportOutputV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialRequestPolicySupportOutputV1Schema, type TeamCredentialBrokerPlacementV1, type TeamCredentialRequestPolicyModelSupportV1, type TeamCredentialRequestPolicyV1, type TeamCredentialRequestPolicySupportOutputV1, type TeamCredentialRequestProtocolKindV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -91,9 +91,20 @@ export function normalizeTeamCredentialRequestPolicyForPersistence(input: Readon
         ? input.models
         : input.models.filter((candidate) => normalizedPolicy.allowedModelIds!.includes(candidate.descriptor.id));
     if (selected.length === 0) return null;
-    if (normalizedPolicy.allowedProtocolKinds !== null && normalizedPolicy.allowedProtocolKinds.some((protocol) => (
-        selected.some((model) => !model.allowedProtocolKinds.includes(protocol))
-    ))) return null;
+    const allowedProtocols = normalizedPolicy.allowedProtocolKinds;
+    if (allowedProtocols !== null) {
+        // The source projects one row per application. Each selected model must
+        // have a supporting application for every protocol in the saved policy.
+        const protocolsByModel = new Map<string, Set<TeamCredentialRequestProtocolKindV1>>();
+        for (const model of selected) {
+            const protocols = protocolsByModel.get(model.descriptor.id) ?? new Set<TeamCredentialRequestProtocolKindV1>();
+            for (const protocol of model.allowedProtocolKinds) protocols.add(protocol);
+            protocolsByModel.set(model.descriptor.id, protocols);
+        }
+        for (const protocols of protocolsByModel.values()) {
+            if (allowedProtocols.some(protocol => !protocols.has(protocol))) return null;
+        }
+    }
     if (normalizedPolicy.reasoningEffort !== null && selected.some((model) => {
         const support = model.reasoningEffort;
         return support === null

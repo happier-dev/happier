@@ -1206,6 +1206,20 @@ describe("Team credential resource routes (SQLite integration)", () => {
             connectionSecurityFingerprint: `connection-security:v1:${"r".repeat(43)}`,
             credentialSlotId: "apiKey",
         };
+        const chatApplication = {
+            ...application, endpointTemplateId: "chat", protocol: "openai-chat",
+        } as const;
+        const responsesModel = {
+            descriptor: { id: "gpt-5", name: "GPT-5", aliases: ["gpt-latest"] },
+            application,
+            sourceRevision: "request-policy-source-revision",
+            protocolKind: "openai_responses",
+            model: { canonicalId: "gpt-5", aliases: ["gpt-latest"] },
+            reasoningEffort: { supported: false },
+        } as const;
+        const supportedModels = [responsesModel, {
+            ...responsesModel, application: chatApplication, protocolKind: "openai_chat_completions",
+        }];
         const connectedService = { pluginId: "happier.connected.example", localId: "accounts" };
         const connectedAccount = { service: connectedService, accountId: "request-policy-account" };
         const credential = await db.serviceAccountToken.create({ data: {
@@ -1251,14 +1265,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         };
         const rpc = vi.fn(async (_input: unknown): Promise<{ ok: true; result: unknown }> => ({ ok: true as const, result: {
             status: "success" as const,
-            models: [{
-                descriptor: { id: "gpt-5", name: "GPT-5", aliases: ["gpt-latest"] },
-                application,
-                sourceRevision: "request-policy-source-revision",
-                protocolKind: "openai_responses" as const,
-                model: { canonicalId: "gpt-5", aliases: ["gpt-latest"] },
-                reasoningEffort: { supported: false as const },
-            }],
+            models: supportedModels,
         } }));
         app.forwardRpcForUser = rpc;
 
@@ -1276,13 +1283,13 @@ describe("Team credential resource routes (SQLite integration)", () => {
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toEqual({
                 status: "available",
-                models: [{
-                    descriptor: { id: "gpt-5", name: "GPT-5", aliases: ["gpt-latest"] },
-                    application,
-                    sourceRevision: "request-policy-source-revision",
-                    allowedProtocolKinds: ["openai_responses"],
+                models: supportedModels.map(model => ({
+                    descriptor: model.descriptor,
+                    application: model.application,
+                    sourceRevision: model.sourceRevision,
+                    allowedProtocolKinds: [model.protocolKind],
                     reasoningEffort: null,
-                }],
+                })),
             });
             expect(response.body).not.toContain(broker.id);
             expect(response.body).not.toContain(source.kind);
@@ -1332,6 +1339,15 @@ describe("Team credential resource routes (SQLite integration)", () => {
         expect(await db.teamCredentialMemberGrant.count({ where: { resourceId: `unsupported-policy-${owner.id}` } })).toBe(0);
         expect(await db.teamCredentialUsageLimit.count({ where: { resourceId: `unsupported-policy-${owner.id}` } })).toBe(0);
         expect(await db.teamCredentialRecipientMaterial.count({ where: { resourceId: `unsupported-policy-${owner.id}` } })).toBe(0);
+
+        const missingProtocolId = `unsupported-protocol-${owner.id}`;
+        const missingProtocol = await post("/v1/teams/credential-resources/create", owner.id, {
+            ...createDraft, resourceId: missingProtocolId,
+            requestPolicy: { ...createDraft.requestPolicy, allowedModelIds: ["gpt-5"], allowedProtocolKinds: ["anthropic_messages"] },
+        });
+        expect(missingProtocol.statusCode, missingProtocol.body).toBe(400);
+        expect(missingProtocol.json()).toEqual({ error: "update_required" });
+        expect(await db.teamCredentialResource.findUnique({ where: { id: missingProtocolId } })).toBeNull();
 
         const canonicalResourceId = `canonical-policy-${owner.id}`;
         const canonicalCreate = await post(
@@ -1444,14 +1460,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         rpc.mockReset();
         rpc.mockResolvedValue({ ok: true as const, result: {
             status: "success" as const,
-            models: [{
-                descriptor: { id: "gpt-5", name: "GPT-5", aliases: ["gpt-latest"] },
-                application,
-                sourceRevision: "request-policy-source-revision",
-                protocolKind: "openai_responses" as const,
-                model: { canonicalId: "gpt-5", aliases: ["gpt-latest"] },
-                reasoningEffort: { supported: false as const },
-            }],
+            models: supportedModels,
         } });
 
         const managedResource = await db.teamCredentialResource.create({ data: {
