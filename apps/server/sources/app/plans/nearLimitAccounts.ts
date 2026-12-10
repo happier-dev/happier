@@ -6,8 +6,8 @@ import { storageSql } from '@/storage/storageSql';
 import { voiceMonthlyUsageAccountIdsSql, voiceMonthlyUsedSql } from '@/app/voice/voiceMonthlyUsageSql';
 import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS,
     RESETTABLE_HOSTED_USAGE_BUCKET_METRICS } from './hostedUsageBucket';
-import { withTeamAnalyticsPoolLimit, type LimitTable } from './accountLimits';
-import { bucketLimit, bucketLimitIsPooledPerSeat } from './planQuotaSnapshot';
+import type { LimitTable } from './accountLimits';
+import { bucketLimit, bucketLimitIsPooledPerSeat, isPersonalAccountQuotaMeter } from './planQuotaSnapshot';
 
 type ResolvedLimitTable = Extract<LimitTable, { ok: true }>;
 
@@ -51,7 +51,9 @@ export function nearLimitAccountCandidatesSql(now: Date, hasTeam: boolean): Pris
     return sql.sql`
         SELECT bucket.${id('ownerId')} ${buckets} AND bucket.${id('ownerKind')} = 'account'
         ${hasTeam ? sql.sql`UNION ALL SELECT member.${id('accountId')} FROM ${id('TeamMembership')} member
-            JOIN (SELECT bucket.${id('ownerId')} ${buckets} AND bucket.${id('ownerKind')} = 'team') teamUsage
+            JOIN (SELECT bucket.${id('ownerId')} ${buckets} AND bucket.${id('ownerKind')} = 'team'
+                AND bucket.${id('metric')} IN (${sql.join(RESETTABLE_HOSTED_USAGE_BUCKET_METRICS.filter(metric => !isPersonalAccountQuotaMeter(metric)))})
+            ) teamUsage
                 ON teamUsage.${id('ownerId')} = member.${id('teamId')}` : sql.sql``}
         UNION ALL ${voiceMonthlyUsageAccountIdsSql(period, now)}
     `;
@@ -62,14 +64,17 @@ export function nearLimitPredicateSql(table: ResolvedLimitTable, now: Date, hasT
     if (table.plans.size === 0) return sql.sql`FALSE`;
     const clamp = sql.raw(getDbProviderFromEnv(process.env, 'postgres') === 'sqlite' ? 'MIN' : 'LEAST');
     const period = formatUtcUsagePeriod(now);
-    const ownerKind = hasTeam
-        ? sql.sql`(CASE WHEN candidate.${id('id')} IS NOT NULL THEN 'team' ELSE 'account' END)` : sql.sql`'account'`;
-    const ownerId = hasTeam
-        ? sql.sql`COALESCE(candidate.${id('id')}, account.${id('id')})` : sql.sql`account.${id('id')}`;
+    const accountId = sql.sql`account.${id('id')}`;
     const bucketPredicates = RESETTABLE_HOSTED_USAGE_BUCKET_METRICS.map(metric => {
-        const base = operationalLimitSql(table, now, limits => bucketLimit(limits, metric, false) ?? 0, (limits, inGrace) => {
-            const value = bucketLimit(withTeamAnalyticsPoolLimit(table, limits, inGrace), metric, false) ?? 0;
-            return bucketLimitIsPooledPerSeat(metric)
+        const personal = isPersonalAccountQuotaMeter(metric);
+        const usesPool = hasTeam && !personal;
+        const ownerKind = usesPool
+            ? sql.sql`(CASE WHEN candidate.${id('id')} IS NOT NULL THEN 'team' ELSE 'account' END)` : sql.sql`'account'`;
+        const ownerId = usesPool
+            ? sql.sql`COALESCE(candidate.${id('id')}, ${accountId})` : accountId;
+        const base = operationalLimitSql(table, now, limits => bucketLimit(limits, metric, false) ?? 0, limits => {
+            const value = bucketLimit(limits, metric, false) ?? 0;
+            return !personal && bucketLimitIsPooledPerSeat(metric)
                 ? sql.sql`${value} * candidate.${id('paidSeats')}` : sql.sql`(0 + ${value})`;
         });
         const grants = grantAmountSql(ownerKind, ownerId, metric, period, now);

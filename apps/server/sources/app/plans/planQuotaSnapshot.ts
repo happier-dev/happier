@@ -12,9 +12,14 @@ import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, RESETTABLE_HOSTED_
 
 type BucketMetric = typeof RESETTABLE_HOSTED_USAGE_BUCKET_METRICS[number];
 
-/** Hosted buckets follow the winning Team entitlement. Monthly Voice always belongs to the Account. */
+// Analytics charged to a Team resource is shown in that workspace's separate quota.
+export function isPersonalAccountQuotaMeter(meter?: string): boolean {
+    return meter === 'voice_seconds' || meter === 'analytics_events';
+}
+
+/** Hosted buckets follow the winning Team except for Account-scoped usage. */
 export function resolveAccountQuotaOwner(accountId: string, team: Readonly<{ id: string }> | null, meter?: string) {
-    return team && meter !== 'voice_seconds'
+    return team && !isPersonalAccountQuotaMeter(meter)
         ? { ownerKind: 'team' as const, ownerId: team.id }
         : { ownerKind: 'account' as const, ownerId: accountId };
 }
@@ -39,20 +44,28 @@ export function bucketLimitIsPooledPerSeat(metric: BucketMetric): boolean {
 
 async function readBucketMetersInTx(tx: Tx, input: Readonly<{
     ownerKind: 'account' | 'team'; ownerId: string; limits: AccountLimitsV1; selfHosted: boolean; now: Date;
+    personalQuota?: { accountId: string; limits: AccountLimitsV1 };
 }>) {
     const period = formatUtcUsagePeriod(input.now);
+    const metrics = [...RESETTABLE_HOSTED_USAGE_BUCKET_METRICS];
+    const owner = { ownerKind: input.ownerKind, ownerId: input.ownerId };
+    const scopes = input.personalQuota ? [
+        { ...owner, metrics: metrics.filter(metric => !isPersonalAccountQuotaMeter(metric)) },
+        { ownerKind: 'account', ownerId: input.personalQuota.accountId, metrics: metrics.filter(isPersonalAccountQuotaMeter) },
+    ] : [{ ...owner, metrics }];
     const [buckets, grants] = await Promise.all([
-        tx.hostedUsageBucket.findMany({ where: { ownerKind: input.ownerKind, ownerId: input.ownerId, period,
-            metric: { in: [...RESETTABLE_HOSTED_USAGE_BUCKET_METRICS] } },
+        tx.hostedUsageBucket.findMany({ where: { period,
+            OR: scopes.map(({ metrics, ...owner }) => ({ ...owner, metric: { in: metrics } })) },
             select: { metric: true, reserved: true, settled: true } }),
-        tx.usageGrant.groupBy({ by: ['meter'], where: { ownerKind: input.ownerKind, ownerId: input.ownerId,
-            period, meter: { in: [...RESETTABLE_HOSTED_USAGE_BUCKET_METRICS] },
+        tx.usageGrant.groupBy({ by: ['meter'], where: { period,
+            OR: scopes.map(({ metrics, ...owner }) => ({ ...owner, meter: { in: metrics } })),
             status: { in: ['applied', 'redeemed'] }, expiresAt: { gt: input.now } }, _sum: { amount: true } }),
     ]);
     const usedByMetric = new Map(buckets.map(row => [row.metric, row.reserved + row.settled]));
     const grantedByMetric = new Map(grants.map(row => [row.meter, row._sum.amount ?? 0]));
     return RESETTABLE_HOSTED_USAGE_BUCKET_METRICS.map(metric => {
-        const baseLimit = bucketLimit(input.limits, metric, input.selfHosted);
+        const limits = input.personalQuota && isPersonalAccountQuotaMeter(metric) ? input.personalQuota.limits : input.limits;
+        const baseLimit = bucketLimit(limits, metric, input.selfHosted);
         const granted = grantedByMetric.get(metric) ?? 0;
         const limit = baseLimit === null ? null : Math.min(MAX_HOSTED_USAGE_BUCKET_UNITS, baseLimit + granted);
         const used = usedByMetric.get(metric) ?? 0;
@@ -76,7 +89,8 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     if (teamLimits && !teamLimits.ok) return null;
     const limits = teamLimits?.ok ? teamLimits.value.pooledLimits : entitlement.limits;
     const [meters, voice, connectedMachines, concurrentAgents, workflowRuns, wallet, vault, vaultGenerationStart, resets] = await Promise.all([
-        readBucketMetersInTx(tx, { ...owner, limits, selfHosted: entitlement.selfHosted, now }),
+        readBucketMetersInTx(tx, { ...owner, limits, selfHosted: entitlement.selfHosted, now,
+            ...(entitlement.team ? { personalQuota: { accountId: input.accountId, limits: entitlement.limits } } : {}) }),
         readHostedVoiceQuota(tx, input.accountId, input.env, now, entitlement),
         countRegisteredPersistentMachinesInTx(tx, input.accountId, entitlement.registeredMachinePool, now),
         tx.sessionTurn.count({ where: { status: 'in_progress', workDepth: 0,

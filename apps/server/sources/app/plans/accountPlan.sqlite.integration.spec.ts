@@ -1,3 +1,5 @@
+import { readTeamQuotaSnapshotInTx } from './planQuotaSnapshot';
+import { formatUtcUsagePeriod } from './hostedUsageBucket';
 import { createHash, randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -384,6 +386,39 @@ describe("Account plan state on a real database", () => {
             expect(after.quota?.resets).toEqual([]);
             expect(after.quota?.meters.find(meter => meter.metric === 'hosted_ingress_events')?.granted).toBe(5);
         });
+    });
+
+    it("shows personal Analytics usage and resets independently of an inherited Team's pool", async () => {
+        process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const team = await db.team.create({ data: { name: 'Paid Team', paidSeats: 2 } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'member' } });
+        const now = new Date();
+        const period = formatUtcUsagePeriod(now);
+        await db.hostedUsageBucket.createMany({ data: [
+            { ownerKind: 'account', ownerId: account.id, metric: 'analytics_events', period, settled: 7 },
+            { ownerKind: 'team', ownerId: team.id, metric: 'analytics_events', period, settled: 31 },
+            { ownerKind: 'team', ownerId: team.id, metric: 'hosted_ingress_events', period, settled: 19 },
+        ] });
+        const grant = await db.usageGrant.create({ data: {
+            ownerKind: 'account', ownerId: account.id, accountId: account.id,
+            meter: 'analytics_events', amount: 12, status: 'unredeemed', expiresAt: new Date(now.getTime() + DAY_MS),
+        } });
+        await withAuthenticatedTestApp(registerAccountPlanRoute, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v1/account/plan/resets/redeem',
+                headers: { 'x-test-user-id': account.id }, payload: { grantId: grant.id } });
+            expect(response.statusCode).toBe(200);
+            const plan = await app.inject({ method: 'GET', url: '/v1/account/plan?includeQuota=1',
+                headers: { 'x-test-user-id': account.id } });
+            expect(plan.statusCode, plan.body).toBe(200);
+            expect(plan.json()).toMatchObject({ quota: { meters: expect.arrayContaining([
+                expect.objectContaining({ metric: 'analytics_events', used: 7, granted: 12 }),
+                expect.objectContaining({ metric: 'hosted_ingress_events', used: 19 }),
+            ]) } });
+        });
+        const workspace = await inTx(tx => readTeamQuotaSnapshotInTx(tx, { teamId: team.id, env: process.env, now }));
+        expect(workspace?.quota.meters.find(meter => meter.metric === 'analytics_events'))
+            .toMatchObject({ used: 31, granted: 0 });
     });
 
     it("writes a real change once and a replay writes and publishes nothing", async () => {

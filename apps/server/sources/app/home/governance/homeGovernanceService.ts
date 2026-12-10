@@ -373,9 +373,9 @@ export async function applyHomeBillingBulk(input: Readonly<{
             const accountOwnerIds = new Set<string>();
             const teamOwnerIds = new Set<string>();
             for (const row of rows) {
-                if (input.meter === "voice_seconds") accountOwnerIds.add(row.accountId);
-                else if (row.ownerKind === 'team') teamOwnerIds.add(row.ownerId);
-                else accountOwnerIds.add(row.ownerId);
+                const owner = resolveAccountQuotaOwner(row.accountId, row.ownerKind === 'team' ? { id: row.ownerId } : null,
+                    admitted.meter);
+                (owner.ownerKind === 'team' ? teamOwnerIds : accountOwnerIds).add(owner.ownerId);
             }
             await applyUsageGrantsInTx(tx, {
                 owners: [
