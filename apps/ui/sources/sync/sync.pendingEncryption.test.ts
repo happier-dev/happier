@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import { encodeBase64 } from '@/encryption/base64';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { Encryption } from '@/sync/encryption/encryption';
 import { storage } from '@/sync/domains/state/storage';
@@ -35,6 +36,7 @@ it.each(['read', 'discard', 'block', 'restore', 'deleteDiscarded', 'reorder'] as
     const homes = await serveActionHomes({
         homes: [
             { key: 'owner', serverUrl: 'https://pending-owner.test', accountId: 'pending-owner', accountMode: 'e2ee',
+                encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret: ownerSecret }),
                 credentials: { token: 'header.' + Buffer.from(JSON.stringify({ sub: 'pending-owner' })).toString('base64url') + '.signature',
                     secret: encodeBase64(ownerSecret) } },
             { key: 'active', serverUrl: 'https://pending-active.test', accountId: 'pending-active' },
