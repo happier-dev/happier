@@ -22,7 +22,7 @@ import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
 import { getPreferredLanguage, t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 
-import { TeamSection } from '../TeamSection';
+import { TeamSection, TeamSectionPageHeader, type TeamSectionRenderHeader } from '../TeamSection';
 import { TeamSeatsCheckout } from '../seats/TeamSeatsSection';
 import { teamRoleLabel } from '../teamLabels';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
@@ -44,7 +44,7 @@ const NO_ROWS: readonly TeamMembershipV1[] = Object.freeze([]);
  * says yes to, and who holds a seat. A seat follows the role; there are no seat switches. The Home answers this page
  * for the Team's billing owner only.
  */
-function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext }>) {
+function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHeader: TeamSectionRenderHeader }>) {
   const { context } = props;
   const locale = getPreferredLanguage();
   const seats = useTeamPlanRead(context, readTeamSeats);
@@ -56,9 +56,18 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext }>) {
   });
   const rows = roster.rows ?? NO_ROWS;
   const value = seats.value;
+  const pageHeader = (
+    <TeamSectionPageHeader
+      title={t('teams.billing.title')}
+      description={t('teams.billing.description')}
+      alwaysShowTitle
+      teamName={context.team.name}
+      homeName={context.homeName}
+    />
+  );
 
   if (!value) {
-    return seats.failure ? (
+    const unavailable = seats.failure ? (
       <SurfaceStateCard
         testID="team-seats-unavailable"
         kind="unavailable"
@@ -72,6 +81,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext }>) {
     ) : (
       <SeatsSummary seats={null} context={context} />
     );
+    return <>{pageHeader}{props.renderHeader()}{unavailable}</>;
   }
   const price = shownTeamSeatPrice(value);
   const seatPrice = price
@@ -99,6 +109,9 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext }>) {
     });
   return (
     <>
+      {pageHeader}
+      {/* A refresh that fails after the first answer keeps the bill on screen under the page's one stale notice. */}
+      {props.renderHeader(seats.failure ? [{ failure: seats.failure, retry: seats.reload }] : undefined)}
       <SeatsSummary seats={value} context={context} />
       {value.checkoutAvailable ? <TeamSeatsCheckout context={context} /> : null}
       {value.billingActions ? (
@@ -486,8 +499,9 @@ export const TeamSeatsScreen = React.memo(function TeamSeatsScreen(
       teamId={props.teamId}
       title={t('teams.billing.title')}
       description={t('teams.billing.description')}
+      childRendersHeader
     >
-      {(context) => <TeamSeatsBody context={context} />}
+      {(context, _header, renderHeader) => <TeamSeatsBody context={context} renderHeader={renderHeader} />}
     </TeamSection>
   );
 });

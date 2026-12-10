@@ -256,6 +256,30 @@ describe('Team › Seats', () => {
     expect(ids(screen)).not.toContain('team-billing-cancel');
     await screen.unmount();
   });
+
+  it('keeps the last bill beside one stale notice when a refresh fails, and converges on retry', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: seats() });
+    const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-review:seat-1'));
+    expect(ids(screen)).not.toContain('team-stale');
+
+    // A matching Team change refreshes Seats; that read fails while the Team itself still answers.
+    harness.answer(serverId, SEATS_PATH, { status: 503, body: { error: 'service_unavailable' } });
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+    await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+    await vi.waitFor(() => expect(harness.requestsFor(SEATS_PATH)).toHaveLength(2));
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-stale'));
+    // The last-known bill stays, said once to be out of date, with one retry.
+    expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$144');
+
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 7 }) });
+    await screen.pressByTestIdAsync('team-stale-retry');
+    await vi.waitFor(() => expect(ids(screen)).not.toContain('team-stale'));
+    expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$168');
+    await screen.unmount();
+  });
 });
 
 describe('Team seat review sheet', () => {
