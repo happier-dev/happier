@@ -449,6 +449,7 @@ describe('public roots through real reviewed-child packet producers', () => {
                     const outsiderAttempt = await f.resourceApp.inject({ method: 'POST', url: path, payload: body,
                         headers: { ...reviewedHeaders, authorization: `Bearer ${outsiderToken}` } });
                     expect(outsiderAttempt.statusCode).toBe(403);
+                    expect(outsiderAttempt.json()).toMatchObject({ error: 'credential_scope_denied' });
                     expect(await db.deployment.findUnique({ where: {
                         environmentId_requestKey: { environmentId: f.environment.id, requestKey: input.requestKey },
                     } })).toBeNull();
