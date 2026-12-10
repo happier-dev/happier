@@ -99,15 +99,6 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     throw new Error('[migrate] For an external S3 backend, copy public files to your bucket separately and omit --include-files.');
   }
 
-  // Ensure target secret is the same as source so auth tokens remain valid after migration.
-  const sourceSecretPath = join(fromDataDir, 'handy-master-secret.txt');
-  const targetSecretPath = getEnvValue(toEnv, 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE') || join(to.baseDir, 'happier-server', 'handy-master-secret.txt');
-  await ensureTargetSecretMatchesSource({ sourceSecretPath, targetSecretPath });
-  await ensureEnvFileUpdated({
-    envPath: to.envPath,
-    updates: [{ key: 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE', value: targetSecretPath }],
-  });
-
   // Resolve component dirs (prefer stack-pinned dirs).
   const lightDir = getComponentDir(rootDir, 'happier-server-light', fromEnv);
   const fullDir = getComponentDir(rootDir, 'happier-server', toEnv);
@@ -126,6 +117,7 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
       ...(toEphemeral ? { HAPPIER_STACK_EPHEMERAL_PORTS: '1' } : {}),
     },
     dbProvider: toProvider.provider,
+    prepareMasterSecret: false,
   });
   await applyHappyServerMigrations({
     serverDir: fullDir,
@@ -169,6 +161,16 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     target: { provider: toProvider.provider, databaseUrl: infra.env.DATABASE_URL },
     force,
     ...(json ? {} : { streamLabel: 'migrate' }),
+  });
+
+  // The database copy owns admission. Only a successful copy may replace the target secret.
+  await ensureTargetSecretMatchesSource({
+    sourceSecretPath: join(fromDataDir, 'handy-master-secret.txt'),
+    targetSecretPath: infra.secretFile,
+  });
+  await ensureEnvFileUpdated({
+    envPath: to.envPath,
+    updates: [{ key: 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE', value: infra.secretFile }],
   });
 
   let toFilesDir;

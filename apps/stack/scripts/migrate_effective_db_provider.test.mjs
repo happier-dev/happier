@@ -32,6 +32,8 @@ async function createMigrationFixture(t, { sourceProvider, targetProvider, targe
       HAPPIER_STACK_ENV_FILE: join(root, 'nonexistent-active-env'),
     },
     toEnvPath,
+    sourceDataDir: join(storageDir, 'from', 'server-light'),
+    targetDataDir: join(storageDir, 'to', 'happier-server'),
   };
 }
 
@@ -65,4 +67,23 @@ test('light-to-server rejects a MySQL target before side effects', async (t) => 
   assert.notEqual(result.code, 0, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
   assert.match(`${result.stdout}\n${result.stderr}`, /supported.*pglite.*postgres|pglite.*postgres.*supported/i);
   assert.equal(await readFile(fixture.toEnvPath, 'utf8'), before);
+});
+
+test('light-to-server preserves the target master secret when it cannot admit the target database', async (t) => {
+  const fixture = await createMigrationFixture(t, {
+    sourceProvider: 'pglite',
+    targetProvider: 'postgres',
+    targetDatabaseUrl: 'mysql://db.example.test/happier',
+  });
+  const targetSecretPath = join(fixture.targetDataDir, 'handy-master-secret.txt');
+  await mkdir(fixture.sourceDataDir, { recursive: true });
+  await mkdir(fixture.targetDataDir, { recursive: true });
+  await writeFile(join(fixture.sourceDataDir, 'handy-master-secret.txt'), 'source-secret\n');
+  await writeFile(targetSecretPath, 'target-secret\n');
+
+  const result = await runMigration(fixture);
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /postgres DATABASE_URL must use postgres/);
+  assert.equal(await readFile(targetSecretPath, 'utf8'), 'target-secret\n');
 });

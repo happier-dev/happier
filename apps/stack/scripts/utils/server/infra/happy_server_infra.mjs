@@ -239,6 +239,7 @@ export async function ensureHappyServerManagedInfra({
   env = process.env,
   quiet = false,
   dbProvider,
+  prepareMasterSecret = true,
 }, {
   ensureDockerComposeImpl = ensureDockerCompose,
   pickNextFreeTcpPortImpl = pickNextFreeTcpPort,
@@ -327,9 +328,10 @@ export async function ensureHappyServerManagedInfra({
   const secretFile = (existingEnv.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE ?? env.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE ?? '').trim()
     ? (existingEnv.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE ?? env.HAPPIER_STACK_HANDY_MASTER_SECRET_FILE).trim()
     : join(baseDir, 'happier-server', 'handy-master-secret.txt');
-  const handyMasterSecret = (existingEnv.HANDY_MASTER_SECRET ?? env.HANDY_MASTER_SECRET ?? '').trim()
-    ? (existingEnv.HANDY_MASTER_SECRET ?? env.HANDY_MASTER_SECRET).trim()
-    : await ensureTextFile({ path: secretFile, generate: () => randomToken(32) });
+  const handyMasterSecret = prepareMasterSecret
+    ? (existingEnv.HANDY_MASTER_SECRET ?? env.HANDY_MASTER_SECRET ?? '').trim()
+      || await ensureTextFile({ path: secretFile, generate: () => randomToken(32) })
+    : undefined;
 
   const databaseUrl = managedPostgres
     ? `postgresql://${encodeURIComponent(pgUser)}:${encodeURIComponent(pgPassword)}@127.0.0.1:${pgPort}/${encodeURIComponent(pgDb)}`
@@ -363,7 +365,7 @@ export async function ensureHappyServerManagedInfra({
           { key: 'HAPPIER_STACK_PG_PASSWORD', value: pgPassword },
           { key: 'HAPPIER_STACK_PG_DATABASE', value: pgDb },
         ] : []),
-        { key: 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE', value: secretFile },
+        ...(prepareMasterSecret ? [{ key: 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE', value: secretFile }] : []),
         // Ports + derived URLs: persist only when ports are explicitly pinned (non-ephemeral mode).
         ...(ephemeralPorts
           ? []
@@ -382,6 +384,7 @@ export async function ensureHappyServerManagedInfra({
   const projectName = composeProjectName(stackName);
   const yaml = buildComposeYaml({
     infraDir,
+    secretFile,
     postgres,
     pgPort,
     pgUser,
@@ -420,7 +423,7 @@ export async function ensureHappyServerManagedInfra({
           },
         }),
       } : {}),
-      HANDY_MASTER_SECRET: handyMasterSecret,
+      ...(prepareMasterSecret ? { HANDY_MASTER_SECRET: handyMasterSecret } : {}),
     },
   };
 }
