@@ -348,6 +348,11 @@ coordination deadline. Run-lifetime waiting remains the distinct
 `execution.run.wait` owner; neither parent idleness nor a Run's terminal status
 substitutes for the exact submitted input's outcome.
 
+`session.input.result.get` resolves a provider-accepted primary steer against
+the exact incumbent Turn recorded in its committed receipt. Its final text can
+precede the steer row in the transcript. The read uses the incumbent's
+published assistant anchor when present and leaves the Turn and start count intact.
+
 When a person Sends with `reply: none` after Stop, an issued Resume whose
 acknowledgement times out leaves the Action's accepted Pending receipt intact.
 That receipt confirms custody. The exact input's delivery status records

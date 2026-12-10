@@ -113,6 +113,36 @@ describe('original Session input reply custody', () => {
             .toMatchObject({ acceptedTurnCounted: false, autonomousExchangeState: null, autonomousExchangeRootSessionId: null, autonomousExchangeRootLocalId: null });
     });
 
+    it('joins a committed steer to the exact completed incumbent even after its final assistant row', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(),
+            encryptionMode: 'plain', metadata: '{}', seq: 4 } });
+        const turnId = 'incumbent-turn';
+        const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'Steer this turn' } } };
+        await db.sessionTurn.create({ data: { sessionId: session.id, turnId, status: 'completed',
+            startedAt: 10n, terminalAt: 20n, updatedAt: 20n,
+            transcriptAnchorsJson: JSON.stringify({ startUserMessageSeq: 1, endSeqInclusive: 2, finalAssistantMessageSeq: 2 }) } });
+        await db.sessionMessage.create({ data: { sessionId: session.id, seq: 3, localId: 'steer-input', messageRole: 'user',
+            content, acceptedTurnId: turnId, acceptedTurnKind: 'steer' } });
+        await db.sessionMessage.create({ data: { sessionId: session.id, seq: 4, localId: 'follow-up-input', messageRole: 'user',
+            content, acceptedTurnId: turnId, acceptedTurnKind: 'followUp' } });
+
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const read = (localId: string, accountId = account.id) => app.inject({ method: 'GET',
+                url: `/v2/sessions/${session.id}/messages/by-local-id/${localId}`, headers: { 'x-test-user-id': accountId } });
+            const steer = await read('steer-input');
+            expect(steer.statusCode).toBe(200);
+            expect(steer.json()).toMatchObject({ message: { localId: 'steer-input', acceptedTurnId: turnId,
+                turnStartWitnessId: turnId, turn: { turnId, status: 'completed',
+                    transcriptAnchors: { finalAssistantMessageSeq: 2 } } } });
+            const followUp = await read('follow-up-input');
+            expect(followUp.statusCode).toBe(200);
+            expect(followUp.json().message).not.toHaveProperty('turn');
+            expect((await read('steer-input', foreign.id)).statusCode).toBe(404);
+        });
+    });
+
     it('reads one exact demand batch without substituting an unrelated original or disclosing a foreign Session', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });

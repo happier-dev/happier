@@ -39,13 +39,20 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
         select: { contentBytes: true,
             id: true, seq: true, localId: true, sidechainId: true, messageRole: true, content: true,
             deliveryResolution: true, acceptedTurnKind: true, acceptedTurnId: true, turnStartWitnessId: true,
+            targetExecutionRunId: true,
             createdAt: true, updatedAt: true, sourceCreatedAt: true, sourceUpdatedAt: true,
             transcriptObservationProvenance: true, inputAdmissionReceipt: true, authorAccountId: true,
         },
     }).then(row => decodeStoredSessionMessage(row));
+    // A native steer joins an existing primary Turn. Its exact provider
+    // acceptance has no separate begin, so use the already-published
+    // incumbent as the witness without stamping a new start on the input.
+    const acceptedSteerTurnId = row?.acceptedTurnKind === 'steer' && row.targetExecutionRunId === null && !row.sidechainId
+        ? row.acceptedTurnId : null;
+    const witnessedTurnId = row?.turnStartWitnessId ?? acceptedSteerTurnId;
     // Before the Home turn witness, the exact Pending original owns delivery.
     // Recovery can also be refused before creating a transcript row.
-    const pending = 'localId' in input && (!row || row.messageRole === 'user' && !row.sidechainId && !row.turnStartWitnessId)
+    const pending = 'localId' in input && (!row || row.messageRole === 'user' && !row.sidechainId && !witnessedTurnId)
       ? await tx.sessionPendingMessage.findUnique({
         where: { sessionId_localId: { sessionId: input.sessionId, localId: input.localId } },
         select: { localId: true, targetExecutionRunId: true, requestedAction: true, status: true,
@@ -67,13 +74,13 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
                 failureCause: { phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: delivery.reason } }
             : null)
         : null;
-    const turnRow = 'localId' in input && row?.turnStartWitnessId ? await tx.sessionTurn.findUnique({ where: {
-        sessionId_turnId: { sessionId: input.sessionId, turnId: row.turnStartWitnessId },
+    const turnRow = 'localId' in input && witnessedTurnId ? await tx.sessionTurn.findUnique({ where: {
+        sessionId_turnId: { sessionId: input.sessionId, turnId: witnessedTurnId },
     } }) : null;
     const turn = turnRow && isExternalShareableSessionTurnVisible({ row: turnRow, publication })
         ? parseStoredSessionTurn(turnRow) : null;
     return {
-        row: row ? { ...row, turn } : null,
+        row: row ? { ...row, turnStartWitnessId: row.turnStartWitnessId ?? turn?.turnId ?? null, turn } : null,
         accessDecision,
         inputDisposition,
         inputDeliveryIssue,
