@@ -54,6 +54,10 @@ export const PromptDocUpdateInputSchema = lazyZodSchema(() => z.strictObject({
   ...PromptLibrarySaveOrganizationFieldsV1,
 }).check(z.refine(isPromptLibrarySaveFolderAssignmentV1, { message: 'Folder assignment must match the reviewed folder creation' })));
 
+export const PromptDocUpdateInputProjectionSchema = lazyZodSchema(() => z.object({
+  artifactId: PromptDocUpdateInputSchema.shape.artifactId,
+}));
+
 export const PromptRegistryInstallCanonicalInputSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.minLength(1)),
   sourceId: z.string().check(z.minLength(1)),
@@ -251,6 +255,10 @@ function createPromptLibraryActionSpecs() {
       },
     outputSchema: z.strictObject({ ok: z.literal(true), artifactId: z.string(), revision: z.optional(PromptDocRevisionV1Schema) }),
     inputSchema: PromptDocUpdateInputSchema,
+    projectObservationInput: (input: unknown) => {
+      const projection = PromptDocUpdateInputProjectionSchema.safeParse(input);
+      return projection.success ? projection.data : null;
+    },
     inputHints: {
       title: 'Update prompt document',
       fields: [

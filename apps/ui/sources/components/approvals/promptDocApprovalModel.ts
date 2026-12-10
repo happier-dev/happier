@@ -1,5 +1,5 @@
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { PROMPT_LIBRARY_ACTION_SPECS, PromptDocUpdateInputSchema } from '@happier-dev/protocol/actions/specs/prompts';
+import { PROMPT_LIBRARY_ACTION_SPECS, PromptDocUpdateInputProjectionSchema, PromptDocUpdateInputSchema } from '@happier-dev/protocol/actions/specs/prompts';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { readPromptDocInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 
@@ -26,8 +26,9 @@ export function readPromptDocInstructionWriteFacts(document: InstructionsDocumen
     let latest: ApprovalRequest | null = null;
     let acceptedRevision: InstructionsDocument['revision'] | undefined;
     for (const request of approvals) {
-        const edit = readPromptDocUpdateApproval(request);
-        if (!edit || edit.artifactId !== document.artifactId || !request.createdBy.sessionId) continue;
+        if (request.actionId !== 'prompt_doc.update' || !request.createdBy.sessionId) continue;
+        const subject = PromptDocUpdateInputProjectionSchema.safeParse(request.actionArgs);
+        if (!subject.success || subject.data.artifactId !== document.artifactId) continue;
         if (!latest || request.createdAtMs > latest.createdAtMs) latest = request;
         if (request.status !== 'executed' || request.execution?.ok !== true) continue;
         const receipt = readPromptDocUpdateOutputSchema()?.safeParse(request.execution.result);

@@ -116,6 +116,24 @@ function openRequest(): ApprovalRequestV2 {
   });
 }
 
+describe('prompt document approval settlement', () => {
+  it('retains the document identifier alone and rejects changing it during settlement', () => {
+    const original = openRequest();
+    const actionId = 'prompt_doc.update';
+    const request = ApprovalRequestV2Schema.parse({ ...original, actionId,
+      actionArgs: { artifactId: 'instructions', title: 'Private title', markdown: 'Private edit',
+        expectedRevision: { headerVersion: 1, bodyVersion: 1 }, tags: ['private-tag'] },
+      executionOriginV1: { ...original.executionOriginV1, actionId } });
+    const rejected = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(request),
+      status: 'rejected', updatedAtMs: 2, decision: { kind: 'reject', decidedAtMs: 2 } });
+
+    expect(rejected.actionArgs).toEqual({ artifactId: 'instructions' });
+    expect(decideApprovalRequestTransition(request, rejected)).toEqual({ ok: true, changed: true });
+    expect(decideApprovalRequestTransition(request, { ...rejected, actionArgs: { artifactId: 'other' } }))
+      .toMatchObject({ ok: false, errorCode: 'subject_mismatch' });
+  });
+});
+
 describe('Environment binding person selection approval transition', () => {
   // A Workflow's data-role grant Ask (SEC-WORKFLOW-STEP-AUTHZ-1125, 12:15Z): the choice cannot leave the reviewed selection.
   it('refuses a data-role choice outside the reviewed binding selection', () => {

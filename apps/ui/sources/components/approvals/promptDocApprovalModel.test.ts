@@ -5,7 +5,6 @@ import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/acti
 import { readPromptDocInLibrary, updatePromptDocInLibrary, type PromptLibraryArtifactStore,
   type PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { artifactSavedByFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { projectApprovalRequestForPublicRead } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readPromptDocInstructionWriteFacts, readPromptDocUpdateApproval } from './promptDocApprovalModel';
 
@@ -66,13 +65,14 @@ describe('Instructions accepted provenance and Agent write result', () => {
     expect(f.approval()).toMatchObject({ createdBy: requester, decision: {
       kind: decision, authority: 'present_user', decidingAccountId: 'reviewer', decidedVia: 'voice',
     } });
-    const publicRead = projectApprovalRequestForPublicRead(f.approval());
+    const read = await f.executor.execute('approval.request.get', { artifactId: 'approval-0' },
+      { surface: 'ui', serverId: 'home', authority: 'present_user', runtimeAccountId: 'reviewer' });
+    if (!read.ok) throw new Error(`Expected to read the settled approval: ${read.errorCode}`);
     const outputSchema = getActionSpec('approval.request.get').outputSchema;
     if (!outputSchema) throw new Error('Expected the approval read output schema');
-    const observed = outputSchema.parse({ artifactId: 'approval-0', request: publicRead,
-      queryPlan: { kind: 'approval_artifact_id_lookup', backingStore: 'ArtifactStore', boundedBy: 'approval artifact id', hydratedTranscripts: false } });
+    const observed = outputSchema.parse(read.result);
     expect(observed).toMatchObject({ request: { decision: { kind: decision, decidedVia: 'voice' } } });
-    expect(JSON.stringify(publicRead)).not.toContain('reviewer');
+    expect(JSON.stringify(observed)).not.toContain('reviewer');
     if (decision === 'approve') {
       expect(await f.facts()).toMatchObject({ provenance: {
         changedBy: { kind: 'agent', accountId: 'owner', sessionId: 'bot' },
@@ -80,15 +80,19 @@ describe('Instructions accepted provenance and Agent write result', () => {
       }, agentWriteResult: { status: 'updated' } });
       expect((await f.facts(true)).provenance.approvedBy).toEqual({ kind: 'person', accountId: 'reviewer' });
     } else expect(await f.facts()).toMatchObject({ provenance: {}, agentWriteResult: { status: 'denied' } });
+    expect(f.approval().actionArgs).toEqual({ artifactId: 'doc' });
+    expect(observed).toMatchObject({ request: { actionArgs: { artifactId: 'doc' } } });
+    expect(JSON.stringify(observed)).not.toContain('Accepted');
   });
   it('omits unknown identities despite document timestamps, and retains genuine pending/denied results without changing provenance', async () => {
     const f = fixture();
     expect(await f.facts()).toEqual({ provenance: {}, agentWriteResult: null });
     await f.propose();
     expect(await f.facts()).toMatchObject({ provenance: {}, agentWriteResult: { status: 'pending' } });
+    expect(readPromptDocUpdateApproval(f.approval())).toMatchObject({ markdown: 'Accepted', outcome: { status: 'pending' } });
     expect((await f.decide('reject')).ok).toBe(true);
     expect(await f.facts()).toMatchObject({ provenance: {}, agentWriteResult: { status: 'denied' } });
-    expect(readPromptDocUpdateApproval(f.approval())).toHaveProperty('outcome', { status: 'denied' });
+    expect(readPromptDocUpdateApproval(f.approval())).toBeNull();
     expect(await readPromptDocInLibrary({ store: f.store, artifactId: 'doc' })).toMatchObject({ markdown: 'Previous' });
   });
 
@@ -100,7 +104,7 @@ describe('Instructions accepted provenance and Agent write result', () => {
     expect(await f.facts()).toMatchObject({ provenance: {
       changedBy: { kind: 'agent', accountId: 'owner', sessionId: 'bot' }, approvedBy: { kind: 'person', accountId: 'reviewer' },
     }, agentWriteResult: { status: 'updated' } });
-    expect(readPromptDocUpdateApproval(f.approval())).toHaveProperty('outcome', { status: 'updated' });
+    expect(readPromptDocUpdateApproval(f.approval())).toBeNull();
     await updatePromptDocInLibrary({ store: f.store, savedBy: { kind: 'person', accountId: 'other' },
       request: { artifactId: 'doc', title: 'Instructions', markdown: 'Later independent edit' } });
     expect((await f.facts()).provenance).toEqual({ changedBy: { kind: 'person', accountId: 'other' } });
