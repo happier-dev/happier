@@ -19,7 +19,7 @@ import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/app
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { captureLazyActionAccountContext } from './actionAccountContext';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountActionAdmissionHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -74,7 +74,7 @@ describe('managed native UI Action frontdoor', () => {
             snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
         setRuntimeFetch(async rawUrl => {
             const path = new URL(String(rawUrl)).pathname;
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(path); if (plainAccount) return plainAccount;
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             return Response.json({ error: 'unsupported' }, { status: 404 });
         });
@@ -107,7 +107,7 @@ describe('managed native UI Action frontdoor', () => {
             const path = new URL(String(rawUrl)).pathname;
             const artifact = artifacts.handle(path, init);
             if (artifact) return artifact;
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(path); if (plainAccount) return plainAccount;
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {
                 actionsSettingsV1: { v: 1, actions: { 'action.invoke': { approvalRequiredSurfaces: ['ui'] } } },
             } }, version: 1 });
@@ -179,7 +179,7 @@ describe('managed native UI Action frontdoor', () => {
         let accountReads = 0;
         setRuntimeFetch(async rawUrl => {
             const path = new URL(String(rawUrl)).pathname;
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(path); if (plainAccount) return plainAccount;
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (path === '/v4/connect/qualified/accounts') { accountReads++; return Response.json({ service: { pluginId: 'happier.machine.vercel', localId: ACCOUNT_ID }, accounts: [] }); }
             unexpected.push(path);
@@ -225,7 +225,7 @@ describe('managed native UI Action frontdoor', () => {
             const url = new URL(String(rawUrl));
             const artifact = artifacts.handle(url.pathname, init);
             if (artifact) return artifact;
-            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(url.pathname); if (plainAccount) return plainAccount;
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {
                 actionsSettingsV1: settings,
             } }, version: 1 });
@@ -261,7 +261,7 @@ describe('managed native UI Action frontdoor', () => {
             const url = new URL(String(rawUrl));
             const artifact = artifacts.handle(url.pathname, init);
             if (artifact) return artifact;
-            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(url.pathname); if (plainAccount) return plainAccount;
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {
                 actionsSettingsV1: { v: 1, actions: { 'machines.managed.delete': { approvalRequiredSurfaces: ['ui'] } } },
             } }, version: 1 });
@@ -322,7 +322,7 @@ describe('managed native UI Action frontdoor', () => {
             const url = new URL(String(rawUrl));
             const artifact = artifacts.handle(url.pathname, init);
             if (artifact) return artifact;
-            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(url.pathname); if (plainAccount) return plainAccount;
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {
                 actionsSettingsV1: { v: 1, actions: { 'machines.managed.delete': { approvalRequiredSurfaces: ['ui'] } } },
             } }, version: 1 });
@@ -399,7 +399,7 @@ describe('managed native UI Action frontdoor', () => {
         setRuntimeFetch(async (rawUrl, init) => {
             const url = new URL(String(rawUrl));
             expect(url.origin).toBe(target.serverUrl);
-            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(url.pathname); if (plainAccount) return plainAccount;
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (url.pathname === '/v1/machines' || url.pathname === '/v1/machines/read-batch') return answerMachineRows(url, init, [
                 { ...createPlainMachineRowFixture({ id: 'controller', accountId: 'account-a' }), runnerContentKeyBinding: null },
@@ -430,7 +430,7 @@ describe('managed native UI Action frontdoor', () => {
         const effects: string[] = [];
         setRuntimeFetch(async (rawUrl) => {
             const path = new URL(String(rawUrl)).pathname;
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(path); if (plainAccount) return plainAccount;
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             effects.push(path);
             return Response.json({ error: 'unsupported' }, { status: 404 });
@@ -458,7 +458,7 @@ describe('managed native UI Action frontdoor', () => {
         setRuntimeFetch(async (rawUrl, init) => {
             const url = new URL(String(rawUrl));
             expect(url.origin).toBe(target.serverUrl);
-            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(url.pathname); if (plainAccount) return plainAccount;
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             // This foreign fixture deliberately has no installed-key discovery;
             // refusal must come from that real missing custody, not a mock assertion.
@@ -493,7 +493,7 @@ describe('managed native UI Action frontdoor', () => {
         const effects: string[] = [];
         setRuntimeFetch(async (rawUrl, init) => {
             const url = new URL(String(rawUrl));
-            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(url.pathname); if (plainAccount) return plainAccount;
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (url.pathname === '/v1/machines' || url.pathname === '/v1/machines/read-batch') return answerMachineRows(url, init, [{ id: 'foreign-controller', kind: 'persistent', active: false,
                 installationId: 'foreign-installation', revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null,
@@ -530,7 +530,7 @@ describe('managed native UI Action frontdoor', () => {
             const url = new URL(String(rawUrl));
             expect(url.origin).toBe(target.serverUrl);
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
-            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(url.pathname); if (plainAccount) return plainAccount;
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (url.pathname === '/v1/machines' || url.pathname === '/v1/machines/read-batch') return answerMachineRows(url, init, [{ id: 'controller-a', kind: 'persistent', active: false,
                 installationId: 'installation-a', revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null,
@@ -563,7 +563,7 @@ describe('managed native UI Action frontdoor', () => {
             const url = new URL(String(rawUrl));
             const artifact = artifacts.handle(url.pathname, init);
             if (artifact) return artifact;
-            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(url.pathname); if (plainAccount) return plainAccount;
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {
                 actionsSettingsV1: { v: 1, actions: { 'machines.managed.acquire': { approvalRequiredSurfaces: ['ui'] } } },
             } }, version: 1 });
@@ -700,7 +700,7 @@ describe('managed native UI Action frontdoor', () => {
             expect(url.origin).toBe(target.serverUrl);
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
             paths.push(url.pathname);
-            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(url.pathname); if (plainAccount) return plainAccount;
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (url.pathname === '/v1/artifacts') {
                 // Echo the genuine Artifact request so a local Ask is observable, not a setup failure.
@@ -755,7 +755,7 @@ describe('managed native UI Action frontdoor', () => {
         const effects: string[] = [];
         setRuntimeFetch(async (rawUrl, init) => {
             const url = new URL(String(rawUrl));
-            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(url.pathname); if (plainAccount) return plainAccount;
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (init?.method === 'POST') effects.push(url.pathname);
             return Response.json({ error: 'unsupported' }, { status: 404 });

@@ -19,6 +19,16 @@ import { storage } from '@/sync/domains/state/storage';
 
 // Expo asset resolution is the packaged-media boundary, with real playback through browser Audio.
 vi.mock('expo-asset', () => ({ Asset: { fromModule: (asset: string) => ({ uri: asset }) } }));
+// The bare module specifier resolves to the native player under Vitest; this Action's preview plays through the browser's Audio.
+vi.mock('@/activity/notifications/sounds/notificationSoundAudio', async () =>
+  await vi.importActual('@/activity/notifications/sounds/notificationSoundAudio.web'));
+// Bundled clips are bundler assets: each resolves to its own file name, so Expo's resolver and Audio see a distinct source.
+vi.mock('@/activity/notifications/sounds/notificationSoundLibrary', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/activity/notifications/sounds/notificationSoundLibrary')>();
+  const assets = Object.fromEntries(Object.keys(actual.BUNDLED_NOTIFICATION_SOUND_ASSETS)
+    .map(id => [id, () => `happier_${id}.wav`])) as unknown as typeof actual.BUNDLED_NOTIFICATION_SOUND_ASSETS;
+  return { ...actual, BUNDLED_NOTIFICATION_SOUND_ASSETS: assets };
+});
 
 vi.mock('socket.io-client', async importOriginal =>
   (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));

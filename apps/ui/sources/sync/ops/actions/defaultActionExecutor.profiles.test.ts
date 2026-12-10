@@ -8,10 +8,11 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { holdNativeConfirmation as holdConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { encodeBase64 } from '@/encryption/base64';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -77,6 +78,7 @@ const { ProfileDetailScreen } = await import('@/components/settings/profiles/Pro
 const initialState = getStorage().getState();
 beforeAll(loadSyncSingletonForTests);
 beforeEach(() => { vi.spyOn(Modal, 'confirm').mockResolvedValue(true); });
+
 let disposeConnection: (() => Promise<void>) | undefined;
 afterEach(async () => {
     standardCleanup();
@@ -298,6 +300,8 @@ async function fixture() {
             return Response.json(MachineReadBatchResponseV1Schema.parse({
                 results: demand.machineIds.map(machineId => ({ machineId, status: 'not_found' })) }));
         }
+        // The Account's Action automation index is empty; an unanswered seed reads as an unchecked-automations notice.
+        const automationIndex = createEmptyActionAutomationIndexHttpResponse(target.pathname); if (automationIndex) return automationIndex;
         return Response.json({ error: 'not_found' }, { status: 404 });
     };
     setRuntimeFetch(http);
@@ -535,17 +539,14 @@ describe('UI Profile Action front door', () => {
         let settled = false;
         let failure: unknown;
         let editing: Promise<void> | undefined;
+        const confirmation = holdConfirmation();
         act(() => { editing = hook.getCurrent().update({ kind: 'set_enabled', entryId: originalEntry.id, enabled: false })
             .then(() => { settled = true; }, error => { settled = true; failure = error; }); });
-        await vi.waitFor(() => expect(f.approvalArtifacts.list()).toHaveLength(1));
-        const approval = f.approvalArtifacts.list()[0]!;
-        expect(JSON.parse(f.approvalArtifacts.readPlainBody(approval.id)!)).toMatchObject({
-            actionId: 'launch_profiles.prompt_stack.update', actionArgs: { id: 'editable', expectedRevision: 4,
-                intent: { kind: 'set_enabled', entryId: originalEntry.id, enabled: false } },
-        });
+        await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+        expect(f.approvalArtifacts.list()).toEqual([]);
         expect(settled).toBe(false);
         expect(f.profileMutations).toEqual([]);
-        await decideApprovalAsInbox(f.context.serverId, approval.id, 'approve');
+        confirmation.settle(true);
         await act(async () => { await editing; });
         expect(failure).toBeUndefined();
         expect(settled).toBe(true);
@@ -566,28 +567,25 @@ describe('UI Profile Action front door', () => {
         if (!profile) throw new Error('Fixture Profile unavailable');
         let settled = false;
         let saving: Promise<unknown> | undefined;
+        const confirmation = holdConfirmation();
         act(() => { saving = hook.getCurrent().save({ profile: { ...profile, name: 'Reviewed draft' }, expectedRevision: 4 })
             .then(result => { settled = true; return result; }, error => { settled = true; throw error; }); });
-        // The operation remains pending through durable approval creation, with no row write.
-        await vi.waitFor(() => expect(f.approvalArtifacts.list()).toHaveLength(1));
-        const approval = f.approvalArtifacts.list()[0]!;
-        expect(JSON.parse(f.approvalArtifacts.readPlainBody(approval.id)!)).toMatchObject({ actionId: 'launch_profiles.save',
-            actionArgs: { expectedRevision: 4, profile: { name: 'Reviewed draft' } } });
+        // The operation remains pending through the in-place confirmation, with no row write.
+        await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+        expect(f.approvalArtifacts.list()).toEqual([]);
         expect(settled).toBe(false);
         expect(f.profileMutations).toEqual([]);
-        const pendingNotification = onApprovalPending.mock.calls[0]?.[0];
         if (concurrentEdit) f.advanceProfileRevision();
         const outcome = concurrentEdit ? expect(saving).resolves.toMatchObject({ status: 'conflict', revision: 5 })
             : expect(saving).resolves.toMatchObject({ status: 'updated', revision: 5 });
-        await decideApprovalAsInbox(f.context.serverId, approval.id, 'approve');
+        confirmation.settle(true);
         await act(async () => { await outcome; });
         expect(settled).toBe(true);
         expect(f.profileRows()[0]?.content).toMatchObject({ t: 'plain', v: { definition: { profile: {
             name: concurrentEdit ? 'Editable' : 'Reviewed draft',
         } } } });
         expect(f.profileMutations).toHaveLength(concurrentEdit ? 0 : 1);
-        expect(pendingNotification).toMatchObject({ artifactId: approval.id,
-            scope: { serverId: f.context.serverId, accountId: 'owner' } });
+        expect(onApprovalPending).not.toHaveBeenCalled();
         await hook.unmount();
     });
 
@@ -736,18 +734,19 @@ describe('UI Profile Action front door', () => {
         } finally { await hook.unmount(); confirm.mockRestore(); alert.mockRestore(); }
     });
 
-    it('rejects mounted delete approval without deleting the reviewed Profile', async () => {
+    it('cancels the mounted delete confirmation without deleting the reviewed Profile', async () => {
         const f = await fixture();
         f.setProfile();
         f.requireUiApproval('launch_profiles.delete');
         await f.mountHome();
         const hook = await renderHook(useDeleteAiLaunchProfile);
         let removing: Promise<unknown> | undefined;
+        const confirmation = holdConfirmation();
         act(() => { removing = hook.getCurrent()('editable', 4); });
-        await vi.waitFor(() => expect(f.approvalArtifacts.list()).toHaveLength(1));
-        expect(f.navigation.push).toHaveBeenCalledWith(expect.stringContaining('/inbox/approvals/'));
-        const rejected = expect(removing).rejects.toThrow('approval_rejected');
-        await decideApprovalAsInbox(f.context.serverId, f.approvalArtifacts.list()[0]!.id, 'reject');
+        await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+        expect(f.approvalArtifacts.list()).toEqual([]);
+        const rejected = expect(removing).rejects.toThrow('approval_canceled');
+        confirmation.settle(false);
         await act(async () => { await rejected; });
         expect(f.profileRows()[0]?.revision).toBe(4);
         expect(f.profileMutations).toEqual([]);
@@ -1196,7 +1195,7 @@ describe('UI Profile Action front door', () => {
         expect(nameField()?.props.value).toBe('Awaiting ACK');
         await act(async () => { screen.unmount(); });
     });
-    it('shows the shared approval row on a mounted save and keeps the draft until the approval settles', async () => {
+    it('keeps the mounted save draft until its in-place confirmation settles', async () => {
         const f = await fixture();
         f.setProfile();
         f.requireUiApproval('launch_profiles.save');
@@ -1204,25 +1203,20 @@ describe('UI Profile Action front door', () => {
         const screen = await renderScreen(React.createElement(ProfileDetailScreen, { target: { kind: 'profile', profileId: 'editable' } }));
         const nameField = () => screen.root.findAll(node => node.props.testID === 'profile-slim-name'
             && typeof node.props.onChangeText === 'function')[0];
-        const notice = () => screen.root.findAll(node => node.props.testID === 'settings.profiles.detail.approval'
-            && typeof node.props.onOpenApproval === 'function')[0];
         await act(async () => { nameField()!.props.onChangeText('Reviewed draft'); });
+        const confirmation = holdConfirmation();
         let saving: Promise<unknown> | undefined;
         await act(async () => {
             const save = screen.root.findAll(node => node.props.testID === 'settings.profiles.detail.save'
                 && typeof node.props.onPress === 'function')[0];
             saving = Promise.resolve(save!.props.onPress());
         });
-        await vi.waitFor(() => expect(f.approvalArtifacts.list()).toHaveLength(1));
-        const approval = f.approvalArtifacts.list()[0]!;
-        await vi.waitFor(() => expect(notice()).toBeDefined());
+        await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+        expect(f.approvalArtifacts.list()).toEqual([]);
         expect(nameField()?.props.value).toBe('Reviewed draft');
         expect(f.profileMutations).toEqual([]);
-        await act(async () => { notice()!.props.onOpenApproval(); });
-        expect([...f.navigation.push.mock.calls].flat().map(String).some(href => href.includes(`/inbox/approvals/${approval.id}`))).toBe(true);
-        await decideApprovalAsInbox(f.context.serverId, approval.id, 'approve');
+        confirmation.settle(true);
         await act(async () => { await saving; });
-        expect(notice()).toBeUndefined();
         expect(f.profileRows()[0]?.content).toMatchObject({ t: 'plain', v: { definition: { profile: { name: 'Reviewed draft' } } } });
         await act(async () => { screen.unmount(); });
     });

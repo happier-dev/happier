@@ -80,7 +80,7 @@ it.each([undefined, 'srv_other_home'])('withholds plugin decisions when its repl
     const request = TargetActionApprovalRequestV1Schema.parse({
         v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
         createdBy: { surface: 'agent' }, requestedSurface: 'agent',
-        qualifiedActionId: 'acme.publisher/actions/releases/publish', input: { releaseTag: 'v1' }, secretInputPaths: [],
+        qualifiedActionId: 'acme.publisher/actions/releases/publish', input: { releaseTag: 'v1' }, secretInputPaths: [], inputFields: [{ path: 'releaseTag', title: 'Release tag' }],
         sourceCustody: { kind: 'development', registeredRootId: 'plugin-root' },
         policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Publish release notes',
         replayPlacement: { serverId: 'stack_agent-qa-prs-issues__id_default', machineId: 'machine-exact' },
@@ -99,7 +99,7 @@ it.each(['refused', 'lost', 'settled-success'] as const)('shows the settled plug
     const request = TargetActionApprovalRequestV1Schema.parse({
         v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
         createdBy: { surface: 'cli' }, requestedSurface: 'cli',
-        qualifiedActionId: 'acme.publisher/actions/releases/publish', input: { releaseTag: 'v1' }, secretInputPaths: [],
+        qualifiedActionId: 'acme.publisher/actions/releases/publish', input: { releaseTag: 'v1' }, secretInputPaths: [], inputFields: [{ path: 'releaseTag', title: 'Release tag' }],
         sourceCustody: { kind: 'development', registeredRootId: 'plugin-root' },
         policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Publish release notes',
         replayPlacement: { serverId: 'cli-A', machineId: 'machine-exact' },
@@ -152,7 +152,7 @@ it.each(['approve', 'reject'] as const)('routes plugin %s from the creator profi
     const request = TargetActionApprovalRequestV1Schema.parse({
         v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
         createdBy: { surface }, requestedSurface: surface,
-        qualifiedActionId: 'acme.publisher/actions/releases/publish', input: { releaseTag: 'v1' }, secretInputPaths: [],
+        qualifiedActionId: 'acme.publisher/actions/releases/publish', input: { releaseTag: 'v1' }, secretInputPaths: [], inputFields: [{ path: 'releaseTag', title: 'Release tag' }],
         sourceCustody: { kind: 'development', registeredRootId: 'plugin-root' },
         policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Publish release notes',
         replayPlacement: { serverId: 'cli-A', machineId: 'machine-exact' },
@@ -198,7 +198,7 @@ it.each(['approve', 'reject'] as const)('updates plugin %s routing when the matc
     const request = TargetActionApprovalRequestV1Schema.parse({
         v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
         createdBy: { surface }, requestedSurface: surface,
-        qualifiedActionId: 'acme.publisher/actions/releases/publish', input: { releaseTag: 'v1' }, secretInputPaths: [],
+        qualifiedActionId: 'acme.publisher/actions/releases/publish', input: { releaseTag: 'v1' }, secretInputPaths: [], inputFields: [{ path: 'releaseTag', title: 'Release tag' }],
         sourceCustody: { kind: 'development', registeredRootId: 'plugin-root' },
         policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Publish release notes',
         replayPlacement: { serverId: 'cli-A', machineId: 'machine-exact' },
