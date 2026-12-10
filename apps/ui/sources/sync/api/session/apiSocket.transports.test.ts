@@ -2,6 +2,8 @@ import Constants from 'expo-constants';
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { socketRpcCodec } from '@happier-dev/sync-client';
 import { SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT } from '@happier-dev/protocol/sessions';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
 import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
@@ -229,6 +231,52 @@ describe('apiSocket transports and roles', () => {
         expect(String((rejected as Error | null)?.message ?? '')).not.toContain('Machine encryption not found');
         apiSocket.disconnect();
         await pending;
+    });
+
+    it.each(['hydrated', 'settled-without-key', 'caller-canceled'] as const)('settles a registered reverse Action during %s', async outcome => {
+        const machineId = 'early-reverse-action-machine';
+        const serverId = resolveServerProfileScopeIdForIdentifier(getActiveServerSnapshot().serverId);
+        const secret = new Uint8Array(32).fill(5);
+        const dataKey = new Uint8Array(32).fill(6);
+        const source = await Encryption.create(secret);
+        await source.initializeMachines(new Map([[machineId, dataKey]]));
+        const encryption = await Encryption.create(secret);
+        const cold = createMachineFixture({ id: machineId, storageMode: 'e2ee', availability: { kind: 'available' } });
+        storage.setState({ machines: { [machineId]: cold }, machineListStatusByServerId: { [serverId]: 'loading' } });
+        const { apiSocket, socket, trigger } = await boot(undefined, encryption, serverId);
+        const method = `${machineId}:${RPC_METHODS.UI_ACTION_EXECUTE}`;
+        const request = { v: 1, actionId: 'widgets.area.layout.select', input: { surface: {
+            serverId, accountId: 'self', owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: 'costs' },
+        } }, context: { surface: 'api', authority: 'account_automation' } };
+        const receipt = { v: 1, execution: { ok: true, result: request.input } };
+        const handle = vi.fn(async () => receipt);
+        const dispose = apiSocket.registerMachineScopedRpcHandler(machineId, RPC_METHODS.UI_ACTION_EXECUTE, handle);
+        const content = { mode: 'e2ee' as const, cipher: source.getMachineEncryption(machineId)! };
+        const callId = '0123456789abcdef0123456789abcdef';
+        const requestId = 'early-reverse-action-request';
+        const params = await socketRpcCodec.encodeParams(content, request, { method, callId });
+        const acknowledgement = createDeferred<unknown>();
+        const acknowledge = vi.fn(acknowledgement.resolve);
+        try {
+            expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTER, { method });
+            await act(async () => trigger(SOCKET_RPC_EVENTS.REQUEST, { method, params, requestId }, acknowledge));
+            expect(acknowledge).not.toHaveBeenCalled();
+            expect(handle).not.toHaveBeenCalled();
+            if (outcome === 'caller-canceled') {
+                trigger(SOCKET_RPC_EVENTS.CANCEL, { requestId });
+                expect(await acknowledgement.promise).toMatchObject({ errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+            }
+            if (outcome === 'hydrated') await encryption.initializeMachines(new Map([[machineId, dataKey]]));
+            storage.getState().markMachineListSettled(serverId);
+            const ack = await acknowledgement.promise;
+            if (outcome === 'hydrated') {
+                expect(await socketRpcCodec.decodeResult(content, { ok: true, result: ack }, callId)).toEqual(receipt);
+                expect(handle).toHaveBeenCalledExactlyOnceWith(request, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+            } else {
+                expect(ack).toMatchObject({ errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+                expect(handle).not.toHaveBeenCalled();
+            }
+        } finally { dispose(); }
     });
 
     it('rejects unwrapped live-stream pixels at socket ingress', async () => {

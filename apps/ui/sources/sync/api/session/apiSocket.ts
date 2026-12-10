@@ -2289,12 +2289,26 @@ class ApiSocket {
         const method = typeof request?.method === 'string' ? request.method : '';
         const separatorIndex = method.indexOf(':');
         const machineId = separatorIndex > 0 ? method.slice(0, separatorIndex) : '';
-        const usePlaintextParams =
-            readMachineStorageModeFromLocalState(machineId) === 'plain';
-        const capturedMachine = storage.getState().machines[machineId];
-        const machineEncryption = machineId && !usePlaintextParams
-            ? this.encryption?.getMachineEncryption(machineId) ?? null
-            : null;
+        const handler = this.inboundMachineRpcHandlers.get(method);
+        const config = this.config;
+        let projected = this.captureProjectedMachineContent(machineId);
+        const { capturedEncryption, capturedMachine } = projected;
+        if (handler && machineId && context && config && capturedEncryption
+            && !projected.usePlaintextParams && !projected.machineEncryption) {
+            // Registration can precede the key opening on the first Machine list read.
+            const serverId = resolveServerProfileScopeIdForIdentifier(config.serverId ?? getActiveServerSnapshot().serverId);
+            await awaitMachineListHydration({ machineId, serverId, machine: capturedMachine,
+                encryption: capturedEncryption, signal: context.signal }).catch(error => {
+                if (!context.signal.aborted) throw error;
+            });
+            if (context.signal.aborted || this.config !== config || config.isCurrent?.() === false
+                || this.encryption !== capturedEncryption || this.inboundMachineRpcHandlers.get(method) !== handler
+                || !isSameMachinePublishedKey(capturedMachine, storage.getState().machines[machineId])) {
+                return { error: 'Machine encryption context changed', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+            }
+            projected = this.captureProjectedMachineContent(machineId);
+        }
+        const { usePlaintextParams, machineEncryption, isMachineCurrent } = projected;
         if (!usePlaintextParams && !machineEncryption) {
             // Cannot speak the machine-scoped e2ee envelope — fail closed. The daemon cannot decrypt
             // this non-encrypted body and treats it as an unavailable UI.
@@ -2310,12 +2324,7 @@ class ApiSocket {
         let decryptedParams: unknown;
         try {
             const decoded = await socketRpcCodec.decodeRequestParams(content, request.params, method);
-            const currentMachine = storage.getState().machines[machineId];
-            if (currentMachine?.availability?.kind === 'locked' || (currentMachine?.access && currentMachine.access.accessState !== 'ready')
-                || currentMachine?.dataEncryptionKey !== capturedMachine?.dataEncryptionKey
-                || currentMachine?.keyBasis?.dataEncryptionKey !== capturedMachine?.keyBasis?.dataEncryptionKey
-                || (!usePlaintextParams && this.encryption?.getMachineEncryption(machineId) !== machineEncryption)
-                || (usePlaintextParams && readMachineStorageModeFromLocalState(machineId) !== 'plain')) {
+            if (!isMachineCurrent()) {
                 return await respond({ error: 'Machine encryption context changed', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
             }
             decryptedParams = decoded.params;
@@ -2325,7 +2334,6 @@ class ApiSocket {
                 errorCode: readRpcErrorCode(error) ?? RPC_ERROR_CODES.UPDATE_REQUIRED });
         }
 
-        const handler = this.inboundMachineRpcHandlers.get(method);
         if (!handler) {
             const response = {
                 error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND,
@@ -2339,7 +2347,7 @@ class ApiSocket {
                 const response = { error: 'Invalid RPC params' };
                 return await respond(response);
             }
-            if (this.inboundMachineRpcHandlers.get(method) !== handler) {
+            if (context?.signal.aborted || this.inboundMachineRpcHandlers.get(method) !== handler) {
                 return await respond({ error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
             }
             const accepted: { effect?: () => Promise<void> } = {};
