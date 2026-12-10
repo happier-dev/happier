@@ -18,6 +18,7 @@ describe('Environment Capture binding demand', () => {
         const { environment, content, targetLinks: [link] } = stored.state.environment;
         const ids = ['selected', 'sibling'];
         const native = 'own-server-password';
+        let nativeDatabase = '';
         const resourceIds = [...ids, native];
         const savedSecretRevisions = resourceIds.map(resourceId => ({ resourceId, revision: 1 }));
         const managedBindings = ids.map(targetLinkId => ({ purpose: 'dataRole' as const, targetLinkId, role: 'write' as const,
@@ -25,11 +26,17 @@ describe('Environment Capture binding demand', () => {
         const bindings = [...managedBindings, { purpose: 'dataRole' as const, service: 'database', role: 'write' as const,
             source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(native), resourceRevision: 1 } }];
         const readEnvironment = vi.fn(async () => ({
-            ...stored.state.environment, content: { ...content!, bindings, template: {
+            ...stored.state.environment, content: { ...content!, template: {
                 templateRef: { sourceId: 'catalog', itemId: 'postgres', version: '1', ref: { kind: 'version' as const, version: '1' } },
                 definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` },
-                services: ['database'], data: [{ engine: 'postgres' as const, service: 'database', version: '16' }],
-            } }, savedSecretRevisions,
+                services: ['database'], data: [{ engine: 'postgres' as const, service: 'database', version: '16',
+                    variables: { host: 'DB_HOST', database: 'DB_NAME' } }],
+            }, bindings: [...bindings,
+                { purpose: 'variable' as const, phase: 'runtime' as const, name: 'DB_HOST',
+                    grantRef: '11111111-1111-4111-8111-111111111111', source: { kind: 'value' as const, value: 'db.internal' } },
+                { purpose: 'variable' as const, phase: 'runtime' as const, name: 'DB_NAME',
+                    grantRef: '22222222-2222-4222-8222-222222222222', source: { kind: 'value' as const, value: nativeDatabase } },
+            ] }, savedSecretRevisions,
             targetLinks: ids.map(id => ({ ...link!, targetLink: { ...link!.targetLink, id, role: 'data' as const } })),
         }));
         const host = { ...stored.host, readEnvironment };
@@ -67,9 +74,62 @@ describe('Environment Capture binding demand', () => {
 
                 siblingHost = 'db.internal';
                 await expect(read()).resolves.toEqual([]);
+
+                siblingHost = 'separate.internal';
+                nativeDatabase = 'orders';
+                readEnvironment.mockClear();
+                readMaterials.mockClear();
+                const demand = new Set([subject.target.bindingId]);
+                await expect(readCollectorDatabaseBindings(host, environment.id, signal, demand, endpointKey)).resolves.toEqual([]);
+                expect(readEnvironment).toHaveBeenCalledExactlyOnceWith({ environmentId: environment.id, context: { signal } });
+                expect(readMaterials).toHaveBeenCalledExactlyOnceWith(`${host.serverHttpBaseUrl}/v1/account/saved-secrets/resources/materials`,
+                    expect.objectContaining({ params: { resourceIds: ids } }));
             });
         } finally {
             clearActiveAccountSettingsSnapshot();
+            readMaterials.mockRestore();
+        }
+    });
+
+    it.each([
+        { engine: 'postgresql', literalHost: 'db-alias', literalPort: '6543', declaredPort: 5433, hostname: 'db-alias', port: 6543 },
+        { engine: 'postgresql', literalHost: '', literalPort: '65536', declaredPort: 5433, hostname: 'database', port: 5433 },
+        { engine: 'postgresql', literalHost: '', literalPort: '5e3', declaredPort: undefined, hostname: 'database', port: 5432 },
+        { engine: 'mysql', literalHost: '', literalPort: '', declaredPort: undefined, hostname: 'database', port: 3306 },
+    ] as const)(
+    'resolves the declared native $engine address $hostname:$port without reading writer material', async ({
+        engine, literalHost, literalPort, declaredPort, hostname, port,
+    }) => {
+        const stored = createDeploymentTargetRoleAdmissionFixture();
+        const { environment, content } = stored.state.environment;
+        const runtimeVariables = { DB_HOST: literalHost, DB_PORT: literalPort, DB_NAME: 'orders' };
+        const host = { ...stored.host, readEnvironment: vi.fn(async () => ({
+            ...stored.state.environment,
+            savedSecretRevisions: [{ resourceId: 'native-writer', revision: 1 }],
+            content: { ...content!, bindings: [
+                ...Object.entries(runtimeVariables).map(([name, value], position) => ({ purpose: 'variable' as const, phase: 'runtime' as const,
+                    name, grantRef: `${position}1111111-1111-4111-8111-111111111111`, source: { kind: 'value' as const, value } })),
+                { purpose: 'dataRole' as const, service: 'database', role: 'write' as const,
+                    source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('native-writer'), resourceRevision: 1 } },
+            ], template: {
+                templateRef: { sourceId: 'catalog', itemId: 'postgres', version: '1', ref: { kind: 'version' as const, version: '1' } },
+                definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` },
+                services: ['database'], data: [{ engine: engine === 'postgresql' ? 'postgres' as const : engine, service: 'database', version: '16', port: declaredPort,
+                    variables: { host: 'DB_HOST', port: 'DB_PORT', database: 'DB_NAME' } }],
+            } },
+        })) };
+        const readMaterials = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Native attribution attempted credential access'));
+        try {
+            const signal = new AbortController().signal;
+            const endpoint = { engine, hostname, port, database: 'orders' };
+            const subject = projectAutomationDatabaseFindingSubjectV1(host.serverId, {
+                kind: 'environment_binding', environmentId: environment.id, address: { service: 'database' },
+            });
+            await expect(readCollectorDatabaseBindings(host, environment.id, signal, new Set([subject.target.bindingId]),
+                databaseEndpointKey(endpoint))).resolves.toEqual([{ ...endpoint, subject }]);
+            expect(host.readEnvironment).toHaveBeenCalledExactlyOnceWith({ environmentId: environment.id, context: { signal } });
+            expect(readMaterials).not.toHaveBeenCalled();
+        } finally {
             readMaterials.mockRestore();
         }
     });

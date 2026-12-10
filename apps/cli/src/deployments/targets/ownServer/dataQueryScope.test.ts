@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { resolveOwnServerDataQueryDefinitionForHost } from './dataQueryScope';
+import { acquireOwnServerDataServiceForHost, resolveOwnServerDataQueryDefinitionForHost } from './dataQueryScope';
 import { bootstrapOwnServerReadOnlyDataRoleForHost } from './dataRoleBootstrap';
 import type { OwnServerDataQueryNative } from './dataQueryNative';
 
@@ -47,6 +47,21 @@ describe('self-hosted database query identity', () => {
         draft.bindings = draft.bindings.map(row => row.purpose === 'variable' && row.name === 'DB_NAME'
             ? { ...row, source: { kind: 'value', value: 'next_database' } } : row);
         expect(resolveOwnServerDataQueryDefinitionForHost(draft, 'db', active.bindings)).toMatchObject({ database: 'app' });
+    });
+
+    it('refuses unavailable admitted Environment content before acquiring a native database role', async () => {
+        const opened = createDeploymentEnvironmentDetailV1();
+        const detail = createDeploymentEnvironmentDetailV1({ ...opened, content: null,
+            environment: { ...opened.environment, contentRedacted: true } });
+        const link = detail.targetLinks[0]!.targetLink;
+        const member = { machineId: 'machine-a', installationId: 'installation-a', state: 'active' as const };
+        link.activeDeploymentId = 'serving';
+        link.members = [member];
+        const host = { serverId: 'home', machineId: member.machineId, async readEnvironment() { return detail; },
+            async assertCurrent() {}, async readReceipt() { throw new Error('Unavailable content cannot acquire a native role'); } };
+        await expect(acquireOwnServerDataServiceForHost(host, { environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
+            targetLinkId: link.id, deploymentId: link.activeDeploymentId, machineId: member.machineId, installationId: member.installationId,
+            service: 'database' }, {})).rejects.toMatchObject({ code: 'deployment_content_unavailable' });
     });
 });
 

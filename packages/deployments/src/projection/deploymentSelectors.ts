@@ -5,7 +5,10 @@ type TemplateDatabase = NonNullable<NonNullable<NonNullable<DeploymentEnvironmen
 
 /** The exact literal database name declared in a template's runtime bindings. */
 export function readDeploymentDatabaseRuntimeNameV1(data: TemplateDatabase, bindings: readonly EnvironmentSecretBindingV1[]): string | null {
-    const key = data.variables?.database ?? data.logicalBackup?.database;
+    return readDeploymentRuntimeLiteralVariableV1(bindings, data.variables?.database ?? data.logicalBackup?.database);
+}
+
+export function readDeploymentRuntimeLiteralVariableV1(bindings: readonly EnvironmentSecretBindingV1[], key: string | undefined): string | null {
     const binding = key ? bindings.find(row => row.purpose === 'variable' && row.phase === 'runtime' && row.name === key) : undefined;
     return binding?.purpose === 'variable' && binding.source.kind === 'value' ? binding.source.value || null : null;
 }

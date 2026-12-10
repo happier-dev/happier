@@ -39,7 +39,7 @@ export function resolveOwnServerDataQueryDefinitionForHost(content: DeploymentEn
     const { engine, data } = resolveOwnServerDataServiceDeclarationForHost(content, service);
     const database = readDeploymentDatabaseRuntimeNameV1(data, runtimeBindings);
     if (database === null) return refuse('deployment_invalid');
-    return { engine, database, service, ...(data.port ? { port: data.port } : {}) };
+    return { engine, database, service, ...(data.port ? { port: data.port } : {}), variables: data.variables };
 }
 
 export type OwnServerDataServiceHost = Pick<OwnServerDeploymentTargetHostInput,
@@ -57,6 +57,7 @@ export type OwnServerDataServiceSelector = Readonly<{
 type DataEnvironment = Pick<DeploymentEnvironmentDetailV1, 'environment' | 'content'> & Readonly<{
     targetLinks: readonly Pick<DeploymentEnvironmentDetailV1['targetLinks'][number], 'targetLink'>[];
 }>;
+type OpenedDataEnvironment = DataEnvironment & Readonly<{ content: DeploymentEnvironmentContentV1 }>;
 
 /** Discovery and execution consume the same active deployment identity. */
 export async function readOwnServerDataServiceDeploymentForHost(host: OwnServerDataServiceHost,
@@ -92,10 +93,12 @@ export async function acquireOwnServerDataServiceForHost(host: OwnServerDataServ
  * Native labels and neighboring services never supply authority. */
 export async function acquireOwnServerMountedDataServiceForHost<Prepared>(host: OwnServerDataServiceHost,
     selector: Omit<OwnServerDataServiceSelector, 'role'>, context: ActionExecutorContext,
-    preparedEnvironment: DataEnvironment | undefined, prepare: (environment: DataEnvironment) => Prepared) {
-    const environment = preparedEnvironment ?? await host.readEnvironment({ environmentId: selector.environmentId,
+    preparedEnvironment: DataEnvironment | undefined, prepare: (environment: OpenedDataEnvironment) => Prepared) {
+    const admitted = preparedEnvironment ?? await host.readEnvironment({ environmentId: selector.environmentId,
         targetLinkId: selector.targetLinkId, context });
-    if (environment.environment.revision !== selector.expectedRevision) return refuse('target_mismatch');
+    if (admitted.environment.revision !== selector.expectedRevision) return refuse('target_mismatch');
+    if (!admitted.content) return refuse('deployment_content_unavailable');
+    const environment = { ...admitted, content: admitted.content };
     const { basis } = await readOwnServerDataServiceDeploymentForHost(host, selector, context, environment);
     if (!basis.services.includes(selector.service)) return refuse('target_mismatch');
     const definition = resolveOwnServerDataQueryDefinitionForHost(environment.content, selector.service, basis.bindings);
