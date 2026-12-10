@@ -3133,6 +3133,8 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     sessionId,
                     hint: { lastMessageSeq: committed.message.seq, lastMessageId: committed.message.id },
                     memoryLocalityChanged: false,
+                    // Pending admission publishes the committed message to each Session audience.
+                    sessionAudienceReceivesUpdate: true,
                 })
                 : [];
             return {

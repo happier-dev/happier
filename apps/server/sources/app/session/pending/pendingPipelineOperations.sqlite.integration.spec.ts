@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { readSessionMemoryPushedFactsV1 } from '@happier-dev/protocol/changes';
 import { db } from '@/storage/db';
@@ -9,6 +9,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
+import { eventRouter } from '@/app/events/eventRouter';
 import { publishSessionTurnMutationUpdate } from '@/app/session/turns/publishSessionTurnMutationUpdate';
 import { readSessionDetail } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { evaluateAccountStoredContentCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
@@ -146,7 +147,7 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         expect(count(accepted.operations, pendingRowRead)).toBe(2);
     });
 
-    it('keeps the Memory locality proof through Pending admission and terminal delivery', async () => {
+    it('publishes the locality and Session audience for Pending admission and terminal delivery', async () => {
         const { owner, machine, session } = await placedSession();
         const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'prompt' } } } as const;
         const localId = randomUUID();
@@ -164,18 +165,29 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
             accountId_kind_entityId: { accountId: owner.id, kind: 'session', entityId: session.id },
         } });
         const beforeSettlement = await readChange();
-        expect(await settlePendingInputAdmission({ ...context, localId, publisherAuthority,
-            decision: { kind: 'admit', finalContent: content } })).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
-        const settlement = await readChange();
-        expect(await resolveAcceptedPendingDelivery({ ...context, localId, publisherAuthority })).toMatchObject({ ok: true, didResolve: true });
-        const delivered = await readChange();
-        expect([
-            readSessionMemoryPushedFactsV1(settlement, beforeSettlement.cursor),
-            readSessionMemoryPushedFactsV1(delivered, settlement.cursor),
-        ]).toMatchObject([
-            { transcriptSeq: 1, localityUnchanged: true },
-            { transcriptSeq: 1, localityUnchanged: true },
-        ]);
+        const publish = vi.spyOn(eventRouter, 'emitUpdate');
+        try {
+            expect(await settlePendingInputAdmission({ ...context, localId, publisherAuthority,
+                decision: { kind: 'admit', finalContent: content } })).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+            const settlement = await readChange();
+            expect(await resolveAcceptedPendingDelivery({ ...context, localId, publisherAuthority })).toMatchObject({ ok: true, didResolve: true });
+            const delivered = await readChange();
+            expect([
+                readSessionMemoryPushedFactsV1(settlement, beforeSettlement.cursor),
+                readSessionMemoryPushedFactsV1(delivered, settlement.cursor),
+            ]).toMatchObject([
+                { transcriptSeq: 1, localityUnchanged: true },
+                { transcriptSeq: 1, localityUnchanged: true },
+            ]);
+            const wakes = publish.mock.calls.flatMap(([event]) => event.userId === owner.id && event.payload.body.t === 'account-change'
+                && event.payload.body.entityIds?.includes(session.id) ? [event.payload.body] : []);
+            expect(wakes).toMatchObject([
+                { rowFactsPushedSessionId: session.id },
+                { rowFactsPushedSessionId: session.id },
+            ]);
+        } finally {
+            publish.mockRestore();
+        }
     });
 
     it('reads the Session runner snapshot without viewer or launch facts', async () => {
