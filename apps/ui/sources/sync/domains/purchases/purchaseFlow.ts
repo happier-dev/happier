@@ -13,7 +13,7 @@ import {
     postSupporterLookup,
     putAccountSupporter,
 } from '@/sync/api/account/apiAccountPlan';
-import { getAccountPlanEntry, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
+import { getAccountPlanEntry, readCurrentAccountPlan, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
@@ -199,12 +199,11 @@ export async function openPlanCheckout(params: Readonly<{
     if (!price || !store) return 'unavailable';
     const scope = storeScope(params.accountId);
     if (!scope) return 'unavailable';
-    // The store sells outside the Home's checkout admission, so a new purchase reads the plan's availability first (plan B).
-    await refreshAccountPlan();
-    if (!scope.shouldContinue()) return 'unavailable';
-    if (getAccountPlanEntry().data?.offers?.plans.find((offered) => offered.id === params.plan.id)?.full === true) {
-        return 'plan_capacity_reached';
-    }
+    // The store sells outside the Home's checkout admission, so a new purchase needs this press's own successful read
+    // of the plan's availability (plan B); a failed read or a plan no longer offered stops before the store.
+    const offered = (await readCurrentAccountPlan())?.offers?.plans.find((candidate) => candidate.id === params.plan.id);
+    if (!scope.shouldContinue() || !offered) return 'unavailable';
+    if (offered.full === true) return 'plan_capacity_reached';
     const productId = readPlanStoreProductId(price, store);
     if (params.interval === 'month') {
         try {

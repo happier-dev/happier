@@ -46,6 +46,8 @@ describe('purchaseFlow', () => {
     let supporterRecord: unknown = null;
     let billingReference: 'account' | 'supporter_code' | undefined;
     let plans: PlanDefinitionV1[];
+    /** The Account plan read's HTTP status: a Home that fails the read answers 503. */
+    let planStatus: number;
     let checkout: () => Response;
     let portal: () => Response;
     let referral: () => Response | Promise<Response>;
@@ -57,6 +59,7 @@ describe('purchaseFlow', () => {
         supporterRecord = null;
         billingReference = undefined;
         plans = [];
+        planStatus = 200;
         checkout = () => Response.json({ url: 'https://polar.sh/checkout/session-1' });
         referral = () => Response.json({ kind: 'none' });
         portal = () => Response.json({ error: 'billing_customer_missing' }, { status: 404 });
@@ -77,6 +80,7 @@ describe('purchaseFlow', () => {
             if (url.endsWith('/v1/billing/portal')) return portal();
             if (url.endsWith('/v1/supporter/github/start')) return Response.json({ url: 'https://github.com/login/oauth/authorize?state=x' });
             if (url.endsWith('/v1/account/plan')) {
+                if (planStatus !== 200) return Response.json({ error: 'unavailable' }, { status: planStatus });
                 return new Response(JSON.stringify({
                     ...planBody,
                     offers: { baseLimits: null, graceDays: 0, plans, teams: null, supporter: null, portalUrl: null, billingReference },
@@ -183,6 +187,18 @@ describe('purchaseFlow', () => {
             const previousReferralRequests = calls.filter(call => call.url.endsWith('/v1/billing/referral-offer')).length;
             plans = [{ ...plan, full: true }];
             await expect(openPlanCheckout({ plan: configuredPlan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('plan_capacity_reached');
+            expect(calls.filter(call => call.url.endsWith('/v1/billing/referral-offer'))).toHaveLength(previousReferralRequests);
+            expect(storeSdk.purchaseSubscriptionOption).toHaveBeenCalledTimes(1);
+
+            // Availability must come from this press's own successful read: a failed read over earlier
+            // available data, or a plan the Home no longer offers, never reaches the store.
+            plans = [plan];
+            await refreshAccountPlan();
+            planStatus = 503;
+            await expect(openPlanCheckout({ plan: configuredPlan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('unavailable');
+            planStatus = 200;
+            plans = [];
+            await expect(openPlanCheckout({ plan: configuredPlan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('unavailable');
             expect(calls.filter(call => call.url.endsWith('/v1/billing/referral-offer'))).toHaveLength(previousReferralRequests);
             expect(storeSdk.purchaseSubscriptionOption).toHaveBeenCalledTimes(1);
         } finally {

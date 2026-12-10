@@ -139,6 +139,17 @@ export function refreshAccountPlan(): Promise<void> {
     return load(activeServerId());
 }
 
+/**
+ * A read that must reflect the Home now (a new store purchase checks the plan's availability): the plan only when
+ * this read succeeded, never the last-known data a failed or unavailable read keeps on screen.
+ */
+export async function readCurrentAccountPlan(): Promise<AccountPlanResponseV1 | null> {
+    const serverId = activeServerId();
+    await load(serverId);
+    const entry = entries.get(serverId) ?? IDLE_ENTRY;
+    return entry.status === 'ready' ? entry.data : null;
+}
+
 /** A successful reset can carry the Home's quota projection read after the grant committed. */
 export async function publishAccountPlanAfterReset(account: ActiveServerAccountScopeLifetime,
     quota: AccountPlanQuotaV1 | undefined): Promise<void> {
