@@ -3,6 +3,7 @@ import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
 
 /** Read only complete suggestion fences, excluding fences nested in ordinary code blocks. */
 function replacements(body: string): readonly string[] {
+  if (!body.includes('suggestion')) return [];
   const result: string[] = [];
   let fence: { marker: string; size: number; indent: number; suggestion: boolean; lines: string[] } | undefined;
   for (const line of body.replace(/\r\n/g, '\n').split('\n')) {
@@ -31,6 +32,8 @@ export function projectGithubSuggestions(raw: Readonly<Record<string, unknown>>,
   const startLine = raw.originalStartLine ?? raw.originalLine;
   if (typeof startLine !== 'number' || !Number.isSafeInteger(startLine) || startLine < 1
     || !Number.isSafeInteger(raw.originalLine) || raw.originalLine < startLine) return [];
+  const suggestionBodies = replacements(raw.body);
+  if (suggestionBodies.length === 0) return [];
   const originalCommit = raw.originalCommit;
   const commitOid = originalCommit !== null && typeof originalCommit === 'object' && 'oid' in originalCommit
     ? originalCommit.oid : undefined;
@@ -44,7 +47,7 @@ export function projectGithubSuggestions(raw: Readonly<Record<string, unknown>>,
     }
   }
   if (originalLines.length !== raw.originalLine - startLine + 1) return [];
-  return replacements(raw.body).flatMap(replacement => {
+  return suggestionBodies.flatMap(replacement => {
     const parsed = ScmSuggestionV1Schema.safeParse({ path: raw.path, commitOid, startLine,
       endLine: raw.originalLine, originalLines, replacement, outdated: raw.outdated });
     return parsed.success ? [parsed.data] : [];

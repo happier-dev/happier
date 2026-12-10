@@ -1,5 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as diffHunks from '@happier-dev/protocol/diff/hunks';
 import { projectGithubSuggestions } from './suggestions.js';
+
+vi.mock('@happier-dev/protocol/diff/hunks', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@happier-dev/protocol/diff/hunks')>();
+  return {
+    ...actual,
+    parseUnifiedDiffHunks: vi.fn(actual.parseUnifiedDiffHunks),
+  };
+});
+
+beforeEach(() => {
+  vi.mocked(diffHunks.parseUnifiedDiffHunks).mockClear();
+});
 
 const comment = {
   path: 'file.ts', originalLine: 2, originalStartLine: null, outdated: false,
@@ -33,5 +46,28 @@ describe('GitHub suggestion snapshots', () => {
   });
   it('does not reinterpret a left-side review range as checkout lines', () => {
     expect(projectGithubSuggestions(comment, 'LEFT')).toEqual([]);
+  });
+  it('skips parseUnifiedDiffHunks completely for non-suggestion PR review comments', () => {
+    const parseSpy = vi.mocked(diffHunks.parseUnifiedDiffHunks);
+    parseSpy.mockClear();
+
+    const nonSuggestionBodies = [
+      'Looks good to me!',
+      'Can we rename this variable for clarity?',
+      '```ts\nconst x = 1;\n```',
+      '````text\n```suggestion\nexample\n```\n````',
+      '```suggestion\nunfinished',
+    ];
+    for (let i = 0; i < 4; i += 1) {
+      for (const body of nonSuggestionBodies) {
+        expect(projectGithubSuggestions({ ...comment, body }, 'RIGHT')).toEqual([]);
+      }
+    }
+    expect(parseSpy).toHaveBeenCalledTimes(0);
+
+    expect(projectGithubSuggestions(comment, 'RIGHT')).toMatchObject([
+      { originalLines: ['original'], replacement: 'replacement' },
+    ]);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
   });
 });
