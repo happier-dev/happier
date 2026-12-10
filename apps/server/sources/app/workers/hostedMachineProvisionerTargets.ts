@@ -1,10 +1,9 @@
 import { z } from 'zod';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isJsonObject, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
-import { hostedMachineProviderImports } from './hostedMachineProviderImports';
+import { hostedMachineProviderImports, type HostedMachineProviderModule } from './hostedMachineProviderImports';
 
 const localKey = z.string().regex(/^[a-z0-9][a-z0-9._-]*$/);
 const targetSchema = z.strictObject({
@@ -20,14 +19,9 @@ const providerMetadataSchema = z.object({
 type TargetDeclaration = z.infer<typeof targetSchema>;
 type Provider = Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'];
 type NetworkPolicy = Readonly<{ allowedOrigins: string[]; allowedHttpsHostSuffixes: string[]; allowedMethods: string[] }>;
-type ProviderModule = Readonly<{
-    PLUGIN: Provider;
-    ACCOUNT_ID: string;
-    connectedAccountRuntime: Pick<ConnectedAccountRuntime, 'materialize'>;
-}>;
 type HostedMachineProvisionerTarget = TargetDeclaration & Readonly<{
     localId: string;
-    load: () => Promise<ProviderModule>;
+    load: () => Promise<HostedMachineProviderModule>;
 }>;
 
 function unavailable(): never { throw new PluginError({ code: 'provider_unavailable' }); }
@@ -46,7 +40,7 @@ function readBundledTargets(): Record<string, HostedMachineProvisionerTarget> {
                 ...declaration, localId,
                 async load() {
                     try {
-                        const { PLUGIN, ACCOUNT_ID, connectedAccountRuntime }: Pick<ProviderModule, 'PLUGIN'> & Partial<ProviderModule> = await load();
+                        const { PLUGIN, ACCOUNT_ID, connectedAccountRuntime } = await load();
                         if (PLUGIN.manifest.id === pluginId
                             && PLUGIN.manifest.contributes.machineProvisioners?.some(item => item.id === localId)
                             && typeof ACCOUNT_ID === 'string'
@@ -97,7 +91,7 @@ export function readHostedMachineNetworkPolicy(target: HostedMachineProvisionerT
 /** Adapts the admitted Saved Secret to the provider's ordinary account materializer. */
 export function createHostedMachineMaterializer(
     target: HostedMachineProvisionerTarget,
-    provider: ProviderModule,
+    provider: HostedMachineProviderModule,
     secret: string,
     context: PluginInvocationContext,
     savedSecret: Readonly<{ resourceId: string; resourceRevision: number }>,
