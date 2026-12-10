@@ -59,15 +59,12 @@ const report = { status: 'prepared', projectRoot: '/project', packageName: publi
     publication, archiveIntegrity: 'sha256-reviewed', npmIntegrity: 'sha512-reviewed', archiveSizeBytes: 20,
     files: [{ path: 'package.json', sizeBytes: 20 }], diagnostics: [] };
 let serverId: string;
-async function activateAccount() {
+async function activateAccount(scope = { serverId, accountId: 'publisher-owner' }) {
     homes.answer(serverId, '/v1/auth/ping', { body: { success: true } });
     const credentials = await TokenStorage.getCredentialsForServerUrl('https://publisher.test');
     if (!credentials) throw new Error('Expected signed-in publisher Home');
     await restoreConnectionToActiveServer(credentials);
-    const account = await resolveServerCredentialAccountScope(serverId);
-    if (account.kind !== 'bound') throw new Error('Expected the signed-in publisher Account');
-    getStorage().getState().activateProfileScope(account.scope);
-    return account.scope;
+    getStorage().getState().activateProfileScope(scope);
 }
 const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
 function answer(actionId: typeof ids[number], result: unknown) {
@@ -370,7 +367,9 @@ describe('mounted plugin publisher', () => {
         expect(submitted.input).not.toHaveProperty('github.source');
     });
     it('renders a source-preserving scaffold handoff and keeps publication disabled for an unprepared source', async () => {
-        const scope = await activateAccount();
+        const account = await resolveServerCredentialAccountScope(serverId);
+        if (account.kind !== 'bound') throw new Error('Expected the signed-in publisher Account');
+        await activateAccount(account.scope);
         const actionId = 'plugins.dev.publication.inspect';
         const receipts = answer(actionId, { status: 'failed', diagnostics: [{ code: 'publication_scaffold_required', message: 'Source needs a package' }],
             scaffold: { sourceRootPath: '/plugins/source.ts', sessionDirectory: '/plugins' } });
@@ -392,7 +391,7 @@ describe('mounted plugin publisher', () => {
         await vi.waitFor(() => expect(push).toHaveBeenCalled());
         const navigation = push.mock.calls.at(-1)?.[0] as { pathname: string; params: { draftId: string } };
         expect(navigation.pathname).toBe('/new');
-        const draft = readNewSessionDraftFromRepository({ scope, draftId: navigation.params.draftId });
+        const draft = readNewSessionDraftFromRepository({ scope: account.scope, draftId: navigation.params.draftId });
         expect(draft).toMatchObject({ input: expect.stringContaining('/plugins/source.ts'), selectedPath: '/plugins',
             executionTarget: { kind: 'machine', target: { machineId: 'publisher-machine' } } });
         if (draft?.executionTarget?.kind !== 'machine') throw new Error('Expected the scaffold draft to name a Machine');
