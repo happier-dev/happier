@@ -142,14 +142,15 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
             collectionGetCalls += 1;
             return associations.has(id) ? { revision: 1, value: associations.get(id) } : null;
         },
-        async query(request: { limit?: number; cursor?: string }) {
+        async query(request: { order: 'asc' | 'desc'; limit?: number; cursor?: string }) {
             collectionQueryCalls += 1;
             const entries = [...associations.values()].map(value => ({ revision: 1, value }));
+            if (request.order === 'desc') entries.reverse();
             const offset = request.cursor ? Number(request.cursor) : 0;
             const limit = request.limit ?? entries.length;
             const slice = entries.slice(offset, offset + limit);
             const nextOffset = offset + slice.length;
-            return { items: slice, ...(nextOffset < entries.length ? { nextCursor: String(nextOffset) } : {}) };
+            return { rows: slice, ...(nextOffset < entries.length ? { nextCursor: String(nextOffset) } : {}) };
         },
         async put(value: { id: string; workArtifactId: string }) { associations.set(value.id, value); return { revision: 1 }; },
     }) } } as unknown as import('@happier-dev/plugin-sdk/storage').StorageService;

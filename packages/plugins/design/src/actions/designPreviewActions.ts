@@ -64,10 +64,11 @@ export const designPreviewActions = {
             do {
                 const page = await sources.query({
                     index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1,
+                    order: 'desc',
                     limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
                     ...(sourceCursor ? { cursor: sourceCursor } : {}),
                 }, { signal });
-                for (const row of page.items) {
+                for (const row of page.rows) {
                     if (row.value.workArtifactId === ref.artifactId) matchingIds.add(row.value.id);
                 }
                 sourceCursor = page.nextCursor;
