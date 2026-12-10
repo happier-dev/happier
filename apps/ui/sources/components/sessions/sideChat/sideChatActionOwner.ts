@@ -1,6 +1,7 @@
 import { AppShellActionInputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { SIDE_CHAT_ACTION_IDS, type SideChatActionId } from '@happier-dev/protocol/actions/sideChatActionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -14,7 +15,7 @@ type MountedSideChatOwner = Readonly<{
     presentation: SideChatPresentation;
     isWindowPresented: (chat: SideChat) => boolean;
     open: (target: SessionAddress, recordRef?: undefined, isCurrent?: () => boolean) => Promise<SideChatOpenResult>;
-    openDraft?: (prompt?: string) => boolean;
+    openDraft?: (options: Readonly<{ draftId: string; prompt?: string }>) => boolean;
     close: (sessionId: string) => void;
 }>;
 
@@ -47,7 +48,10 @@ export function invokeSideChatAction(actionId: SideChatActionId, input: unknown,
         const parsed = AppShellActionInputSchemas[SIDE_CHAT_ACTION_IDS.open].parse(input);
         if ('fresh' in parsed) {
             if (!owner.openDraft) return { status: 'unavailable' as const, reason: 'side_chat_draft_unavailable' };
-            return owner.openDraft(parsed.prompt)
+            return owner.openDraft({
+                draftId: randomUUID(),
+                ...(parsed.prompt !== undefined ? { prompt: parsed.prompt } : {}),
+            })
                 ? { status: 'applied' as const }
                 : { status: 'unavailable' as const, reason: 'side_chat_scope_retired' };
         }

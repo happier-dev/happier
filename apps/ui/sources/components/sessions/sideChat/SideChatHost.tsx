@@ -354,8 +354,13 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const showExpandedDock = !activeDraft;
     const isWindowPresented = useEventCallback((chat: SideChat) =>
         showWindows && !phoneSwitcherOpen && (showExpandedDock || chat.placement !== 'docked' || chat.collapsed));
-    const openActionDraft = React.useCallback((prompt?: string) => (
-        lifetime ? openDraft(lifetime.scope, { params: prompt ? { prompt } : {} }) : false
+    const openActionDraft = React.useCallback((options: Readonly<{ draftId: string; prompt?: string }>) => (
+        lifetime ? openDraft(lifetime.scope, {
+            params: {
+                draftId: options.draftId,
+                ...(options.prompt ? { prompt: options.prompt } : {}),
+            },
+        }) : false
     ), [lifetime, openDraft]);
     React.useLayoutEffect(() => lifetime && presentation
         ? registerSideChatActionOwner({ lifetime, presentation, open, openDraft: openActionDraft, close, isWindowPresented }) : undefined,

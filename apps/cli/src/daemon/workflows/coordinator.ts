@@ -2712,6 +2712,7 @@ async function executeCodeBlock(
       }
     };
     if (pendingPreSpawnApproval?.success && admitted.execution?.kind === 'action') {
+      const pendingApprovalRequestId = admitted.execution.actionRequestId;
       if (admitted.lifecycle !== 'waiting_for_approval') {
         admitted = await context.deps.store.commitFact({
           key: admitted.key,
@@ -2719,7 +2720,7 @@ async function executeCodeBlock(
           reason: 'approval_required',
         });
       }
-      await awaitCodeApproval(pendingPreSpawnApproval.data, admitted.execution.actionRequestId);
+      await awaitCodeApproval(pendingPreSpawnApproval.data, pendingApprovalRequestId);
     } else {
       const codeApprovalInput = { command: `happier-workflow-code:${block.id}` };
       const prepared = await context.holds.track(() =>
