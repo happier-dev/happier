@@ -1768,6 +1768,10 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     accountEncryptionMode: z.optional(AccountEncryptionModeSchema),
     requesterOperationRead: z.optional(z.literal(true)),
     telemetryCollectorCodec: z.optional(z.literal(true)),
+    /** The signed receiving installation has Restricted custody. */
+    restrictedTarget: z.optional(z.literal(true)),
+    /** Home admitted a foreign E2EE birth on this exact Restricted installation. */
+    restrictedSessionSpawnCodec: z.optional(z.literal(true)),
     /** Home-issued lineage for the exact collector read of an admitted scoped Usage root. */
     usageCollectorParent: z.optional(z.strictObject({
       requestId: ExternalActionRequestIdV1Schema,
@@ -1814,6 +1818,15 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionAccountServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionTerminalServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
 ]).check(z.superRefine((value, context) => {
+  if (value.restrictedSessionSpawnCodec && (!('authentication' in value) || value.authentication.kind !== 'account'
+    || value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || value.accountEncryptionMode !== 'e2ee'
+    || value.accountId === value.custodianAccountId || value.target.kind !== 'machine'
+    || value.target.machineId !== value.machineId || value.sessionActionOrigin || value.sessionActionSource
+    || value.workflowActionOrigin || value.managedAdmission || value.managedContinuation
+    || value.sessionPresetAcquisition || value.nativeCredentialSpawnChild || value.handoffAdmission
+    || value.handoffContinuation || value.handoffPreflight)) {
+    context.addIssue({ code: 'custom', path: ['restrictedSessionSpawnCodec'], message: 'Restricted birth requires an exact foreign E2EE Account spawn' });
+  }
   if (value.teamCredentialResourceId !== undefined && value.actionId !== CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1) {
     context.addIssue({ code: 'custom', path: ['teamCredentialResourceId'], message: 'A share selector binds only a quota read' });
   }

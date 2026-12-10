@@ -5,6 +5,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema,
     WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSeedRoutingV1Schema,
     isSignedWorkspaceSyncHandoffReleaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, isWorkspaceSyncSourceWriterTargetMethodV1, readWorkspaceSyncTargetMethodV1 } from '@happier-dev/protocol/socketRpc';
@@ -18,7 +19,7 @@ import { verifyWorkspaceSyncHandoffSourceAuthorization, readCurrentWorkspaceSync
     prefetchWorkspaceSyncMachines } from '@/app/auth/externalActionExecutionAuthorization';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { buildMachineAdmissionFactsSelect, resolveMachineAdmission, resolveMachineAdmissionFromFactsInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
+import { buildMachineAdmissionFactsSelect, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission, resolveMachineAdmissionFromFactsInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
 import { hasCurrentMachineWorkspaceSyncStorageInTx, readMachineDevcontainerWorkspaceSyncRouteInTx } from '@/app/machines/managed/managedRows';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol';
@@ -33,6 +34,7 @@ import type { Fastify } from '../../types';
 
 const DESTINATION_MACHINE_VERIFY_SELECT = {
     id: true,
+    accessClass: true,
     installationId: true,
     installationPublicKey: true,
     revokedAt: true,
@@ -243,6 +245,15 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
             if (!destination?.installationId || !destination.installationPublicKey
                 || destination.installationId !== admitted.route.parentInstallationId
                 || classifyMachineAvailabilityState(destination) !== 'available') return reply.code(403).send({ error: 'access_denied' });
+            if (method.endsWith(`:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN}`)) {
+                const accessClass = await inReadSnapshot(tx => resolveEffectiveMachineAccessClassInTx(tx, {
+                    machineId: destination.id, actorAccountId: admitted.verified.binding.accountId,
+                }));
+                const refusal = readRestrictedRequesterAccountRefusalV1({
+                    restrictedTarget: destination.accessClass === 'restricted' || accessClass === 'restricted' ? true : undefined,
+                }, 'account_credentials');
+                if (refusal) return reply.code(409).send(refusal);
+            }
             const receivingMachineAdmission = await resolveReceivingMachineRpcAdmission({
                 actorAccountId: admitted.verified.binding.accountId, rpcMethod: method.slice(method.indexOf(':') + 1),
                 receiver: { machineId: destination.id, installationId: destination.installationId },

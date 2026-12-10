@@ -62,7 +62,7 @@ const restrictedBirthFields = new Set(["tag", "metadataLayoutVersion", "sharedMe
 /** Admit one exact foreign spawn relay, its native birth, and the newly born Session's first reads. */
 export async function admitRestrictedMachineActionRoute(
     installation: VerifiedRequestPrincipal | undefined,
-    action: Pick<VerifiedExternalActionExecutionRequest, "binding" | "restrictedMachineSpawn" | "admittedRootRelay"
+    action: Pick<VerifiedExternalActionExecutionRequest, "binding" | "restrictedMachineSpawn" | "restrictedMachineSpawnPhysical" | "admittedRootRelay"
         | "boundMachineSigned" | "currentnessResponse" | "effectActionId" | "target">,
     request: AuthenticatedRouteRequest,
     sessionRoute: RestrictedMachineSessionRoute | undefined,
@@ -74,12 +74,16 @@ export async function admitRestrictedMachineActionRoute(
         && action.target.kind === "machine" && action.target.machineId === binding.machineId;
     // The executing daemon's exact root verification returns status only.
     if (!installation && action.currentnessResponse && exactMachineEffect) return true;
-    const scope = installation?.restrictedMachine;
-    if (!installation || !scope || installation.signIn?.machineId !== scope.machineId
-        || installation.accountId !== binding.custodianAccountId || scope.homeId !== binding.serverIdentityId
-        || scope.machineId !== binding.machineId || scope.installationId !== binding.installationId) return false;
+    const { machineId, installationId } = binding;
+    if (action.restrictedMachineSpawnPhysical) {
+        const scope = installation?.restrictedMachine;
+        if (!installation || !scope || installation.signIn?.machineId !== machineId
+            || installation.accountId !== binding.custodianAccountId || scope.homeId !== binding.serverIdentityId
+            || scope.machineId !== machineId || scope.installationId !== installationId) return false;
+    } else if (installation && (installation.kind !== "terminal" || installation.signIn?.machineId !== machineId
+        || installation.accountId !== binding.custodianAccountId)) return false;
     if (action.admittedRootRelay === true) return true;
-    if (!sessionRoute || !exactMachineEffect || binding.target.kind !== "machine" || binding.target.machineId !== scope.machineId
+    if (!sessionRoute || !exactMachineEffect || binding.target.kind !== "machine" || binding.target.machineId !== machineId
         || binding.sessionActionOrigin || binding.workflowActionOrigin || binding.handoffContinuation || binding.managedContinuation) return false;
 
     const tag = deriveRestrictedSpawnSessionCreationTagV1(binding);
@@ -93,7 +97,7 @@ export async function admitRestrictedMachineActionRoute(
             || body.workDepth !== undefined && body.workDepth !== 0
             || request.headers?.[SESSION_BIRTH_PROJECT_HEADER_V1] !== undefined
             || request.headers?.[MANAGED_SESSION_BIRTH_HEADER_V1] !== undefined
-            || launchHeader !== undefined && (launch?.machineId !== scope.machineId || launch?.installationId !== scope.installationId)) return false;
+            || launchHeader !== undefined && (launch?.machineId !== machineId || launch?.installationId !== installationId)) return false;
         return { kind: "birth" };
     }
 
@@ -103,16 +107,16 @@ export async function admitRestrictedMachineActionRoute(
     if (typeof sessionId !== "string") return false;
     const encodedSessionId = encodeURIComponent(sessionId);
     if (sessionRoute === "envelope") {
-        if (request.body !== undefined || params.machineId !== scope.machineId
-            || request.url !== `/v1/access-keys/${encodedSessionId}/${encodeURIComponent(scope.machineId)}`) return false;
+        if (request.body !== undefined || params.machineId !== machineId
+            || request.url !== `/v1/access-keys/${encodedSessionId}/${encodeURIComponent(machineId)}`) return false;
     } else if (request.url !== `/v1/sessions/${encodedSessionId}/machine-secret-grants`
-        || body?.operation !== "read" || body.sessionId !== sessionId || body.machineId !== scope.machineId
-        || body.installationId !== scope.installationId) return false;
+        || body?.operation !== "read" || body.sessionId !== sessionId || body.machineId !== machineId
+        || body.installationId !== installationId) return false;
 
     const session = await db.session.findFirst({ where: { id: sessionId, accountId: binding.accountId, tag, archivedAt: null },
         select: { id: true } });
     return session === null ? false : { kind: sessionRoute, custodianAccountId: binding.custodianAccountId,
-        installationId: scope.installationId };
+        installationId };
 }
 
 export const PRESENT_USER_REQUIRED_ERROR = "present_user_required" as const;

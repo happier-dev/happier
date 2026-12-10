@@ -20,8 +20,9 @@ import type { Server } from 'socket.io';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { ActionExecuteFailureSchema, ActionOperationAcceptedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { resolveEffectiveMachineRoleInTx, resolveCurrentMachineRecipientAccountIdsInTx,
+import { resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx, resolveCurrentMachineRecipientAccountIdsInTx,
     resolveMachineAdmissionInTx, resolveMachineTargetAdmissionsInTx } from '@/app/machines/machineAccess';
+import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { auth } from '@/app/auth/auth';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { verifyCurrentExternalActionPrincipalInTx, verifyCurrentExternalActionPrincipal } from '@/app/auth/externalActionExecutionAuthorization';
@@ -60,7 +61,9 @@ type FiniteWakePreparation = Readonly<{ kind: 'not-needed' | 'ready'; isCurrent(
 export async function readCurrentManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<{
     actionOrigin: ExternalActionExecutionAuthorizationV1;
     target?: ManagedWakeTargetV1;
-}>): Promise<NonNullable<ExternalActionExecutionAuthorizationV1['managedFiniteWake']> | null> {
+}>): Promise<(NonNullable<ExternalActionExecutionAuthorizationV1['managedFiniteWake']> & Readonly<{
+    requesterAccountRefusal?: NonNullable<ReturnType<typeof readRestrictedRequesterAccountRefusalV1>>;
+}>) | null> {
     const binding = await auth.verifyExternalActionExecutionAuthorization(input.actionOrigin.token);
     if (!binding || !sameManagedInput(binding, input.actionOrigin.binding)
         || !isExternalActionManagedWakeRootV1(binding)
@@ -83,17 +86,26 @@ export async function readCurrentManagedFiniteWakeCustodyInTx(tx: Tx, input: Rea
     if (controller.kind !== 'admitted' || controller.installationId !== controllerBinding.installationId
         || controller.custodianAccountId !== row.custodianAccountId) return null;
     const installed = await tx.machine.findUnique({ where: { id: controllerBinding.machineId }, select: {
-        installationId: true, installationPublicKey: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT },
+        installationId: true, installationPublicKey: true, accessClass: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT },
     } });
     if (installed?.installationId !== controllerBinding.installationId || !installed.installationPublicKey) return null;
     const publicKey = MachineInstallationPublicKeySchema.safeParse(encodeBase64(installed.installationPublicKey, 'base64url'));
+    if (!publicKey.success) return null;
+    const needsRequesterCustody = controller.custodianAccountId !== binding.accountId;
+    const effectiveClass = await resolveEffectiveMachineAccessClassInTx(tx, {
+        machineId: controllerBinding.machineId, actorAccountId: binding.accountId,
+    });
+    const requesterAccountRefusal = readRestrictedRequesterAccountRefusalV1({
+        restrictedTarget: installed.accessClass === 'restricted' || effectiveClass === 'restricted' ? true : undefined,
+    }, 'account_credentials');
     // Enrollment may place another person's guest on this managed resource.
     // Guest disclosure covers its custodian once; only a new recipient needs another Ask.
-    return publicKey.success ? { target, installationPublicKey: publicKey.data,
-        ...(controller.custodianAccountId !== binding.accountId && controller.custodianAccountId !== binding.custodianAccountId
+    return { target, installationPublicKey: publicKey.data,
+        ...(requesterAccountRefusal ? { requesterAccountRefusal } : {}),
+        ...(needsRequesterCustody && controller.custodianAccountId !== binding.custodianAccountId
             ? { requesterCredentialDisclosure: { accountId: controller.custodianAccountId,
                 displayName: resolveAccountDisplayLabelV1(installed.account) ?? '' } } : {}),
-    } : null;
+    };
 }
 
 /** The HTTP or verified socket invocation owns this entire wait; no request/content is persisted or replayed. */
@@ -150,6 +162,13 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
     // The guest opens its own carrier at dispatch. A controller serving its
     // own Account already has installed custody and only needs the signed wake.
     const { requesterAccountContext: _guestCustody, managedFiniteWake, ...wakeOrigin } = input.actionOrigin;
+    if (managedFiniteWake?.requesterAccountContext && controller.custodianAccountId !== binding.accountId) {
+        const custody = await inReadSnapshot(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, {
+            actionOrigin: input.actionOrigin, target: wakeTarget,
+        }));
+        if (!custody || custody.requesterAccountRefusal) return { kind: 'unavailable',
+            ...(custody?.requesterAccountRefusal ? { controllerErrorCode: custody.requesterAccountRefusal.errorCode } : {}) };
+    }
     const controllerOrigin = {
         ...wakeOrigin,
         ...(managedFiniteWake ? { managedFiniteWake: {

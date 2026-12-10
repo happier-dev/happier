@@ -1,7 +1,7 @@
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import type { MachineAdmission, SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import type { MachineAccessClassV1, MachineAdmission, SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { resourceContentMatchesMode } from '@/app/machines/machineAccess';
@@ -26,12 +26,13 @@ export function hasAdmittedExternalActionHandoffScope(binding: ExternalActionExe
 
 export const ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT = withMachineContentSelect({
     accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true,
-    metadata: true, daemonState: true, dataEncryptionKey: true,
+    metadata: true, daemonState: true, dataEncryptionKey: true, accessClass: true,
     account: { select: { encryptionMode: true } },
 });
 
 export type AdmittedExternalActionMachineRow = Readonly<{
     accountId: string;
+    accessClass: MachineAccessClassV1;
     installationId: string | null;
     revokedAt: Date | null;
     replacedByMachineId: string | null;
@@ -45,7 +46,7 @@ export function projectAdmittedExternalActionMachineFromRow(
     machineId: string,
     installationId: string | undefined,
     retained?: SocketRpcMachineAdmissionContextV1,
-): Extract<MachineAdmission, { kind: 'admitted' }> | null {
+): (Extract<MachineAdmission, { kind: 'admitted' }> & Readonly<{ accessClass: MachineAccessClassV1 }>) | null {
     const mode = machine && resolveEffectiveAccountEncryptionModeFromAccountRow(machine.account);
     const boundRole = machine && machineId === binding.machineId
         ? binding.admittedMachineRole ?? (machine.accountId === binding.accountId ? 'manage' : 'use')
@@ -58,7 +59,7 @@ export function projectAdmittedExternalActionMachineFromRow(
             || retained.actorAccountId !== binding.accountId || retained.custodianAccountId !== machine.accountId
             || retained.encryptionMode !== mode.mode
             || boundRole === 'use' && retained.role !== 'use')) return null;
-    return { kind: 'admitted', actorAccountId: binding.accountId, custodianAccountId: machine.accountId,
+    return { kind: 'admitted', actorAccountId: binding.accountId, custodianAccountId: machine.accountId, accessClass: machine.accessClass,
         machineId, installationId: machine.installationId, encryptionMode: mode.mode,
         role: boundRole === 'use' ? 'use' : retained?.role ?? boundRole ?? (machine.accountId === binding.accountId ? 'manage' : 'use') };
 }
@@ -69,7 +70,7 @@ export function projectAdmittedExternalActionHandoffMachineFromRow(
     binding: ExternalActionExecutionAuthorizationBindingV1,
     machineId = binding.machineId,
     retained?: SocketRpcMachineAdmissionContextV1,
-): Extract<MachineAdmission, { kind: 'admitted' }> | null {
+): (Extract<MachineAdmission, { kind: 'admitted' }> & Readonly<{ accessClass: MachineAccessClassV1 }>) | null {
     if (!hasAdmittedExternalActionHandoffScope(binding)) return null;
     const handoff = binding.handoffAdmission!;
     const installationId = machineId === handoff.sourceMachineId ? handoff.sourceInstallationId
@@ -83,7 +84,7 @@ export async function readAdmittedExternalActionHandoffMachineInTx(
     binding: ExternalActionExecutionAuthorizationBindingV1,
     machineId = binding.machineId,
     retained?: SocketRpcMachineAdmissionContextV1,
-): Promise<Extract<MachineAdmission, { kind: 'admitted' }> | null> {
+): Promise<(Extract<MachineAdmission, { kind: 'admitted' }> & Readonly<{ accessClass: MachineAccessClassV1 }>) | null> {
     if (!hasAdmittedExternalActionHandoffScope(binding)) return null;
     const handoff = binding.handoffAdmission!;
     const installationId = machineId === handoff.sourceMachineId ? handoff.sourceInstallationId
@@ -98,7 +99,7 @@ export async function readAdmittedExternalActionMachineInTx(
     machineId: string,
     installationId: string | undefined,
     retained?: SocketRpcMachineAdmissionContextV1,
-): Promise<Extract<MachineAdmission, { kind: 'admitted' }> | null> {
+): Promise<(Extract<MachineAdmission, { kind: 'admitted' }> & Readonly<{ accessClass: MachineAccessClassV1 }>) | null> {
     const machine = await reader.machine.findUnique({
         where: { id: machineId }, select: ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT,
     }).then(decodeMachineStoredContent);

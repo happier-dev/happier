@@ -336,7 +336,8 @@ import { readExternalActionDeploymentDomainPurpose, type DomainHttpPurpose } fro
 import { isAcceptedDeploymentDomainTransitionInTx, readAcceptedDeploymentDomainInTx, readAcceptedDeploymentTeardownDomainContentInTx } from '@/app/deployments/deploymentDomainService';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import { resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
+import { resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
+import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
 export type VerifiedExternalActionPrincipal = VerifiedApiTokenPrincipal
     | (Extract<ExternalActionServerPrincipalV1, { authentication: unknown }>
@@ -498,6 +499,7 @@ export type ExternalActionExecutionMachineAdmissionFacts =
     import('./externalActionManagedAdmission').ManagedActionMachineAdmissionFacts & Readonly<{
         /** Present when select read this key together with the installed carrier's current custody. */
         selectedInstallationPublicKey?: Uint8Array | null;
+        selectedInstallationAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
         /** True only when the installed carrier was admitted via a Link-only deployment read grant. */
         deploymentReadCarrierLinkGrant?: true;
     }>;
@@ -729,7 +731,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     ): Promise<ExternalActionExecutionMachineAdmission> => {
         const machine = await reader.machine.findUnique({ where: { id: input.machineId }, select: {
             accountId: true, kind: true, installationId: true, revokedAt: true, replacedByMachineId: true,
-            installationPublicKey: true, account: { select: { encryptionMode: true } },
+            installationPublicKey: true, accessClass: true, account: { select: { encryptionMode: true } },
         } });
         const mode = machine && resolveEffectiveAccountEncryptionModeFromAccountRow(machine.account);
         if ((input.requesterOperationRead || options?.deploymentReadCarrierLinkGrant) && !machine?.installationPublicKey
@@ -745,7 +747,8 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         return { kind: 'admitted', actorAccountId: input.actorAccountId, machineId: input.machineId, role: 'use',
             custodianAccountId: machine.accountId, installationId: machine.installationId, encryptionMode: mode.mode,
             ...(input.requesterOperationRead || input.telemetryCollectorCodec || options?.deploymentReadCarrierLinkGrant
-                ? { selectedInstallationPublicKey: machine.installationPublicKey } : {}),
+                ? { selectedInstallationPublicKey: machine.installationPublicKey,
+                    selectedInstallationAccessClass: machine.accessClass } : {}),
             ...(options?.deploymentReadCarrierLinkGrant ? { deploymentReadCarrierLinkGrant: true as const } : {}) };
     };
     if (requesterOperationRead || telemetryRead) {
@@ -1615,6 +1618,8 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     boundMachineSigned?: true;
     /** The verified root is a foreign spawn on a Restricted Machine. */
     restrictedMachineSpawn?: true;
+    /** A physically Restricted installation must also present its scoped sign-in. */
+    restrictedMachineSpawnPhysical?: true;
     /** This request presented the exact Home-signed relay envelope. */
     admittedRootRelay?: true;
 }>;
@@ -2648,6 +2653,17 @@ async function verifyCommon(
         return refuse('machine_identity');
     }
     if (!signatureCurrent) return refuse('machine_signature');
+    if (custody?.requesterAccountRefusal) return refuseExternalActionExecutionRequest('custody_before_principal', proof, custody.requesterAccountRefusal);
+    const verifiesRootCustody = currentnessBody.success && effectActionId.data === binding.actionId
+        && proof.path === bindExternalActionExecutionAuthorizationVerifyHttpPathV1(binding.actionId);
+    if (!binding.restrictedTarget && verifiesRootCustody && binding.accountId !== binding.custodianAccountId) {
+        const effectiveAccessClass = await inReadSnapshot(tx => resolveEffectiveMachineAccessClassInTx(tx,
+            { machineId: binding.machineId, actorAccountId: binding.accountId }));
+        const refusal = readRestrictedRequesterAccountRefusalV1({
+            restrictedTarget: machine.accessClass === 'restricted' || effectiveAccessClass === 'restricted' ? true : undefined,
+        }, 'forwarded_context');
+        if (refusal) return refuseExternalActionExecutionRequest('custody_before_principal', proof, refusal);
+    }
     if (sessionRefreshTarget) {
         if (!boundMachineSigned) return refuse('machine_signature');
         if (!await hasCurrentOriginalSessionActionTargetInTx(db, binding, target)) return refuse('original_target');
@@ -2878,8 +2894,9 @@ async function verifyCommon(
         ...reviewedAdmission,
         ...(setupReceiver ? { setupReceiverMachineId: setupReceiver } : {}),
         ...(boundMachineSigned ? { boundMachineSigned: true as const } : {}),
-        ...(machine.accessClass === 'restricted' && binding.actionId === 'session.spawn_new'
-            && binding.accountId !== binding.custodianAccountId ? { restrictedMachineSpawn: true as const } : {}) };
+        ...((binding.restrictedTarget || machine.accessClass === 'restricted') && binding.actionId === 'session.spawn_new'
+            && binding.accountId !== binding.custodianAccountId ? { restrictedMachineSpawn: true as const,
+            ...(machine.accessClass === 'restricted' ? { restrictedMachineSpawnPhysical: true as const } : {}) } : {}) };
 }
 
 /** Only a current installation of a Machine named by the Setup app admission. */

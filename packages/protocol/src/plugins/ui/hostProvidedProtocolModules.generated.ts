@@ -810,6 +810,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/auth/recoveryHistoryV1': () => import('../../auth/recoveryHistoryV1.js'),
     '@happier-dev/protocol/auth/recoveryKey': () => import('../../auth/recoveryKey.js'),
     '@happier-dev/protocol/auth/refreshCredential': () => import('../../auth/refreshCredential.js'),
+    '@happier-dev/protocol/auth/restrictedMachineCredentialScope': () => import('../../auth/restrictedMachineCredentialScope.js'),
     '@happier-dev/protocol/auth/teamAuthenticationPolicy': () => import('../../auth/teamAuthenticationPolicy.js'),
     '@happier-dev/protocol/auth/terminalApproval': () => import('../../auth/terminalApproval.js'),
     '@happier-dev/protocol/auth/terminalConnectLinkV4': () => import('../../auth/terminalConnectLinkV4.js'),

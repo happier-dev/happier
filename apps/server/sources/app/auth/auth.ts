@@ -74,7 +74,7 @@ import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/mach
 import { projectExternalActionProjectSessionDefaultsAdmissionV1, projectExternalActionProjectSourceCheckoutIdV1, projectExternalActionGitHubAppCloneSelectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExternalActionBindingAuthority, verifyExternalActionMachineRequestV1, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { resolveMachineAdmission } from '@/app/machines/machineAccess';
+import { resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareSessionHandoffFiniteCarrier } from '@/app/machines/peer/mediation/prepareSessionHandoffFiniteCarrier';
 import { hasAdmittedExternalActionHandoffScope, readAdmittedExternalActionHandoffMachineInTx } from './externalActionHandoffAdmission';
@@ -199,8 +199,8 @@ export type VerifiedApiTokenPrincipal = Readonly<{
 }>;
 
 export type ExternalActionExecutionAuthorizationMintInput =
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId'>
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId'>;
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget'>
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget'>;
 
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null; machineDriveReach?: MachineDrivePolicy };
@@ -598,7 +598,9 @@ export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
         & import('./externalActionExecutionAuthorization').ExternalActionExecutionMachineAdmissionFacts;
     /** The exact installed carrier and requester mode selected by the Home route. */
     httpMintSelection?: Readonly<{ actorAccountId: string; machineId: string; custodianAccountId: string;
-        installationId: string; accountMode?: 'plain' | 'e2ee' }>;
+        installationId: string; accountMode?: 'plain' | 'e2ee';
+        accessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
+        effectiveAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1 | null }>;
     browserSessionId?: string;
     usageCollectorParent?: ExternalActionExecutionAuthorizationBindingV1;
     callerAuthority?: import('@happier-dev/protocol/actions/externalActionBindingAuthority').ExternalActionBindingAuthorityV1;
@@ -900,8 +902,12 @@ class AuthModule {
             throw refuse('machine_installation', 'target_unavailable');
         }
         const carrier = selection ?? (input.requesterOperationRead && admitted?.selectedInstallationPublicKey ? admitted : undefined);
-        const machine = carrier ? { accountId: carrier.custodianAccountId, installationId: carrier.installationId }
-            : await db.machine.findUnique({ where: { id: input.machineId }, select: { accountId: true, installationId: true } });
+        const accessClass = selection?.accessClass ?? admitted?.selectedInstallationAccessClass;
+        const machine = carrier && accessClass ? { accountId: carrier.custodianAccountId, installationId: carrier.installationId, accessClass }
+            : await db.machine.findUnique({ where: { id: input.machineId }, select: { accountId: true, installationId: true, accessClass: true } });
+        if (carrier && (machine?.installationId !== carrier.installationId || machine?.accountId !== carrier.custodianAccountId)) {
+            throw refuse('machine_installation', 'target_unavailable');
+        }
         if (!machine?.installationId) throw refuse('machine_installation', 'target_unavailable');
         // Assigned continuations retain their separate credential lifecycle. Ordinary
         // signed mint validates the observed mode together with the late epoch check.
@@ -910,7 +916,11 @@ class AuthModule {
         const accountEncryptionMode = expectedAccountMode
             ?? (await db.account.findUnique({ where: { id: input.accountId }, select: { encryptionMode: true } }))?.encryptionMode;
         if (accountEncryptionMode === undefined) throw refuse('account', 'invalid_token');
-        const bindingIdentity = { custodianAccountId: machine.accountId, installationId: machine.installationId, accountEncryptionMode };
+        const effectiveAccessClass = selection?.effectiveAccessClass !== undefined ? selection.effectiveAccessClass
+            : await inReadSnapshot(tx => resolveEffectiveMachineAccessClassInTx(tx,
+                { machineId: input.machineId, actorAccountId: input.accountId }));
+        const bindingIdentity = { custodianAccountId: machine.accountId, installationId: machine.installationId, accountEncryptionMode,
+            ...(machine.accessClass === 'restricted' || effectiveAccessClass === 'restricted' ? { restrictedTarget: true as const } : {}) };
         const requesterBinding = input.requesterOperationRead
             ? ExternalActionExecutionAuthorizationBindingV1Schema.safeParse({ ...input, ...bindingIdentity }) : undefined;
         if (requesterBinding?.success === false) throw refuse('binding_shape', 'invalid_envelope', { cause: requesterBinding.error });
@@ -1410,10 +1420,19 @@ class AuthModule {
                 : !(phase.actionId.startsWith('session.handoff.') || phase.actionId === 'session.spawn_new'))) {
             throw refuse('root', 'invalid_token');
         }
-        const machine = await readAdmittedExternalActionHandoffMachineInTx(db, root, phase.machineId);
-        if (!machine) throw refuse('machine', 'target_unavailable');
-        const binding = ExternalActionExecutionAuthorizationBindingV1Schema.parse({ ...root,
+        const admittedPeer = await inReadSnapshot(async tx => {
+            const machine = await readAdmittedExternalActionHandoffMachineInTx(tx, root, phase.machineId);
+            if (!machine) return null;
+            const effectiveAccessClass = await resolveEffectiveMachineAccessClassInTx(tx,
+                { machineId: machine.machineId, actorAccountId: root.accountId });
+            return { machine, effectiveAccessClass };
+        });
+        if (!admittedPeer) throw refuse('machine', 'target_unavailable');
+        const { machine, effectiveAccessClass } = admittedPeer;
+        const { restrictedTarget: _originalAccessClass, ...originalBinding } = root;
+        const binding = ExternalActionExecutionAuthorizationBindingV1Schema.parse({ ...originalBinding,
             machineId: machine.machineId, installationId: machine.installationId, custodianAccountId: machine.custodianAccountId,
+            ...(machine.accessClass === 'restricted' || effectiveAccessClass === 'restricted' ? { restrictedTarget: true } : {}),
             admittedMachineRole: machine.role,
             actionId: phase.actionId, target: { kind: 'machine', machineId: machine.machineId },
             requestEnvelopeDigest: phase.requestEnvelopeDigest,

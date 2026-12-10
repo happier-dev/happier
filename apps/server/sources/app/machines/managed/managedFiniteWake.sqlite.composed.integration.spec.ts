@@ -1680,6 +1680,16 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 machineId: test.guest.id, installationId: test.guest.installationId,
                 target: envelope.target, actionId: 'projects.script.run', requestId: test.requestId });
             expect(root.binding).not.toHaveProperty('sessionActionOrigin');
+            if (guestOwnership === 'owned') {
+                await db.machine.update({ where: { id: test.controller.id }, data: { accessClass: 'restricted' } });
+                try {
+                    const refused = await issue();
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
+                } finally {
+                    await db.machine.update({ where: { id: test.controller.id }, data: { accessClass: 'full' } });
+                }
+            }
             await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.account.id, machineId: test.controller.id,
                 principal: { kind: 'account', accountId: requester.id }, level: 'view' }));
             const withdrawn = await issue();
@@ -1736,6 +1746,15 @@ describe('finite managed wake original Action authority (real storage)', () => {
             expect((await verify({ ...test.target, origin: { kind: 'finite-command', actionRequestId: randomUUID() } })).statusCode).toBe(401);
             expect((await verify(test.target, test.guestKeys.secretKey)).statusCode).toBe(401);
             expect((await verify(test.target, test.controllerKeys.secretKey, root.binding.installationId)).statusCode).toBe(401);
+            await db.machine.update({ where: { id: test.controller.id }, data: { accessClass: 'restricted' } });
+            try {
+                const refused = await verify();
+                expect(refused.statusCode, refused.body).toBe(409);
+                expect(refused.json()).toMatchObject({ errorCode: 'requester_account_material_unavailable', effectAttempted: false });
+                expect((await verify(test.target, test.guestKeys.secretKey)).statusCode).toBe(401);
+            } finally {
+                await db.machine.update({ where: { id: test.controller.id }, data: { accessClass: 'full' } });
+            }
             await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.account.id, machineId: test.controller.id,
                 principal: { kind: 'account', accountId: requester.id }, level: 'view' }));
             expect((await verify()).statusCode).toBe(401);

@@ -809,6 +809,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/auth/recoveryHistoryV1': () => require('@happier-dev/protocol/auth/recoveryHistoryV1'),
     '@happier-dev/protocol/auth/recoveryKey': () => require('@happier-dev/protocol/auth/recoveryKey'),
     '@happier-dev/protocol/auth/refreshCredential': () => require('@happier-dev/protocol/auth/refreshCredential'),
+    '@happier-dev/protocol/auth/restrictedMachineCredentialScope': () => require('@happier-dev/protocol/auth/restrictedMachineCredentialScope'),
     '@happier-dev/protocol/auth/teamAuthenticationPolicy': () => require('@happier-dev/protocol/auth/teamAuthenticationPolicy'),
     '@happier-dev/protocol/auth/terminalApproval': () => require('@happier-dev/protocol/auth/terminalApproval'),
     '@happier-dev/protocol/auth/terminalConnectLinkV4': () => require('@happier-dev/protocol/auth/terminalConnectLinkV4'),

@@ -14,6 +14,7 @@ import { isSessionProjectFilesSourceOpenChildRecipientOperandV1, projectManagedW
   readManagedWorkflowProjectFilesPlacementV1 } from './sessionProjectFilesOpenV1.js';
 import { ed25519 } from '@noble/curves/ed25519';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { sealBoxBundle, openBoxBundleWithSecretKey } from '../../crypto/boxBundle.js';
 import { isValidEd25519PublicKey, ED25519_SECRET_KEY_BYTES } from '../../crypto/ed25519.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
@@ -29,9 +30,11 @@ import { ManagedAcquireInputV1Schema, ManagedEnrollmentInstallationV1Schema } fr
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { ManagedWakeTargetV1Schema, type ManagedWakeTargetV1 } from '../../machines/managed/managedIntentV1.js';
 import type { AccessibleMachineAccessV1 } from '../../machines/machineAccessV1.js';
+import { SessionOwnerMetadataEnvelopeV1Schema } from '../metadata/sessionMetadataSchemasV1.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
 import { ExternalActionRequesterInvocationBaseV1Schema } from './externalActionRequesterInvocationBaseV1.js';
 import { PrivateMountedSelectedActionInputV1Schema } from '../../plugins/ui/selectedActionInput.js';
+import { readRestrictedRequesterAccountRefusalV1 } from '../../auth/restrictedMachineCredentialScope.js';
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
 import { AgentPermissionIntentV1Schema, parseAgentPermissionIntentV1Alias } from '../../runtime/permissionIntentV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -324,14 +327,25 @@ const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObj
   ...installationContextRootShape(),
   purpose: RequesterAccountContextPurposeV1Schema, credentials: SessionRequesterBootstrapCredentialsV1Schema,
   invocation: z.optional(ExternalActionRequesterInvocationV1Schema),
+}).check(z.refine(({ authorization }) => authorization.binding.restrictedSessionSpawnCodec !== true,
+  { message: 'A Restricted Session birth cannot carry requester Account credentials' })));
+const RestrictedSessionBirthV1Schema = lazyZodSchema(() => z.strictObject({
+  ownerMetadata: SessionOwnerMetadataEnvelopeV1Schema.check(z.refine(value => value.t === 'encrypted')),
+  dataEncryptionKey: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG)),
+  sessionDataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
 }));
+export type RestrictedSessionBirthV1 = Readonly<z.infer<typeof RestrictedSessionBirthV1Schema>>;
+
 const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObject({
   ...installationContextRootShape(), purpose: z.strictObject({ kind: z.literal('managed_controller_codec') }),
   codec: z.strictObject({ machineKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)) }),
   invocation: z.optional(ExternalActionRequesterInvocationV1Schema),
   machineSetupAppBlockIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
   telemetryEnvironmentContentKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
-}).check(z.refine(({ authorization, telemetryEnvironmentContentKey }) => telemetryEnvironmentContentKey === undefined
+  restrictedSessionBirth: z.optional(RestrictedSessionBirthV1Schema),
+}).check(z.refine(({ authorization, restrictedSessionBirth }) =>
+  (authorization.binding.restrictedSessionSpawnCodec === true) === (restrictedSessionBirth !== undefined)),
+z.refine(({ authorization, telemetryEnvironmentContentKey }) => telemetryEnvironmentContentKey === undefined
   || isTelemetryCollectorKeyPinRequiredV1(authorization.binding) && readTelemetryEnvironmentContentV1(authorization.binding) !== undefined),
 z.refine(plaintext => plaintext.machineSetupAppBlockIds === undefined
   || (plaintext.authorization.binding.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1
@@ -606,7 +620,8 @@ export function isManagedControllerCodecActionV1(binding: Readonly<{
 
 /** Account roots and reviewed Setup leaves carry this codec; ordinary PAT roots use their own transport. */
 export function isManagedControllerCodecRootV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
-  return binding.telemetryCollectorCodec === true || binding.requesterOperationRead === true || isManagedControllerCodecActionV1(binding)
+  return binding.restrictedSessionSpawnCodec === true || binding.telemetryCollectorCodec === true
+    || binding.requesterOperationRead === true || isManagedControllerCodecActionV1(binding)
     && ('authentication' in binding || isReviewedMachineSetupCodecV1(binding));
 }
 
@@ -679,6 +694,7 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
   material: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
   invocation?: ExternalActionRequesterInvocationV1;
   machineSetupAppBlockIds?: readonly string[];
+  restrictedSessionBirth?: RestrictedSessionBirthV1;
   installationPublicKey: Uint8Array;
   /** Required for an E2EE Environment collector read; see isTelemetryCollectorKeyPinRequiredV1. */
   collectorKeyPins?: readonly TelemetryCollectorKeyPinV1[];
@@ -701,6 +717,7 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
     purpose: { kind: 'managed_controller_codec' }, codec: { machineKey: encodeBase64(input.material.machineKey) },
     ...(scoped?.contentKey ? { telemetryEnvironmentContentKey: encodeBase64(scoped.contentKey) } : {}),
     ...(input.machineSetupAppBlockIds ? { machineSetupAppBlockIds: input.machineSetupAppBlockIds } : {}),
+    ...(input.restrictedSessionBirth ? { restrictedSessionBirth: input.restrictedSessionBirth } : {}),
     ...(input.invocation ? { invocation: input.invocation } : {}) });
   return { ...authorization, requesterAccountContext: sealInstallationContext({ ...input, plaintext,
     installationId: authorization.binding.installationId, machineId: authorization.binding.machineId,
@@ -758,6 +775,8 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   randomBytes(length: number): Uint8Array;
 }>): ExternalActionExecutionAuthorizationV1 {
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(input.authorization);
+  const refusal = readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials');
+  if (refusal) throw createActionExecuteFailureError(refusal);
   if (input.purpose.kind === 'external_action' && isManagedControllerCodecActionV1(authorization.binding)
     && authorization.binding.accountId !== authorization.binding.custodianAccountId)
     throw new Error('managed_controller_credentials_forbidden');
@@ -814,6 +833,7 @@ type ManagedControllerOpenedActionCodec = Readonly<{
   invocation?: ExternalActionRequesterInvocationV1;
   machineSetupAppBlockIds?: string[];
   telemetryEnvironmentContentKey?: Uint8Array;
+  restrictedSessionBirth?: RestrictedSessionBirthV1;
 }>;
 export function openManagedControllerActionCodecV1(input: Omit<OpenRequesterAccountContextInput, 'purpose'> & Readonly<{ includeInvocation: true }>): ManagedControllerOpenedActionCodec | null;
 export function openManagedControllerActionCodecV1(input: Omit<OpenRequesterAccountContextInput, 'purpose'>): ManagedControllerCodecMaterial | null;
@@ -828,6 +848,7 @@ export function openManagedControllerActionCodecV1(input: Omit<OpenRequesterAcco
   return input.includeInvocation ? { material,
     ...(plaintext.telemetryEnvironmentContentKey ? { telemetryEnvironmentContentKey: decodeBase64(plaintext.telemetryEnvironmentContentKey) } : {}),
     ...(plaintext.machineSetupAppBlockIds ? { machineSetupAppBlockIds: plaintext.machineSetupAppBlockIds } : {}),
+    ...(plaintext.restrictedSessionBirth ? { restrictedSessionBirth: plaintext.restrictedSessionBirth } : {}),
     ...('invocation' in plaintext && plaintext.invocation ? { invocation: plaintext.invocation } : {}) } : material;
 }
 

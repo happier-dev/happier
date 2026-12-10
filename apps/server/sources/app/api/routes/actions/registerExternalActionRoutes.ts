@@ -1,4 +1,4 @@
-import { readStoredMachineInstallationBinding } from "@/app/machines/installationProof";
+import { readStoredMachineInstallationBinding, verifyRestrictedMachineProof } from "@/app/machines/installationProof";
 import { isManagedEnrollmentPolicyChildActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readAdmittedManagedCreationChildInTx, type ManagedCreationChildAdmission, type ManagedCreationEnrollmentPolicy } from '@/app/auth/externalActionManagedAdmission';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
@@ -50,7 +50,7 @@ import {
 import { ExternalActionAdmissionUnexpectedError } from '@/app/machines/managed/managedAcquire';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { auth, ApiTokenOperationError } from "@/app/auth/auth";
-import { readActiveMachineAdmissionInTx, resolveMachineAdmission } from "@/app/machines/machineAccess";
+import { readActiveMachineAdmissionInTx, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from "@/app/machines/machineAccess";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
@@ -71,6 +71,7 @@ import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthori
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { inReadSnapshot } from '@/storage/inTx';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readCurrentManagedFiniteWakeCustodyInTx } from '@/app/machines/managed/managedWake';
 import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrincipalInTx,
     isOriginalAccountExecutionAction, isOriginalAccountHandoffAction, resolveExternalActionExecutionMachineAdmissionInTx,
@@ -383,6 +384,14 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
         || !isExternalActionAuthorizationBoundToEnvelope(root, { actionId, machineId: body.machineId, envelope: body.envelope })
         || !usageParent && request.externalActionExecutionAuthorized === true
             && request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] !== authorization.token) return refuseRootRelay('proof_shape');
+    if (authorization.requesterAccountContext) {
+        const effectiveAccessClass = root.restrictedTarget ? 'restricted' : await inReadSnapshot(tx =>
+            resolveEffectiveMachineAccessClassInTx(tx, { machineId: root.machineId, actorAccountId: root.accountId }));
+        const refusal = readRestrictedRequesterAccountRefusalV1({ ...root,
+            ...(effectiveAccessClass === 'restricted' ? { restrictedTarget: true as const } : {}),
+        }, 'forwarded_context');
+        if (refusal) return { kind: 'refused', refusalCode: refusal.errorCode };
+    }
     if (request.authTokenLegacy === true && !(isExternalActionWorkflowActionIdV1(actionId) && root.workflowActionOrigin)
         && (request.authTokenKind !== 'account' || !root.sessionActionOrigin || !root.sessionActionSource
             || !('authentication' in root) || root.authentication.kind !== 'account'
@@ -1027,7 +1036,8 @@ export function registerExternalActionRoutes(
                     undefined, undefined, undefined, admission?.diagnostic, failureCause);
             }
             const selectedInstallation = 'selectedInstallationPublicKey' in admission;
-            const machine = requesterOperationRead || selectedInstallation ? null : await db.machine.findFirst({
+            const { machine, effectiveAccessClass } = await inReadSnapshot(async tx => {
+                const machine = requesterOperationRead || selectedInstallation ? null : await tx.machine.findFirst({
                 where: { id: receivingMachineId, accountId: admission.custodianAccountId,
                     installationId: admission.installationId },
                 select: {
@@ -1035,9 +1045,13 @@ export function registerExternalActionRoutes(
                     replacedByMachineId: true,
                     installationId: true,
                     installationPublicKey: true,
-                    ...(actionId.data === 'session.spawn_new' ? { accessClass: true as const,
-                        installationXWingPublicKey: true as const, installationBinding: true as const } : {}),
+                    accessClass: true,
+                    ...(actionId.data === 'session.spawn_new' ? { installationXWingPublicKey: true as const, installationBinding: true as const } : {}),
                 },
+                });
+                const effectiveAccessClass = await resolveEffectiveMachineAccessClassInTx(tx,
+                    { machineId: receivingMachineId, actorAccountId: principal.accountId });
+                return { machine, effectiveAccessClass };
             });
             const installationPublicKey = selectedInstallation
                 ? admission.selectedInstallationPublicKey
@@ -1045,6 +1059,33 @@ export function registerExternalActionRoutes(
                     ? machine.installationPublicKey : undefined;
             if (!installationPublicKey) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
             try {
+                const sessionSpawnInstallation = actionId.data === 'session.spawn_new' && machine?.installationId
+                    && machine.installationXWingPublicKey ? {
+                        installationId: machine.installationId,
+                        installationPublicKey: Buffer.from(installationPublicKey).toString('base64url'),
+                        installationXWingPublicKey: Buffer.from(machine.installationXWingPublicKey).toString('base64url'),
+                        ...readStoredMachineInstallationBinding(machine.installationBinding),
+                    } : undefined;
+                const restrictedSessionSpawnCodec = actionId.data === 'session.spawn_new'
+                    && (effectiveAccessClass === 'restricted' || machine?.accessClass === 'restricted')
+                    && requesterMode?.mode === 'e2ee' && principal.accountId !== admission.custodianAccountId;
+                const custodianRecipient = restrictedSessionSpawnCodec
+                    ? (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [admission.custodianAccountId])))
+                        .get(admission.custodianAccountId)
+                    : undefined;
+                if (restrictedSessionSpawnCodec && (body.data.envelope.v !== 2 || target.kind !== 'machine'
+                    || target.machineId !== receivingMachineId || !('authentication' in principal) || principal.authentication.kind !== 'account'
+                    || body.data.sessionActionOrigin || body.data.workflowActionOrigin || continuation || handoffAdmission
+                    || handoffContinuation || handoffPreflight || admission.sessionPresetAcquisition || nativeCredentialSpawnChild
+                    || !sessionSpawnInstallation?.installationBinding || !custodianRecipient
+                    || !await verifyRestrictedMachineProof({ binding: sessionSpawnInstallation.installationBinding,
+                        expected: { v: 1, homeId, accountId: admission.custodianAccountId, machineId: receivingMachineId,
+                            installationId: sessionSpawnInstallation.installationId,
+                            installationEd25519Pk: sessionSpawnInstallation.installationPublicKey,
+                            installationXWingPk: sessionSpawnInstallation.installationXWingPublicKey },
+                        accountMlDsa65Pk: custodianRecipient.signedXWingRecipient.binding.mlDsa65Pk }))) {
+                    return sendExternalActionHttpError(reply, 'requester_account_material_unavailable', body.data.envelope.requestId);
+                }
                 const { authority: _authority, ...provenance } = principal;
                 const machineRuntimeDemand = readExternalActionMachineRuntimeDemandV1(actionId.data, body.data.envelope);
                 const terminalSession = projectExternalActionTerminalSessionBindingV1({ actionId: actionId.data,
@@ -1078,6 +1119,7 @@ export function registerExternalActionRoutes(
                     ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
                     ...(terminalDatabasePerson ? { terminalDatabasePerson: true as const } : {}),
                     ...(telemetryCollectorCodec ? { telemetryCollectorCodec } : {}),
+                    ...(restrictedSessionSpawnCodec ? { restrictedSessionSpawnCodec: true as const } : {}),
                     ...(usageCollectorParent ? { usageCollectorParent: {
                         requestId: usageCollectorParent.requestId, requestEnvelopeDigest: usageCollectorParent.requestEnvelopeDigest,
                     } } : {}),
@@ -1124,6 +1166,8 @@ export function registerExternalActionRoutes(
                     managedMachineAdmission: admission,
                     httpMintSelection: { actorAccountId: admission.actorAccountId, machineId: admission.machineId,
                         installationId: admission.installationId, custodianAccountId: admission.custodianAccountId,
+                        accessClass: selectedInstallation ? admission.selectedInstallationAccessClass : machine?.accessClass,
+                        effectiveAccessClass,
                         ...(requesterMode?.accountId === principal.accountId ? { accountMode: requesterMode.mode } : {}) },
                     ...(usageCollectorParent ? { usageCollectorParent } : {}),
                     callerAuthority: terminalDatabasePerson ? 'present_user' : principal.authority,
@@ -1143,6 +1187,9 @@ export function registerExternalActionRoutes(
                     resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
                 const managedFiniteWake = isExternalActionManagedWakeRootV1(authorization.binding)
                     ? await inReadSnapshot(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, { actionOrigin: authorization })) : null;
+                if (managedFiniteWake?.requesterAccountRefusal) {
+                    return sendExternalActionHttpError(reply, managedFiniteWake.requesterAccountRefusal.errorCode, body.data.envelope.requestId);
+                }
                 const readScope = authorization.binding.deploymentReadAdmission;
                 const deploymentReadCarrier = readScope && (
                     ('deploymentReadCarrierLinkGrant' in admission && admission.deploymentReadCarrierLinkGrant === true)
@@ -1163,26 +1210,14 @@ export function registerExternalActionRoutes(
                     return reply.header('cache-control', 'no-store').send({ ...authorization,
                         [keyField]: Buffer.from(installationPublicKey).toString('base64url') });
                 }
-                const sessionSpawnInstallation = actionId.data === 'session.spawn_new'
-                    && machine?.installationId
-                    && machine.installationId === authorization.binding.installationId
-                    && machine.installationXWingPublicKey
-                    ? {
-                        installationId: machine.installationId,
-                        installationPublicKey: Buffer.from(installationPublicKey).toString('base64url'),
-                        installationXWingPublicKey: Buffer.from(machine.installationXWingPublicKey).toString('base64url'),
-                        ...readStoredMachineInstallationBinding(machine.installationBinding),
-                    }
-                    : undefined;
-                const { accountId, custodianAccountId } = authorization.binding;
-                const custodianRecipient = sessionSpawnInstallation && machine?.accessClass === 'restricted'
-                    && requesterMode?.mode === 'e2ee' && accountId !== custodianAccountId
-                    ? (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [custodianAccountId]))).get(custodianAccountId)
-                    : undefined;
+                if (restrictedSessionSpawnCodec && (authorization.binding.installationId !== sessionSpawnInstallation?.installationId
+                    || authorization.binding.custodianAccountId !== admission.custodianAccountId)) {
+                    return sendExternalActionHttpError(reply, 'requester_account_material_unavailable', body.data.envelope.requestId);
+                }
                 return reply.header("cache-control", "no-store").send({
                     ...authorization,
                     ...(managedFiniteWake ? { managedFiniteWake } : {}),
-                    ...(sessionSpawnInstallation ? { sessionSpawnInstallation: { ...sessionSpawnInstallation,
+                    ...(sessionSpawnInstallation?.installationId === authorization.binding.installationId ? { sessionSpawnInstallation: { ...sessionSpawnInstallation,
                         ...(custodianRecipient ? { custodianRecipient: {
                             signedXWingRecipient: custodianRecipient.signedXWingRecipient,
                             recipientEd25519Pk: custodianRecipient.recipientEd25519Pk,

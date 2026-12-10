@@ -282,6 +282,7 @@ export function enableAuthentication(app: Fastify) {
                 ? earlyRequestPrincipals.get(request) ?? await verifyRequestPrincipal({ request, authorizationHeader: authHeader,
                     allowLegacyHomeToken: request.routeOptions?.config?.allowAccountDirectoryToken !== true,
                     readEnv: () => readRequestHomeLoginEligibilityEnv(request) }) : null;
+            const restrictedMachineSessionRoute = readRestrictedMachineSessionRoute(request);
             // A rejected execution carrier does not invalidate a verified
             // Account bearer. Clients retire Account credentials only on 401.
             let authorizationRefusal: ExternalActionAuthorizationRefusalPhase | undefined;
@@ -289,16 +290,20 @@ export function enableAuthentication(app: Fastify) {
             const refuseExecution = (phase?: ExternalActionAuthorizationRefusalPhase, reason?: DeploymentChildHttpRefusalReason) => {
                 if (phase) refuseExternalActionExecutionRequest(phase, { method: request.method, path: request.url,
                     onRefusal: refusal => { authorizationRefusal = refusal; } }, undefined, undefined, reason);
+                if (authorizationFailure?.errorCode === 'requester_account_material_unavailable') {
+                    return reply.code(409).serializer(JSON.stringify).send({ ...authorizationFailure, code: authorizationFailure.errorCode });
+                }
                 return requesterVerification?.status === 'verified' || authorizationFailure?.errorCode === 'credential_scope_denied'
                     ? reply.code(403).send({ error: 'credential_scope_denied', ...(authorizationRefusal ? { authorizationRefusal } : {}),
                         ...(authorizationFailure?.details === undefined ? {} : { details: authorizationFailure.details }),
                         ...(authorizationFailure?.failureCause === undefined ? {} : { failureCause: authorizationFailure.failureCause }) })
                     : sendInvalidConnectionCredentialFailure(request, reply, authorizationRefusal, authorizationFailure);
             };
-            const installedRestrictedPrincipal = requesterVerification?.status === 'verified'
-                && requesterVerification.principal.kind === 'restricted_machine' ? requesterVerification.principal : undefined;
+            const installedPrincipal = requesterVerification?.status === 'verified'
+                && (requesterVerification.principal.kind === 'restricted_machine' || (restrictedMachineSessionRoute
+                    && requesterVerification.principal.kind === 'terminal')) ? requesterVerification.principal : undefined;
             if (
-                (authHeader !== undefined && !installedRestrictedPrincipal)
+                (authHeader !== undefined && !installedPrincipal)
                 || !executionAuthorization
                 || !machineSignature
                 || !effectActionId
@@ -321,7 +326,6 @@ export function enableAuthentication(app: Fastify) {
                 return refuseExecution('verification_purpose');
             }
             const [routeSessionId, ...additionalSessionIds] = routeSessionIds ?? [];
-            const restrictedMachineSessionRoute = readRestrictedMachineSessionRoute(request);
             const proof = {
                 ...(restrictedMachineSessionRoute ? { restrictedMachineSessionRoute: true as const } : {}),
                 onRefusal: (phase: ExternalActionAuthorizationRefusalPhase, failure?: ActionExecuteFailure) => {
@@ -367,7 +371,7 @@ export function enableAuthentication(app: Fastify) {
                 : await verifyExternalActionDomainExecutionRequest({ ...proof, resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
             if (!verified) return refuseExecution();
             const restrictedAdmission = await admitRestrictedMachineActionRoute(
-                installedRestrictedPrincipal, verified, request, restrictedMachineSessionRoute,
+                installedPrincipal, verified, request, restrictedMachineSessionRoute,
             );
             if (restrictedAdmission === false) return reply.code(403).send({ error: "credential_scope_denied" });
             if (restrictedAdmission !== true) request.restrictedMachineSessionAdmission = restrictedAdmission;
@@ -394,9 +398,9 @@ export function enableAuthentication(app: Fastify) {
             } else {
                 stampApiTokenPrincipal(request, verified.principal);
             }
-            request.authRestrictedMachine = installedRestrictedPrincipal?.restrictedMachine;
+            request.authRestrictedMachine = installedPrincipal?.restrictedMachine;
             request.authAuthority = narrowCredentialAuthority(verified.effectiveAuthority,
-                installedRestrictedPrincipal ? "account_automation" : request.headers[AUTHORITY_CEILING_HEADER_V1]);
+                installedPrincipal ? "account_automation" : request.headers[AUTHORITY_CEILING_HEADER_V1]);
             if (await isApiTokenRequestOriginDenied(request)) {
                 return reply.code(403).send({ error: "credential_origin_denied" });
             }

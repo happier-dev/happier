@@ -28,14 +28,7 @@ export type AuthTokenAuthority = z.infer<typeof AuthTokenAuthoritySchema>;
 
 const AuthTokenEvidenceString = z.string().check(z.trim(), z.minLength(1), z.maxLength(512));
 
-export const RestrictedMachineCredentialScopeV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  homeId: AuthTokenEvidenceString,
-  machineId: AuthTokenEvidenceString,
-  installationId: AuthTokenEvidenceString,
-    managedEnrollment: z.optional(z.strictObject({ managedId: AuthTokenEvidenceString, requestId: AuthTokenEvidenceString })),
-}));
-export type RestrictedMachineCredentialScopeV1 = z.infer<typeof RestrictedMachineCredentialScopeV1Schema>;
+export { RestrictedMachineCredentialScopeV1Schema, type RestrictedMachineCredentialScopeV1 } from './restrictedMachineCredentialScope.js';
 
 export const COMMUNITY_INDEX_PUBLISH_SCOPE_V1 = 'community_index:publish';
 export const CommunityIndexPublisherCredentialClaimsV1Schema = lazyZodSchema(() => z.strictObject({

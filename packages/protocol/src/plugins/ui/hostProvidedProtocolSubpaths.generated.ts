@@ -808,6 +808,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/auth/recoveryHistoryV1',
     '@happier-dev/protocol/auth/recoveryKey',
     '@happier-dev/protocol/auth/refreshCredential',
+    '@happier-dev/protocol/auth/restrictedMachineCredentialScope',
     '@happier-dev/protocol/auth/teamAuthenticationPolicy',
     '@happier-dev/protocol/auth/terminalApproval',
     '@happier-dev/protocol/auth/terminalConnectLinkV4',

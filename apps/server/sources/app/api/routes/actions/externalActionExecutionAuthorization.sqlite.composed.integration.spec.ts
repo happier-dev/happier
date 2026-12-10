@@ -2040,7 +2040,7 @@ describe("external Action execution authorization", () => {
             accessLevel: 'view', createdByAccountId: fixture.account.id } });
         const homeId = await getOrCreateServerIdentityId();
         const workspace = { serverId: homeId, workspaceId: 'accepted', machineId: fixture.machine.id, rootPath: '/workspace/project' };
-        const { app } = await createApp(fixture.team.id);
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, undefined, true);
         const mint = async (accountId: string, actionId: typeof PROJECT_DEFINITION_ACTION_IDS[number]) => app.inject({
             method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
             headers: { authorization: `Bearer ${await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })}` },
@@ -2054,6 +2054,38 @@ describe("external Action execution authorization", () => {
                 expect(admitted.json()).toMatchObject({ binding: { accountId: guest.id, custodianAccountId: fixture.account.id,
                     machineId: fixture.machine.id, actionId } });
             }
+            const actionId = 'projects.inspect';
+            const full = ExternalActionExecutionAuthorizationV1Schema.parse((await mint(guest.id, actionId)).json());
+            const seal = (authorization: typeof full) => sealExternalActionRequesterAccountContextV1({ authorization,
+                credentials: { token: 'requester-account-fixture' }, purpose: { kind: 'external_action' },
+                installationPublicKey: fixture.keyPair.publicKey, randomBytes: tweetnacl.randomBytes,
+            });
+            const fullContext = seal(full).requesterAccountContext;
+            expect(fullContext).toBeDefined();
+            const changed = await app.inject({
+                method: 'PUT', url: `/v1/machines/${fixture.machine.id}/access`,
+                headers: { authorization: `Bearer ${await auth.createToken(guest.id, undefined,
+                    { signIn: 'new', kind: 'account', authority: 'present_user' })}` },
+                payload: { principal: { kind: 'team', teamId: fixture.team.id }, restrictSelf: true },
+            });
+            expect.soft(changed.statusCode, changed.body).toBe(200);
+            expect.soft(changed.json()).toMatchObject({ kind: 'saved' });
+            const restricted = await mint(guest.id, actionId);
+            expect(restricted.statusCode, restricted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(restricted.json());
+            expect.soft(() => seal(authorization)).toThrow(expect.objectContaining({
+                errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+            }));
+            const relay = await app.inject({
+                method: 'POST', url: EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + actionId,
+                headers: { authorization: `Bearer ${await auth.createToken(guest.id, undefined,
+                    { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` },
+                payload: { v: 1, machineId: fixture.machine.id,
+                    envelope: { ...fixture.envelope, input: { workspace, read: { kind: 'editor' } } },
+                    executionAuthorization: { ...full, requesterAccountContext: fullContext } },
+            });
+            expect.soft(relay.statusCode, relay.body).toBe(409);
+            expect.soft(relay.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
             const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
             expect((await mint(outsider.id, 'projects.manifest.update')).statusCode).not.toBe(200);
             await db.machineGrant.delete({ where: { principalKind: 'team', machineId_teamId: { machineId: grant.machineId, teamId: grant.teamId } } });
@@ -3167,23 +3199,55 @@ describe("external Action execution authorization", () => {
         });
 
 
-    it('projects the admitted custodian’s current signing key for a foreign E2EE Session spawn', async () => {
+    it.each(['physical machine', 'Team grant'] as const)('uses the exact paired recipient for Restricted E2EE spawn via the %s', async restrictedBy => {
+        const physicallyRestricted = restrictedBy === 'physical machine';
         const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
-        const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
+        const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+        const { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+        const { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
+        const { signAccountContentKeyBindingV1 } = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
+        const { admitAccountPqEnrollmentInTx } = await import('@/app/encryption/accountContentKeyAdmission');
         const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
         const { verifyAccountPqCurrentBinding } = await import('@happier-dev/protocol/crypto/accountPqCurrentBinding');
         const { sealSessionDataKeyBundleV0, sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+        const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+        const { deriveRestrictedSpawnSessionCreationTagV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
+        const { SESSION_LAUNCH_HEADER_V1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+        const { sealResourceRecipientKeyEnvelopesV1 } = await import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1');
         const { commitMachineRecipientKeyEnvelopesInTx, readMachineRecipientCensusInTx } = await import('@/app/machines/machineAccess');
         const fixture = await createFixture({ qualifiedPat: false });
         const { id: machineId, installationId } = fixture.machine;
         const homeId = await getOrCreateServerIdentityId();
-        const { app } = await createApp(fixture.team.id);
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, registerSessionCreateOrLoadRoute);
         try {
             restrictedGrantWriter.enabled = true;
-            const custodian = await createRotatedE2eeAccount({ existingAccountId: fixture.account.id });
+            const custodianSeed = 17;
+            const custodian = await createRotatedE2eeAccount({ existingAccountId: fixture.account.id, seed: custodianSeed });
+            const requesterSecret = new Uint8Array(32).fill(39);
+            const requesterSigning = tweetnacl.sign.keyPair.fromSeed(requesterSecret);
             const requesterKeys = tweetnacl.box.keyPair();
-            const material = { type: 'dataKey' as const, machineKey: requesterKeys.secretKey };
-            const requester = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(requesterKeys.publicKey) } });
+            const requesterRoot = deriveAccountContentRootV2(requesterSecret);
+            const requesterSigningSeed = deriveAccountSigningSeedV2(requesterSecret);
+            const requesterRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(requesterRoot));
+            const material = { type: 'dataKey' as const, machineKey: randomBytes(32) };
+            const currentPolicyAt = new Date();
+            const requester = await db.account.create({ data: { encryptionMode: 'e2ee',
+                publicKey: Buffer.from(requesterSigning.publicKey).toString('hex'), contentPublicKey: Buffer.from(requesterKeys.publicKey),
+                contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: requesterSigning.secretKey,
+                    contentPublicKey: requesterKeys.publicKey }) } });
+            const prepared = await inTx(tx => admitAccountPqEnrollmentInTx(tx, requester.id, { operation: 'prepare_pq_enrollment' }));
+            if (prepared.status !== 'ready') throw new Error('Expected requester enrollment preparation');
+            const requesterBinding = { v: 1 as const, homeId, accountId: requester.id, ed25519Pk: prepared.ed25519Pk,
+                predecessorInstallations: prepared.predecessorInstallations,
+                mlDsa65Pk: encodeProtocolBase64(await deriveAccountMlDsa65PublicKey(requesterSigningSeed), 'base64url'),
+                xWingDraft11Pk: encodeProtocolBase64(requesterRecipient.publicKey, 'base64url') };
+            expect(await inTx(async tx => admitAccountPqEnrollmentInTx(tx, requester.id, {
+                operation: 'enroll_pq', mlDsa65Pk: requesterBinding.mlDsa65Pk, xWingDraft11Pk: requesterBinding.xWingDraft11Pk,
+                incumbentSignature: encodeProtocolBase64(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(requesterBinding), requesterSigning.secretKey), 'base64url'),
+                possessionSignature: encodeProtocolBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(requesterBinding), requesterSigningSeed, randomBytes), 'base64url'),
+            }))).toMatchObject({ status: 'enrolled' });
+            await db.account.update({ where: { id: requester.id }, data: { accountScopedWriteV2At: currentPolicyAt } });
             const token = await auth.createToken(requester.id, undefined,
                 { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
             const machineKey = createMachineDataEncryptionKeyV1({
@@ -3192,7 +3256,7 @@ describe("external Action execution authorization", () => {
             });
             const installation = await createXWingDraft11Recipient(randomBytes(32));
             await db.machine.update({ where: { id: machineId }, data: {
-                accessClass: 'restricted', active: true,
+                accessClass: physicallyRestricted ? 'restricted' : 'full', active: true,
                 metadata: encodeBase64(await sealSessionDataKeyBundleV0(decodePlainMachineStoredContent(fixture.machine.metadata), machineKey.encryptionKey)),
                 dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey),
                 installationXWingPublicKey: Buffer.from(installation.publicKey), operationProtocolCapabilitiesRevision: 1,
@@ -3201,21 +3265,23 @@ describe("external Action execution authorization", () => {
             await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: requester.id, role: 'member' } });
             expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
                 actorAccountId: fixture.account.id, machineId, principal: { kind: 'team', teamId: fixture.team.id }, level: 'view',
+                ...(!physicallyRestricted ? { accessClass: 'restricted' as const } : {}),
             }))).toMatchObject({ kind: 'saved' });
             const census = await inTx(tx => readMachineRecipientCensusInTx(tx, { actorAccountId: custodian.accountId, machineId }));
             if ('kind' in census || !census.machineOwnerEnvelopeFingerprint || !census.callerDataEncryptionKey) {
                 throw new Error('Expected the Machine custodian’s exact key census');
             }
             const { machineOwnerEnvelopeFingerprint, callerDataEncryptionKey } = census;
+            const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({
+                purpose: 'machine', dataKey: machineKey.encryptionKey, homeId, randomBytes,
+                recipients: census.recipients.filter(recipient => recipient.recipientAccountId === requester.id),
+            });
             expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, {
                 actorAccountId: custodian.accountId, machineId,
                 expectedMachineOwnerEnvelopeFingerprint: machineOwnerEnvelopeFingerprint,
                 expectedCallerDataEncryptionKey: callerDataEncryptionKey,
                 expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
-                recipientKeyEnvelopes: [{ recipientAccountId: requester.id,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
-                        dataKey: machineKey.encryptionKey, recipientPublicKey: requesterKeys.publicKey, randomBytes })),
-                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(requesterKeys.publicKey) }],
+                recipientKeyEnvelopes,
             }))).toMatchObject({ appliedRecipientAccountIds: [requester.id] });
             const actionId = 'session.spawn_new';
             const envelope = sealExternalActionRequestV2({
@@ -3226,10 +3292,24 @@ describe("external Action execution authorization", () => {
                 input: { directory: { kind: 'path', path: '/workspace' },
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
             });
-            const response = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+            const mint = () => app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                 headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope } });
+            const unbound = await mint();
+            expect(unbound.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
+
+            const recoverySecret = new Uint8Array(32).fill(custodianSeed + 12);
+            const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
+                accountMlDsa65Pk: Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString('base64url'),
+                payload: { v: 1, homeId, accountId: custodian.accountId, machineId, installationId: installationId!,
+                    installationEd25519Pk: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+                    installationXWingPk: Buffer.from(installation.publicKey).toString('base64url') },
+            });
+            if (!installationBinding) throw new Error('Expected the direct Account-signed installation');
+            await db.machine.update({ where: { id: machineId }, data: { installationBinding } });
+            const response = await mint();
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toMatchObject({ sessionSpawnInstallation: { installationId, custodianRecipient: {
+            expect(response.json()).toMatchObject({ binding: { restrictedSessionSpawnCodec: true },
+                sessionSpawnInstallation: { installationId, installationBinding, custodianRecipient: {
                 signedXWingRecipient: { binding: { v: 2, homeId, accountId: custodian.accountId,
                     xWingDraft11Pk: Buffer.from(custodian.currentRecipient.publicKey).toString('base64url') } },
             } } });
@@ -3237,6 +3317,31 @@ describe("external Action execution authorization", () => {
             await expect(verifyAccountPqCurrentBinding(custodianRecipient.signedXWingRecipient, {
                 homeId, accountId: custodian.accountId, ed25519Pk: custodianRecipient.recipientEd25519Pk,
             })).resolves.toMatchObject({ binding: { accountId: custodian.accountId } });
+
+            const signIn = await db.accountSignIn.create({ data: { accountId: custodian.accountId, kind: 'terminal' } });
+            await db.machine.update({ where: { id: machineId }, data: { signInId: signIn.id } });
+            const installedBearer = await auth.createToken(custodian.accountId, physicallyRestricted ? {
+                restrictedMachine: { v: 1, homeId, machineId, installationId: installationId! },
+            } : undefined, { kind: physicallyRestricted ? 'restricted_machine' : 'terminal',
+                authority: 'account_automation', signIn: { existing: signIn.id } });
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+            authorizationRequests.set(authorization.token, { target: authorization.binding.target,
+                installationId: installationId!, requestId: authorization.binding.requestId });
+            const dataKey = randomBytes(32);
+            const birth = { tag: deriveRestrictedSpawnSessionCreationTagV1(authorization.binding), metadataLayoutVersion: 1,
+                sharedMetadata: { ciphertext: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, dataKey)) },
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 }, randomBytes,
+                    accountScopedWriteV2At: currentPolicyAt.getTime(),
+                    material: { type: 'contentRoot', contentRoot: requesterRoot } }),
+                dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'self',
+                    dataKey, contentRoot: requesterRoot, randomBytes })), encryptionMode: 'e2ee' };
+            const created = await app.inject({ method: 'POST', url: '/v1/sessions', payload: birth,
+                headers: { authorization: `Bearer ${installedBearer}`,
+                    [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({ machineId, installationId }),
+                    ...machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId, method: 'POST',
+                        path: '/v1/sessions', body: birth, privateKey: fixture.keyPair.secretKey }) } });
+            expect(created.statusCode, created.body).toBe(200);
+            expect(created.json()).toMatchObject({ created: true });
         } finally {
             restrictedGrantWriter.enabled = false;
             await app.close();
@@ -10591,22 +10696,6 @@ describe("external Action execution authorization", () => {
                     expect(readWorkspaceSyncSourceAdmissionV1(root.binding, { ...expected, ...changed })).toBeNull();
                 }
                 expect(readWorkspaceSyncSourceAdmissionV1({ ...root.binding, workspaceSyncAdmission: undefined }, expected)).toBeNull();
-                const { projectExternalActionRequesterHttpAuthorization } = await importTestModule<
-                    typeof import('../../../../../../cli/src/api/externalActionExecutionAuthorization')
-                >('../../../../../../cli/src/api/externalActionExecutionAuthorization');
-                const http = await projectExternalActionRequesterHttpAuthorization({ authorization: root,
-                    serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://preparation-home.test',
-                    target: root.binding.target, installationId: fixture.machine.installationId!,
-                    privateKey: fixture.keyPair.secretKey, rootAdmitted: true });
-                if (!http?.requesterHttpProjection) throw new Error('Genuine preparation requester HTTP projection unavailable');
-                for (const machineId of new Set([fixture.machine.id, source.id, controller.id])) {
-                    const path = `/v1/machines/${machineId}`;
-                    const headers = await http.requesterHttpProjection.createRequestHeaders({ effectActionId: actionId, method: 'GET', path });
-                    if (!headers) throw new Error('Preparation requester HTTP signature unavailable');
-                    const response = await app.inject({ method: 'GET', url: path,
-                        headers: { ...headers, ...currentAccountStoredContentCompatibilityHeaders } });
-                    expect(response.statusCode).toBe(machineId === fixture.machine.id ? 200 : 401);
-                }
             }
             const routing = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId: crypto.randomUUID(),
                 accountServerId: homeId, sourceMachineId: source.id, sourceRootPath: workspace.rootPath,
@@ -10637,6 +10726,34 @@ describe("external Action execution authorization", () => {
                 expect(result.statusCode, result.body).toBe(200);
                 expect(result.json()).toMatchObject({ ok: true, destinationInstallation: { machineId: controller.id,
                     installationId: controller.installationId } });
+            }
+            if (controllerKind === 'hub' && actionId === 'projects.script.run') {
+                await db.machine.update({ where: { id: controller.id }, data: { accessClass: 'restricted' } });
+                try {
+                    const refused = await verify(false);
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toMatchObject({ errorCode: 'requester_account_material_unavailable', effectAttempted: false });
+                } finally {
+                    await db.machine.update({ where: { id: controller.id }, data: { accessClass: 'full' } });
+                }
+            }
+            {
+                const { projectExternalActionRequesterHttpAuthorization } = await importTestModule<
+                    typeof import('../../../../../../cli/src/api/externalActionExecutionAuthorization')
+                >('../../../../../../cli/src/api/externalActionExecutionAuthorization');
+                const http = await projectExternalActionRequesterHttpAuthorization({ authorization: root,
+                    serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://preparation-home.test',
+                    target: root.binding.target, installationId: fixture.machine.installationId!,
+                    privateKey: fixture.keyPair.secretKey, rootAdmitted: true });
+                if (!http?.requesterHttpProjection) throw new Error('Genuine preparation requester HTTP projection unavailable');
+                for (const machineId of new Set([fixture.machine.id, source.id, controller.id])) {
+                    const path = `/v1/machines/${machineId}`;
+                    const headers = await http.requesterHttpProjection.createRequestHeaders({ effectActionId: actionId, method: 'GET', path });
+                    if (!headers) throw new Error('Preparation requester HTTP signature unavailable');
+                    const response = await app.inject({ method: 'GET', url: path,
+                        headers: { ...headers, ...currentAccountStoredContentCompatibilityHeaders } });
+                    expect(response.statusCode, response.body).toBe(machineId === fixture.machine.id ? 200 : 401);
+                }
             }
             const delivered = vi.fn(async (_event: string, _request: unknown) => ({ ok: true }));
             const receiver = { id: 'finite-source-controller', data: { clientType: 'machine-scoped', machineId: controller.id,

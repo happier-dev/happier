@@ -197,7 +197,8 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
       ? refusal.diagnostic.failureCause : undefined;
   const failure: ActionExecuteFailure = code === 'action_not_admitted' || code === 'action_outcome_unknown'
     ? projectUnexpectedActionFailureV1(code === 'action_not_admitted' ? false : null, requestId)
-    : { ok: false, errorCode: code, error: code };
+    : { ok: false, errorCode: code, error: code,
+        ...(code === 'requester_account_material_unavailable' ? { effectAttempted: false } : {}) };
   const details = 'details' in refusal && refusal.details !== undefined ? refusal.details
     : code === 'target_unavailable' && 'diagnostic' in refusal && refusal.diagnostic !== undefined && !('managedAdmission' in refusal)
       ? refusal.diagnostic
