@@ -32,7 +32,7 @@ import {
     schedulePolarReferralCreditsForRenewal,
     settlePolarCustomerReferralCreditsInTx,
 } from './customerReferralRewards';
-import { combineBillingFacts, deriveRevenueCatFacts, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickBillingPlan } from "./billingFacts";
+import { combineBillingFacts, deriveRevenueCatFacts, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickBillingPlan, qualifiesForSupporterPack } from "./billingFacts";
 import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
     type QueueProviderFacts, type QueueProviderHealth } from "./providerPlanCandidates";
 
@@ -153,7 +153,7 @@ function toDate(value: string | null | undefined): Date | null {
  *
  * Plan: a plan is live if any source is live; with several, the highest plan in configured order
  * wins (M6), and its source ending last sets the end date. Supporter: a paid purchase or a live
- * paid subscription earns it (a paid plan includes the Supporter pack); a refund that leaves no
+ * qualifying subscription earns it; a refund that leaves no
  * paid purchase revokes it.
  */
 export function deriveBillingFacts(input: Readonly<{
@@ -163,7 +163,7 @@ export function deriveBillingFacts(input: Readonly<{
 }>): DerivedBillingFacts {
     const planOrder = input.plans.map(plan => plan.id);
     const isPlanKind = (kind: string | null) => kind !== null && planOrder.includes(kind);
-    const isSupportKind = (kind: string | null) => kind === SUPPORTER_PRODUCT_KIND || isPlanKind(kind);
+    const isSupportKind = (kind: string | null) => qualifiesForSupporterPack(kind, planOrder);
     const subscriptions = input.subscriptions.map(item => ({ item, kind: resolvePolarBillingProductKind(item, input.plans) }));
     const orders = input.orders.map(item => ({ item, kind: resolvePolarBillingProductKind(item, input.plans) }));
 

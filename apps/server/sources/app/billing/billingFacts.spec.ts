@@ -58,6 +58,27 @@ describe("Voice eligibility from verified billing facts", () => {
         });
     });
 
+    it.each(["lite", "plus", "pro"])("keeps paid %s access and grants only the included Supporter Pack", planId => {
+        const polar = deriveBillingFacts({
+            plans: [{ id: planId, prices: [] }], orders: [], subscriptions: [{
+                id: "paid-plan", status: "active", recurring_interval: "month",
+                current_period_end: expiry, product: { metadata: { happier_kind: planId } },
+            }],
+        });
+        const revenueCat = deriveRevenueCatFacts({
+            entitlements: { [planId]: { product_identifier: "paid-monthly" } }, non_subscriptions: {},
+            subscriptions: { "paid-monthly": {
+                store: "app_store", is_sandbox: false, purchase_date: now.toISOString(), expires_date: expiry,
+            } },
+        }, [planId], now);
+        for (const facts of [polar, revenueCat]) {
+            expect(facts.plan?.planId).toBe(planId);
+            expect(facts.supporter).toMatchObject({
+                earned: planId !== "lite", revoked: false, recurringActive: planId !== "lite",
+            });
+        }
+    });
+
     it("blocks yearly and missing-interval Polar and RevenueCat product tags from granting a plan while monthly-only is active", () => {
         expect(deriveBillingFacts({
             plans, orders: [], subscriptions: [{

@@ -42,6 +42,11 @@ export function combineBillingFacts(facts: readonly DerivedBillingFacts[], planO
     };
 }
 
+/** Lite is a paid plan without the Supporter Pack. Standalone purchases still qualify. */
+export function qualifiesForSupporterPack(kind: string | null, planOrder: readonly string[]): boolean {
+    return kind === "supporter" || (kind !== null && kind !== "lite" && planOrder.includes(kind));
+}
+
 /** Monthly-only launch rule: ignore yearly store product identifiers when granting a plan. */
 const YEARLY_PRODUCT_IDENTIFIER = /(?:^|[._-])(?:year|yearly|annual)(?:$|[._-])/i;
 
@@ -52,14 +57,17 @@ export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, p
         const isPlan = planOrder.includes(kind);
         if (!isPlan && kind !== "supporter") continue;
         const subscription = subscriber?.subscriptions[entitlement.product_identifier];
-        const purchases = (subscriber?.non_subscriptions[entitlement.product_identifier] ?? []).filter((item) => !item.is_sandbox);
+        const qualifies = qualifiesForSupporterPack(kind, planOrder);
+        const purchases = qualifies
+            ? (subscriber?.non_subscriptions[entitlement.product_identifier] ?? []).filter(item => !item.is_sandbox)
+            : [];
         const expiry = subscription?.expires_date ? new Date(subscription.expires_date) : null;
         const grace = subscription?.grace_period_expires_date ? new Date(subscription.grace_period_expires_date) : null;
         const sandbox = subscription?.is_sandbox === true;
         const endsAt = !sandbox && grace && expiry && grace > expiry ? grace : expiry;
         const live = Boolean(subscription && !subscription.refunded_at && (endsAt ? endsAt > now : !sandbox));
         const store = subscription?.store === "play_store" ? "play" : "app_store";
-        const productionSubscription = subscription && !sandbox ? subscription : null;
+        const productionSubscription = qualifies && subscription && !sandbox ? subscription : null;
         const dates = purchases.map((item) => Date.parse(item.purchase_date));
         if (productionSubscription) dates.push(Date.parse(productionSubscription.purchase_date));
         facts.push({
@@ -73,7 +81,7 @@ export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, p
             supporter: {
                 earned: Boolean(productionSubscription && !productionSubscription.refunded_at) || purchases.some((item) => !item.refunded_at),
                 revoked: Boolean(productionSubscription?.refunded_at) || purchases.some((item) => item.refunded_at),
-                recurringActive: live && !sandbox,
+                recurringActive: live && productionSubscription !== null,
                 kind: isPlan ? "plan" : subscription ? "supporter_monthly" : "supporter_once",
                 firstPurchaseAt: dates.length ? new Date(Math.min(...dates)) : null,
                 latestRecurringPurchaseAt: live && productionSubscription ? new Date(productionSubscription.purchase_date) : null,
