@@ -6,6 +6,7 @@ import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machi
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginExecutionOriginActionOutputSchemas } from '@happier-dev/protocol/actions/pluginExecutionOriginActionFamily';
+import { presentPluginSettingSaveFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
@@ -361,7 +362,7 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
             }
             setSettlementError(result.status === 'outcomeUnknown'
                 ? t('settingsProviders.errors.mutationOutcomeUnknownDescription')
-                : t('settingsPlugins.genericSettingsSaveError'));
+                : presentPluginSettingSaveFailure(result.status === 'refused' ? result.errorCode : null));
         } catch {
             setSettlementError(t('settingsPlugins.genericSettingsSaveError'));
         }

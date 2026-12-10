@@ -433,6 +433,12 @@ export function resolveActionExecutionErrorMessage(error: unknown, fallbackMessa
     return readFailureMessage(error, options) ?? fallbackMessage;
 }
 
+/** A failed plugin-setting save: the owner's typed refusal in its Settings copy, any other failure in the generic save sentence. */
+export function presentPluginSettingSaveFailure(refusalCode: string | null | undefined): string {
+    const generic = t('settingsPlugins.genericSettingsSaveError');
+    return refusalCode ? resolveActionExecutionErrorMessage({ code: refusalCode }, generic) : generic;
+}
+
 function isFailedResult(value: unknown): boolean {
     const record = asRecord(value);
     return record?.ok === false || record?.type === 'error';

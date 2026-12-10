@@ -30,7 +30,7 @@ import { RowArrivalReveal } from '@/components/settings/shell/SettingRow';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentPluginSettingSaveFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useMountedPluginSettingsActionAdapter } from '@/components/settings/plugins/model/useMountedPluginSettingsActionAdapter';
 import { requiresPluginSettingSetup, type PluginSettingSetupObservation, type PublishPluginSettingSetup } from '../model/pluginSettingSetupObservation';
@@ -157,13 +157,6 @@ function declaredDisabledReason(
     const availability = field.availability;
     if (!availability || !('disabledReason' in availability)) return null;
     return localizedPresentationText(availability.disabledReason) || null;
-}
-
-/** A typed refusal reads through the shared Action-failure copy; any other failed save keeps the generic sentence. */
-function presentPluginSettingSaveFailure(refusalCode: string | null): string {
-    const generic = t('settingsPlugins.genericSettingsSaveError');
-    return refusalCode === null ? generic
-        : resolveActionExecutionFailureMessage({ ok: false, errorCode: refusalCode, error: refusalCode }, generic) ?? generic;
 }
 
 export function PluginSettingTextField(props: Readonly<{
@@ -678,8 +671,8 @@ export function PluginSettingDaemonSecretField(props: Readonly<{
         saving: boolean;
         configured: boolean;
         disabled: boolean;
-        saveFailed: boolean;
-        saveOutcomeUnknown: boolean;
+        /** The presented reason for a failed save (the owner's typed refusal, an unknown outcome, or the generic sentence). */
+        saveErrorMessage: string | null;
         onChangeText: (value: string) => void;
         onCommit: () => void;
         onDelete?: () => void;
@@ -962,6 +955,9 @@ export function PluginSettingDaemonSecretField(props: Readonly<{
     };
     if (props.observeOnly) return null;
     const onDelete = secretConfigured ? () => commit('delete') : undefined;
+    const saveErrorMessage = saveOutcomeUnknown
+        ? t('settingsProviders.errors.mutationOutcomeUnknownDescription')
+        : saveFailed ? presentPluginSettingSaveFailure(saveRefusalCode) : null;
     if (props.renderField) {
         return props.renderField({
             value: draft,
@@ -969,8 +965,7 @@ export function PluginSettingDaemonSecretField(props: Readonly<{
             saving,
             configured: secretConfigured,
             disabled: persistenceDisabled,
-            saveFailed,
-            saveOutcomeUnknown,
+            saveErrorMessage,
             onChangeText,
             onCommit: () => commit('set'),
             onDelete,
@@ -989,13 +984,10 @@ export function PluginSettingDaemonSecretField(props: Readonly<{
             persistenceDisabled={persistenceDisabled}
             acceptDraftInputWhileBusy={!persistenceDisabled && !saving}
             status={secretConfigured ? t('memorySearchSettings.embeddings.secretSet') : null}
-            errorMessage={saveOutcomeUnknown
-                ? t('settingsProviders.errors.mutationOutcomeUnknownDescription')
-                : saveFailed
-                    ? presentPluginSettingSaveFailure(saveRefusalCode)
-                : hasManagedServiceOrigin && !canonicalOrigin && !endpointSettingsLoading
+            errorMessage={saveErrorMessage
+                ?? (hasManagedServiceOrigin && !canonicalOrigin && !endpointSettingsLoading
                     ? t('settingsPlugins.genericSettingsUnavailable')
-                    : null}
+                    : null)}
             onChangeText={onChangeText}
             onCommit={() => commit('set')}
             onDelete={onDelete}

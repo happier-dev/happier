@@ -381,6 +381,8 @@ export type PluginExecutionOriginSelectionMutationResult =
     | OneShotAccountSettingsMutationResult<void>
     | Readonly<{ status: 'applied'; value: void }>
     | Readonly<{ status: 'unavailable' }>
+    /** The front door refused the save; the owner's typed code reaches the presenter unchanged. */
+    | Readonly<{ status: 'refused'; errorCode: string }>
     | PluginExecutionOriginPreferenceApproval;
 
 export type PluginExecutionOriginPreferenceApproval = Readonly<{
@@ -580,7 +582,8 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
         const result = await createFrontDoorActionExecute()(actionId, input, {
             surface: 'ui', serverId: expectedSettingsScope.serverId, expectedAccountId: expectedSettingsScope.accountId,
         });
-        if (!result.ok || !isCurrent()) return { status: 'unavailable' };
+        if (!isCurrent()) return { status: 'unavailable' };
+        if (!result.ok) return { status: 'refused', errorCode: result.errorCode };
         const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
         if (approval.success && approval.data.actionId === actionId) {
             return { status: 'approvalPending', scope: expectedSettingsScope, input,

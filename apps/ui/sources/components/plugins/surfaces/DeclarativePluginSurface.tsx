@@ -1236,12 +1236,10 @@ export function DeclarativePluginSurface(props: Readonly<{
                                         </HappierText>
                                     </HappierPressable>
                                 </HappierFormActions>
-                                {secret.saveFailed ? (
+                                {secret.saveErrorMessage ? (
                                     <HappierValidationMessage
                                         testID={`${fieldTestID}:error`}
-                                        message={t(secret.saveOutcomeUnknown
-                                            ? 'settingsProviders.errors.mutationOutcomeUnknownDescription'
-                                            : 'settingsPlugins.genericSettingsSaveError')}
+                                        message={secret.saveErrorMessage}
                                         accessibilityLiveRegion="polite"
                                         theme={presentationTheme}
                                     />

@@ -10,7 +10,7 @@ import { HappyError } from '@/utils/errors/errors';
 
 import { t } from '@/text';
 
-import { presentActionExecutionFailure, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage, resolveActionExecutionFailureTitle } from './resolveActionExecutionFailureMessage';
+import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage, resolveActionExecutionFailureTitle } from './resolveActionExecutionFailureMessage';
 import { resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
@@ -512,6 +512,13 @@ describe('Action failure presentation', () => {
             expect(resolveActionExecutionErrorMessage({ code, error: code }, 'Delete failed')).toBe(t(key));
             expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'Delete failed')).toBe(t(key));
         }
+    });
+
+    it('presents a failed plugin-setting save as the typed refusal when one is known and the generic sentence otherwise', () => {
+        expect(presentPluginSettingSaveFailure('plugin_settings_invalid_value')).toBe(t('settings.writeValueRefused'));
+        expect(presentPluginSettingSaveFailure('plugin_settings_unavailable')).toBe(t('settingsPlugins.genericSettingsSaveError'));
+        expect(presentPluginSettingSaveFailure(null)).toBe(t('settingsPlugins.genericSettingsSaveError'));
+        expect(presentPluginSettingSaveFailure(undefined)).toBe(t('settingsPlugins.genericSettingsSaveError'));
     });
 
     it('presents each typed plugin Settings refusal with its own actionable reason, not the generic save failure', () => {

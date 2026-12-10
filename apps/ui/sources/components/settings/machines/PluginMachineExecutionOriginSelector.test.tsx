@@ -372,6 +372,33 @@ describe('PluginMachineExecutionOriginSelector', () => {
         }));
     });
 
+    it('presents the owner\'s typed refusal of a preference save instead of the generic save failure', async () => {
+        const machineA = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
+        const fixture = selection({
+            candidates: [machineA],
+            state: { kind: 'conflict', candidates: [machineA], reasons: ['different_versions'] },
+        });
+        fixture.selectOrigin.mockResolvedValueOnce({ status: 'refused', errorCode: 'plugin_settings_target_not_current' });
+        capturedPickerProps.length = 0;
+        capturedItemProps.length = 0;
+
+        await renderScreen(React.createElement(PluginMachineExecutionOriginSelectorView, {
+            selection: fixture.value,
+            testIDPrefix: 'plugin.origin',
+        }));
+        await act(async () => { capturedItemProps.find((item) => item.testID === 'plugin.origin.current')?.onPress?.(); });
+        const presented = capturedPickerProps[0]!.groups[0]!.machines[0]!;
+        await act(async () => {
+            capturedPickerProps[0]!.onSelect(presented);
+            await Promise.resolve();
+        });
+
+        expect(capturedItemProps).toContainEqual(expect.objectContaining({
+            testID: 'plugin.origin.settlementError',
+            title: 'settings.writeContextChanged',
+        }));
+    });
+
     it('keeps an Artifact release-content conflict visible with its version instead of reducing it to unavailable', async () => {
         const conflictingMachine = candidate({
             machineId: 'machine-a',
