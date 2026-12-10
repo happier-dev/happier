@@ -3,13 +3,39 @@ import { access, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, readl
 import { repositoryResolve as resolve } from './repositoryPath.js';
 import { readCurrentBackendRuntimeServices, type BackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 
+const FICLONE_FALLBACK_ERROR_CODES: ReadonlySet<string> = new Set([
+    'EXDEV',
+    'ENOTSUP',
+    'EOPNOTSUPP',
+    'ENOSYS',
+    'EINVAL',
+    'EPERM',
+]);
+
+function isFicloneFallbackError(error: unknown): boolean {
+    const code = error && typeof error === 'object' && 'code' in error
+        ? (error as { code?: unknown }).code
+        : undefined;
+    return typeof code === 'string' && FICLONE_FALLBACK_ERROR_CODES.has(code);
+}
+
 type RepositoryFileSystem = NonNullable<BackendRuntimeServices['repositoryFileSystem']>;
 const standaloneFileSystem: RepositoryFileSystem = {
     lstat, realpath, readlink, mkdir, mkdtemp, readdir, rename, rm, rmdir, unlink, readFile, writeFile, stat,
     filePublication: {
         async copyFileExclusive(from, to) {
             const { atime, mtime } = await stat(from);
-            await copyFile(from, to, constants.COPYFILE_EXCL);
+            const ficloneFlag = constants.COPYFILE_FICLONE ?? 0;
+            if (ficloneFlag === 0) {
+                await copyFile(from, to, constants.COPYFILE_EXCL);
+            } else {
+                try {
+                    await copyFile(from, to, constants.COPYFILE_EXCL | ficloneFlag);
+                } catch (error) {
+                    if (!isFicloneFallbackError(error)) throw error;
+                    await copyFile(from, to, constants.COPYFILE_EXCL);
+                }
+            }
             return { atime, mtime };
         },
         setFileTimes: utimes,

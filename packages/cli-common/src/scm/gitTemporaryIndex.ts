@@ -43,10 +43,49 @@ export type GitTemporaryIndexFileSystem = Readonly<{
     unlink(path: string): Promise<void>;
 }>;
 
+const FICLONE_FALLBACK_ERROR_CODES: ReadonlySet<string> = new Set([
+    'EXDEV',
+    'ENOTSUP',
+    'EOPNOTSUPP',
+    'ENOSYS',
+    'EINVAL',
+    'EPERM',
+]);
+
+function isFicloneFallbackError(error: unknown): boolean {
+    const code = error && typeof error === 'object' && 'code' in error
+        ? (error as { code?: unknown }).code
+        : undefined;
+    return typeof code === 'string' && FICLONE_FALLBACK_ERROR_CODES.has(code);
+}
+
+/**
+ * Copies a file exclusively (`COPYFILE_EXCL`), attempting copy-on-write reflink
+ * (`COPYFILE_FICLONE`) first and falling back cleanly to plain `COPYFILE_EXCL`
+ * when the filesystem or OS rejects reflink flags.
+ */
+export async function copyFileExclusiveWithReflink(
+    from: string,
+    to: string,
+    copyFileImpl: (src: string, dest: string, mode?: number) => Promise<void> = copyFile,
+): Promise<void> {
+    const ficloneFlag = constants.COPYFILE_FICLONE ?? 0;
+    if (ficloneFlag === 0) {
+        await copyFileImpl(from, to, constants.COPYFILE_EXCL);
+        return;
+    }
+    try {
+        await copyFileImpl(from, to, constants.COPYFILE_EXCL | ficloneFlag);
+    } catch (error) {
+        if (!isFicloneFallbackError(error)) throw error;
+        await copyFileImpl(from, to, constants.COPYFILE_EXCL);
+    }
+}
+
 const localIndexFileSystem: GitTemporaryIndexFileSystem = {
     async copyFileExclusive(from, to) {
         const { atime, mtime } = await stat(from);
-        await copyFile(from, to, constants.COPYFILE_EXCL);
+        await copyFileExclusiveWithReflink(from, to);
         return { atime, mtime };
     },
     setFileTimes: utimes,

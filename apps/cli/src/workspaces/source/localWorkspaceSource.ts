@@ -5,6 +5,7 @@ import { access, copyFile, symlink, lstat, mkdir, open, readdir, readFile, readl
 import path, { delimiter as PATH_DELIMITER } from 'node:path';
 
 import { resolveWindowsCommandOnPath } from '@happier-dev/cli-common/process';
+import { copyFileExclusiveWithReflink } from '@happier-dev/cli-common/scm/gitTemporaryIndex';
 import { startDirectoryTopologyWatchers } from '@/integrations/watcher/startDirectoryTopologyWatcher';
 import { startFileWatcher } from '@/integrations/watcher/startFileWatcher';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
@@ -163,7 +164,7 @@ export const localWorkspaceSource: WorkspaceSource = Object.freeze<WorkspaceSour
   filePublication: {
     async copyFileExclusive(from, to) {
       const { atime, mtime } = await stat(from);
-      await copyFile(from, to, fsConstants.COPYFILE_EXCL);
+      await copyFileExclusiveWithReflink(from, to, copyFile);
       return { atime, mtime };
     },
     setFileTimes: utimes,
