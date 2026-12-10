@@ -221,6 +221,7 @@ async function readConnectedMetadataCatalog(context: ConnectedMetadataAccountCon
         let disclosed: ConnectedMetadataCatalogV1 | undefined;
         const onReady = publication?.onReady;
         const mayMaintain = publication?.mayMaintain;
+        const sourceCleanupPending = publication?.sourceCleanupPending === true;
         const publish = onReady ? async (catalog: ConnectedMetadataCatalogV1) => {
             await assertModeCurrentForDisclosure(context, mode, signal);
             onReady(catalog, context.accountLifetime.isCurrent);
@@ -245,9 +246,10 @@ async function readConnectedMetadataCatalog(context: ConnectedMetadataAccountCon
             },
         } : {}),
         ...(maintenance ? { transfer: {
+            sourceCleanupPending,
             needsSourceCleanup: () => connectedMetadataSourceNeedsCleanupV1({
                 rawSettings: readRetainedAccountSettingsRaw({ serverId: context.serverId, accountId: context.accountId }),
-                cleanupPending: publication?.sourceCleanupPending === true }),
+                cleanupPending: sourceCleanupPending }),
             readSourceSnapshot: async () => {
                 const readBaseline = async () => {
                     const source = await readAccountSettingsBaseline({ credentials: context.credentials, encryption: (await context.resolveAccountEncryption()).encryption,

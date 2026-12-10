@@ -210,6 +210,10 @@ function createCapturedStore(input: Readonly<{
   const readCatalog = async (options?: Pick<Parameters<typeof loadProviderConnectionsCatalogV1>[0], 'onReadyBeforeCleanup' | 'hasPendingCleanup'>
     & Readonly<{ sourceCleanupPending?: boolean }>) => (async () => {
     const context = await readStorageContext('identity');
+    const snapshot = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
+    const previousCatalog = snapshot?.providerConnectionsCatalog;
+    const sourceCleanupPending = options?.sourceCleanupPending === true
+      || (previousCatalog?.status === 'ready' && previousCatalog.cleanup?.status === 'cleanup-pending');
     const catalog = await loadProviderConnectionsCatalogV1({ ...context, signal: input.signal, readRow: readCatalogRow,
       ...options, onReadyBeforeCleanup: options?.onReadyBeforeCleanup ? async ready => {
       const admitted = await readStorageContext('identity');
@@ -217,12 +221,10 @@ function createCapturedStore(input: Readonly<{
       await verifyCurrent();
       await options.onReadyBeforeCleanup?.(ready);
     } : undefined, transfer: {
-      needsSourceCleanup: () => {
-        const snapshot = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
-        return providerConnectionsSourceNeedsCleanupV1({ rawSettings: snapshot?.rawSettings,
-          cleanupPending: options?.sourceCleanupPending === true || snapshot?.providerConnectionsCatalog?.status === 'ready'
-            && snapshot.providerConnectionsCatalog.cleanup?.status === 'cleanup-pending' });
-      },
+      sourceCleanupPending,
+      needsSourceCleanup: () => providerConnectionsSourceNeedsCleanupV1({
+        rawSettings: snapshot?.rawSettings, cleanupPending: sourceCleanupPending,
+      }),
       readSourceSnapshot: async purpose => {
         // The row and retained source share one read admission. Activation,
         // personal promotion and post-write verification still admit fresh authority.

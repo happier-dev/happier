@@ -103,7 +103,9 @@ async function cleanupSource(input: LoadInput,
     } catch { return { status: 'cleanup-pending', reason: input.signal?.aborted ? 'cancelled' : 'source-unavailable' }; }
   }
   if (input.signal?.aborted) return { status: 'cleanup-pending', reason: 'cancelled' };
-  if (!hasTransferredRoots && !transfer.sourceCleanupPending) return { status: 'complete' };
+  if (!transferredAccountSettingsSourceNeedsCleanupV1({
+    rawSettings: source.raw, sourceRoots: transferredRoots, cleanupPending: transfer.sourceCleanupPending === true,
+  })) return { status: 'complete' };
   if (!transfer.normalizeHistory) return { status: 'cleanup-pending', reason: 'history-incomplete' };
   try {
     return (await transfer.normalizeHistory({ activeTransferredRoots: transferredRoots })).status === 'complete'

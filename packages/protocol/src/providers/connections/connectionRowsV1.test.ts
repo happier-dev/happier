@@ -84,6 +84,43 @@ describe('Provider connection catalog row owner', () => {
     expect(publications).toBe(1);
   });
 
+  it('retries the Provider history pass without rewriting already-contracted Settings', async () => {
+    const survivingSettings = { unrelatedPreference: true, providerDefaultModelSelectionsByAgentTargetKeyV1: {} };
+    let raw: Readonly<Record<string, unknown>> = {
+      ...survivingSettings,
+      providerSettingsV1: { ...catalog, defaultsByAgentTargetKey: {} },
+    };
+    let version = 3;
+    const passes: Array<readonly string[]> = [];
+    const load = (sourceCleanupPending: boolean) => {
+      const transfer = {
+        sourceCleanupPending,
+        needsSourceCleanup: () => providerConnectionsSourceNeedsCleanupV1({ rawSettings: raw, cleanupPending: sourceCleanupPending }),
+        readSourceSnapshot: async () => ({ raw, version }),
+        replaceSource: async (value: { raw: Readonly<Record<string, unknown>> }) => {
+          raw = value.raw;
+          return { status: 'applied' as const, settingsVersion: ++version };
+        },
+        normalizeHistory: async ({ activeTransferredRoots }: { activeTransferredRoots: readonly string[] }) => {
+          passes.push(activeTransferredRoots);
+          return passes.length === 1 ? { status: 'cleanup-pending' as const, versions: [2] } : { status: 'complete' as const };
+        },
+      };
+      return loadProviderConnectionsCatalogV1({ mode: 'plain', material: null, transfer,
+        readRow: async () => ({ status: 'present', revision: 3, content: { t: 'plain', v: catalog } }),
+      });
+    };
+    const first = await load(false);
+    expect(first).toMatchObject({ status: 'ready', revision: 3, cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' } });
+    expect(raw).toEqual(survivingSettings);
+    const retry = await load(first.status === 'ready' && first.cleanup?.status === 'cleanup-pending');
+    expect(retry).toMatchObject({ status: 'ready', revision: 3, cleanup: { status: 'complete' } });
+    expect(passes).toEqual([['providerSettingsV1'], ['providerSettingsV1']]);
+    expect(version).toBe(4);
+    expect(await load(false)).not.toHaveProperty('cleanup');
+    expect(passes).toHaveLength(2);
+  });
+
   it('proves the source pass finished only from an admitted document without the retained root', () => {
     expect(providerConnectionsSourceNeedsCleanupV1({ rawSettings: { unrelated: true }, cleanupPending: false })).toBe(false);
     expect(providerConnectionsSourceNeedsCleanupV1({ rawSettings: undefined, cleanupPending: false })).toBe(true);

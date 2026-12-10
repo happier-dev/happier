@@ -19,6 +19,7 @@ export function connectedMetadataSourceNeedsCleanupV1(input: Readonly<{
     return transferredAccountSettingsSourceNeedsCleanupV1({ ...input, sourceRoots: CONNECTED_METADATA_SOURCE_ROOTS_V1 });
 }
 export type ConnectedMetadataSourceTransferV1 = Readonly<{
+    sourceCleanupPending?: boolean;
     /** A current source owner can prove cleanup unnecessary; absent rows still initialize. */
     needsSourceCleanup?(): boolean;
     readSourceSnapshot(): Promise<Readonly<{ raw: Readonly<Record<string, unknown>>; version: number }>>;
@@ -217,8 +218,9 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
             if (receipt.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending', reason: receipt.status === 'conflict' ? 'source-conflict' : 'source-unavailable' } };
         } catch { return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'source-unavailable' } }; }
     }
-    const hasAnyActiveSourceRoot = activeRoots.some((root) => Object.hasOwn(source.raw, root));
-    if (hasAnyActiveSourceRoot) {
+    if (activeRoots.length > 0 && transferredAccountSettingsSourceNeedsCleanupV1({
+        rawSettings: source.raw, sourceRoots: activeRoots, cleanupPending: transfer.sourceCleanupPending === true,
+    })) {
         if (!transfer.normalizeHistory) pending = { status: 'cleanup-pending', reason: 'history-incomplete' };
         else try {
             const history = await transfer.normalizeHistory({ activeTransferredRoots: activeRoots });

@@ -138,6 +138,7 @@ export async function readProviderCatalogInContext(context: LazyActionAccountCon
                 }
                 return normalized;
             };
+            const sourceCleanupPending = publication?.sourceCleanupPending === true;
             const loadInput: Omit<ProviderConnectionsCatalogImportInputV1, 'importConnection'> = { mode, material, signal,
                 readRow: () => readProviderCatalogRowInContext(context, signal),
                 ...(!publication?.importConnection ? { deferEmptyInitialization: true } : {}),
@@ -159,8 +160,9 @@ export async function readProviderCatalogInContext(context: LazyActionAccountCon
                     publication.onReady!(await project(ready), context.accountLifetime.isCurrent);
                 } } : {}),
                 transfer: {
+                    sourceCleanupPending,
                     needsSourceCleanup: () => providerConnectionsSourceNeedsCleanupV1({
-                        rawSettings: readRetainedAccountSettingsRaw(scope), cleanupPending: publication?.sourceCleanupPending === true }),
+                        rawSettings: readRetainedAccountSettingsRaw(scope), cleanupPending: sourceCleanupPending }),
                     readSourceSnapshot: async purpose => {
                         const source = await readProviderCatalogSource(context, mode, signal, true);
                         return purpose === 'cleanup' ? prepareSource(source) : source;

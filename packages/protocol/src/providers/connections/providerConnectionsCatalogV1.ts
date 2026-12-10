@@ -25,6 +25,7 @@ export function providerConnectionsSourceNeedsCleanupV1(input: Readonly<{
   return transferredAccountSettingsSourceNeedsCleanupV1({ ...input, sourceRoots: PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1 });
 }
 export type ProviderConnectionsSourceTransferV1 = Readonly<{
+  sourceCleanupPending?: boolean;
   /** A current source owner can prove cleanup unnecessary (see providerConnectionsSourceNeedsCleanupV1); absent rows still initialize. */
   needsSourceCleanup?(): boolean;
   readSourceSnapshot(purpose: 'initialization' | 'cleanup'): Promise<ProviderConnectionsSourceSnapshotV1>;
@@ -293,7 +294,9 @@ async function loadTransferredCatalog(input: LoadInput): Promise<ProviderConnect
     if (removed.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'source-conflict' } };
   }
   if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-  if (!sourceRemoved && !hasProviderSourceRoot) return { ...catalog, cleanup: { status: 'complete' } };
+  if (!transferredAccountSettingsSourceNeedsCleanupV1({
+    rawSettings: source.raw, sourceRoots: PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1, cleanupPending: transfer.sourceCleanupPending === true,
+  })) return { ...catalog, cleanup: { status: 'complete' } };
   if (!transfer.normalizeHistory) return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' } };
   let history: Awaited<ReturnType<NonNullable<ProviderConnectionsSourceTransferV1['normalizeHistory']>>>;
   try { history = await transfer.normalizeHistory({ activeTransferredRoots: PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1 }); }

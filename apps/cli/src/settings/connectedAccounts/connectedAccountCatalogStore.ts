@@ -16,7 +16,8 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
-  commitActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+  commitActiveAccountSettingsSnapshot, readConnectedAccountCatalogFromSnapshot,
+  readPublishedConnectedAccountCatalog } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
@@ -144,12 +145,15 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
     onReadyBeforeCleanup?: (catalog: Extract<ConnectedAccountCatalogSnapshotV1, { status: 'ready' }>) => Promise<void>,
     options?: Readonly<{ maintainSource?: false }>) => {
     const storage = await readStorageContext('identity');
+    const previous = context ? readConnectedAccountCatalogFromSnapshot(context.readSnapshot(), key)
+      : readPublishedConnectedAccountCatalog({ key, scopeKey });
     const catalog = await loadConnectedAccountCatalogV1({ key, ...storage, ...options, signal: input.signal, readRow: () => readRow(key),
       onReadyBeforeCleanup: async ready => {
         const admitted = await readStorageContext();
         if (admitted.mode !== storage.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });
         await onReadyBeforeCleanup?.(ready);
       }, transfer: {
+        sourceCleanupPending: previous.status === 'ready' && previous.cleanup?.status === 'cleanup-pending',
         readSourceSnapshot: async phase => {
           let source = await readSourceSnapshot();
           const retained = phase.purpose === 'initialization' && key === 'configurations'

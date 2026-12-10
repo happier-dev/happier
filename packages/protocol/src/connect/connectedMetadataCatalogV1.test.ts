@@ -76,6 +76,48 @@ describe('connected metadata catalog destination authority', () => {
         expect(counts).toMatchObject({ sourceReads: 3, initialized: 1 });
     });
 
+    it('finishes pending history after contraction and skips history on the next clean read', async () => {
+        let raw: Record<string, unknown> = {
+            connectedServicesProfileLabelByKey: { 'openai-codex/default': 'Retained label' },
+            unrelatedPreference: true,
+        };
+        let version = 12;
+        let history: 'pending' | 'finished' = 'pending';
+        let cleanedHistory = false;
+        const load = (sourceCleanupPending: boolean) => {
+            const transfer = {
+                sourceCleanupPending,
+                needsSourceCleanup: () => connectedMetadataSourceNeedsCleanupV1({ rawSettings: raw, cleanupPending: sourceCleanupPending }),
+                readSourceSnapshot: async () => ({ raw, version }),
+                readInventory: async () => ({ entities: [subject], agents: [] }),
+                initializePresentation: async () => { throw new Error('Present authority must not be reseeded'); },
+                initializeAcknowledgements: async () => { throw new Error('Deleted authority must not be reseeded'); },
+                replaceSource: async (value: { raw: Record<string, unknown> }) => {
+                    raw = { ...value.raw };
+                    return { status: 'applied' as const, settingsVersion: ++version };
+                },
+                normalizeHistory: async () => {
+                    if (history === 'pending') return { status: 'cleanup-pending' as const, versions: [11] };
+                    cleanedHistory = true;
+                    return { status: 'complete' as const };
+                },
+            };
+            return loadConnectedMetadataCatalogV1({ ...input(), transfer });
+        };
+        const first = await load(false);
+        expect(first.cleanup).toEqual({ status: 'cleanup-pending', reason: 'history-incomplete' });
+        expect(raw).toEqual({ unrelatedPreference: true });
+        history = 'finished';
+        const retry = await load(first.cleanup?.status === 'cleanup-pending');
+        expect(retry).toMatchObject({ presentation: first.presentation, acknowledgements: first.acknowledgements, cleanup: { status: 'complete' } });
+        expect(cleanedHistory).toBe(true);
+        expect(version).toBe(13);
+
+        cleanedHistory = false;
+        expect((await load(false)).cleanup).toBeUndefined();
+        expect(cleanedHistory).toBe(false);
+    });
+
     it('skips history normalization when initialization removes no retained root', async () => {
         const run = async (version: number, raw: Record<string, unknown>) => {
             let historyCalls = 0;
