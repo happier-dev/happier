@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
     DaemonPluginActionSchemasReadRequestSchema,
     DaemonPluginActionSchemasReadResponseSchema,
@@ -32,6 +32,9 @@ import type { PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/
 import { resetMachineProjectionReadsForTests } from '@/sync/ops/machineContributionRegistryProjection';
 import { createPluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import type { PluginSurfaceOpenRequest } from '@/components/plugins/surfaces/openPluginSurface';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 
 import {
     createAppShellPluginUiInvocationHost,
@@ -46,6 +49,9 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
     return createServerScopedMachineRpcBoundaryMock(machineRpc);
 });
+vi.mock('socket.io-client', async (importOriginal) => (
+    await import('@/dev/testkit/harness/serverAccountConnectionHarness')
+).createSocketIoClientBoundary(importOriginal));
 
 function answerDaemonAction(response: unknown, onDispatch?: () => void) {
     machineRpc.mockImplementation(async (params) => {
@@ -124,6 +130,19 @@ const CLIENT_ACTION_AUTHORIZATION = Object.freeze({
     serviceAvailability: Object.freeze([]),
     operatingSystemAuthorization: Object.freeze([]),
 });
+
+async function serveClientActionHome() {
+    const features = createRootLayoutFeaturesResponse();
+    const home = await serveActionHomes({
+        homes: [{ key: 'voice', serverUrl: 'https://voice-client-action.test', currentAccount: true,
+            serverIdentityId: CLIENT_ACTION_ORIGIN.serverIdentityId, accountId: 'voice-client-action-owner' }],
+        route: request => {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features);
+            return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, { method: request.method }) ?? undefined;
+        },
+    });
+    onTestFinished(() => home.dispose());
+}
 
 function createClientActionFixture() {
     const declaration = {
@@ -221,6 +240,7 @@ function resolveDaemonAction(identity: Readonly<{ pluginId: string; localId: str
 
 describe('AppShell plugin UI invocation host', () => {
     it('routes a once-registered client Action from Voice through the incumbent navigation binding', async () => {
+        await serveClientActionHome();
         const binding = normalizePluginUiDestinationBindingV1({
             pluginId: 'acme.destination', destinationId: 'issue-details',
             rendererId: 'issue-details-renderer', container: 'appPage', target: { kind: 'app' },
@@ -295,6 +315,7 @@ describe('AppShell plugin UI invocation host', () => {
     });
 
     it('fails client Action navigation closed for a missing binding, stale generation, or caller abort', async () => {
+        await serveClientActionHome();
         const fixture = createClientActionFixture();
         await fixture.composition.unload();
         try {
