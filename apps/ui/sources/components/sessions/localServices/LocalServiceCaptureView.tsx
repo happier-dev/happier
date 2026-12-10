@@ -47,6 +47,8 @@ import {
 import { getPreferredLanguage, t } from '@/text';
 import { alertActionFailure, formatActionFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 
+import type { LocalServiceOccurrenceFault } from '@/sync/domains/local/services/serviceFailure';
+
 import { useLocalServiceActionRunner } from './localServiceActionOutcome';
 
 function alertCaptureFailure(error: unknown, reason: string): void {
@@ -74,7 +76,7 @@ const WINDOW_MS: Readonly<Record<WindowId, number>> = {
 
 type CaptureStatus = Extract<DatabaseCaptureStatusResultV1, { ok: true }>;
 /** What the view's body shows: the one decision the time window and the status line follow. */
-type CaptureBodyKind = 'reading' | 'unavailable' | 'off' | 'waiting' | 'list';
+type CaptureBodyKind = 'reading' | 'unavailable' | 'off' | 'fault' | 'waiting' | 'list';
 
 /** Tells the view whether the open request's detail is the page (pushed on a phone), from the Collection's own fact. */
 function DetailIsPageReporter(props: Readonly<{ isPage: boolean; onChange: (isPage: boolean) => void }>): null {
@@ -107,6 +109,8 @@ export function LocalServiceCaptureView(
     machineName: string;
     onShowServers: () => void;
     restartSelectedService?: Readonly<{ name: string; run: () => Promise<unknown> }>;
+    /** The selected occurrence's own supervisor fault: an empty capture says why it is empty instead of waiting. */
+    occurrenceFault?: LocalServiceOccurrenceFault | null;
     /** Offered while capture waits for its first request: opening the app is what makes one (lab dbCapture-empty). */
     openApp?: LocalServiceOpenApp | null;
     testID: string;
@@ -181,6 +185,7 @@ export function LocalServiceCaptureView(
   const serviceAction = useLocalServiceActionRunner();
   const selected = props.restartSelectedService;
   const openApp = props.openApp ?? null;
+  const fault = props.occurrenceFault ?? null;
   const restarting = serviceAction.pendingId === 'restart';
   const restart = async () => {
     if (!selected || restarting) return;
@@ -287,6 +292,8 @@ export function LocalServiceCaptureView(
         ? 'unavailable'
         : enabled === false && data && data.items.length === 0 && !state.reading
           ? 'off'
+          : enabled === true && fault && data && data.items.length === 0 && !state.reading
+            ? 'fault'
           : enabled === true && data && data.list !== 'logs' && data.items.length === 0 && !state.reading
             ? 'waiting'
             : data
@@ -306,7 +313,7 @@ export function LocalServiceCaptureView(
   // to be) shown, and give way while one request's detail is the page on a phone: a window does not apply to a single
   // request (lab dbCapture-tracep), nor to a capture that did not answer.
   const [detailIsPage, setDetailIsPage] = React.useState(false);
-  const windowShown = enabled !== null && bodyKind !== 'unavailable' && bodyKind !== 'off'
+  const windowShown = enabled !== null && bodyKind !== 'unavailable' && bodyKind !== 'off' && bodyKind !== 'fault'
     && !((view === 'traces' || endpoint) && detailIsPage) && openedLogTrace === null;
   const windowBar = (
     <View style={styles.bar}>
@@ -381,6 +388,17 @@ export function LocalServiceCaptureView(
                 testID: `${testID}-turn-on`,
               },
             })}
+      />
+    ) : bodyKind === 'fault' && fault ? (
+      <SurfaceStateCard
+        testID={`${testID}-fault`}
+        kind={fault.state === 'failed' ? 'error' : 'warning'}
+        title={fault.state === 'failed'
+          ? t('deploymentTelemetry.local.faultFailedTitle', { service: fault.serviceName })
+          : t('deploymentTelemetry.local.faultUnhealthyTitle', { service: fault.serviceName })}
+        reason={t('deploymentTelemetry.local.faultBody')}
+        diagnosticCode={fault.diagnosticCode}
+        diagnosticDetail={fault.recovery?.lines.join('\n')}
       />
     ) : bodyKind === 'waiting' ? (
       <SurfaceStateCard

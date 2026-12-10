@@ -590,6 +590,9 @@ const es: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: 'La captura cambió mientras estaban en ejecución.',
     waitingTitle: 'Esperando la primera solicitud',
     waitingBody: 'Abre la app para ver aquí sus solicitudes a medida que lleguen.',
+    faultFailedTitle: ({ service }) => `${service} no se está ejecutando`,
+    faultUnhealthyTitle: ({ service }) => `${service} no responde`,
+    faultBody: 'Las solicitudes aparecerán aquí cuando vuelva a funcionar. Los detalles muestran lo que informó.',
     window: { quarter: '15 min', hour: '1 h', day: '24 h' },
   },
   measurement: {

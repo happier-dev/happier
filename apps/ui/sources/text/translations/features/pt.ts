@@ -590,6 +590,9 @@ const pt: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: 'A captura mudou enquanto os servidores estavam em execução.',
     waitingTitle: 'Aguardando a primeira requisição',
     waitingBody: 'Abra o app para ver as requisições aparecerem aqui conforme chegam.',
+    faultFailedTitle: ({ service }) => `${service} não está em execução`,
+    faultUnhealthyTitle: ({ service }) => `${service} não está respondendo`,
+    faultBody: 'As requisições aparecem aqui quando ele voltar a funcionar. Os detalhes mostram o que ele informou.',
     window: { quarter: '15 min', hour: '1 h', day: '24 h' },
   },
   measurement: {

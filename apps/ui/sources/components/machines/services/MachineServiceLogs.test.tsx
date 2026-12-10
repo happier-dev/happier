@@ -293,6 +293,53 @@ describe('Machine service shared log viewer', () => {
         },
     );
 
+    it('says why the selected failed occurrence captures nothing, and leaves its healthy sibling ordinary', async () => {
+        const { machineId, workspaceId, rootPath, projectId } = WORKTREE;
+        const workspace = { serverId, machineId, workspaceId, rootPath };
+        const source = { kind: 'worktree', serverId: HOME_IDENTITY, machineId, projectId, workspaceId };
+        const managed = (id: string, title: string, generation: string, serviceState: string, diagnostics?: unknown[]) => ({
+            id, source: 'managed_service' as const, sourceClass: { kind: 'managed_service' as const, managedServiceId: generation },
+            machineId, workspaceId, cwd: rootPath, workspace, title, confidence: 'high' as const, state: 'available' as const,
+            serviceState, actions: ['manage' as const], declaration: { workspaceRefId: workspaceId, selection: { kind: 'manifest' as const, name: id } },
+            ...(diagnostics ? { diagnostics } : {}),
+        });
+        const launcherState = applyLocalServiceLauncherSnapshot(createLocalServiceLauncherState(), {
+            v: 1, machineId, updatedAt: 1, targets: [
+                managed('worker', 'Worker', 'generation-a', 'failed', [{ code: 'process_exit', severity: 'error', message: 'worker exited before it was ready (exit 1).' }]),
+                managed('web', 'Web', 'generation-b', 'running'),
+            ] as never,
+        });
+        const { pluginId, contributionId } = DATABASE_CAPTURE_RESOURCE_REF_V1;
+        const projection: PluginUiProjectionModel = { ...EMPTY_PLUGIN_UI_PROJECTION,
+            resourcesById: { [`${pluginId}/${contributionId}`]: { id: contributionId, pluginId, resourceKind: 'config', scope: 'surface' } } };
+        const invoke = vi.fn<TelemetryCaptureInvoke>(async () =>
+            ({ ok: true, source, coverage: { lostObservations: 0, reason: null }, enabled: true }));
+        const transport = createTelemetryCaptureFixtureTransport(vi.fn<TelemetryCaptureInvoke>(async () => ({ ok: true, source, items: [] })));
+        const screen = await renderScreen(
+            <TelemetryCaptureFixtureProvider invoke={invoke} transport={transport}>
+                <LocalServicesSurfaceHost machineId={machineId} serverId={serverId} workspaceRoot={rootPath} workspaceRefId={workspaceId}
+                    inventoryState={buildLocalServiceInventoryState({ rows: [] })}
+                    launcherState={launcherState} pluginUiProjection={projection} testID="workspace-services" />
+            </TelemetryCaptureFixtureProvider>,
+        );
+        const showLogs = async (title: string) => {
+            const action = () => screen.findAllByType(ItemRowActions).map(menu => menu.props as ItemRowActionsProps)
+                .find(menu => menu.title === title)?.actions.find(entry => entry.id === 'show-logs');
+            await vi.waitFor(() => expect(action()).toBeDefined());
+            await act(async () => { action()?.onPress?.(); });
+        };
+        try {
+            await showLogs('Worker');
+            await vi.waitFor(() => expect(screen.findByTestId('workspace-services-logs-capture-fault')).not.toBeNull());
+            expect(screen.getTextContent()).toContain('Worker isn’t running');
+            await screen.pressByTestIdAsync('workspace-services-logs-capture-fault-details-toggle');
+            expect(screen.getTextContent()).toContain('worker exited before it was ready (exit 1).');
+            await showLogs('Web');
+            await vi.waitFor(() => expect(screen.findByTestId('workspace-services-logs-capture-fault')).toBeNull());
+            expect(screen.findByTestId('workspace-services-logs-capture')).not.toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['machine', 'workspace'] as const)('%s logs retain admitted redacted lines through follow, pause, resume and a source change, then release hidden demand', async surface => {
         const actionId = 'machines.services.logs.read';
         const actionPath = `/v1/actions/${actionId}`;

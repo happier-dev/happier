@@ -1130,11 +1130,12 @@ describe('LocalServicesSurfaceHost', () => {
     expect(stackProps?.projectionInteractionEnabled).toBe(false);
     expect(stackProps?.machineId).toBe('machine-pane-driver');
     expect(stackProps?.serverId).toBe('server-pane-driver');
-    expect(pluginProjectionState.scopedInputs).toContainEqual({
+    // The ambient lookup is disabled for the admitted projection; the sections it would have read are the owner's.
+    expect(pluginProjectionState.scopedInputs).toContainEqual(expect.objectContaining({
       machineId: null,
       serverId: null,
       enabled: false,
-    });
+    }));
   });
 
   it('is the single fix-point: the three Services views delegate to it instead of re-declaring the wiring', () => {

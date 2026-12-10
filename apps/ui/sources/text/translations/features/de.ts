@@ -584,6 +584,9 @@ const de: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: 'Die Aufzeichnung wurde geändert, während sie liefen.',
     waitingTitle: 'Warte auf die erste Anfrage',
     waitingBody: 'Öffne die App. Ihre Anfragen erscheinen hier, sobald sie eingehen.',
+    faultFailedTitle: ({ service }) => `${service} läuft nicht`,
+    faultUnhealthyTitle: ({ service }) => `${service} antwortet nicht`,
+    faultBody: 'Anfragen erscheinen hier, sobald der Dienst wieder läuft. Die Details zeigen, was er gemeldet hat.',
     window: { quarter: '15 min', hour: '1 h', day: '24 h' },
   },
   measurement: {

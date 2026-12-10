@@ -590,6 +590,9 @@ const ca: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: 'La captura ha canviat mentre estaven en funcionament.',
     waitingTitle: 'Esperant la primera sol·licitud',
     waitingBody: 'Obre l’aplicació per veure com hi apareixen les sol·licituds a mesura que arriben.',
+    faultFailedTitle: ({ service }) => `${service} no s’està executant`,
+    faultUnhealthyTitle: ({ service }) => `${service} no respon`,
+    faultBody: 'Les sol·licituds apareixeran aquí quan torni a funcionar. Els detalls mostren què ha informat.',
     window: { quarter: '15 min', hour: '1 h', day: '24 h' },
   },
   measurement: {

@@ -5,7 +5,8 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { appPaneReduce, createAppPaneState } from '@/components/appShell/panes/model/appPaneReducer';
 import { invokeSessionTerminalAction } from '@/components/sessions/terminal/sessionTerminalActions';
 import { registerSessionTerminalWorkspaceOwner } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
-import { openLocalServiceTerminal } from './localServiceOccurrenceActions';
+import { openLocalServiceTerminal, selectLocalServiceOccurrenceTarget } from './localServiceOccurrenceActions';
+import { applyLocalServiceLauncherSnapshot, createLocalServiceLauncherState } from '@/sync/domains/local/services/launch';
 import { resolveLocalServiceEntryActions } from './localServiceEntryActions';
 import { buildLocalServiceRows } from '@/sync/domains/local/services/serviceRow';
 
@@ -44,5 +45,21 @@ describe('existing service occurrence presentation', () => {
       expect(attached[0].target).toEqual(target.terminalView);
       expect(processEffects).toBe(0);
     } finally { retire(); }
+  });
+});
+
+describe('the selected occurrence\'s launcher target', () => {
+  const managed = (id: string, generation: string, serviceState: string) => LocalServiceLaunchTargetV1Schema.parse({ id, source: 'managed_service',
+    machineId: 'machine', title: id, confidence: 'high', state: 'available', serviceState, actions: [],
+    sourceClass: { kind: 'managed_service', managedServiceId: generation } });
+  const state = applyLocalServiceLauncherSnapshot(createLocalServiceLauncherState(), { v: 1, machineId: 'machine', updatedAt: 1,
+    targets: [managed('api', 'api-1', 'failed'), managed('web', 'web-2', 'healthy')] });
+
+  it('is the exact service and generation, never a sibling or a replaced generation', () => {
+    expect(selectLocalServiceOccurrenceTarget(state, { serviceId: 'api', expectedGeneration: 'api-1' })?.serviceState).toBe('failed');
+    expect(selectLocalServiceOccurrenceTarget(state, { serviceId: 'web', expectedGeneration: 'web-2' })?.serviceState).toBe('healthy');
+    expect(selectLocalServiceOccurrenceTarget(state, { serviceId: 'web', expectedGeneration: 'web-1' })).toBeNull();
+    expect(selectLocalServiceOccurrenceTarget(state, { serviceId: 'worker', expectedGeneration: 'worker-1' })).toBeNull();
+    expect(selectLocalServiceOccurrenceTarget(null, { serviceId: 'api', expectedGeneration: 'api-1' })).toBeNull();
   });
 });

@@ -590,6 +590,9 @@ const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: '服务器运行期间，采集设置发生了变化。',
     waitingTitle: '等待首个请求',
     waitingBody: '打开应用，请求到达时会显示在这里。',
+    faultFailedTitle: ({ service }) => `${service} 未在运行`,
+    faultUnhealthyTitle: ({ service }) => `${service} 没有响应`,
+    faultBody: '恢复运行后，请求会显示在这里。详情会显示它报告的内容。',
     window: { quarter: '15 分钟', hour: '1 小时', day: '24 小时' },
   },
   measurement: {

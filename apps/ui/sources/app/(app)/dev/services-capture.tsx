@@ -11,12 +11,14 @@ const STATES: readonly CaptureSpecimenState[] = [
   'stale',
   'restart',
   'approval',
+  'failed',
+  'unhealthy',
 ];
 const VIEWS = ['endpoints', 'traces', 'logs'] as const;
 
 /**
  * Dev-only: Dev servers capture in the states a live bed reaches only by breaking it.
- * `?state=unavailable|stale|restart|approval` (default unavailable), `?view=endpoints|traces|logs` (default endpoints).
+ * `?state=unavailable|stale|restart|approval|failed|unhealthy` (default unavailable), `?view=endpoints|traces|logs` (default endpoints).
  */
 export default function ServicesCaptureDevScreen() {
   const params = useLocalSearchParams<{ state?: string; view?: string }>();

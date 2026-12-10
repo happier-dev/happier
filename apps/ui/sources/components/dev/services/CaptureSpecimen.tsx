@@ -14,6 +14,7 @@ import {
   createTelemetryCaptureFixtureTransport,
 } from '@/dev/testkit/fixtures/telemetryCaptureFixtures';
 import { createLocalServiceInventoryState } from '@/sync/domains/local/services/inventory/store';
+import type { LocalServiceOccurrenceFault } from '@/sync/domains/local/services/serviceFailure';
 import { t } from '@/text';
 
 /** The capture states a live bed rarely reaches on demand. */
@@ -21,7 +22,9 @@ export type CaptureSpecimenState =
   | 'unavailable'
   | 'stale'
   | 'restart'
-  | 'approval';
+  | 'approval'
+  | 'failed'
+  | 'unhealthy';
 
 const LIFETIME = {
   scope: { serverId: 'home-specimen', accountId: 'owner-specimen' },
@@ -35,6 +38,25 @@ const WORKTREE = {
 };
 const INVENTORY = createLocalServiceInventoryState();
 const MACHINE = { name: 'MacBook Pro', homeDir: '/Users/me', reachability: 'reachable' as const };
+/** The selected occurrence's own report: what the daemon's launcher feed carries for a failed or unhealthy service. */
+const OCCURRENCE_FAULTS: Readonly<Partial<Record<CaptureSpecimenState, LocalServiceOccurrenceFault>>> = {
+  failed: {
+    state: 'failed',
+    serviceName: 'billing-api',
+    diagnosticCode: 'plugin_managed_service_exited',
+    recovery: {
+      kind: 'reviewOutput',
+      label: 'Review output',
+      lines: ["Error: Cannot find module './config/billing.local.json'", 'billing-api exited before it was ready (exit 1).'],
+    },
+  },
+  unhealthy: {
+    state: 'unhealthy',
+    serviceName: 'billing-api',
+    diagnosticCode: 'plugin_managed_service_unhealthy',
+    recovery: { kind: 'reviewOutput', label: 'Review output', lines: ['billing-api stopped answering on port 4010.'] },
+  },
+};
 const unavailable = () =>
   Object.assign(new Error('telemetry_unavailable'), {
     code: 'telemetry_unavailable',
@@ -43,10 +65,11 @@ const unavailable = () =>
 /**
  * One state's collector over the shared capture fixture: `unavailable` answers its status but not its list;
  * `stale` answers each list once, then stops (the retained rows stay under the line); `restart` says the running
- * dev servers still hold the old binding; `approval` is off, and Turn on waits for the person's approval.
+ * dev servers still hold the old binding; `approval` is off, and Turn on waits for the person's approval; `failed` and
+ * `unhealthy` are an empty capture whose selected service reports its own fault.
  */
 function specimenInvoke(state: CaptureSpecimenState): TelemetryCaptureInvoke {
-  const populated = createTelemetryCaptureFixtureInvoke('populated');
+  const populated = createTelemetryCaptureFixtureInvoke(OCCURRENCE_FAULTS[state] ? 'waiting' : 'populated');
   const answered = new Set<string>();
   let enabled = state !== 'approval';
   return async (call) => {
@@ -132,6 +155,7 @@ export function CaptureSpecimen(props: Readonly<{ state: CaptureSpecimenState; v
               machineName={MACHINE.name}
               onShowServers={() => {}}
               openApp={openApp}
+              occurrenceFault={OCCURRENCE_FAULTS[props.state] ?? null}
               testID="capture-specimen"
             />
           )}

@@ -1,4 +1,4 @@
-import { Profiler } from 'react';
+import { Profiler, type ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
@@ -87,6 +87,7 @@ function view(
   active = true,
   restartSelectedService?: { name: string; run: () => Promise<unknown> },
   openApp?: { name: string; address: string; open: () => Promise<unknown> },
+  occurrenceFault?: ComponentProps<typeof LocalServiceCaptureView>['occurrenceFault'],
 ) {
   return (
     <AppPresentationPlatformProvider>
@@ -101,6 +102,7 @@ function view(
             onShowServers={() => {}}
             {...(restartSelectedService ? { restartSelectedService } : {})}
             {...(openApp ? { openApp } : {})}
+            {...(occurrenceFault ? { occurrenceFault } : {})}
             testID="capture"
           />
         </TelemetryCaptureFixtureProvider>
@@ -707,6 +709,64 @@ describe('LocalServiceCaptureView', () => {
       await screen.pressByTestIdAsync('capture-open-app');
       expect(open).toHaveBeenCalledOnce();
     } finally { await screen.unmount(); }
+  });
+
+  // D12 (REV5-P5P6-1209): the selected occurrence's own supervisor fault replaces the ordinary empty capture.
+  describe('the selected occurrence\'s fault', () => {
+    const emptyCapture = () => machine(call => call.actionId.endsWith('/capture/status')
+      ? { ok: true, source, coverage, enabled: true }
+      : { ok: true, source, items: [] });
+    const fault = (state: 'failed' | 'unhealthy') => ({ state, serviceName: 'billing-api', diagnosticCode: 'process_exit',
+      recovery: { kind: 'reviewOutput' as const, label: 'Review output', lines: ['Error: Cannot find module ./config/billing.json'] } });
+
+    it.each([
+      ['failed', 'billing-api isn’t running'],
+      ['unhealthy', 'billing-api isn’t responding'],
+    ] as const)('says a %s occurrence is not capturing, with the reason it reported, instead of waiting', async (state, title) => {
+      const { invoke } = emptyCapture();
+      const screen = await renderScreen(view(invoke, 'logs', undefined, true, undefined, undefined, fault(state)));
+      try {
+        await settle();
+        expect(screen.findByTestId('capture-fault')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(title);
+        expect(screen.findByTestId('capture-waiting')).toBeNull();
+        expect(screen.findByTestId('capture-window:hour')).toBeNull();
+        await screen.pressByTestIdAsync('capture-fault-details-toggle');
+        expect(screen.getTextContent()).toContain('process_exit');
+        expect(screen.getTextContent()).toContain('Error: Cannot find module ./config/billing.json');
+      } finally { await screen.unmount(); }
+    });
+
+    it('also replaces the wait for a first request on Endpoints', async () => {
+      const { invoke } = emptyCapture();
+      const screen = await renderScreen(view(invoke, 'endpoints', undefined, true, undefined, undefined, fault('failed')));
+      try {
+        await settle();
+        expect(screen.findByTestId('capture-fault')).not.toBeNull();
+        expect(screen.findByTestId('capture-waiting')).toBeNull();
+      } finally { await screen.unmount(); }
+    });
+
+    it('leaves a sibling that reports no fault ordinary', async () => {
+      const { invoke } = emptyCapture();
+      const screen = await renderScreen(view(invoke, 'endpoints'));
+      try {
+        await settle();
+        expect(screen.findByTestId('capture-fault')).toBeNull();
+        expect(screen.findByTestId('capture-waiting')).not.toBeNull();
+      } finally { await screen.unmount(); }
+    });
+
+    it('keeps the lines a faulted occurrence did capture', async () => {
+      const { invoke } = machine(call => call.actionId.endsWith('/capture/status')
+        ? { ok: true, source, coverage, enabled: true }
+        : { ok: true, source, items: [{ id: 'l1', worktree: 'checkout-main', kind: 'log', source: 'otlp', at: 300, serviceName: 'billing-api', severityNumber: 17, bodyPrefix: 'billing failed', bodyPrefixTruncated: false }] });
+      const screen = await renderScreen(view(invoke, 'logs', undefined, true, undefined, undefined, fault('failed')));
+      try {
+        await settle();
+        expect(screen.findByTestId('capture-fault')).toBeNull();
+      } finally { await screen.unmount(); }
+    });
   });
 
   // DBW review R6 N1: the time window stands over a list; a capture that did not answer has none to apply it to.

@@ -29,7 +29,7 @@ afterEach(async () => {
 });
 
 it.each(['empty', 'refused', 'unbound'] as const)('settles a VIEW recipient Services read as %s without owner Machine metadata', async outcome => {
-    const serverId = await home.addHome({ name: 'Recipient', serverUrl: 'https://recipient-services.test', accountId: 'qa-verify-1116c', currentAccount: true });
+    const serverId = await home.addHome({ name: 'Recipient', serverUrl: 'https://recipient-services.test', accountId: 'qa-verify-1116c', currentAccount: true, localServicesEnabled: true });
     const previous = storage.getState();
     storage.setState({ sessions: { 'session-a': createSessionFixture({ id: 'session-a', serverId, accessLevel: 'view',
         metadataLayoutVersion: 1, metadata: null, ownerMetadataView: null,
@@ -75,7 +75,7 @@ it.each(['empty', 'refused', 'unbound'] as const)('settles a VIEW recipient Serv
 });
 
 it('shares the Session workspace feed between the real Services pane and Browser launchpad', async () => {
-    const serverId = await home.addHome({ name: 'Session services', serverUrl: 'https://session-services.test', accountId: 'account', currentAccount: true });
+    const serverId = await home.addHome({ name: 'Session services', serverUrl: 'https://session-services.test', accountId: 'account', currentAccount: true, localServicesEnabled: true });
     const previous = storage.getState();
     const machine = createMachineFixture({ id: 'machine-a' });
     storage.setState({ sessions: { 'session-a': createSessionFixture({ id: 'session-a', serverId,

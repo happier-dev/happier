@@ -21,7 +21,8 @@ import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projecti
 import { t } from '@/text';
 
 import { DetectedLocalServicesPane } from './DetectedLocalServicesPane';
-import type { LocalServiceLogOccurrence } from './localServiceOccurrenceActions';
+import { selectLocalServiceOccurrenceTarget, type LocalServiceLogOccurrence } from './localServiceOccurrenceActions';
+import { resolveLocalServiceOccurrenceFault } from '@/sync/domains/local/services/serviceFailure';
 import type { DescribeServiceDeclaration, ServiceRow } from '@/sync/domains/local/services/serviceRow';
 import type { ServiceRowOpenHandler } from './ServiceRowView';
 import { useLocalServiceEntryActions } from './useLocalServiceEntryActions';
@@ -219,6 +220,10 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
     const capture = worktree && captureLifetime && checkout && servingCheckout
         && resolveWorkspaceRefByAddress([checkout], servingCheckout).kind === 'resolved'
         ? { lifetime: captureLifetime, worktree } : null;
+    // The selected occurrence's own supervisor fault, read from the launcher feed's target for that exact generation.
+    const occurrenceFault = React.useMemo(() => logOccurrence
+        ? resolveLocalServiceOccurrenceFault(selectLocalServiceOccurrenceTarget(launcherState, logOccurrence)) : null,
+    [launcherState, logOccurrence]);
     const restartTarget = logOccurrence?.restartTarget;
     const onRestart = entryActions.handlers.onRestartManagedService;
     const restartSelectedService = capture && restartTarget && onRestart
@@ -259,6 +264,7 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
                 serverId={serverId}
                 occurrence={logOccurrence}
                 capture={capture}
+                occurrenceFault={occurrenceFault}
                 restartSelectedService={restartSelectedService}
                 effectReview={restartSelectedService ? entryActions.review : null}
                 onClose={entryActions.dismissServiceLogs}
@@ -268,10 +274,11 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
     </>);
 }
 
-function LocalServiceLogsCompanion({ serverId, occurrence, capture, restartSelectedService, effectReview, onClose, testID }: Readonly<{
+function LocalServiceLogsCompanion({ serverId, occurrence, capture, occurrenceFault, restartSelectedService, effectReview, onClose, testID }: Readonly<{
     serverId: string;
     occurrence: LocalServiceLogOccurrence;
     capture: Readonly<{ lifetime: ServerAccountScopeLifetime; worktree: LocalServiceCaptureWorktree }> | null;
+    occurrenceFault: React.ComponentProps<typeof LocalServiceCaptureView>['occurrenceFault'];
     restartSelectedService?: React.ComponentProps<typeof LocalServiceCaptureView>['restartSelectedService'];
     effectReview: React.ReactNode;
     onClose: () => void;
@@ -300,6 +307,7 @@ function LocalServiceLogsCompanion({ serverId, occurrence, capture, restartSelec
                     active={presented}
                     machineName={machineName}
                     onShowServers={onClose}
+                    occurrenceFault={occurrenceFault}
                     restartSelectedService={restartSelectedService}
                     testID={`${testID}-capture`}
                 />

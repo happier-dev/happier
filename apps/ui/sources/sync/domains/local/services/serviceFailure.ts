@@ -28,6 +28,31 @@ export function resolveLocalServiceOutput(
     return lines.length > 0 ? { kind: 'reviewOutput', label: t('localServices.row.reviewOutput'), lines } : null;
 }
 
+/**
+ * One managed occurrence's own supervisor fault (`failed`, or running but `unhealthy`), never inferred from an
+ * absent endpoint, a preview refusal or a sibling Service. The launcher feed attaches the sanitized
+ * diagnostics to the occurrence that carries them, so they read here exactly as that occurrence reports them.
+ */
+export type LocalServiceOccurrenceFault = Readonly<{
+    state: 'failed' | 'unhealthy';
+    serviceName: string;
+    /** The lead diagnostic's machine code: a Details fact, never spoken. */
+    diagnosticCode: string | null;
+    recovery: LocalServiceOutputRecovery | null;
+}>;
+
+export function resolveLocalServiceOccurrenceFault(target: LocalServiceLaunchTarget | null | undefined): LocalServiceOccurrenceFault | null {
+    if (!target || target.source !== 'managed_service' || target.state === 'stale'
+        || (target.serviceState !== 'failed' && target.serviceState !== 'unhealthy')
+        || hasUncertainLocalServiceNativeCustodyV1(target)) return null;
+    return {
+        state: target.serviceState,
+        serviceName: target.title,
+        diagnosticCode: target.diagnostics?.[0]?.code ?? null,
+        recovery: resolveLocalServiceOutput(target),
+    };
+}
+
 /** A current supervisor failure, never inferred from an absent endpoint or a preview refusal. */
 export type LocalServiceStartFailure = Readonly<{
     reasonCode: 'plugin_managed_service_establishment_failed';
@@ -36,11 +61,8 @@ export type LocalServiceStartFailure = Readonly<{
 }>;
 
 export function resolveLocalServiceStartFailure(target: LocalServiceLaunchTarget): LocalServiceStartFailure | null {
-    if (target.source !== 'managed_service' || target.state === 'stale' || target.serviceState !== 'failed'
-        || hasUncertainLocalServiceNativeCustodyV1(target)) return null;
-    return {
-        reasonCode: 'plugin_managed_service_establishment_failed' as const,
-        serviceName: target.title,
-        recovery: resolveLocalServiceOutput(target),
-    };
+    const fault = resolveLocalServiceOccurrenceFault(target);
+    return fault?.state === 'failed'
+        ? { reasonCode: 'plugin_managed_service_establishment_failed' as const, serviceName: fault.serviceName, recovery: fault.recovery }
+        : null;
 }

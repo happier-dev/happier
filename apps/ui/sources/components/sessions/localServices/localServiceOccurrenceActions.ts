@@ -1,4 +1,4 @@
-import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
+import type { LocalServiceLaunchTarget, LocalServiceLauncherState } from '@/sync/domains/local/services/launch';
 import type { useSessionTerminalActionExecute } from '@/components/sessions/terminal/useSessionTerminalWorkspace';
 
 /** Attach retained supervisor output through the existing terminal presentation Action. */
@@ -20,3 +20,16 @@ export type LocalServiceLogOccurrence = Readonly<{
   workspace?: LocalServiceLaunchTarget['workspace'];
   restartTarget?: LocalServiceLaunchTarget;
 }>;
+
+/**
+ * The launcher feed's current target for exactly this occurrence: its service and its native generation. A
+ * replaced generation or a sibling Service is a different occurrence and reads as none.
+ */
+export function selectLocalServiceOccurrenceTarget(
+  state: Pick<LocalServiceLauncherState, 'targetsById'> | null | undefined,
+  occurrence: Pick<LocalServiceLogOccurrence, 'serviceId' | 'expectedGeneration'>,
+): LocalServiceLaunchTarget | null {
+  const target = state?.targetsById.get(occurrence.serviceId);
+  return target?.sourceClass?.kind === 'managed_service'
+    && target.sourceClass.managedServiceId === occurrence.expectedGeneration ? target : null;
+}

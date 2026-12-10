@@ -609,6 +609,9 @@ const fr: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: 'La capture a changé pendant leur exécution.',
     waitingTitle: 'En attente de la première requête',
     waitingBody: 'Ouvrez l’app pour voir ses requêtes apparaître ici au fur et à mesure.',
+    faultFailedTitle: ({ service }) => `${service} ne tourne pas`,
+    faultUnhealthyTitle: ({ service }) => `${service} ne répond pas`,
+    faultBody: 'Les requêtes apparaîtront ici dès qu’il fonctionnera de nouveau. Les détails montrent ce qu’il a signalé.',
     window: { quarter: '15 min', hour: '1 h', day: '24 h' },
   },
   measurement: {

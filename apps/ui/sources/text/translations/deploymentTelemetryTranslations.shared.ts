@@ -305,6 +305,9 @@ export type Copy = Readonly<{
     restartReason: string;
     waitingTitle: string;
     waitingBody: string;
+    faultFailedTitle: (p: Readonly<{ service: string }>) => string;
+    faultUnhealthyTitle: (p: Readonly<{ service: string }>) => string;
+    faultBody: string;
     window: Readonly<{ quarter: string; hour: string; day: string }>;
   }>;
   measurement: Readonly<{ sampled: string; partial: string; unknown: string }>;
@@ -699,6 +702,9 @@ const en: Copy = {
     restartReason: 'Capture changed while they were running.',
     waitingTitle: 'Waiting for the first request',
     waitingBody: 'Open the app and its requests appear here as they happen.',
+    faultFailedTitle: ({ service }) => `${service} isn’t running`,
+    faultUnhealthyTitle: ({ service }) => `${service} isn’t responding`,
+    faultBody: 'Requests appear here once it’s back. The details show what it reported.',
     window: { quarter: '15 min', hour: '1 h', day: '24 h' },
   },
   measurement: {

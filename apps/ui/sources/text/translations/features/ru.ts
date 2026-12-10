@@ -597,6 +597,9 @@ const ru: Shared_deploymentTelemetryTranslations.Copy = {
     restartReason: 'Настройки записи изменились во время работы серверов.',
     waitingTitle: 'Ожидание первого запроса',
     waitingBody: 'Откройте приложение. Его запросы будут появляться здесь по мере поступления.',
+    faultFailedTitle: ({ service }) => `${service} не запущен`,
+    faultUnhealthyTitle: ({ service }) => `${service} не отвечает`,
+    faultBody: 'Запросы появятся здесь, когда он снова заработает. В подробностях то, о чём он сообщил.',
     window: { quarter: '15 мин', hour: '1 ч', day: '24 ч' },
   },
   measurement: {
