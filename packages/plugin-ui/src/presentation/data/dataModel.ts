@@ -236,6 +236,13 @@ export function resolveHappierSeriesAreaWash(colorScheme: 'light' | 'dark'): num
 
 /** `id` is a semantic bucket identity shared across series, not a series-local point index. */
 export type HappierSeriesPoint = Readonly<{ id: string; x: string | number; y: number | null; label?: string; annotation?: string; color?: string; opacity?: number }>;
+
+/** Declarative chart rows at the same coordinate share one bucket across series. */
+export function createHappierSeriesCategoryPoint(coordinate: string | number | boolean, y: number): HappierSeriesPoint {
+  const x = typeof coordinate === 'boolean' ? String(coordinate) : coordinate;
+  return { id: JSON.stringify(x), x, y };
+}
+
 export type HappierSeriesAxis = 'left' | 'right';
 /**
  * `fillOpacity` washes an area ribbon in its colour at that opacity and draws the ribbon's upper edge as a

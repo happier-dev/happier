@@ -9,7 +9,7 @@ import type {
     HappierPublicProfileStorePublishedHost,
     UsagePlanetSpec,
 } from '@happier-dev/plugin-ui/presentation';
-import { buildHappierSeriesPath, resolveHappierSeriesGeometry } from '@happier-dev/plugin-ui/presentation';
+import { buildHappierSeriesPath, createHappierSeriesCategoryPoint, resolveHappierSeriesGeometry } from '@happier-dev/plugin-ui/presentation';
 import { createPlanetDots, createPlanetScene, planetLightForProgress } from '@happier-dev/brand/planet';
 import type { PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { isPluginDeclarativeDataNodeV1, readPluginDeclarativeDataFieldV1, readPluginDeclarativeDataRowsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
@@ -77,8 +77,8 @@ export type ReportSnapshotBodyInput = Readonly<{ snapshot: ReportSnapshotV1; cha
 
 /** The server's RNW renderer owns report markup so mail never needs a browser or client renderer. */
 export function renderReportSnapshotBody(input: ReportSnapshotBodyInput): Readonly<{ markup: string; css: string; chartSvg?: string }> {
-    const charts = input.snapshot.widgets.flatMap((widget, widgetIndex) => widget.kind === 'snapshot'
-        ? readReportCharts(widget.preview.document.root, `${widgetIndex}`) : []);
+    const charts = input.snapshot.widgets.flatMap(widget => widget.kind === 'snapshot'
+        ? readReportCharts(widget.preview.document.root) : []);
     const content = createElement('main', { style: { maxWidth: 720, margin: '0 auto', padding: 24, color: '#1c1b1f', backgroundColor: '#ffffff', fontFamily: 'Inter, Arial, sans-serif' } },
         createElement('header', { style: { marginBottom: 20 } },
             createElement('h1', { style: { margin: 0, fontSize: 24 } }, input.snapshot.board.name ?? input.snapshot.board.id),
@@ -109,26 +109,25 @@ type ReportChart = Readonly<{
     series: readonly Readonly<{
         id: string;
         label: string;
-        points: readonly Readonly<{ id: string; x: string | number; y: number }>[];
+        points: readonly ReturnType<typeof createHappierSeriesCategoryPoint>[];
     }>[];
 }>;
 
-function readReportCharts(node: unknown, prefix: string): readonly ReportChart[] {
+function readReportCharts(node: unknown): readonly ReportChart[] {
     if (!node || typeof node !== 'object' || Array.isArray(node) || typeof (node as { kind?: unknown }).kind !== 'string') return [];
     const record = node as Readonly<Record<string, unknown>> & { kind: string };
-    const nested = Array.isArray(record.children) ? record.children.flatMap((child, index) => readReportCharts(child, `${prefix}-${index}`)) : [];
+    const nested = Array.isArray(record.children) ? record.children.flatMap(readReportCharts) : [];
     if (!isPluginDeclarativeDataNodeV1(record) || record.kind !== 'chart' || record.data.kind !== 'value') return nested;
     try {
         const rows = readPluginDeclarativeDataRowsV1(record.data.value, record.rows);
-        const groups = new Map<string, { label: string; points: { id: string; x: string | number; y: number }[] }>();
-        for (const [index, row] of rows.entries()) {
+        const groups = new Map<string, { label: string; points: ReturnType<typeof createHappierSeriesCategoryPoint>[] }>();
+        for (const row of rows) {
             const x = readPluginDeclarativeDataFieldV1(row, record.x);
-            if (typeof x === 'boolean') continue;
             const series = 'y' in record ? { id: 'value', label: resolvePluginLocalizedStringV2Text(record.label), value: readPluginDeclarativeDataFieldV1(row, record.y) }
                 : { id: String(readPluginDeclarativeDataFieldV1(row, record.series)), label: String(readPluginDeclarativeDataFieldV1(row, record.series)), value: readPluginDeclarativeDataFieldV1(row, record.value) };
             if (typeof series.value !== 'number') continue;
             const group = groups.get(series.id) ?? { label: series.label, points: [] };
-            group.points.push({ id: `${prefix}-${index}`, x, y: series.value });
+            group.points.push(createHappierSeriesCategoryPoint(x, series.value));
             groups.set(series.id, group);
         }
         return [...nested, { label: resolvePluginLocalizedStringV2Text(record.label), style: record.style,
@@ -174,19 +173,30 @@ function renderReportChartsSvg(charts: readonly ReportChart[]): string {
             const originY = chartIndex * (chartHeight + 36) + 28;
             const lines = chart.series.map((series, seriesIndex) => {
                 const points = geometry.buckets.map((bucket, pointIndex) => {
-                    const value = bucket.values.find(candidate => candidate.seriesId === series.id)?.value ?? 0;
-                    return { x: 36 + geometry.xAt(pointIndex), y: originY + geometry.yAt(value) };
+                    const value = bucket.values[seriesIndex]!.value;
+                    return value === null ? null : { x: 36 + geometry.xAt(pointIndex), y: originY + geometry.yAt(value) };
                 });
                 const color = colors[seriesIndex % colors.length]!;
                 if (chart.style === 'bar') {
                     const barWidth = Math.max(2, (width - 48) / Math.max(1, geometry.buckets.length * chart.series.length) - 4);
-                    return points.map((point, pointIndex) => {
-                        const value = geometry.buckets[pointIndex]!.values.find(candidate => candidate.seriesId === series.id)?.value ?? 0;
-                        const base = originY + geometry.yAt(0);
-                        return createElement('rect', { key: `${series.id}-${pointIndex}`, x: point.x - barWidth / 2 + seriesIndex * barWidth, y: Math.min(point.y, base), width: barWidth, height: Math.abs(base - point.y), fill: color });
-                    });
+                    const base = originY + geometry.yAt(0);
+                    return points.map((point, pointIndex) => point
+                        ? createElement('rect', { key: `${series.id}-${pointIndex}`, x: point.x - barWidth / 2 + seriesIndex * barWidth, y: Math.min(point.y, base), width: barWidth, height: Math.abs(base - point.y), fill: color })
+                        : null);
                 }
-                return createElement('path', { key: series.id, d: buildHappierSeriesPath(points), fill: 'none', stroke: color, strokeWidth: 3, strokeLinecap: 'round', strokeLinejoin: 'round' });
+                const runs: Array<Array<{ x: number; y: number }>> = [];
+                let run: Array<{ x: number; y: number }> = [];
+                for (const point of points) {
+                    if (point) {
+                        if (!run.length) runs.push(run);
+                        run.push(point);
+                    } else {
+                        run = [];
+                    }
+                }
+                return runs.map((samples, index) => samples.length === 1
+                    ? createElement('circle', { key: `${series.id}-${index}`, cx: samples[0]!.x, cy: samples[0]!.y, r: 2, fill: color })
+                    : createElement('path', { key: `${series.id}-${index}`, d: buildHappierSeriesPath(samples), fill: 'none', stroke: color, strokeWidth: 3, strokeLinecap: 'round', strokeLinejoin: 'round' }));
             });
             return createElement('g', { key: chartIndex },
                 createElement('text', { x: 36, y: originY - 10, fill: '#24222a', fontSize: 14, fontWeight: 600 }, chart.label),

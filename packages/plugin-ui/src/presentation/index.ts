@@ -18,7 +18,7 @@ export {
 export { HAPPIER_COMPOSER_STATUS_DISMISSIBLE_MIN_WIDTH } from './status/ComposerStatusBadge.js';
 export { HAPPIER_SERIES_ANNOTATION_GAP_PX, HappierSeriesTrailingReadingContext } from './data/StackedSeriesChart.js';
 // Host-only report rasterization shares the declarative chart geometry rather than reimplementing it on the server.
-export { resolveHappierSeriesGeometry, buildHappierSeriesPath } from './data/dataModel.js';
+export { resolveHappierSeriesGeometry, buildHappierSeriesPath, createHappierSeriesCategoryPoint } from './data/dataModel.js';
 // Host-only: a first read holds a grid's room from the same geometry the grid draws with.
 export { resolveHappierDataGridContentHeightPx, resolveHappierDataGridGeometry, type HappierDataGridGeometry } from './data/gridGeometry.js';
 export { HappierDataValuesMenuContext, HappierDataValuesToggle, type HappierDataValuesMenuEntry } from './data/ValuesToggle.js';
