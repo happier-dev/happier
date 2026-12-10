@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import tweetnacl from 'tweetnacl';
 import { createRenderCommitCounter, renderHook, useRenderCommitCounter } from '@/dev/testkit';
 import { useSession, useSessionListRowRenderablesForItems, useSessionListRowsByServerId } from '@/sync/domains/state/storage';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
@@ -29,6 +30,7 @@ import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fak
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
 import { createSessionFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { hasAuthoritativeSessionRouteData } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { voiceHooks } from '@/voice/context/voiceHooks';
@@ -108,10 +110,11 @@ function fetchAndApplySessionById(
 }
 
 const onAgentRequest = vi.spyOn(voiceHooks, 'onAgentRequest');
+const OWNER_CONTENT_KEYS = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(42));
 const OWNER_METADATA_ENVELOPE = sealSessionOwnerMetadataEnvelopeV1({
   material: {
     type: 'dataKey',
-    machineKey: new Uint8Array(32).fill(42),
+    machineKey: OWNER_CONTENT_KEYS.secretKey,
   },
   ownerMetadata: SessionOwnerMetadataV1Schema.parse({
     v: 1,
@@ -125,10 +128,11 @@ const OWNER_METADATA_ENVELOPE = sealSessionOwnerMetadataEnvelopeV1({
 const OWNER_TEST_CREDENTIALS = {
   token: 't',
   encryption: {
-    publicKey: encodeBase64(new Uint8Array(32).fill(41), 'base64'),
-    machineKey: encodeBase64(new Uint8Array(32).fill(42), 'base64'),
+    publicKey: encodeBase64(OWNER_CONTENT_KEYS.publicKey, 'base64'),
+    machineKey: encodeBase64(OWNER_CONTENT_KEYS.secretKey, 'base64'),
   },
 } as const;
+const OWNER_CURRENTNESS = createAccountEncryptionCurrentnessFixtureForCredentials(OWNER_TEST_CREDENTIALS);
 
 function createDeferred<T>(): {
   promise: Promise<T>;
@@ -702,14 +706,9 @@ describe('fetchAndApplySessionById', () => {
     ));
 
     const sessionId = sessionIds[0]!;
-    request.mockImplementation(async () => new Response(JSON.stringify({ session: {
-      id: sessionId, createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
-      encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 1,
-      metadata: JSON.stringify({ readStateV1: null }), agentStateVersion: 1,
-      agentState: null, share: null, responsibleAccountId: null, responsibleAccount: null,
-      effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
-        capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'owner' }) },
-    } }), { status: 200 }));
+    request.mockImplementation(async () => Response.json(createPlainSessionByIdResponseFixture(
+      createSessionFixture({ id: sessionId, active: true }),
+    )));
     await expect(fetchAndApplySessionById({
       sessionId, credentials: { token: 'token' }, accountCurrentness: PLAIN_ACCOUNT_CURRENTNESS,
       encryption: PLAINTEXT_ACCOUNT_SESSION_ENCRYPTION, sessionDataKeys: new Map<string, Uint8Array>(),
@@ -1158,6 +1157,7 @@ describe('fetchAndApplySessionById', () => {
           encryptRaw: async (payload) => JSON.stringify(payload),
           decryptMetadata: async () => metadata,
           decryptAgentState: async () => fullAgentState,
+          decryptAgentStateResult: async () => ({ status: 'available', value: fullAgentState }),
         }),
       },
       sessionDataKeys: new Map(),
@@ -1202,11 +1202,10 @@ describe('fetchAndApplySessionById', () => {
         activeAt: 2,
         encryptionMode: 'plain',
         metadataVersion: 1,
-        metadata: JSON.stringify({ readStateV1: null }),
+        metadata: JSON.stringify(createSessionFixture().metadata),
         agentStateVersion: 1,
         agentState: JSON.stringify({ controlledByUser: true }),
-        accessLevel: 'admin',
-        canApprovePermissions: true,
+        dataEncryptionKey: null,
       },
     }), { status: 200 }));
 
@@ -1225,15 +1224,15 @@ describe('fetchAndApplySessionById', () => {
       log: { log: () => {} },
     });
 
-    expect(result.ok).toBe(true);
+    expect(result).toMatchObject({ ok: true });
     expect(applySessions).toHaveBeenCalledWith([
       expect.objectContaining({
         id: 's_legacy_payload',
-        accessLevel: 'admin',
+        access: expect.objectContaining({ level: 'owner' }),
         canApprovePermissions: true,
       }),
     ]);
-    expect(getSessionEncryption).not.toHaveBeenCalled();
+    expect(getSessionEncryption).toHaveBeenCalledExactlyOnceWith('s_legacy_payload');
   });
 
   it('refuses a missing detail route even when a list could supply a retained Session', async () => {
@@ -1311,7 +1310,7 @@ describe('fetchAndApplySessionById', () => {
             encryptionMode: 'plain',
             dataEncryptionKey: null,
             metadataVersion: 1,
-            metadata: JSON.stringify({ readStateV1: null }),
+            metadata: JSON.stringify(createSessionFixture().metadata),
             agentStateVersion: 1,
             agentState: JSON.stringify({ controlledByUser: true }),
             share: null,
@@ -1660,7 +1659,7 @@ describe('fetchAndApplySessionById', () => {
         encryptionMode: 'plain',
         dataEncryptionKey: null,
         metadataVersion: 1,
-        metadata: JSON.stringify({ readStateV1: null }),
+        metadata: JSON.stringify(createSessionFixture().metadata),
         agentStateVersion: 2,
         agentState: JSON.stringify({
           controlledByUser: true,
@@ -1730,7 +1729,7 @@ describe('fetchAndApplySessionById', () => {
         encryptionMode: 'plain',
         dataEncryptionKey: null,
         metadataVersion: 1,
-        metadata: JSON.stringify({ readStateV1: null }),
+        metadata: JSON.stringify(createSessionFixture().metadata),
         agentStateVersion: 2,
         agentState: JSON.stringify({
           controlledByUser: true,
@@ -1792,7 +1791,7 @@ describe('fetchAndApplySessionById', () => {
         encryptionMode: 'plain',
         dataEncryptionKey: null,
         metadataVersion: 1,
-        metadata: JSON.stringify({ readStateV1: null }),
+        metadata: JSON.stringify(createSessionFixture().metadata),
         agentStateVersion: 1,
         agentState: JSON.stringify({ controlledByUser: true }),
         lastViewedSessionSeq: 2,
@@ -1822,7 +1821,7 @@ describe('fetchAndApplySessionById', () => {
     expect(request).toHaveBeenCalledWith('/v2/sessions/s1', expect.any(Object));
     expect(decryptEncryptionKey).not.toHaveBeenCalled();
     expect(initializeSessions).not.toHaveBeenCalled();
-    expect(getSessionEncryption).not.toHaveBeenCalled();
+    expect(getSessionEncryption).toHaveBeenCalledExactlyOnceWith('s1');
     expect(applySessions).toHaveBeenCalledWith([
       expect.objectContaining({
         id: 's1',
@@ -1849,7 +1848,7 @@ describe('fetchAndApplySessionById', () => {
         encryptionMode: 'plain',
         dataEncryptionKey: null,
         metadataVersion: 1,
-        metadata: JSON.stringify({ readStateV1: null }),
+        metadata: JSON.stringify(createSessionFixture().metadata),
         agentStateVersion: 1,
         agentState: JSON.stringify({ controlledByUser: true }),
         share: null,
@@ -1900,7 +1899,7 @@ describe('fetchAndApplySessionById', () => {
     const decryptMetadata = vi.fn(async () => {
       throw new Error('layout-v1 metadata must bypass the legacy parser');
     });
-    const decryptAgentState = vi.fn(async () => ({ controlledByUser: true }));
+    const decryptAgentStateResult = vi.fn(async () => ({ status: 'available' as const, value: { controlledByUser: true } }));
 
     const request = vi.fn(async () => new Response(JSON.stringify({
       session: {
@@ -1926,15 +1925,17 @@ describe('fetchAndApplySessionById', () => {
 
     await fetchAndApplySessionById({
       sessionId: 's1',
-      credentials: OWNER_TEST_CREDENTIALS as any,
+      credentials: OWNER_TEST_CREDENTIALS,
+      accountCurrentness: OWNER_CURRENTNESS,
       encryption: {
         decryptEncryptionKey,
         initializeSessions,
         getSessionEncryption: () => ({
           decryptMetadata,
           decryptMetadataPayload,
-          decryptAgentState,
-        } as any),
+          decryptAgentState: async () => ({ controlledByUser: true }),
+          decryptAgentStateResult,
+        }),
       },
       sessionDataKeys,
       request,
@@ -1942,10 +1943,12 @@ describe('fetchAndApplySessionById', () => {
       log: { log: () => {} },
     });
 
-    expect(decryptEncryptionKey).toHaveBeenCalledWith('dek', { dataKeyPurpose: 'session', workClass: 'interactive' });
+    expect(decryptEncryptionKey).toHaveBeenCalledWith('dek', {
+      dataKeyPurpose: 'session', workClass: 'interactive', currentDataKeyOnly: true,
+    });
     expect(initializeSessions).toHaveBeenCalledWith(
       new Map([['s1', sessionDataKey()]]),
-      { shouldContinue: expect.any(Function) },
+      { sessionId: 's1', shouldContinue: expect.any(Function) },
     );
     expect(sessionDataKeys.get('s1')).toEqual(sessionDataKey());
 
@@ -1955,7 +1958,7 @@ describe('fetchAndApplySessionById', () => {
       expect.objectContaining({ onAuthenticationFailure: expect.any(Function) }),
     );
     expect(decryptMetadata).not.toHaveBeenCalled();
-    expect(decryptAgentState).toHaveBeenCalledWith(1, 'enc-state');
+    expect(decryptAgentStateResult).toHaveBeenCalledWith(1, 'enc-state');
     expect(applySessions).toHaveBeenCalledWith([
       expect.objectContaining({
         id: 's1',
@@ -2120,7 +2123,6 @@ describe('fetchAndApplySessionById', () => {
     const decryptMetadata = vi.fn(async () => {
       throw new Error('layout-v1 metadata must bypass the legacy parser');
     });
-    const decryptAgentState = vi.fn(async () => ({ controlledByUser: true }));
     const cachedKey = sessionDataKey();
 
     const request = vi.fn(async () => new Response(JSON.stringify({
@@ -2148,15 +2150,17 @@ describe('fetchAndApplySessionById', () => {
 
     await fetchAndApplySessionById({
       sessionId: 's_cached',
-      credentials: OWNER_TEST_CREDENTIALS as any,
+      credentials: OWNER_TEST_CREDENTIALS,
+      accountCurrentness: OWNER_CURRENTNESS,
       encryption: {
         decryptEncryptionKey,
         initializeSessions,
         getSessionEncryption: () => ({
           decryptMetadata,
           decryptMetadataPayload,
-          decryptAgentState,
-        } as any),
+          decryptAgentState: async () => ({ controlledByUser: true }),
+          decryptAgentStateResult: async () => ({ status: 'available', value: { controlledByUser: true } }),
+        }),
       },
       sessionDataKeys,
       sessionDataKeyEnvelopes,
@@ -2168,7 +2172,7 @@ describe('fetchAndApplySessionById', () => {
     expect(decryptEncryptionKey).not.toHaveBeenCalled();
     expect(initializeSessions).toHaveBeenCalledWith(
       new Map([['s_cached', cachedKey]]),
-      { shouldContinue: expect.any(Function) },
+      { sessionId: 's_cached', shouldContinue: expect.any(Function) },
     );
     expect(sessionDataKeys.get('s_cached')).toBe(cachedKey);
     expect(sessionDataKeyEnvelopes.get('s_cached')).toBe('cached-envelope');
@@ -2190,7 +2194,7 @@ describe('fetchAndApplySessionById', () => {
     const decryptMetadata = vi.fn(async () => {
       throw new Error('layout-v1 metadata must bypass the legacy parser');
     });
-    const decryptAgentState = vi.fn(async () => agentStateDeferred.promise);
+    const decryptAgentStateResult = vi.fn(async () => ({ status: 'available' as const, value: await agentStateDeferred.promise }));
 
     const request = vi.fn(async () => new Response(JSON.stringify({
       session: {
@@ -2214,15 +2218,16 @@ describe('fetchAndApplySessionById', () => {
 
     const fetchPromise = fetchAndApplySessionById({
       sessionId: 's_parallel',
-      credentials: OWNER_TEST_CREDENTIALS as any,
+      credentials: OWNER_TEST_CREDENTIALS,
+      accountCurrentness: OWNER_CURRENTNESS,
       encryption: {
         decryptEncryptionKey: async () => sessionDataKey(),
         initializeSessions: async () => {},
         getSessionEncryption: () => ({
           decryptMetadata,
           decryptMetadataPayload,
-          decryptAgentState,
-        } as any),
+          decryptAgentStateResult,
+        }),
       },
       sessionDataKeys: new Map<string, Uint8Array>(),
       request,
@@ -2233,7 +2238,7 @@ describe('fetchAndApplySessionById', () => {
     try {
       await expect.poll(() => ({
         metadata: decryptMetadataPayload.mock.calls.length,
-        agentState: decryptAgentState.mock.calls.length,
+        agentState: decryptAgentStateResult.mock.calls.length,
       }), { timeout: 100 }).toEqual({ metadata: 1, agentState: 1 });
     } finally {
       metadataDeferred.resolve(sharedMetadata);
@@ -2268,12 +2273,15 @@ describe('fetchAndApplySessionById', () => {
     const decryptMetadataPayload = vi.fn(
       async () => metadataDeferred.promise,
     );
-    const decryptAgentState = vi.fn(async () => ({
-      requests: {
-        staleRequest: {
-          tool: 'stale-tool',
-          arguments: {},
-          createdAt: 1,
+    const decryptAgentStateResult = vi.fn(async () => ({
+      status: 'available' as const,
+      value: {
+        requests: {
+          staleRequest: {
+            tool: 'stale-tool',
+            arguments: {},
+            createdAt: 1,
+          },
         },
       },
     }));
@@ -2302,14 +2310,15 @@ describe('fetchAndApplySessionById', () => {
     const fetchPromise = fetchAndApplySessionById({
       sessionId: 's_stale_decrypt',
       serverId: 'server-a',
-      credentials: OWNER_TEST_CREDENTIALS as never,
+      credentials: OWNER_TEST_CREDENTIALS,
+      accountCurrentness: OWNER_CURRENTNESS,
       encryption: {
         decryptEncryptionKey: async () => sessionDataKey(),
         initializeSessions: async () => {},
         getSessionEncryption: () => ({
           decryptMetadata: async () => null,
           decryptMetadataPayload,
-          decryptAgentState,
+          decryptAgentStateResult,
         }),
       },
       sessionDataKeys: new Map(),
@@ -2390,7 +2399,7 @@ describe('fetchAndApplySessionById', () => {
             encryptionMode: 'plain',
             dataEncryptionKey: null,
             metadataVersion: 1,
-            metadata: JSON.stringify({ readStateV1: null }),
+            metadata: JSON.stringify(createSessionFixture().metadata),
             agentStateVersion: 1,
             agentState: JSON.stringify({ controlledByUser: true }),
             share: null,
@@ -2491,7 +2500,7 @@ describe('fetchAndApplySessionById', () => {
             encryptionMode: 'plain',
             dataEncryptionKey: null,
             metadataVersion: 1,
-            metadata: JSON.stringify({ readStateV1: null }),
+            metadata: JSON.stringify(createSessionFixture().metadata),
             agentStateVersion: 1,
             agentState: JSON.stringify({ controlledByUser: true }),
             share: null,
@@ -2635,7 +2644,7 @@ describe('fetchAndApplySessionById', () => {
             encryptionMode: 'plain',
             dataEncryptionKey: null,
             metadataVersion: 1,
-            metadata: JSON.stringify({ readStateV1: null }),
+            metadata: JSON.stringify(createSessionFixture().metadata),
             agentStateVersion: 1,
             agentState: JSON.stringify({ controlledByUser: true }),
             share: null,
@@ -2724,7 +2733,7 @@ describe('fetchAndApplySessionById', () => {
             encryptionMode: 'plain',
             dataEncryptionKey: null,
             metadataVersion: 1,
-            metadata: JSON.stringify({ readStateV1: null }),
+            metadata: JSON.stringify(createSessionFixture().metadata),
             agentStateVersion: 1,
             agentState: JSON.stringify({ controlledByUser: true }),
             share: null,

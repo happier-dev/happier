@@ -31,6 +31,13 @@ describe('capabilities guardrails', () => {
             // retry behavior; they do not initiate feature probes.
             join(SOURCES_ROOT, 'sync', 'http', 'client.ts'),
             join(SOURCES_ROOT, 'sync', 'runtime', 'connectivity', 'serverReachabilityRuntimeFetch.ts'),
+            // Embedded Sync restricts which app requests may leave its scope.
+            join(SOURCES_ROOT, 'sync', 'syncEngine.ts'),
+            // These boundary fixtures serve the feature response to the real client.
+            join(SOURCES_ROOT, 'auth', 'providers', 'github', 'test', 'oauthReturnHarness.ts'),
+            join(SOURCES_ROOT, 'sync', 'accountChangeCatchUpTestFixture.ts'),
+            join(SOURCES_ROOT, 'sync', 'api', 'machines', 'managedMachineOrigination.account.composed.fixture.ts'),
+            join(SOURCES_ROOT, 'demoMode', 'runtime', 'demoBoot.ts'),
         ]);
 
         const files = await listSourceFiles(SOURCES_ROOT);
