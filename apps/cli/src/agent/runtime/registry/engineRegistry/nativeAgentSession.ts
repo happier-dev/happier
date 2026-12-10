@@ -6058,10 +6058,19 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         ...(agentSkills ? { skills: agentSkills } : {}),
                     });
             let sessions: NonNullable<AgentRuntime['sessions']> | undefined;
-            let continuationRefusalMustRemainPrimary = false;
             let openRequest: AgentSessionOpenRequest | undefined;
             let startupModeAdmission: Readonly<{ dispose(): void | Promise<void> }> | null = null;
             let startupModeRefusal: SessionStartupInputRefusalError | null = null;
+            const cleanUpAfterOpen = async (
+                stage: 'runtime_scope' | 'mode_subscription' | 'session',
+                dispose: () => void | Promise<void>,
+            ): Promise<void> => {
+                try {
+                    await dispose();
+                } catch {
+                    logger.warn('[NativeAgentSession] Session startup cleanup failed', { sessionId, stage });
+                }
+            };
             const attestOpenOutcome = async (phase: 'prepare' | 'commit' | 'refused') => {
                 if (!openRequest) throw new Error('Native Session open request unavailable');
                 await params.attestSessionOpen?.({ phase, request: openRequest,
@@ -6174,7 +6183,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             continuationDeclaration.requirement
                             === 'required'
                         ) {
-                            continuationRefusalMustRemainPrimary = true;
                             throw createAgentSessionContinuationUnreachableError(result.diagnostic);
                         }
                         logger.warn(
@@ -6244,24 +6252,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             } catch (error) {
                 const boundaryError = await sanitizeOpenFailure(error);
                 ownedAbortController.abort(boundaryError);
-                try {
-                    await cleanupRuntimeScope();
-                } catch (cleanupError) {
-                    if (continuationRefusalMustRemainPrimary) {
-                        logger.warn(
-                            '[NativeAgentSession] continuation refusal cleanup failed',
-                            {
-                                code: 'agent_session_continuation_scope_cleanup_failed',
-                                sessionId,
-                            },
-                        );
-                    } else {
-                        throw cleanupError;
-                    }
-                }
+                await cleanUpAfterOpen('runtime_scope', cleanupRuntimeScope);
                 throw boundaryError;
             } finally {
-                await startupModeAdmission?.dispose();
+                const admission = startupModeAdmission;
+                if (admission) await cleanUpAfterOpen('mode_subscription', () => admission.dispose());
             }
             let cancellation: NativeAgentSessionCancellation;
             let configuration: NativeAgentSessionConfiguration;
@@ -6297,17 +6292,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     session,
                 );
             } catch (error) {
-                let boundaryError = await sanitizeOpenFailure(error);
-                try {
-                    await session.dispose('runtime_recovery');
-                } catch (disposeError) {
-                    boundaryError = sanitizeBoundaryError(disposeError);
-                }
-                try {
-                    await cleanupRuntimeScope();
-                } catch (cleanupError) {
-                    throw cleanupError;
-                }
+                const boundaryError = await sanitizeOpenFailure(error);
+                await cleanUpAfterOpen('session', () => session.dispose('runtime_recovery'));
+                await cleanUpAfterOpen('runtime_scope', cleanupRuntimeScope);
                 throw boundaryError;
             }
             const rollbackControl = resolveAgentSessionRollbackControl(

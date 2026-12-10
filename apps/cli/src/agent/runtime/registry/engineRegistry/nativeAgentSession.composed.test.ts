@@ -7189,18 +7189,21 @@ describe('native Agent session host adapter', () => {
         expect(attestations).not.toContainEqual(expect.objectContaining({ phase: 'prepare' }));
     });
 
-    it.each(['before-open', 'factory-open', 'outcome-unknown', 'action-outcome-unknown', 'after-commit', 'commit-ack-lost', 'typed-startup', 'attestation-unavailable'] as const)(
+    it.each(['before-open', 'factory-open', 'outcome-unknown', 'action-outcome-unknown', 'after-commit', 'commit-ack-lost', 'typed-startup', 'typed-startup-cleanup-fails', 'attestation-unavailable'] as const)(
         'preserves native startup outcome for %s without exposing the native error body', async phase => {
         const agentId = 'acme-failed-construction';
         const contributions = createExternalContributionFixtures(agentId);
         const attestations: unknown[] = [];
+        const cleanupFails = phase === 'typed-startup-cleanup-fails';
+        const typedStartup = cleanupFails || phase === 'typed-startup';
+        const disposeHostServices = vi.fn(async () => { throw new Error('injected host cleanup failure'); });
         const plan = await createNativeAgentRuntimeSessionPlan({
             runtime: { sessions: { open: async () => {
                 if (phase === 'after-commit' || phase === 'commit-ack-lost') return { send: async () => ({ status: 'admitted' as const }),
                     watch: () => ({ dispose: () => undefined }), dispose: async () => undefined };
                 if (phase === 'outcome-unknown') throw createNativeAgentSessionEffectBoundaryError('outcome_unknown_after_dispatch');
                 if (phase === 'action-outcome-unknown') throw new PluginError({ code: 'action_outcome_unknown', message: 'PRIVATE_ACTION_BODY' });
-                if (phase === 'typed-startup') throw new PluginError({ code: 'agent_startup_failed',
+                if (typedStartup) throw new PluginError({ code: 'agent_startup_failed',
                     message: 'PRIVATE_NATIVE_CONSTRUCTION', details: { failureCause: { code: 'agent_startup_failed',
                         phase: 'client_start', failureReason: 'unclassified_provider_error',
                         providerErrorMessage: 'PRIVATE_NATIVE_PROVIDER' } } });
@@ -7208,7 +7211,9 @@ describe('native Agent session host adapter', () => {
             } } },
             lease: createLease(agentId), backend: contributions.backend, agent: contributions.agent,
             sessionCapabilities: { open: phase === 'before-open' ? [] : ['create'], delivery: ['newTurn'], cancel: phase === 'after-commit' },
-            createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+            createSessionHostServiceOwners: () => cleanupFails
+                ? { ...createSessionHostServiceOwners(), dispose: disposeHostServices }
+                : createSessionHostServiceOwners(),
             attestSessionOpen: async input => {
                 if (phase === 'attestation-unavailable' && input.phase === 'refused') throw new Error('lost diagnostic acknowledgement');
                 attestations.push(input);
@@ -7220,21 +7225,27 @@ describe('native Agent session host adapter', () => {
                 backendTarget: { kind: 'backend', backendId: agentId } }),
         });
         if (!plan.config.createSessionRuntime) throw new Error('Expected native Session factory');
-        await expect(plan.config.createSessionRuntime({ directory: '/repo', metadata: {}, machineId: 'machine-1',
+        const opened = plan.config.createSessionRuntime({ directory: '/repo', metadata: {}, machineId: 'machine-1',
             session: createNativeSessionClientTestPort('failed-construction'), transcriptSession: {}, messageBuffer: {},
             mcpServers: {}, permissionHandler: {}, getPermissionMode: () => 'default', setThinking: () => undefined,
             memoryRecallGuidanceEnabled: false,
-        } as never)).rejects.toBeDefined();
+        } as never);
+        if (cleanupFails) {
+            await expect(opened).rejects.toMatchObject({ code: 'agent_startup_failed' });
+            expect(disposeHostServices).toHaveBeenCalledOnce();
+        } else {
+            await expect(opened).rejects.toBeDefined();
+        }
         if (phase === 'outcome-unknown' || phase === 'action-outcome-unknown' || phase === 'after-commit' || phase === 'commit-ack-lost' || phase === 'attestation-unavailable') {
             expect(attestations).not.toContainEqual(expect.objectContaining({ phase: 'refused' }));
             if (phase === 'after-commit' || phase === 'commit-ack-lost') expect(attestations).toContainEqual(expect.objectContaining({ phase: 'commit' }));
         } else {
             expect(attestations).toContainEqual(expect.objectContaining({ phase: 'refused',
                 request: { kind: 'create', sessionId: 'failed-construction', cwd: '/repo' }, providerSessionId: null,
-                failure: { phase: 'agent_runtime_open', code: phase === 'typed-startup' ? 'agent_startup_failed' : 'agent_session_error',
-                    failureCause: expect.objectContaining({ ...(phase === 'typed-startup' ? { code: 'agent_startup_failed' } : {}),
+                failure: { phase: 'agent_runtime_open', code: typedStartup ? 'agent_startup_failed' : 'agent_session_error',
+                    failureCause: expect.objectContaining({ ...(typedStartup ? { code: 'agent_startup_failed' } : {}),
                         phase: 'client_start', failureReason: 'unclassified_provider_error',
-                        ...(phase === 'typed-startup' || phase === 'before-open' ? {} : { providerErrorCode: 'EACCES', actionCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'EACCES', httpStatus: null } }) }) } }));
+                        ...(typedStartup || phase === 'before-open' ? {} : { providerErrorCode: 'EACCES', actionCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'EACCES', httpStatus: null } }) }) } }));
         }
         expect(JSON.stringify(attestations)).not.toContain('PRIVATE_');
     });

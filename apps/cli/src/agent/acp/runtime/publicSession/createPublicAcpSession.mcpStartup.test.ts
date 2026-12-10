@@ -195,19 +195,26 @@ describe('public ACP startup recovery', () => {
     });
   });
 
-  it('refuses an unavailable explicit startup model before publishing an opened session', async () => {
+  it.each([false, true])('refuses an unavailable explicit startup model when launch cleanup fails=%s', async cleanupFails => {
     await withTempDir('happier-acp-explicit-model-', async dir => {
       const f = fixture(dir, 'models');
+      const release = vi.fn(() => { throw new Error('injected launch cleanup failure'); });
+      const dependencies: PublicAcpComposerDependencies = cleanupFails ? {
+        ...f.dependencies,
+        resolveHostLaunch: () => ({ command: process.execPath, args: [join(dir, 'agent.mjs')],
+          env: { CAPTURE: join(dir, 'requests.json'), SCENARIO: 'models' }, unsetEnv: [], timeouts: {}, release }),
+      } : f.dependencies;
       try {
         const failure: unknown = await createPublicAcpSession({ kind: 'create', sessionId: 'host-session', cwd: dir,
           configuration: { mode: { value: null, updatedAtMs: 0 },
             model: { value: 'foreign-model', updatedAtMs: 1, selectionSource: 'explicit' },
-            permissionIntent: { value: null, updatedAtMs: 0 }, options: {} } }, options, f.dependencies)
+            permissionIntent: { value: null, updatedAtMs: 0 }, options: {} } }, options, dependencies)
           .then(async session => { await session.dispose(); return null; }, error => error);
         expect(failure).toMatchObject({ code: 'agent_startup_model_reconciliation_failed',
           diagnostic: { code: 'acp_model_not_available' } });
         expect(f.requests().filter(request => request.method.startsWith('session/')).map(request => request.method))
           .toEqual(['session/new']);
+        if (cleanupFails) expect(release).toHaveBeenCalledOnce();
       } finally { f.publications.dispose(); }
     });
   });

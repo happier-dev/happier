@@ -1,4 +1,3 @@
-import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import semver from 'semver';
 import { makeHappierAuthoredPromptTextInert } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -671,6 +670,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     if (finalizedRelease) await finalizedRelease();
     else releaseResolvedTransport();
   };
+  const cleanUpFailedStartup = async (stage: 'launch' | 'session' | 'stream', dispose: () => void | Promise<void>): Promise<void> => {
+    try {
+      await dispose();
+    } catch {
+      logger.warn('[ACP] Session startup cleanup failed', { stage });
+    }
+  };
   let launch: PublicAcpResolvedTransport & Readonly<{ cwd?: string; launcherCwd?: string; hostFinalizedLaunch?: true;
     windowsVerbatimArguments?: boolean; stdinPreamble?: HostAuthorizedPluginExecLaunch['stdinPreamble'] }> = resolvedLaunch;
   try {
@@ -755,7 +761,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       });
     }
   } catch (error) {
-    await releaseLaunch();
+    await cleanUpFailedStartup('launch', releaseLaunch);
     throw error;
   }
   try {
@@ -3288,14 +3294,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   } catch (error) {
     dependencies.signal.removeEventListener('abort', disposeOnAbort);
     discardPendingExtensionNotifications();
-    try {
-      await session.dispose();
-    } catch (cleanupError) {
-      throw Object.assign(new AggregateError([error, cleanupError], 'ACP Session startup failed and cleanup is incomplete', { cause: error }), {
-          failureCause: classifyPrimarySessionRuntimeIssue({ cause: 'status_error', fallbackSource: 'agent_session_error', error: error, startupPhase: 'client_start' }).failureCause,
-        });
-    }
-    if (sessionStream) await sessionStream.dispose();
+    await cleanUpFailedStartup('session', () => session.dispose());
+    if (sessionStream) await cleanUpFailedStartup('stream', () => sessionStream.dispose());
     if (error instanceof Error) {
       // Host publication consumes the strict diagnostic rather than this Error.
       // Keep the backend's typed startup cause through that boundary.
@@ -3306,7 +3306,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     throw error;
   }
   } catch (error) {
-    await releaseLaunch();
+    await cleanUpFailedStartup('launch', releaseLaunch);
     throw error;
   }
 }
