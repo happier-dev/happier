@@ -279,21 +279,43 @@ describe("authenticated billing sessions", () => {
         });
     });
 
-    it("opens Plus checkout for an Account with only a known monthly Supporter product", async () => {
-        const supporterProductId = "381b65ca-882d-4c94-8a15-4f4aa74a6ec2";
+    const supporterProductId = "381b65ca-882d-4c94-8a15-4f4aa74a6ec2";
+    const voicePackProductId = "253a3f19-0614-4898-86f3-534f14e3e1f3";
+    const managedServersProductId = "89d4fff2-b333-45b0-8884-e661fdd1c773";
+    const serverMonitorsProductId = "19d85316-8fd5-49aa-8d8a-78aac9718eeb";
+    it.each([
+        ["monthly Supporter", supporterProductId],
+        ["Voice Pack", voicePackProductId],
+        ["managed server add-on", managedServersProductId],
+        ["server monitor add-on", serverMonitorsProductId],
+    ])("opens Plus checkout for an Account with only a known %s product", async (_product, existingProductId) => {
         const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
         config.supporter.polarProductIds.monthly = supporterProductId;
-        const supporterEnv = { ...env, HAPPIER_PLANS__CONFIG: JSON.stringify(config) };
+        config.alwaysOn = {
+            planId: "plus",
+            managedServers: { polarProductId: managedServersProductId, amountMinor: 500 },
+            serverMonitors: { polarProductId: serverMonitorsProductId, amountMinor: 500 },
+        };
+        const catalogEnv = {
+            ...env,
+            HAPPIER_PLANS__CONFIG: JSON.stringify(config),
+            HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({ v: 1, packs: [
+                { minutes: 200, polarProductId: voicePackProductId, amountMinor: 1200, currency: "usd" },
+            ] }),
+        };
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (path === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
-                return Response.json({ items: [{ id: "sub-live-supporter", status: "active",
-                    product_id: supporterProductId, recurring_interval: "month" }], pagination: { total_count: 1, max_page: 1 } });
+                return Response.json({ items: [{ id: "sub-live-non-plan", status: "active",
+                    product_id: existingProductId, recurring_interval: "month" }], pagination: { total_count: 1, max_page: 1 } });
             }
-            if (path === "/v1/checkouts/" && init?.method === "POST") return Response.json({ url: checkoutUrl });
+            if (path === "/v1/checkouts/" && init?.method === "POST") {
+                expect(JSON.parse(String(init.body))).toMatchObject({ products: [productId] });
+                return Response.json({ url: checkoutUrl });
+            }
             throw new Error(`unexpected Polar call: ${init?.method} ${path}`);
         });
-        await withAuthenticatedTestApp((app) => billingRoutes(app, { env: supporterEnv, fetchImpl }), async (app) => {
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env: catalogEnv, fetchImpl }), async (app) => {
             const response = await app.inject({ method: "POST", url: "/v1/billing/checkout", headers,
                 payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" } });
             expect(response.statusCode).toBe(200);
