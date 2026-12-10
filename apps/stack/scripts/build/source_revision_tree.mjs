@@ -840,6 +840,14 @@ console.log('HSTACK_GUEST_PAYLOAD ' + JSON.stringify({ payload, timings }));`;
           HAPPIER_CLI_SUBPROCESS_PREFER_TSX: '0', HAPPIER_CLI_SUBPROCESS_ALLOW_TSX_FALLBACK: '0' } };
     } else {
       const serverDir = join(t, 'apps/server');
+      // The public renderers are build outputs omitted from the revision capture.
+      // Derive them from this server's selected source, including its overlay.
+      const rendererPrep = join(serverDir, 'scripts/preparePublicRendererAssets.mjs');
+      if (existsSync(rendererPrep)) {
+        await run(process.execPath, sourceBuildNodeArgs({ repoDir: t, scriptPath: rendererPrep }), {
+          cwd: serverDir, env, signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true });
+        finishPhase('public-renderer-assets');
+      }
       const entrypoint = join(serverDir, 'sources/main.mjs');
       await writeOwnFile(entrypoint, sourceLauncher(t, `await import(${JSON.stringify(pathToFileURL(join(serverDir, 'sources',
         serverComponent === 'happier-server-light' ? 'main.light.ts' : 'main.ts')).href)});`));

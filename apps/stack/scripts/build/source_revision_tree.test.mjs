@@ -323,6 +323,37 @@ test('a described revision base inventories its selected manifests after the liv
   assert.equal(JSON.parse(await readFile(join(tree.treeDir, 'apps/cli/package.json'), 'utf8')).name, '@happier-dev/cli');
 });
 
+test('a server revision tree serves a public renderer generated from its declared overlay', async t => {
+  const { fixture, repoDir } = await createRevisionFixture(t);
+  const gitIn = (...args) => promisify(execFile)('git', ['-C', repoDir, ...args]);
+  const input = 'apps/server/sources/share-viewer.txt';
+  const asset = 'sources/app/api/routes/share/publicShareViewerBundle.generated.ts';
+  const generator = 'apps/server/scripts/preparePublicRendererAssets.mjs';
+  // The bundler process is the external boundary. Its fixture consumes a captured
+  // input and publishes the lazy module to the owning server tree.
+  await writeFile(join(repoDir, generator), `
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+const out = new URL('../${asset}', import.meta.url);
+const source = await readFile(new URL('../sources/share-viewer.txt', import.meta.url), 'utf8');
+await mkdir(new URL('.', out), { recursive: true });
+await writeFile(out, 'export const rendered = ' + JSON.stringify(source));
+`);
+  await writeFile(join(repoDir, input), 'committed viewer');
+  await gitIn('add', generator, input);
+  await gitIn('commit', '--quiet', '-m', 'public viewer inputs');
+  await writeFile(join(repoDir, input), 'overlaid viewer');
+  const prepare = async (stack, overlay) => {
+    const stackBaseDir = fixture.path(`stacks/${stack}`);
+    const revision = await resolveSourceTreeRevision({ repoDir, treesRoot: sourceRevisionTreesRoot(stackBaseDir),
+      rev: 'HEAD', overlay, outputDir: fixture.path(`descriptors-${stack}`) });
+    const { server } = await prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir,
+      descriptorPath: revision.descriptorPath, components: [{ component: 'server' }], logger: { error() {} } });
+    return readFile(join(server.serverDir, asset), 'utf8');
+  };
+  assert.equal(await prepare('overlay', [input]), 'export const rendered = "overlaid viewer"');
+  assert.equal(await prepare('owner', []), 'export const rendered = "committed viewer"');
+});
+
 test('stacks on one revision share one base tree; each runs only its own declared overlay', async t => {
   const { fixture, repoDir } = await createRevisionFixture(t);
   const treesRoot = fixture.path('trees');
