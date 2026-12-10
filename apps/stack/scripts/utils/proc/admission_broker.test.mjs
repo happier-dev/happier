@@ -4242,7 +4242,8 @@ test('a waiting compiler head whose autoHostMemoryFloorKiB fits achievable host 
     readProcesses: () => new Map([...residentByPid.entries()].map(([pid, pssKiB]) => [pid, { pid, parentPid: 1, pssKiB }])),
     readMemory: () => {
       const avail = currentHostAvailable();
-      return { availableMemoryKiB: avail, hostAvailableMemoryKiB: avail, totalMemoryKiB: 128 * gib };
+      return { availableMemoryKiB: 50 * gib - (baseHostFreeKiB - avail), totalMemoryKiB: 50 * gib,
+        hostAvailableMemoryKiB: avail, hostTotalMemoryKiB: 128 * gib };
     },
     admitDisk: () => ({ admitted: true }),
   });
@@ -4314,6 +4315,21 @@ test('a waiting compiler head whose autoHostMemoryFloorKiB fits achievable host 
   await admittedHead.release();
   for (const waiter of queuedSmall) await (await waiter.admit()).release();
   while (active.length) await releaseOneActive();
+});
+
+test('a host memory floor above physical RAM is a capacity refusal', linux, async t => {
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 45, totalMemoryKiB: 50,
+      hostAvailableMemoryKiB: 75, hostTotalMemoryKiB: 80 }),
+    readCpuPressure: () => 0,
+    admitDisk: () => ({ admitted: true }),
+  });
+
+  // Even when the job fits the slice, this host can never meet its host floor.
+  const impossible = await acquire(root, 30, t, { autoHostMemoryFloorKiB: 81, noWait: true });
+  assert.equal((await impossible.next()).reason, 'HSTACK_MEMORY_CAPACITY');
+  const possible = await acquire(root, 30, t, { autoHostMemoryFloorKiB: 75, noWait: true });
+  await (await possible.admit()).release();
 });
 
 test('a waiting compiler head whose autoHostMemoryFloorKiB exceeds achievable host memory does not block fitting small jobs', { ...linux, timeout: 10_000 }, async t => {

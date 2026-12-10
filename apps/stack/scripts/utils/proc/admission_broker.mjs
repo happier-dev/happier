@@ -285,7 +285,7 @@ export async function readAdmissionMemorySample({ slots = [], waiters = [], read
     sum + (slot.workingSetKiB ?? residentByRoot.get(slot.pid) ?? 0), 0);
   const achievableMemoryKiB = Math.min(memory.totalMemoryKiB, memory.availableMemoryKiB + releasableResidentMemoryKiB);
   const achievableHostAvailableMemoryKiB = memory.hostAvailableMemoryKiB === undefined ? undefined
-    : Math.min(memory.totalMemoryKiB, memory.hostAvailableMemoryKiB + releasableResidentMemoryKiB);
+    : Math.min(memory.hostTotalMemoryKiB ?? memory.totalMemoryKiB, memory.hostAvailableMemoryKiB + releasableResidentMemoryKiB);
   return { ...memory, slotRssKiB, reservedMemoryKiB, residentMemoryKiB, creditedResidentMemoryKiB, waitingResidentMemoryKiB,
     achievableMemoryKiB, ...(achievableHostAvailableMemoryKiB !== undefined ? { achievableHostAvailableMemoryKiB } : {}),
     unreservedMemoryKiB: Math.max(0, memory.availableMemoryKiB + creditedResidentMemoryKiB - reservedMemoryKiB) };
@@ -648,7 +648,8 @@ export function createAdmissionBroker({ root,
     const required = item.autoHostMemoryFloorKiB ?? 0;
     if (!(required > 0)) return true;
     const achievable = sample.achievableHostAvailableMemoryKiB
-      ?? Math.min(sample.totalMemoryKiB, (sample.hostAvailableMemoryKiB ?? 0) + (sample.residentMemoryKiB ?? 0));
+      ?? Math.min(sample.hostTotalMemoryKiB ?? sample.totalMemoryKiB,
+        (sample.hostAvailableMemoryKiB ?? 0) + (sample.residentMemoryKiB ?? 0));
     return achievable >= required;
   }
   function hasCommitEntry() {
@@ -1239,7 +1240,7 @@ export function createAdmissionBroker({ root,
       if (protectingCpuHead && !FOCUSED_TEST_ADMISSION_CLASSES.includes(item.resourceClass ?? item.className)) continue;
       if (item.socket.destroyed) { removeWaiting(item); continue; }
       const minimumFloorKiB = item.floorOptions?.at(-1).floorKiB ?? item.floorKiB;
-      if (minimumFloorKiB > sample.totalMemoryKiB) {
+      if (minimumFloorKiB > sample.totalMemoryKiB || (item.autoHostMemoryFloorKiB ?? 0) > (sample.hostTotalMemoryKiB ?? Infinity)) {
         refuse(item, 'HSTACK_MEMORY_CAPACITY');
         continue;
       }
