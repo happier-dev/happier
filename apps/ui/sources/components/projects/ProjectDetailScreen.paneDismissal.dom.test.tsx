@@ -7,7 +7,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -64,11 +64,12 @@ beforeEach(async () => {
     Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 844 });
     window.dispatchEvent(new Event('resize'));
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} }));
-    await vi.waitFor(() => expect(storage.getState().projectAccountRows?.status).toBe('ready'));
-    applyProjectAccountRowsFixture(storage, { workspaceRefs: [{
-        id: 'wr_1', serverId: runtime.serverId, machineId: 'machine-1', rootPath: '/repo',
-        label: 'Project Alpha', projectKey: 'project-alpha', createdAtMs: 1,
-    }] });
+    const { sync } = await import('@/sync/sync');
+    expect(await sync.refreshProjectAccountRows()).toEqual({ status: 'ready' });
+    expect(storage.getState().projectAccountRows).toMatchObject({
+        status: 'ready',
+        workspaceRefs: [expect.objectContaining({ id: 'wr_1', projectKey: 'project-alpha' })],
+    });
     storage.setState({ sessions: {}, localSettings: { ...storage.getState().localSettings,
         uiMultiPanePanelsEnabled: true,
     } });
