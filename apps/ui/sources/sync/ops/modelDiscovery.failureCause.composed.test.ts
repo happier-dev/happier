@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { act } from 'react-test-renderer';
 import { AgentConfigOptionsProbeObservationSchema, AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSchema } from '@happier-dev/protocol/capabilities';
 import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { installNewSessionPreflightHarness } from '@/dev/testkit/harness/newSessionPreflightHarness';
 import { flushHookEffects, renderHook } from '@/dev/testkit';
 
@@ -14,6 +15,7 @@ const modeCache = await import('@/sync/domains/sessionModes/dynamicSessionModePr
 const { useNewSessionPreflightConfigOptionsState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionPreflightConfigOptionsState');
 const { useNewSessionPreflightSessionModesState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionPreflightSessionModesState');
 const { useNewSessionPreflightModelsState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState');
+const { t } = await import('@/text');
 const failureCause = SessionRuntimeFailureCauseV1Schema.parse({
     phase: 'client_start', failureReason: 'model_selection_required', retryable: false,
 });
@@ -28,6 +30,26 @@ beforeEach(async () => {
 afterAll(() => preflight.dispose());
 
 describe('New Session inventory failure diagnostics', () => {
+    it('presents the missing native CLI guidance and reason from a model observation', async () => {
+        const missingCli = SessionRuntimeFailureCauseV1Schema.parse({
+            phase: 'client_start', failureReason: 'unknown', code: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
+        });
+        preflight.setCapabilityResponder(async () => ({ ok: true, result: AgentModelsProbeObservationSchema.parse({
+            source: 'unavailable', availableModels: [], supportsFreeform: false, refreshError: true, failureCause: missingCli,
+        }) }));
+        const mounted = await renderHook(() => useNewSessionPreflightModelsState({
+            backendTarget: { kind: 'backend', backendId: 'codex' }, selectedMachineId: 'machine-1',
+            capabilityServerId: preflight.serverId, cwd: '/repo',
+        }));
+        try {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(mounted.getCurrent().probe).toMatchObject({ failed: true, failureCause: missingCli });
+            });
+            expect(mounted.getCurrent().probe.refreshErrorMessage).toBe(t('settingsAgents.detailPage.installTitle', { agent: 'Codex' }));
+        } finally { await mounted.unmount(); }
+    });
+
     it.each([
         ['config', 'unavailable', false, false], ['config', 'refresh', true, false],
         ['config', 'wrapped', false, false], ['config', 'flat', true, false],

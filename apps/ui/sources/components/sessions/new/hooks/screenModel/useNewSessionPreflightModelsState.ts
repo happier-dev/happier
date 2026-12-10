@@ -3,6 +3,7 @@ import { followSignal, useLayoutPresentationSignal } from '@/components/ui/prese
 import { readBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveCatalogAgentIdForBackendTarget } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { discoverMachineModels, type UnavailableConfiguredDefaultModel } from '@/sync/ops/modelDiscovery';
@@ -32,6 +33,8 @@ import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/sp
 import type { ProbedResourceFailure } from '@/sync/runtime/probedResources/createPersistentProbedResourceCache';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { presentCapabilityInvokeFailure } from '@/components/capabilities/status/presentCapabilityInvokeFailure';
+import { readSessionAgentAvailabilityFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { t } from '@/text';
 
 export function useNewSessionPreflightModelsState(params: Readonly<{
     backendTarget: BackendTargetRefV2 | null | undefined;
@@ -333,19 +336,27 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         preflightModelsKey ? findRetainedDynamicModelName(preflightModelsKey, modelId) : null
     ), [preflightModelsKey]);
 
-    const probe = React.useMemo(() => ({
-        namesPending,
-        ...(dynamicProbeEnabled ? { retainedModelName } : {}),
-        phase: teamCatalogSelected ? 'idle' : probePhase,
-        failed: hasCurrentIdentity && modelDiscoveryFailed,
-        refreshedAt: hasCurrentIdentity ? refreshedAt : null,
-        spawnFailure: hasCurrentIdentity ? spawnFailure : null,
-        ...(hasCurrentIdentity ? failure : {}),
-        ...(hasCurrentIdentity && failure.errorCode ? { refreshErrorMessage: presentCapabilityInvokeFailure({
-            errorCode: failure.errorCode, retryable: failure.retryable,
-        }) } : {}),
-        ...(dynamicProbeEnabled && preflightModelsKey && enabled ? { onRefresh } : {}),
-    }), [namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, onRefresh, teamCatalogSelected]);
+    const probe = React.useMemo(() => {
+        const availability = hasCurrentIdentity
+            ? readSessionAgentAvailabilityFailure(failure.errorCode ?? failure.failureCause?.code)
+            : null;
+        const refreshErrorMessage = availability === 'notInstalled' && agentType
+            ? t('settingsAgents.detailPage.installTitle', { agent: resolveAgentCatalogTitle(agentType) })
+            : hasCurrentIdentity && failure.errorCode
+                ? presentCapabilityInvokeFailure({ errorCode: failure.errorCode, retryable: failure.retryable })
+                : undefined;
+        return {
+            namesPending,
+            ...(dynamicProbeEnabled ? { retainedModelName } : {}),
+            phase: teamCatalogSelected ? 'idle' : probePhase,
+            failed: hasCurrentIdentity && modelDiscoveryFailed,
+            refreshedAt: hasCurrentIdentity ? refreshedAt : null,
+            spawnFailure: hasCurrentIdentity ? spawnFailure : null,
+            ...(hasCurrentIdentity ? failure : {}),
+            ...(refreshErrorMessage === undefined ? {} : { refreshErrorMessage }),
+            ...(dynamicProbeEnabled && preflightModelsKey && enabled ? { onRefresh } : {}),
+        };
+    }, [agentType, namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, onRefresh, teamCatalogSelected]);
     const unavailableConfiguredDefaultModel = params.includeConfiguredDefaultModel && !modelDiscoveryFailed
         && configuredModel?.key === preflightModelsKey && configuredModel.observedAt === refreshedAt ? configuredModel.model : null;
     return { usesNativeCatalog: !teamCatalogSelected, connectedAccountSelected, preflightModels: currentModels,
