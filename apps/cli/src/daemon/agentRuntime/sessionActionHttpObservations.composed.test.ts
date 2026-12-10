@@ -494,7 +494,7 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
       : { machine: MachinePublishedRowV1Schema.parse({ id: storage.state.machineId,
         installationId: storage.state.installationId, managedMachineRef: null, metadata: null, metadataVersion: 0,
         kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-        daemonState: null, daemonStateVersion: 0, access: { custodian: { accountId: storage.account.id, displayName: 'Owner' },
+        daemonState: null, daemonStateVersion: 0, access: { custodian: { accountId: storage.state.machineAccountId ?? storage.account.id, displayName: 'Owner' },
           role: 'manage', resourceMode: 'plain', accessState: 'ready' } }) });
   const authoredAccount = accountRelease ? await registerAuthoredAccountActionRelease(app, storage.account.id) : null;
   if (registerArtifacts) registerArtifacts(app);
@@ -2701,11 +2701,22 @@ it.each([
   } finally { await f.close(); }
 });
 
-it('reads, stops and archives a non-led Session as the Agent requester', async () => {
+it.each(['installed Account', 'independently admitted requester'] as const)(
+  'reads, stops and archives a non-led Session as the Agent requester (%s)', async topology => {
   const foreignId = 'c123456789012345678901239';
-  const f = await fixture(1, undefined, false, false, true, undefined, undefined, undefined, undefined, { checkSessionAccess: true });
+  const installed = storage.account;
+  const requester = topology === 'installed Account' ? installed : storage.otherAccount;
+  const foreign = requester === installed ? storage.otherAccount : installed;
+  const f = await fixture(1, undefined, false, false, true, undefined, undefined, undefined, undefined,
+    { requesterAccountId: requester.id, checkSessionAccess: true });
   f.members.clear();
-  storage.state.sessionOwners.set(foreignId, storage.otherAccount.id);
+  // This requester has an independent Machine enrollment. A grant on the
+  // installed Account's Machine alone is exercised by the custody refusal below.
+  const previousMachineAccountId = storage.state.machineAccountId;
+  storage.state.machineAccountId = requester.id;
+  storage.state.sessionOwners.set(sessionId, requester.id);
+  storage.state.sessionOwners.set(childId, requester.id);
+  storage.state.sessionOwners.set(foreignId, foreign.id);
   storage.state.sessionIds.add(foreignId);
   f.setActionsSettings(normalizeActionsSettingsV1({ v: 1,
     actions: { 'session.stop': { disabledSurfaces: [] }, 'session.archive': { disabledSurfaces: [] } } }));
@@ -2744,7 +2755,12 @@ it('reads, stops and archives a non-led Session as the Agent requester', async (
     expect.soft(stop).toHaveBeenCalledOnce();
     expect.soft(f.lifecycleEffects).toEqual([`/v2/sessions/${childId}/archive`]);
     expect(f.observations.slice(beforeLifecycle).filter(row => row.path === '/v2/sessions/read-batch')).toEqual([]);
+    expect(f.observations.filter(row => row.path === `/v2/sessions/${childId}` && row.signed)
+      .every(row => !row.bearer && row.status === 200)).toBe(true);
   } finally {
+    storage.state.machineAccountId = previousMachineAccountId;
+    storage.state.sessionOwners.delete(sessionId);
+    storage.state.sessionOwners.delete(childId);
     storage.state.sessionOwners.delete(foreignId);
     await f.close();
   }

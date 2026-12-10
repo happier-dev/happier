@@ -21,7 +21,9 @@ An Account-backed Agent Session can list and read the Sessions its requester can
 view, including in External View. It can act on Sessions outside its led subtree
 when the requester has permission for the operation. Home applies the existing
 Session access and transcript disclosure rules. Each Action still applies its own
-approval and caller rules. Restricted runtimes, external MCP hosts, and plugin
+approval and caller rules. An Agent can answer permission prompts, set the
+permission mode, and change the approval reviewer only for its current Session.
+Restricted runtimes, external MCP hosts, and plugin
 Actions use their declared Session scope. Workflow Review uses its admitted Review
 scope.
 

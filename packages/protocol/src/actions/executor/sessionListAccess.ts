@@ -1,4 +1,4 @@
-import { SESSION_OPEN_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { isAgentCurrentSessionPermissionActionIdV1, SESSION_OPEN_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import type { ActionSpec } from '../specs/definition.js';
 import { isSessionStateFieldActionId } from '../sessionStateFieldActions.js';
 import type { ActionContextualDefaults } from '../contextualDefaults.js';
@@ -123,8 +123,10 @@ export function resolveActionSessionListAccessFailure(
  * Enforces the host's admitted current-Session corpus for Action declarations
  * whose `sessionId` is contextually bound to that Session. Contextual defaults
  * also select a target for Account-backed Agent Actions. The requester’s existing
- * Session access governs reads and mutations. Lifecycle Actions retain the verified
- * caller for Stop policy. Headless Resume requires the target's direct manager.
+ * Session access governs reads and mutations. An Agent can answer permissions and
+ * change permission mode or approval reviewer only in its current Session.
+ * Lifecycle Actions retain the verified caller for Stop policy. Headless Resume
+ * requires the target's direct manager.
  * Restricted runtimes and autonomous MCP/plugin surfaces use the host's declared
  * corpus. Workflow Review uses its admitted Review corpus, and other Workflow
  * Actions use the starter's scope.
@@ -206,7 +208,9 @@ export async function resolveActionCurrentSessionScopeFailure(
   // A current-Session default is selection, not a restriction on this control.
   if (actionId === 'session.compact' && surface === 'agent') return null;
   const requesterCorpus = usesRequesterSessionCorpus(context);
-  if (requesterCorpus && defaultSessionId && !ledLifecycleAction && !headlessResume) return null;
+  if (requesterCorpus && defaultSessionId && !ledLifecycleAction && !headlessResume) {
+    return isAgentCurrentSessionPermissionActionIdV1(actionId) ? refuse('action_scope_restricted') : null;
+  }
   // Own-Session destinations already passed above. Copy may read any authorized
   // source. Led-subtree reads do not expand the caller's Board write scope.
   if (isSessionBoardActionIdV1(actionId) && inputRecord.copySource !== undefined) {

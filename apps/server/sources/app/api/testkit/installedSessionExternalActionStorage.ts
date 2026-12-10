@@ -24,6 +24,7 @@ export function createInstalledSessionExternalActionStorage() {
         publicKey, metadata: encodePlainMachineStoredContent({}),
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null as Date | null,
         accountGrants,
+        machineAccountId: undefined as string | undefined,
         operationProtocolCapabilities: {} as unknown,
         operationProtocolCapabilitiesRevision: 0,
         sessionIds: new Set<string>(), directReportSessionIds: new Set<string>(),
@@ -53,14 +54,14 @@ export function createInstalledSessionExternalActionStorage() {
     const account = { id: state.accountId, status: 'active', tokenEpoch: 1,
         encryptionMode: 'plain' };
     const otherAccount = { ...account, id: 'other-account' };
-    const machine = () => ({ id: state.machineId, accountId: state.accountId, kind: 'persistent',
+    const machine = () => ({ id: state.machineId, accountId: state.machineAccountId ?? state.accountId, kind: 'persistent',
         installationId: state.installationId, installationPublicKey: state.publicKey,
         revokedAt: state.revokedAt, replacedByMachineId: null, active: true,
         lastActiveAt: new Date(2), createdAt: new Date(1), updatedAt: new Date(2),
         metadata: state.metadata, daemonState: null, dataEncryptionKey: state.dataEncryptionKey,
         operationProtocolCapabilities: state.operationProtocolCapabilities,
         operationProtocolCapabilitiesRevision: state.operationProtocolCapabilitiesRevision,
-        account, grants: state.accountGrants.map(grant => ({ ...grant,
+        account: state.machineAccountId === otherAccount.id ? otherAccount : account, grants: state.accountGrants.map(grant => ({ ...grant,
             id: 'fixture-' + grant.accountId, principalKind: 'account', teamId: null, teamGroupId: null,
             team: null, teamGroup: null,
         })) });

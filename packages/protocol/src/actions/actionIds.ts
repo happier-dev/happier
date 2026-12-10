@@ -160,6 +160,11 @@ export function isSessionSpawnHomeDefaultsReadEffectV1(rootActionId: string, eff
   return rootActionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && effectActionId === 'home.governance.get';
 }
 export const SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 = 'session.permission_mode.set' as const;
+export function isAgentCurrentSessionPermissionActionIdV1(actionId: string): boolean {
+  return actionId === 'session.permission.respond'
+    || actionId === SESSION_PERMISSION_MODE_SET_ACTION_ID_V1
+    || actionId === 'session.approval_reviewer.set';
+}
 export const SESSION_STATUS_CLEAR_ACTION_ID_V1 = 'session.status.clear' as const;
 export const SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 = 'session.status.set_progress' as const;
 export const SESSION_TASKS_SET_ACTION_ID_V1 = 'session.tasks.set' as const;

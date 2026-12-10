@@ -469,6 +469,32 @@ describe('ActionExecutor prepared invocation', () => {
       .resolves.toMatchObject({ ok: false, details: { cause: 'current_session_only' } });
   });
 
+  it('keeps Agent permission and approval-review controls on the current Session', async () => {
+    const { caller } = sessionReadHarness();
+    const changes: string[] = [];
+    const executor = createExecutor({
+      sessionPermissionRespond: async ({ sessionId }) => { changes.push(sessionId); return { answered: true }; },
+      sessionPermissionModeSet: async ({ sessionId }) => { changes.push(sessionId); return { updated: true }; },
+      sessionApprovalReviewerSet: async ({ sessionId }) => { changes.push(sessionId); return { updated: true }; },
+    });
+    const cases = [
+      { actionId: 'session.permission.respond', input: { requestId: 'permission-1', turnId: 'turn-1', decision: 'deny' }, authority: 'account_automation' },
+      { actionId: 'session.permission_mode.set', input: { permissionMode: 'read-only' }, authority: 'account_automation' },
+      { actionId: 'session.approval_reviewer.set', input: { enabled: false }, authority: 'present_user' },
+    ] as const;
+    for (const { actionId, input, authority } of cases) {
+      const context = { ...caller('parent'), authority };
+      for (const sessionId of ['child', 'unrelated']) {
+        await expect.soft(executor.execute(actionId, { ...input, sessionId }, context))
+          .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action', details: { cause: 'action_scope_restricted' } });
+      }
+    }
+    expect(changes).toEqual([]);
+    await expect(executor.execute('session.permission_mode.set', { sessionId: 'parent', permissionMode: 'read-only' }, caller('parent')))
+      .resolves.toMatchObject({ ok: true, result: { updated: true } });
+    expect(changes).toEqual(['parent']);
+  });
+
   it('refuses a still-led child headless Resume before the Session open effect', async () => {
     const { caller, sessionRead } = sessionReadHarness();
     const opened: string[] = [];
