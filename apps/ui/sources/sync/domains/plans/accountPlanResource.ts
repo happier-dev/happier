@@ -141,11 +141,23 @@ export function refreshAccountPlan(): Promise<void> {
 
 /**
  * A read that must reflect the Home now (a new store purchase checks the plan's availability): the plan only when
- * this read succeeded, never the last-known data a failed or unavailable read keeps on screen.
+ * a read sent after this call succeeded and no change hint queued a newer one, never the last-known data a failed
+ * or unavailable read keeps on screen.
  */
 export async function readCurrentAccountPlan(): Promise<AccountPlanResponseV1 | null> {
     const serverId = activeServerId();
-    await load(serverId);
+    const sentBefore = inFlight.get(serverId);
+    // Held demand makes a hint during these reads queue a reread even when no page is mounted.
+    const release = retainAccountPlan();
+    try {
+        // A read already running may predate the call: let it settle, then read (or join a reread that began since).
+        if (sentBefore) await sentBefore.promise;
+        await load(serverId);
+        // A hint during that read queued another; only the last one answers for now.
+        for (let running = inFlight.get(serverId); running; running = inFlight.get(serverId)) await running.promise;
+    } finally {
+        release();
+    }
     const entry = entries.get(serverId) ?? IDLE_ENTRY;
     return entry.status === 'ready' ? entry.data : null;
 }

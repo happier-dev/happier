@@ -9,6 +9,7 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 import {
     getAccountPlanEntry,
     invalidateAccountPlan,
+    readCurrentAccountPlan,
     refreshAccountPlan,
     resetAccountPlanResourceForTests,
     retainAccountPlan,
@@ -189,5 +190,54 @@ describe('accountPlanResource', () => {
         await oldRead;
         expect(getAccountPlanEntry().data?.supporterRing).toBe(false);
         release();
+    });
+
+    describe('the admission read (a store purchase checks availability)', () => {
+        const offering = (full: boolean) => planFixture({
+            offers: {
+                baseLimits: null, graceDays: 0, teams: null, supporter: null, portalUrl: null,
+                plans: [{ id: 'pro', name: 'Pro', limits: planFixture().limits, prices: [], full }],
+            },
+        });
+        const proFull = (plan: AccountPlanResponseV1 | null) => plan?.offers?.plans.find((offered) => offered.id === 'pro')?.full;
+
+        it('answers with the read a change hint queued during it, not the answer that predates the change', async () => {
+            const replies = [createDeferred<Response>(), createDeferred<Response>()];
+            let reads = 0;
+            setRuntimeFetch(async (input) => {
+                if (!String(input).endsWith('/v1/account/plan')) return Response.json({});
+                return replies[reads++]?.promise ?? Response.json(offering(true));
+            });
+            const releasePage = retainAccountPlan();
+            await vi.waitFor(() => expect(reads).toBe(1));
+
+            const admission = readCurrentAccountPlan();
+            invalidateAccountPlan();
+            replies[0]!.resolve(Response.json(offering(false)));
+            await vi.waitFor(() => expect(reads).toBe(2));
+            replies[1]!.resolve(Response.json(offering(true)));
+
+            expect(proFull(await admission)).toBe(true);
+            releasePage();
+        });
+
+        it('reads again after a read that was already running when the person pressed', async () => {
+            const before = createDeferred<Response>();
+            let reads = 0;
+            setRuntimeFetch(async (input) => {
+                if (!String(input).endsWith('/v1/account/plan')) return Response.json({});
+                reads += 1;
+                return reads === 1 ? before.promise : Response.json(offering(true));
+            });
+            const earlier = refreshAccountPlan();
+            await vi.waitFor(() => expect(reads).toBe(1));
+
+            const admission = readCurrentAccountPlan();
+            before.resolve(Response.json(offering(false)));
+            await earlier;
+
+            expect(proFull(await admission)).toBe(true);
+            expect(reads).toBe(2);
+        });
     });
 });
