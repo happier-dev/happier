@@ -5179,6 +5179,7 @@ export function useSessionComposerController({
         readReferenceWorkspace: () => companionAddress ? resolveWorkspaceTargetForSession(companionAddress) : null,
         readAttachmentComposition: () => !composerPluginActionScopeSignal.aborted && composerAttachmentAvailabilityEntriesById
             ? { composerAttachmentsById: composerAttachmentAvailabilityEntriesById, localize: composerPluginPresentation.localizePluginText } : null,
+        isAttachmentCompositionLoading: () => daemonMergedProjection.phase === 'loading',
         readRevision: readActiveComposerPresentationRevision,
         replace: (text, expectedRevision) => {
             const currentRevision = readActiveComposerPresentationRevision();
@@ -5252,6 +5253,7 @@ export function useSessionComposerController({
         readReferenceWorkspace: () => companionAddress ? resolveWorkspaceTargetForSession(companionAddress) : null,
         readAttachmentComposition: () => !composerPluginActionScopeSignal.aborted && composerAttachmentAvailabilityEntriesById
             ? { composerAttachmentsById: composerAttachmentAvailabilityEntriesById, localize: composerPluginPresentation.localizePluginText } : null,
+        isAttachmentCompositionLoading: () => daemonMergedProjection.phase === 'loading',
         readRevision: () => existingSessionComposerOwner.read().revision,
         replace: (text, expectedRevision) => {
             const snapshot = readSessionComposerSnapshot();
@@ -5352,7 +5354,7 @@ export function useSessionComposerController({
         }
         if (composerFocusAvailable && focused) flushPendingRegisteredSessionComposerFocus(sessionComposerAddress);
         if (composerFocusAvailable && focused && current.presented) flushPendingRegisteredSessionComposerActionChip(sessionComposerAddress);
-    }), [activeComposerRef, composerAttachmentAvailabilityEntriesById, composerFocusAvailable, presence, sessionComposerAddress, sessionComposerRef]);
+    }), [activeComposerRef, composerAttachmentAvailabilityEntriesById, composerFocusAvailable, daemonMergedProjection.phase, presence, sessionComposerAddress, sessionComposerRef]);
     const transcriptInteraction = transcriptSource.useInteraction();
 
     const isLocallyAttached = !isHiddenSystemSessionSession && isSessionLocallyAttached(session);

@@ -25,7 +25,7 @@ import { resolveAccountMessageActionReference } from '@/sync/api/session/session
 import { projectMarkdownFindText } from '@/components/markdown/rendering/markdownFindProjection';
 import { bindActionSessionTargetOperands, readActionSessionReadSetOperand, readActionSessionTargetField, readActionSessionTargetOperands, registerHostSelectedActionSessionAddressV1, validateActionSessionAddressV1, validateContributedActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { isActionSessionReadSetV1, normalizeSessionTargetV1, type ActionSessionAddressV1, type ActionResolvedSessionTargetsV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isSessionListActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isSessionListActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { createConfirmedSessionSendClaimV1, isPresentUserHostInvocation, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
@@ -2481,9 +2481,10 @@ async function executeHostAction(
 
     const clientCaller = input.invocation?.kind === 'clientPluginAction' ? input.invocation.clientActionBinding : null;
 
-    // Generic Action invocation can re-enter contributed admission after this
-    // bridge changes the immediate surface to 'plugin'. Preserve its root.
-    const originSurface = actionId === 'action.invoke' ? readActionOriginSurface(input) : null;
+    // The bridge changes the immediate surface to 'plugin'. Preserve the root
+    // for contributed admission and for a handoff that can present a Composer.
+    const originSurface = actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1
+        ? readActionOriginSurface(input) : null;
     let context = mountedHostActionContext(input, caller, clientCaller, actionId, originSurface);
     if (input.sessionAddress !== undefined) {
         const address = validateActionSessionAddressV1({ actionId, sessionTarget: getActionSpec(actionId).sessionTarget,

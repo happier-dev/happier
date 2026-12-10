@@ -44,6 +44,8 @@ import { formatWidgetInstanceRefKeyV1 } from '@happier-dev/protocol/widgets';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
 import { composeSessionInputHandoff } from '@/sync/ops/actions/sessionInputHandoffCompose';
+import { registerSideChatActionOwner } from '@/components/sessions/sideChat/sideChatActionOwner';
+import { createSideChatPresentation } from '@/components/sessions/sideChat/sideChatPresentation';
 
 const persistentValues = vi.hoisted(() => new Map<string, string>());
 const activeScopeState = vi.hoisted(() => ({
@@ -377,6 +379,91 @@ describe('composer presentation targets', () => {
             } },
         });
         expect(document.readCurrent()).toMatchObject({ text: 'My draft', attachments: [] });
+    });
+
+    it('presents the exact closed Session before appending native evidence without submitting', async () => {
+        const scope = { serverId: 'compose-home', accountId: 'compose-account' };
+        activeScopeState.value = scope;
+        const ref = { kind: 'session', sessionId: 'chosen-idle-session' } as const;
+        const previousSessions = storage.getState().sessions;
+        storage.setState({ sessions: { ...previousSessions, [ref.sessionId]: createSessionFixture({
+            id: ref.sessionId, serverId: 'other-home', historicalContentReadOnly: true,
+        }) } });
+        cleanups.push(() => { storage.setState({ sessions: previousSessions }); });
+        const session = { serverId: scope.serverId, sessionId: ref.sessionId };
+        const target = createDocumentTarget(createSnapshot({ ref, text: 'My draft' }));
+        const evidence = { v: 1 as const, items: [{ source: { kind: 'hostedCi' as const, label: 'CI failure' },
+            author: { kind: 'process' as const }, text: 'The compile step failed.' }] };
+        const entry = createAttachmentProjectionEntry({ pluginId: 'happier.app-context', localId: 'descriptive-evidence', typeLabel: 'Evidence' });
+        const submitDraft = vi.fn();
+        const sideChat = createSideChatPresentation(scope.serverId, true);
+        let opened!: () => void;
+        const didOpen = new Promise<void>(resolve => { opened = resolve; });
+        cleanups.push(registerSideChatActionOwner({
+            lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            presentation: sideChat, isWindowPresented: () => true,
+            open: async address => {
+                if (address.sessionId !== session.sessionId || !sideChat.open(address)) {
+                    return { status: 'unavailable', reason: 'wrong_session' };
+                }
+                opened();
+                return { status: 'applied' };
+            },
+            close: sideChat.close,
+        }));
+        expect(readMountedComposerPresentationSnapshot({ ref, scope })).toBeNull();
+
+        const result = composeSessionInputHandoff({ session, input: { text: 'Explain the failure', forgeEvidence: evidence },
+            context: { surface: 'plugin', serverId: scope.serverId, runtimeAccountId: scope.accountId,
+                actionCaller: { kind: 'plugin', pluginId: 'happier.database-workbench', originSurface: 'ui' } } });
+        await didOpen;
+        expect(target.readCurrent()).toMatchObject({ text: 'My draft', attachments: [] });
+        let projectionLoading = true;
+        cleanups.push(registerSessionComposerPresentationTarget(session, {
+            ...target, readScope: () => scope, submitDraft,
+            isAttachmentCompositionLoading: () => projectionLoading,
+            readAttachmentComposition: () => projectionLoading ? null : { composerAttachmentsById: { [entry.id]: entry } },
+        }));
+        await Promise.resolve();
+        expect(target.readCurrent()).toMatchObject({ text: 'My draft', attachments: [] });
+
+        projectionLoading = false;
+        notifyComposerPresentationTargetChanged(ref);
+        expect(await result).toBe('composed');
+        expect(target.readCurrent()).toMatchObject({
+            text: 'My draft\n\nExplain the failure', attachments: [{ attachment: entry.identity, value: { forgeEvidence: evidence } }],
+        });
+        expect(submitDraft).not.toHaveBeenCalled();
+    });
+
+    it('leaves the selected Session draft intact if a pending presentation is cancelled', async () => {
+        const scope = { serverId: 'compose-home', accountId: 'compose-account' };
+        activeScopeState.value = scope;
+        const ref = { kind: 'session', sessionId: 'cancelled-idle-session' } as const;
+        const session = { serverId: scope.serverId, sessionId: ref.sessionId };
+        const target = createDocumentTarget(createSnapshot({ ref, text: 'My draft' }));
+        const sideChat = createSideChatPresentation(scope.serverId, true);
+        let opened!: () => void;
+        const didOpen = new Promise<void>(resolve => { opened = resolve; });
+        cleanups.push(registerSideChatActionOwner({
+            lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            presentation: sideChat, isWindowPresented: () => true,
+            open: async address => {
+                sideChat.open(address);
+                opened();
+                return { status: 'applied' };
+            },
+            close: sideChat.close,
+        }));
+        const cancelled = new AbortController();
+        const result = composeSessionInputHandoff({ session, input: { text: 'Explain the failure' },
+            context: { surface: 'ui', serverId: scope.serverId, runtimeAccountId: scope.accountId, signal: cancelled.signal } });
+        await didOpen;
+        cancelled.abort();
+        cleanups.push(registerSessionComposerPresentationTarget(session, { ...target, readScope: () => scope }));
+
+        expect(await result).toBe('composerUnavailable');
+        expect(target.readCurrent()).toMatchObject({ text: 'My draft', attachments: [] });
     });
 
     it('composes handoff evidence into the declared native attachment and retains it through ordinary text edits', async () => {

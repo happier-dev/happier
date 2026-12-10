@@ -210,6 +210,7 @@ export type ComposerPresentationTarget = Readonly<{
     readSnapshot?: () => ComposerSnapshotV1;
     /** Current composition from this mounted input's incumbent plugin presentation owner. */
     readAttachmentComposition?: () => ComposerPresentationAttachmentComposition | null;
+    isAttachmentCompositionLoading?: () => boolean;
     commitDocument?: (input: Readonly<{
         expectedRevision: number;
         mutation: ComposerPresentationDocumentMutation;
@@ -345,6 +346,9 @@ export function useStableComposerPresentationTarget(
                 } : {}),
                 ...(target.readAttachmentComposition ? {
                     readAttachmentComposition: () => readCurrent().readAttachmentComposition?.() ?? null,
+                } : {}),
+                ...(target.isAttachmentCompositionLoading ? {
+                    isAttachmentCompositionLoading: () => readCurrent().isAttachmentCompositionLoading?.() === true,
                 } : {}),
                 ...(target.commitDocument ? {
                     commitDocument: (input) => readCurrent().commitDocument!(input),
@@ -1924,6 +1928,13 @@ export function readMountedComposerAttachmentComposition(request: Readonly<{
 }>): ComposerPresentationAttachmentComposition | null {
     try { return readScopedMountedComposerTarget(request.ref, request.scope)?.readAttachmentComposition?.() ?? null; }
     catch { return null; }
+}
+
+export function isMountedComposerAttachmentCompositionLoading(request: Readonly<{
+    ref: ComposerRefV1;
+    scope: ServerAccountScope;
+}>): boolean {
+    return readScopedMountedComposerTarget(request.ref, request.scope)?.isAttachmentCompositionLoading?.() === true;
 }
 
 /** Placement needs a mounted composer; review drafts also use the retained Session document. */
