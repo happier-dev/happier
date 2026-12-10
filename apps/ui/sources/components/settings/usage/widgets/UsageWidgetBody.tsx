@@ -9,7 +9,7 @@ import type { UsageBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useWidgetFrameResourceActivity } from '@/components/widgets/frame/widgetFrameResourceActivity';
 import { t } from '@/text';
-import { UsageBodyReadFailed, type UsageBodyProps, type UsageWidgetPresentationInputs } from './usageBodyKit';
+import { UsageBodyReadFailed, type UsageBodyProps, type UsageSuppliedBreakdown, type UsageWidgetPresentationInputs } from './usageBodyKit';
 import { UsageExactHistoryDemandContext } from './usageMountedControls';
 import { useUsageWidgetModel, useUsageWidgetDemandModel } from './usageWidgetBatch';
 import type { UsageQueryWidgetId, UsageWidgetDemand } from './usageWidgetQueryDemandHost';
@@ -99,6 +99,7 @@ export type UsageWidgetSuppliedFacts = Readonly<{
   pending: boolean;
   error: UsageWidgetBodyModel['error'];
   refresh: () => Promise<void>;
+  breakdown?: UsageSuppliedBreakdown;
 }>;
 
 export type UsageWidgetBodyInput = Readonly<{
@@ -184,7 +185,7 @@ function UsageSuppliedWidgetBody(
       updatingPreviousPeriod: false, refreshing: false, refresh: async () => { await refresh(); } };
   }, [authority, query, slice, pending, error, refresh]);
   return <UsageExactHistoryDemandContext.Provider value={NO_EXACT_HISTORY}>
-    <UsageQueryWidgetContent {...props} model={model} query={query} />
+    <UsageQueryWidgetContent {...props} model={model} query={query} suppliedBreakdown={props.facts.breakdown} />
   </UsageExactHistoryDemandContext.Provider>;
 }
 
@@ -202,6 +203,7 @@ const UsageQueryWidgetContent = React.memo(function UsageQueryWidgetContent(prop
   id: Exclude<UsageBuiltinWidgetIdV1, 'usage_sources'>;
   model: UsageWidgetBodyModel;
   query: UsageQuery | null;
+  suppliedBreakdown?: UsageSuppliedBreakdown;
 }>) {
   const { model, query } = props;
   const slice = model.slice;
@@ -229,7 +231,8 @@ const UsageQueryWidgetContent = React.memo(function UsageQueryWidgetContent(prop
     testID={props.testID}
     presentation={ownInputs}
     coveragePresentation={props.coveragePresentation}
-  /> : null, [Body, props.id, model.refresh, slice, props.serverId, props.testID, props.coveragePresentation, ownInputs]);
+    suppliedBreakdown={props.suppliedBreakdown}
+  /> : null, [Body, props.id, model.refresh, slice, props.serverId, props.testID, props.coveragePresentation, props.suppliedBreakdown, ownInputs]);
   if (!query)
     return (
       <SurfaceStateCard

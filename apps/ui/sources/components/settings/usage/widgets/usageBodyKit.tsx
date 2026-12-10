@@ -42,7 +42,7 @@ import { getPreferredLanguage, t, type TranslationKeyNoParams } from '@/text';
 import { projectUsagePageCost } from '@happier-dev/protocol/usage/usageCostFacts';
 import { wasConnectedServiceQuotaObserved } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { type UsagePageCostProjection} from '@happier-dev/protocol/usage/usageCostFacts';
-import { type UsageAnalyticsCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { UsageAnalyticsBreakdownEntry, UsageAnalyticsCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { readUsageAppCallsEnvironmentIds } from '@happier-dev/protocol/usage/usageVocabularyV1';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import { formatUsageCalendarPeriod, formatUsageObservedAt, isUsageObservationFromEarlierDay } from '@/sync/domains/usage/usageCalendarPresentation';
@@ -99,6 +99,13 @@ export function useUsageSessionRows(serverId: string, sessionIds: readonly strin
   return useSessionListRowsByServerId(sessionIds.length > 0 ? [serverId] : [], select);
 }
 
+/** An already-admitted ranking that is specific to the host's data, outside the Usage query dimensions. */
+export type UsageSuppliedBreakdown = Readonly<{
+  id: string;
+  label: string;
+  entries: readonly UsageAnalyticsBreakdownEntry[];
+}>;
+
 /** What every Usage body receives from the one dispatcher: admitted facts, never a fetch handle. */
 export type UsageBodyProps = Readonly<{
   id: UsageBuiltinWidgetIdV1;
@@ -111,6 +118,7 @@ export type UsageBodyProps = Readonly<{
   /** The placed widget's own presentation inputs (Style, Colour by, day); descriptor-owned, never query scope. */
   presentation?: UsageWidgetPresentationInputs;
   coveragePresentation?: 'summary' | 'elsewhere';
+  suppliedBreakdown?: UsageSuppliedBreakdown;
 }>;
 
 export type UsageWidgetPresentationInputs = Readonly<{ style?: string; colourBy?: string; day?: string }>;

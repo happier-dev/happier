@@ -1,9 +1,8 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import { projectUsageCostBucket, resolveUsageCostForSelection, type UsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
+import { projectUsageCostBucket } from '@happier-dev/protocol/usage/usageCostFacts';
 import { compareUsageMeasurementsDescending } from '@happier-dev/protocol/usage/usageAggregation';
 import { type UsageAnalyticsBreakdownDimension, type UsageAnalyticsBreakdownEntry } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import {
   HappierPressable,
   UsageBreakdownsBody,
@@ -66,13 +65,6 @@ function rankUsageBreakdownRows<Row extends { value: number | null }>(entries: r
     .sort((left, right) => compareUsageMeasurementsDescending(left.value, right.value));
 }
 
-export function rankUsageBreakdownEntries(entries: readonly UsageAnalyticsBreakdownEntry[], metric: UsageQuery['metric'],
-  selection: UsagePageCostSelection | null, dropUnmeasured = false) {
-  return rankUsageBreakdownRows(entries, (entry, tokens) => ({
-    entry, tokens, value: metric === 'cost' ? resolveUsageCostForSelection(entry.cost, selection) : tokens.total,
-  }), dropUnmeasured);
-}
-
 /** One body per widget: its Style own-input picks the encoding of the same question. */
 /** While accounting is read the list holds its first row, as its first read does (`usageWidgetFirstRead`). */
 const BREAKDOWN_READING_SHAPE = Object.freeze({ kind: 'ranked' as const, size: 'full' as const });
@@ -93,6 +85,7 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
   const [expanded, setExpanded] = React.useState<readonly string[]>([]);
   const chartTheme = useUsagePluginTheme();
   const metric = props.query.metric;
+  const supplied = props.suppliedBreakdown;
   // In Your apps the sources are the Environments, and a ranking by agent ranks them (`resolveUsageShownBreakdown`).
   const appsShown = readUsageAppCallsEnvironmentIds(props.query.sources) !== null;
   const dimensions = React.useMemo(() => resolveUsageShownBreakdown(
@@ -113,9 +106,9 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
   }, [dimensions, machineEntries]));
   const machineNames = React.useMemo(() => new Map(Object.entries(selectedMachineNames)), [selectedMachineNames]);
   // One ranked dimension is the card's own title (`readUsageBreakdownsInstanceTitle`); a heading would say it twice.
-  const namedByCard = props.query.breakdown.length === 1;
+  const namedByCard = supplied !== undefined || props.query.breakdown.length === 1;
   // The card that names Agents or Sources names the Environments it ranks in Your apps; a name the person gave still wins.
-  const environmentsTitle = appsShown && namedByCard && dimensions[0] === 'source';
+  const environmentsTitle = !supplied && appsShown && namedByCard && dimensions[0] === 'source';
   const identity = React.useMemo(() => environmentsTitle ? { title: t('usage.board.page.filterEnvironments') } : null, [environmentsTitle]);
   useWidgetFrameBodyIdentity(identity);
   const drill = useUsageDrill(props.query);
@@ -135,8 +128,10 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
       ? view?.pageCost.amountUsd ?? null
       : resolveUsageMeasuredTokens(accounting.totals.tokens).total
     : null;
-  const blocks = dimensions.flatMap((dimension) => {
-    const entries = accounting?.breakdowns?.[dimension];
+  const rankings = supplied ? [{ ...supplied, dimension: undefined }] : dimensions.map(dimension => ({
+    id: dimension, label: heading(dimension), entries: accounting?.breakdowns?.[dimension], dimension,
+  }));
+  const blocks = rankings.flatMap(({ id, label, entries, dimension }) => {
     if (!entries?.length) return [];
     const rankedRows = rankUsageBreakdownRows(entries, (entry, tokens) => {
       const cost = metric === 'cost' ? projectUsageCostBucket(entry.cost, selection) : null;
@@ -151,7 +146,8 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
         value,
         tokensFromParts: tokens.total === null ? null : tokens.fromParts,
         unattributedModel: model?.kind === 'unattributed',
-        label: model?.label ?? usageDimensionLabel(dimension, entry.key, entry.label, machineNames),
+        label: model?.label ?? (dimension ? usageDimensionLabel(dimension, entry.key, entry.label, machineNames)
+          : entry.label ?? t('usage.board.plans.cellUnknown')),
         annotation: cost ? [tokens.total === null ? null : formatTokenCount(tokens.total),
           costQualifier === cardBasis ? null : costQualifier].filter(Boolean).join(' · ') : undefined,
       };
@@ -164,9 +160,11 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
     const ranked = accounting?.coverage?.ranked.find(
       (row) => row.dimension === dimension,
     );
-    const showingAll = expanded.includes(dimension);
+    const showingAll = expanded.includes(id);
     return [
       {
+        id,
+        label,
         dimension,
         showingAll,
         rowCount: rows.length,
@@ -194,10 +192,11 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
   return (
     <UsageBreakdownsBody theme={chartTheme} spacing={theme.space} testID={`${props.testID}.breakdowns`} model={{ namedByCard,
       blocks: blocks.map((block): UsageBreakdownBlock => {
-        const { lead } = block;
+        const { id, label, lead } = block;
+        const field = block.dimension ? DRILL_FIELD[block.dimension] : undefined;
         return {
-            id: block.dimension,
-            label: heading(block.dimension),
+            id,
+            label,
             rows: lead.rows.map(({ tokensFromParts: _tokensFromParts, unattributedModel, ...row }, index) => ({
               ...row,
               color: block.dimension === 'agent' ? agentColor(row.id)
@@ -206,7 +205,7 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
             total,
             // A dash marks an unmeasured value in the figure column; the row can say why that number is missing.
             unknownLabel: '—',
-            testID: `${props.testID}.${block.dimension}`,
+            testID: `${props.testID}.${id}`,
             valueFormatter:
               metric === 'cost'
                 ? (value) => formatUsageCost(value, currency)
@@ -218,17 +217,15 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
                 label: row.label, value: `${exact} ${t('usage.board.page.tokensUnit')}`,
               };
             }),
-            ...(DRILL_FIELD[block.dimension] &&
-            drill.available(DRILL_FIELD[block.dimension]!)
+            ...(field && drill.available(field)
               ? {
                   // A row of a scope dimension is a drill: it adds that value to the one filter row.
                   renderIdentity: (row, visual) => {
-                    const field = DRILL_FIELD[block.dimension]!;
                     const selected = drill.selected(field, row.id);
                     return (
                       <HappierPressable
                         accessibilityRole="button"
-                        testID={`${props.testID}.${block.dimension}.drill.${row.id}`}
+                        testID={`${props.testID}.${id}.drill.${row.id}`}
                         selected={selected}
                         accessibilityLabel={
                           selected
@@ -263,20 +260,18 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
                   ),
                 }
               : {}),
-          footer: <UsageShowAllRows label={`${t(`usage.widgets.${props.id}`)}: ${heading(block.dimension)}`}
+          footer: <UsageShowAllRows label={`${t(`usage.widgets.${props.id}`)}: ${label}`}
             total={block.rowCount} hidden={lead.hidden} expanded={block.showingAll}
             unlisted={block.truncated > 0 && lead.hidden === 0 ? t('usage.board.page.moreRows', { count: block.truncated }) : null}
-            testID={`${props.testID}.${block.dimension}.more`}
-            onToggle={() => setExpanded(current => current.includes(block.dimension)
-              ? current.filter(entry => entry !== block.dimension) : [...current, block.dimension])} />,
+            testID={`${props.testID}.${id}.more`}
+            onToggle={() => setExpanded(current => current.includes(id)
+              ? current.filter(entry => entry !== id) : [...current, id])} />,
         };
-      }) }} coverage={<>
-        <UsageCoverageLine
+      }) }} coverage={props.coveragePresentation === 'elsewhere' ? undefined : <UsageCoverageLine
           slice={props.slice}
           sources={['accounting']}
           onRetry={props.model.refresh}
           testID={`${props.testID}.coverage`}
-        />
-      </>} />
+        />} />
   );
 }

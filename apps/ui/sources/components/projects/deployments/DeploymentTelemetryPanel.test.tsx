@@ -1712,6 +1712,8 @@ describe('Environment Telemetry capability views', () => {
     const { invoke, calls } = collector(capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null }));
     const transport = createTelemetryCaptureFixtureTransport(invoke);
     const readPrices = vi.spyOn(transport, 'readPrices');
+    const catalog = await transport.readPrices();
+    readPrices.mockClear();
     saveAccountSettings(viewer.scope, settingsDefaults, 1);
     const screen = await renderScreen(panel(invoke, detailWith({ metrics: false, appLlmCost: true, exceptions: false }),
       { active: true, telemetryApplied: true, lifetime: viewer }, transport));
@@ -1730,11 +1732,68 @@ describe('Environment Telemetry capability views', () => {
       await settle();
       expect(screen.getTextContent()).toContain('$0.0028');
       expect(readPrices).toHaveBeenCalledTimes(1);
+      const newPrices = createDeferred<typeof catalog>();
+      readPrices.mockImplementationOnce(() => newPrices.promise);
       await act(async () => { saveAccountSettings(viewer.scope, changed, 3); });
+      await settle();
+      expect(screen.getTextContent()).not.toContain('$0.0028');
+      await act(async () => { newPrices.resolve(catalog); });
       await settle();
       expect(screen.getTextContent()).toContain('$0.0326');
       expect(readPrices).toHaveBeenCalledTimes(2);
       expect(calls.filter(read => read.actionId.endsWith('/capture/costs/read'))).toHaveLength(1);
+    } finally { await screen.unmount(); }
+  });
+
+  it('shows the active pricing refusal and retries only pricing when the collector reports a different model set', async () => {
+    const answer = capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null });
+    let narrowed = false;
+    const { invoke, calls } = collector(read => {
+      const result = answer(read);
+      if (!narrowed || !read.actionId.endsWith('/capture/costs/read') || !('items' in result) || !result.items) return result;
+      return { ...result, items: result.items.slice(1) };
+    });
+    const transport = createTelemetryCaptureFixtureTransport(invoke);
+    const catalog = await transport.readPrices();
+    const readPrices = vi.spyOn(transport, 'readPrices');
+    const screen = await renderScreen(panel(invoke, detailWith({ metrics: false, appLlmCost: true, exceptions: false }),
+      { active: true, telemetryApplied: true }, transport));
+    try {
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:llmCalls');
+      await settle();
+      expect(screen.getTextContent()).toContain('$0.0028');
+      const refresh = createDeferred<typeof catalog>();
+      readPrices.mockImplementationOnce(() => refresh.promise);
+      narrowed = true;
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(readPrices).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        try {
+          requireActionSuccess({ ok: false, errorCode: 'action_disabled', error: 'action_disabled',
+            details: { reasonCode: 'pricing_preference_unavailable' } });
+        } catch (error) { refresh.reject(error); }
+      });
+      await settle();
+      const unavailable = 'project-deployments.telemetry.llm.pricingUnavailable';
+      await screen.pressByTestIdAsync(`${unavailable}-details-toggle`);
+      expect(screen.getTextContent()).toContain('action_disabled');
+      expect(screen.getTextContent()).toContain('pricing_preference_unavailable');
+      expect(screen.findByTestId('project-deployments.telemetry.llm.costFacts')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.llm.calls.frame')).not.toBeNull();
+
+      const collectorReads = calls.length;
+      const retry = createDeferred<typeof catalog>();
+      readPrices.mockImplementationOnce(() => retry.promise);
+      await screen.pressByTestIdAsync(`${unavailable}.retry`);
+      await settle();
+      expect(screen.findByTestId(unavailable)).not.toBeNull();
+      await act(async () => { retry.resolve(catalog); });
+      await settle();
+      expect(screen.findByTestId(unavailable)).toBeNull();
+      expect(screen.getTextContent()).toContain('$0.001');
+      expect(readPrices).toHaveBeenCalledTimes(3);
+      expect(calls).toHaveLength(collectorReads);
     } finally { await screen.unmount(); }
   });
 

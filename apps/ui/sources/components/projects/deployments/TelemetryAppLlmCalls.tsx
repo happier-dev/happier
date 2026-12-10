@@ -1,27 +1,23 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 import type { DatabaseCaptureCostsReadResultV1 } from '@happier-dev/database-protocol';
 import {
   CaptureAppLlmCalls,
   type CaptureAppLlmCallV1,
 } from '@happier-dev/plugins-telemetry/capture-views';
 import type { PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
-import { UsageBreakdownsBody } from '@happier-dev/plugin-ui/presentation';
 import {
   appCallsPricingModelIds,
   projectAppCallsUsageV1,
   readAppCallsPricingV1,
 } from '@happier-dev/plugin-sdk/usage';
 import { normalizeUsageQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { isMonetaryUsageFact, resolveUsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
+import { isMonetaryUsageFact } from '@happier-dev/protocol/usage/usageCostFacts';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachineServiceResource } from '@/components/machines/resources/useMachineServiceResource';
-import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { usageMeterFill } from '@/components/settings/usage/usageAccent';
-import { rankUsageBreakdownEntries } from '@/components/settings/usage/widgets/UsageBreakdownsWidget';
 import { UsageWidgetBody, type UsageWidgetSuppliedFacts } from '@/components/settings/usage/widgets/UsageWidgetBody';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -34,14 +30,15 @@ import { usePersistedAccountSettingsValues } from '@/sync/store/settingsReadHook
 import { t } from '@/text';
 import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { usageModelLabel } from '@/sync/domains/usage/usageLabels';
-import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
+import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
+import { formatUsageCost } from '@/utils/format/usageNumbers';
 
 import { TelemetryCard } from './TelemetryCard';
 import { usageSeriesTitle } from '@/components/settings/usage/widgets/usageChartLabels';
 import {
   readTelemetryCaptureCostsSnapshot,
   readTelemetryCaptureListSnapshot,
-  telemetryCaptureFailureCode,
+  telemetryCaptureFailure,
   telemetryCostsGranularity,
   TelemetryCaptureTransportContext,
   type TelemetryUsagePricesRead,
@@ -66,17 +63,22 @@ const appCallProviderLabel = (id: string) => providerDeclarations.find(
 )?.definition.name ?? id;
 const appCallModelLabel = (id: string) => usageModelLabel(id).label;
 type Pricing = Readonly<{ catalog: UsageModelPriceCatalog; viewerOverrides: UsageModelPriceOverridesV1 }>;
+type SettledPricing = Readonly<{
+  key: string;
+  overrides: UsageModelPriceOverridesV1;
+  pricing: Pricing | null;
+  failure: ReturnType<typeof telemetryCaptureFailure> | null;
+}>;
 
 /**
- * Reprice for the viewer's saved overrides or a new set of models. Keep the last settled prices while the
- * shared catalog read settles, so the cards never flash empty.
+ * Keep settled prices during a refresh of the same viewer, overrides and model set.
  */
 function useAppCallsPricing(scope: ServerAccountScope | null, totals: Totals | null, readPrices: TelemetryUsagePricesRead) {
   const modelIds = React.useMemo(() => totals ? appCallsPricingModelIds([totals]).sort() : null, [totals]);
   const key = scope && modelIds ? JSON.stringify([scope.serverId, scope.accountId, modelIds]) : null;
   const overrides = usePersistedAccountSettingsValues(key ? scope : null, ['usageModelPriceOverridesV1'])?.usageModelPriceOverridesV1;
   const [attempt, setAttempt] = React.useState(0);
-  const [settled, setSettled] = React.useState<Readonly<{ key: string; pricing: Pricing | null; failure: string | null }> | null>(null);
+  const [settled, setSettled] = React.useState<SettledPricing | null>(null);
   // A pushed window with the same models keeps the same key: the prices are not read again for it.
   const demand = React.useRef({ scope, modelIds });
   demand.current = { scope, modelIds };
@@ -89,13 +91,19 @@ function useAppCallsPricing(scope: ServerAccountScope | null, totals: Totals | n
       readOverrides: () => overrides,
       readCatalog: catalogIds => readPrices({ scope: current, modelIds: catalogIds, signal: abort.signal }),
     }).then(
-      pricing => { if (!abort.signal.aborted) setSettled({ key, pricing, failure: null }); },
-      error => { if (!abort.signal.aborted) setSettled(previous => ({ key, pricing: previous?.pricing ?? null, failure: telemetryCaptureFailureCode(error) })); },
+      pricing => { if (!abort.signal.aborted) setSettled({ key, overrides, pricing, failure: null }); },
+      error => {
+        if (abort.signal.aborted) return;
+        const failure = telemetryCaptureFailure(error);
+        setSettled(previous => ({ key, overrides, failure,
+          pricing: previous?.key === key && previous.overrides === overrides ? previous.pricing : null }));
+      },
     );
     return () => abort.abort();
   }, [key, attempt, readPrices, overrides]);
   const retry = React.useCallback(async () => { setAttempt(value => value + 1); }, []);
-  return { pricing: settled?.pricing ?? null, failure: settled?.key === key ? settled.failure : null, retry };
+  const current = settled?.key === key && settled.overrides === overrides ? settled : null;
+  return { pricing: current?.pricing ?? null, failure: current?.failure ?? null, retry };
 }
 
 /**
@@ -120,8 +128,6 @@ export function TelemetryAppLlmCalls(
   }>,
 ) {
   const { reads, environmentId, lifetime, active, windowMs, locale, selection, onSelect, onOpenCall, onAddWithAgent } = props;
-  const { theme } = useUnistyles();
-  const chartTheme = usePluginUiTheme(theme);
   const formatCallCost = React.useCallback((amount: number, currency: string) => formatUsageCost(amount, currency, locale), [locale]);
   const router = useRouter();
   const { createResourceClient } = React.useContext(TelemetryCaptureTransportContext);
@@ -146,7 +152,7 @@ export function TelemetryAppLlmCalls(
       costBasis: !hasApiPrice && hasReportedCost ? 'reported' : 'api_equivalent', granularity,
       breakdown: ['model'], sources: [usageAppCallsSourceId(environmentId)], includeComparison: false,
     });
-    return { query, usage, slice: appCallsUsageSlice({ key: `environment-llm:${environmentId}`, query, usage,
+    return { query, routes: usage.routeBreakdown, slice: appCallsUsageSlice({ key: `environment-llm:${environmentId}`, query, usage,
       catalog: pricing.catalog, viewerOverrides: pricing.viewerOverrides, readAtMs: totals.until }) };
   }, [environmentId, granularity, pricing, totals]);
   const refreshAll = React.useCallback(async () => {
@@ -155,6 +161,11 @@ export function TelemetryAppLlmCalls(
   const facts = React.useMemo((): UsageWidgetSuppliedFacts | null => scope && priced ? {
     authority: scope, query: priced.query, slice: priced.slice, pending: false, error: null, refresh: refreshAll,
   } : null, [priced, refreshAll, scope]);
+  const byRoute = t('deploymentTelemetry.llm.byRoute');
+  const routes = priced?.routes;
+  const routeFacts = React.useMemo((): UsageWidgetSuppliedFacts | null => facts && routes?.length ? {
+    ...facts, breakdown: { id: 'route', label: byRoute, entries: routes },
+  } : null, [facts, routes, byRoute]);
 
   // What the window shows, as the page's filter chips (lab p7Flows-metrics chips): the services and versions the
   // retained calls report. A choice applies at once; the chosen one stays offered while it narrows the calls.
@@ -186,7 +197,7 @@ export function TelemetryAppLlmCalls(
   );
 
   const failure = costs?.error ?? calls?.error;
-  if (failure || (!priced && pricingFailure)) {
+  if (failure) {
     return (
       <View style={styles.body} testID="project-deployments.telemetry.llm">
         {filters}
@@ -195,26 +206,15 @@ export function TelemetryAppLlmCalls(
           kind="unavailable"
           size="line"
           title={t('deploymentTelemetry.llm.unavailable')}
-          diagnosticCode={failure?.code ?? pricingFailure ?? 'telemetry_unavailable'}
+          diagnosticCode={failure.code ?? 'telemetry_unavailable'}
           action={{ label: t('common.retry'), onPress: () => { void refreshAll(); } }}
         />
       </View>
     );
   }
-  const reading = !facts || !calls?.value;
-  const routes = priced?.usage.routeBreakdown ?? [];
-  // Ranked by the cost they draw, as every Usage breakdown body ranks its rows.
-  const routeSelection = resolveUsagePageCostSelection(routes.map(entry => entry.cost), priced?.query.costBasis ?? 'api_equivalent');
-  const routeRows = rankUsageBreakdownEntries(routes, 'cost', routeSelection).map(({ entry, tokens, value }, index) => ({
-    id: entry.key,
-    label: entry.label ?? t('usage.board.plans.cellUnknown'),
-    value,
-    annotation: t('deploymentTelemetry.llm.tokens', { count: formatTokenCount(tokens.total, locale) }),
-    color: usageMeterFill(theme, index === 0),
-  }));
   // Nothing recorded in the window and nothing narrowed: one state says so, instead of each card saying "nothing"
   // (lab p7Cost-empty). A filter that narrows to nothing keeps the cards, so the filter stays in reach.
-  if (!reading && routes.length === 0 && (calls?.value ?? []).length === 0 && !selection.serviceName && !selection.serviceVersion) {
+  if (!pricingFailure && facts && !routeFacts && calls?.value?.length === 0 && !selection.serviceName && !selection.serviceVersion) {
     return (
       <View style={styles.body} testID="project-deployments.telemetry.llm">
         <SurfaceStateCard
@@ -240,23 +240,30 @@ export function TelemetryAppLlmCalls(
   return (
     <View style={styles.body} testID="project-deployments.telemetry.llm">
       {filters}
-      {usageCard('usage_cost_facts', 'project-deployments.telemetry.llm.costFacts', t('usage.cost'))}
-      {/* Titled by its bars' bucket, as Usage titles this chart; its caption says the measure and period once. */}
-      {usageCard('usage_daily', 'project-deployments.telemetry.llm.daily', usageSeriesTitle(granularity))}
-      {routeRows.length > 0 ? <TelemetryCard testID="project-deployments.telemetry.llm.routes.frame" title={t('deploymentTelemetry.llm.byRoute')}>
-        <UsageBreakdownsBody theme={chartTheme} spacing={theme.space} testID="project-deployments.telemetry.llm.routes" model={{
-          namedByCard: true,
-          blocks: [{
-            id: 'route', label: t('deploymentTelemetry.llm.byRoute'), rows: routeRows, unknownLabel: '—',
-            testID: 'project-deployments.telemetry.llm.routes.rows',
-            valueFormatter: value => formatUsageCost(value, 'USD', locale),
-          }],
-        }} /></TelemetryCard> : null}
+      {pricingFailure ? <SurfaceStateCard
+        testID="project-deployments.telemetry.llm.pricingUnavailable"
+        kind="unavailable"
+        size="line"
+        title={t('usage.board.page.pricesTitle')}
+        reason={pricing ? t('usage.board.page.pricesFetchFailed') : t('common.unavailable')}
+        diagnosticCode={pricingFailure.code}
+        diagnosticDetail={formatActionFailureDetails(pricingFailure)}
+        action={{ label: t('common.retry'), onPress: () => { void retryPricing(); },
+          testID: 'project-deployments.telemetry.llm.pricingUnavailable.retry' }}
+      /> : null}
+      {facts || !pricingFailure ? <>
+        {usageCard('usage_cost_facts', 'project-deployments.telemetry.llm.costFacts', t('usage.cost'))}
+        {usageCard('usage_daily', 'project-deployments.telemetry.llm.daily', usageSeriesTitle(granularity))}
+      </> : null}
+      {routeFacts ? <TelemetryCard testID="project-deployments.telemetry.llm.routes.frame" title={byRoute}>
+        <UsageWidgetBody id="usage_breakdowns" input={NO_INPUT} serverId={routeFacts.authority.serverId}
+          testID="project-deployments.telemetry.llm.routes" facts={routeFacts} coveragePresentation="elsewhere" />
+      </TelemetryCard> : null}
       {/* The retained calls are a card of their own, titled like the cards above them (design review D5). */}
       <TelemetryCard testID="project-deployments.telemetry.llm.calls.frame" title={t('deploymentTelemetry.llm.calls')}>
         <CaptureAppLlmCalls
           items={calls?.value ?? []}
-          loading={reading}
+          loading={!calls?.value}
           locale={locale}
           modelLabel={appCallModelLabel}
           providerLabel={appCallProviderLabel}
