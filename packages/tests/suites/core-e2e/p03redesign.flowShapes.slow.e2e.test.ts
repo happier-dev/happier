@@ -18,6 +18,10 @@ import { existsSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { z } from 'zod';
+
+import { SessionFollowObserveSourceRoutesRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { SESSION_MEMORY_TRANSCRIPT_ROLES } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 
 import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
@@ -36,6 +40,20 @@ const run = createRunDirs({ runLabel: 'core' });
 
 type Caller = 'driver' | 'daemon' | 'host' | 'holder' | 'indexer' | 'agent' | `other:${string}`;
 type CountedRequest = Readonly<{ caller: Caller; method: string; route: string }>;
+type TurnRequests = Readonly<{
+    sessionId: string;
+    pendingLocalId: string;
+    requests: readonly (CountedRequest & { recorded: RecordedHttpProxyRequest })[];
+}>;
+
+function readCapturedJson(body: RecordedHttpProxyRequest['body']): unknown {
+    if (!body?.complete || body.truncated) return undefined;
+    try {
+        return JSON.parse(body.text);
+    } catch {
+        return undefined;
+    }
+}
 
 const TURNS = 3;
 // Every Node process of the stack (server, daemon, host, Memory worker, Agent) counts its timer fires per site.
@@ -156,7 +174,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
     const callerByPort = new Map<number, Caller>();
     const unattributed: string[] = [];
     let f2: { requests: CountedRequest[]; launches: string[][]; newProcesses: Caller[] } | null = null;
-    const f1Turns: CountedRequest[][] = [];
+    const f1Turns: TurnRequests[] = [];
     let runTurns: () => Promise<void>;
     let f4: CountedRequest[] | null = null;
     let f4Timers: { role: string; site: string; fires: number }[] = [];
@@ -198,6 +216,11 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
         let proxyPort = -1;
         proxy = await startHttpRequestRecordingProxy({
             targetBaseUrl: server.baseUrl,
+            captureRequestBody: (entry) => entry.method === 'POST'
+                && routeOf(entry.path) === '/v2/sessions/:id/follows/occurrence-routes',
+            captureResponseBody: (entry) => entry.method === 'GET'
+                && routeOf(entry.path) === '/v1/sessions/:id/messages'
+                && new URL(entry.path, 'http://fixture.invalid').searchParams.get('roles') === SESSION_MEMORY_TRANSCRIPT_ROLES.join(','),
             onRequestStart: (request) => {
                 const port = request.clientPort;
                 if (port === null || callerByPort.has(port)) return;
@@ -344,7 +367,12 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                     await sleep(200);
                 }
                 await quiesce(5_000, 120_000);
-                f1Turns.push(counted(turnProxy.entries()));
+                const entries = turnProxy.entries();
+                f1Turns.push({
+                    sessionId,
+                    pendingLocalId: localId,
+                    requests: counted(entries).map((request, index) => ({ ...request, recorded: entries[index]! })),
+                });
             }
 
         };
@@ -397,29 +425,107 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
             const previousUnattributed = unattributed.length;
             await runTurns();
             expect(unattributed.slice(previousUnattributed)).toEqual([]);
-            expect(f1Turns.flat().filter((request) => request.caller.startsWith('other:'))).toEqual([]);
+            expect(f1Turns.flatMap((turn) => turn.requests)
+                .filter((request) => request.caller.startsWith('other:'))
+                .map(({ caller, method, route }) => ({ caller, method, route }))).toEqual([]);
         }, 900_000);
 
-        // F1 target (PLAN Gate §1, Design §F1) for a steady Turn with 0 followers and 0 origin runs:
-        // HTTP/Turn = E + d + a + r with E = driver enqueue + host claim, d ≤ 1 Turn-status read; a (daemon feed reads) and the
-        // named residual r are recorded, not targeted. Every other term is 0: mode reads, host feed reads (h), own transcript
-        // catch-up, pending list before claim, usage POST, Memory indexer page reads, daemon Memory Session reads,
-        // follow route reads (F), workflow origin pulls (R).
         it.fails('p03redesign.F1: a steady Turn costs only enqueue, claim and the recorded terms', () => {
-            console.info(`[p03redesign.F1] perTurn=${JSON.stringify(f1Turns.map((turn) => ({ total: turn.length, ...tally(turn) })))}`);
-            const steady = f1Turns.slice(1);
-            const perTurn = (predicate: (r: CountedRequest) => boolean) => steady.flat().filter(predicate).length / steady.length;
-            expect({
-                modeReads: perTurn(isModeRead),
-                hostFeedReads: perTurn((r) => r.caller === 'host' && isFeedRead(r)),
-                hostTranscriptReads: perTurn((r) => r.caller === 'host' && r.method === 'GET' && /\/messages/u.test(r.route)),
-                pendingListReads: perTurn((r) => r.caller !== 'driver' && r.method === 'GET' && /\/pending/u.test(r.route)),
-                usageHttp: perTurn((r) => /usage/u.test(r.route) && r.method === 'POST'),
-                indexerReads: perTurn((r) => r.caller === 'indexer'),
-                daemonNonFeedReads: perTurn((r) => r.caller === 'daemon' && !isFeedRead(r)),
-                followRouteReads: perTurn((r) => /follow/u.test(r.route)),
-                workflowOriginPulls: perTurn((r) => /workflow|execution-runs|origin/u.test(r.route)),
-            }).toEqual({
+            console.info(`[p03redesign.F1] perTurn=${JSON.stringify(f1Turns.map(({ requests }) => ({ total: requests.length, ...tally(requests) })))}`);
+
+            const memoryPageSchema = z.object({
+                hasMore: z.literal(false),
+                nextAfterSeq: z.null(),
+                publicationBlocked: z.optional(z.literal(false)),
+                messages: z.array(z.object({
+                    seq: z.number().int().positive(),
+                    localId: z.string().nullable().optional(),
+                    messageRole: z.string().nullable().optional(),
+                })),
+            });
+            type Candidate = TurnRequests['requests'][number];
+            const readTerminalMemoryPage = (request: Candidate, turn: TurnRequests) => {
+                if (request.caller !== 'indexer' || request.method !== 'GET' || request.recorded.statusCode !== 200) return undefined;
+                const url = new URL(request.recorded.path, 'http://fixture.invalid');
+                if (url.pathname !== `/v1/sessions/${encodeURIComponent(turn.sessionId)}/messages`
+                    || url.searchParams.get('scope') !== 'main'
+                    || url.searchParams.get('roles') !== SESSION_MEMORY_TRANSCRIPT_ROLES.join(',')
+                    || url.searchParams.has('beforeSeq')) return undefined;
+                const result = memoryPageSchema.safeParse(readCapturedJson(request.recorded.responseBody));
+                return result.success && result.data.messages.length > 0
+                    ? { afterSeq: url.searchParams.get('afterSeq'), rows: result.data.messages }
+                    : undefined;
+            };
+
+            // Each exception needs an exact witness and a stable identity across Turns.
+            const ruledReads = [
+                {
+                    name: 'message-origin Follow (06:36)',
+                    max: 1,
+                    key(request: Candidate, turn: TurnRequests) {
+                        if (request.caller !== 'daemon' || request.method !== 'POST' || request.recorded.statusCode !== 200
+                            || request.recorded.path !== `/v2/sessions/${encodeURIComponent(turn.sessionId)}/follows/occurrence-routes`) return undefined;
+                        const body = SessionFollowObserveSourceRoutesRequestV1Schema.safeParse(readCapturedJson(request.recorded.body));
+                        if (!body.success || !('sourceMessage' in body.data) || !body.data.sourceMessage) return undefined;
+                        return `${turn.sessionId}:${body.data.sourceMessage.seq}:${body.data.sourceMessage.localId}`;
+                    },
+                },
+                {
+                    name: 'cold Memory snapshot (06:51)',
+                    bucket: 'Memory user row',
+                    max: 1,
+                    key(request: Candidate, turn: TurnRequests, turnIndex: number) {
+                        const page = readTerminalMemoryPage(request, turn);
+                        return turnIndex === 0 && page?.afterSeq === null
+                            && page.rows.some((row) => row.messageRole === 'user' && row.localId === turn.pendingLocalId)
+                            ? `${turn.sessionId}:${turn.pendingLocalId}` : undefined;
+                    },
+                },
+                {
+                    name: 'Memory Home-minted user gap (05:23)',
+                    bucket: 'Memory user row',
+                    max: 1,
+                    key(request: Candidate, turn: TurnRequests) {
+                        const page = readTerminalMemoryPage(request, turn);
+                        if (!page || page.rows.length !== 1) return undefined;
+                        const [row] = page.rows;
+                        return row && row.messageRole === 'user' && row.localId === turn.pendingLocalId && page.afterSeq === String(row.seq - 1)
+                            ? `${turn.sessionId}:${turn.pendingLocalId}` : undefined;
+                    },
+                },
+            ];
+
+            const seen = new Map<string, number>();
+            const matched = new Map<string, number>();
+            const charges = f1Turns.map((turn, turnIndex) => {
+                const remaining = turn.requests.filter((request) => {
+                    for (const rule of ruledReads) {
+                        const evidence = rule.key(request, turn, turnIndex);
+                        if (evidence === undefined) continue;
+                        const key = `${rule.bucket ?? rule.name}:${evidence}`;
+                        const occurrences = (seen.get(key) ?? 0) + 1;
+                        seen.set(key, occurrences);
+                        // A duplicate occurrence stays in the zero-cap census.
+                        if (occurrences > rule.max) return true;
+                        matched.set(rule.name, (matched.get(rule.name) ?? 0) + 1);
+                        return false;
+                    }
+                    return true;
+                });
+                return {
+                    modeReads: remaining.filter(isModeRead).length,
+                    hostFeedReads: remaining.filter((r) => r.caller === 'host' && isFeedRead(r)).length,
+                    hostTranscriptReads: remaining.filter((r) => r.caller === 'host' && r.method === 'GET' && /\/messages/u.test(r.route)).length,
+                    pendingListReads: remaining.filter((r) => r.caller !== 'driver' && r.method === 'GET' && /\/pending/u.test(r.route)).length,
+                    usageHttp: remaining.filter((r) => /usage/u.test(r.route) && r.method === 'POST').length,
+                    indexerReads: remaining.filter((r) => r.caller === 'indexer').length,
+                    daemonNonFeedReads: remaining.filter((r) => r.caller === 'daemon' && !isFeedRead(r)).length,
+                    followRouteReads: remaining.filter((r) => /follow/u.test(r.route)).length,
+                    workflowOriginPulls: remaining.filter((r) => /workflow|execution-runs|origin/u.test(r.route)).length,
+                };
+            });
+            console.info(`[p03redesign.F1.classes] charged=${JSON.stringify(charges)} matched=${JSON.stringify(Object.fromEntries(matched))}`);
+            expect(charges).toEqual(f1Turns.map(() => ({
                 modeReads: 0,
                 hostFeedReads: 0,
                 hostTranscriptReads: 0,
@@ -429,7 +535,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                 daemonNonFeedReads: 0,
                 followRouteReads: 0,
                 workflowOriginPulls: 0,
-            });
+            })));
         });
 
     });
