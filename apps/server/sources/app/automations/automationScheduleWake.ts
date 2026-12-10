@@ -6,9 +6,10 @@ type AutomationScheduleWakeListener = () => void;
 
 const listeners = new Set<AutomationScheduleWakeListener>();
 
-/** Content-free process-local hint; indexed trigger rows remain durable truth. */
+/** Committed due work is durable. The wake only prompts the schedule owner to read it. */
 export function emitAutomationScheduleWake(): void {
-    for (const listener of listeners) listener();
+    deliverDueWake('schedule');
+    publishDueWake('schedule');
 }
 
 export function subscribeAutomationScheduleWake(listener: AutomationScheduleWakeListener): () => void {
@@ -18,9 +19,10 @@ export function subscribeAutomationScheduleWake(listener: AutomationScheduleWake
 
 const replyHandoffListeners = new Set<AutomationScheduleWakeListener>();
 
-/** Committed ready/retry rows wake the worker in the API process that wrote them. */
+/** Committed ready/retry rows wake the reply handoff owner. */
 export function emitAutomationReplyHandoffWake(): void {
-    for (const listener of replyHandoffListeners) listener();
+    deliverDueWake('reply');
+    publishDueWake('reply');
 }
 
 export function subscribeAutomationReplyHandoffWake(listener: AutomationScheduleWakeListener): () => void {
@@ -80,44 +82,8 @@ export function subscribeHostedPresetWake(listener: HostedPresetWakeListener, op
     hostedPresetListeners.add(listener);
     if (options.redisEnabled) {
         hostedPresetRedisListeners.set(listener, options.onRedisAvailabilityChange);
-        if (!hostedPresetSubscriber) {
-            hostedPresetPublisher = options.redisClient;
-            const connection = (options.redisClient ?? getRedisClient()).duplicate({ autoResubscribe: false });
-            hostedPresetSubscriber = connection;
-            connection.on('error', () => warn({ module: 'hosted-preset-wake' }, 'Hosted preset wake transport unavailable'));
-            connection.on('ready', () => subscribeHostedPresetChannel(connection));
-            connection.on('close', () => {
-                if (connection === hostedPresetSubscriber) setHostedPresetSubscribed(false);
-            });
-            connection.on('message', (channel, message) => {
-                if (channel !== hostedPresetChannel) return;
-                if (message === publisherId) return;
-                try {
-                    const parsed: unknown = JSON.parse(message);
-                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-                        && 'publisherId' in parsed && parsed.publisherId === publisherId) return;
-                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'hint' in parsed
-                        && parsed.hint && typeof parsed.hint === 'object' && !Array.isArray(parsed.hint)
-                        && 'kind' in parsed.hint && parsed.hint.kind === 'machine'
-                        && 'machineId' in parsed.hint && typeof parsed.hint.machineId === 'string') {
-                        wakeHostedPresetRedisListeners({ kind: 'machine', machineId: parsed.hint.machineId });
-                        return;
-                    }
-                    if (parsed && typeof parsed === 'object' && 'hint' in parsed
-                        && parsed.hint && typeof parsed.hint === 'object' && 'kind' in parsed.hint
-                        && parsed.hint.kind === 'run-stopped' && 'runId' in parsed.hint && typeof parsed.hint.runId === 'string') {
-                        wakeHostedPresetRedisListeners({ kind: 'run-stopped', runId: parsed.hint.runId });
-                        return;
-                    }
-                    if (parsed && typeof parsed === 'object' && 'hint' in parsed
-                        && parsed.hint && typeof parsed.hint === 'object' && 'kind' in parsed.hint
-                        && parsed.hint.kind === 'lifecycle') {
-                        wakeHostedPresetRedisListeners({ kind: 'lifecycle' });
-                        return;
-                    }
-                } catch { /* Older publishers send only their UUID. */ }
-                wakeHostedPresetRedisListeners();
-            });
+        if (hostedPresetRedisListeners.size === 1) {
+            const connection = ensureWakeSubscriber(options.redisClient);
             if (connection.status === 'ready') subscribeHostedPresetChannel(connection);
         }
         options.onRedisAvailabilityChange?.(hostedPresetSubscribed);
@@ -125,12 +91,161 @@ export function subscribeHostedPresetWake(listener: HostedPresetWakeListener, op
     return () => {
         hostedPresetListeners.delete(listener);
         hostedPresetRedisListeners.delete(listener);
-        if (hostedPresetSubscriber && hostedPresetRedisListeners.size === 0) {
-            const connection = hostedPresetSubscriber;
-            hostedPresetSubscriber = null;
+        if (hostedPresetRedisListeners.size === 0) {
             setHostedPresetSubscribed(false);
-            connection.disconnect();
-            hostedPresetPublisher = undefined;
+            if (hostedPresetSubscriber?.status === 'ready' && dueWake?.worker) {
+                void hostedPresetSubscriber.unsubscribe(hostedPresetChannel).catch(() => undefined);
+            }
+            closeWakeSubscriberIfIdle();
         }
+    };
+}
+
+type DueWake = 'schedule' | 'reply' | 'voice';
+let dueWake: Readonly<{
+    channel: string;
+    pending: Set<DueWake>;
+    worker?: { wakeVoice: () => void; initial: (subscribed: boolean) => boolean };
+}> | undefined;
+
+function deliverDueWake(kind: DueWake): void {
+    if (kind === 'voice') {
+        dueWake?.worker?.wakeVoice();
+        return;
+    }
+    for (const listener of kind === 'schedule' ? listeners : replyHandoffListeners) listener();
+}
+
+function publishDueWake(kind: DueWake): void {
+    const current = dueWake;
+    if (!current || current.worker) return; // worker already delivered locally
+    const shouldFlush = current.pending.size === 0;
+    current.pending.add(kind);
+    if (!shouldFlush) return;
+    queueMicrotask(() => {
+        if (dueWake !== current) return;
+        const message = [...current.pending].join(',');
+        current.pending.clear();
+        const client = getRedisClient();
+        if (client.status !== 'ready') return; // transient hints must not be queued offline
+        void client.publish(current.channel, message).catch(() =>
+            warn({ module: 'due-work-wake' }, 'Could not publish committed due-work wake'));
+    });
+}
+
+export function emitHostedVoiceMintWake(): void {
+    publishDueWake('voice');
+}
+
+function subscribeDueWakeChannel(connection: NonNullable<typeof hostedPresetSubscriber>): void {
+    const current = dueWake;
+    if (!current?.worker) return;
+    void connection.subscribe(current.channel).then(() => {
+        if (connection !== hostedPresetSubscriber || connection.status !== 'ready' || dueWake !== current) return;
+        if (current.worker?.initial(true)) return;
+        // A subscriber that missed hints rejoins the existing durable scans.
+        deliverDueWake('schedule');
+        deliverDueWake('reply');
+        deliverDueWake('voice');
+    }, () => {
+        if (connection !== hostedPresetSubscriber || dueWake !== current) return;
+        current.worker?.initial(false);
+        warn({ module: 'due-work-wake' }, 'Could not subscribe for due-work wakes');
+    });
+}
+
+function ensureWakeSubscriber(redisClient?: HostedPresetRedisClient): NonNullable<typeof hostedPresetSubscriber> {
+    if (hostedPresetSubscriber) return hostedPresetSubscriber;
+    hostedPresetPublisher = redisClient;
+    const connection = (redisClient ?? getRedisClient()).duplicate({ autoResubscribe: false });
+    hostedPresetSubscriber = connection;
+    connection.on('error', () => warn({ module: 'worker-wake' }, 'Worker wake transport unavailable'));
+    connection.on('ready', () => {
+        if (hostedPresetRedisListeners.size) subscribeHostedPresetChannel(connection);
+        subscribeDueWakeChannel(connection);
+    });
+    connection.on('close', () => {
+        if (connection !== hostedPresetSubscriber) return;
+        setHostedPresetSubscribed(false);
+        dueWake?.worker?.initial(false);
+    });
+    connection.on('message', (channel, message) => {
+        if (channel === dueWake?.channel) {
+            for (const kind of message.split(',')) {
+                if (kind === 'schedule' || kind === 'reply' || kind === 'voice') deliverDueWake(kind);
+            }
+            return;
+        }
+        if (channel !== hostedPresetChannel) return;
+        if (message === publisherId) return;
+        try {
+            const parsed: unknown = JSON.parse(message);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+                && 'publisherId' in parsed && parsed.publisherId === publisherId) return;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'hint' in parsed
+                && parsed.hint && typeof parsed.hint === 'object' && !Array.isArray(parsed.hint)
+                && 'kind' in parsed.hint && parsed.hint.kind === 'machine'
+                && 'machineId' in parsed.hint && typeof parsed.hint.machineId === 'string') {
+                wakeHostedPresetRedisListeners({ kind: 'machine', machineId: parsed.hint.machineId });
+                return;
+            }
+            if (parsed && typeof parsed === 'object' && 'hint' in parsed
+                && parsed.hint && typeof parsed.hint === 'object' && 'kind' in parsed.hint
+                && parsed.hint.kind === 'run-stopped' && 'runId' in parsed.hint && typeof parsed.hint.runId === 'string') {
+                wakeHostedPresetRedisListeners({ kind: 'run-stopped', runId: parsed.hint.runId });
+                return;
+            }
+            if (parsed && typeof parsed === 'object' && 'hint' in parsed
+                && parsed.hint && typeof parsed.hint === 'object' && 'kind' in parsed.hint
+                && parsed.hint.kind === 'lifecycle') {
+                wakeHostedPresetRedisListeners({ kind: 'lifecycle' });
+                return;
+            }
+        } catch { /* Older publishers send only their UUID. */ }
+        wakeHostedPresetRedisListeners();
+    });
+    return connection;
+}
+
+function closeWakeSubscriberIfIdle(): void {
+    if (!hostedPresetSubscriber || hostedPresetRedisListeners.size || dueWake?.worker) return;
+    const connection = hostedPresetSubscriber;
+    hostedPresetSubscriber = null;
+    hostedPresetPublisher = undefined;
+    connection.disconnect();
+}
+
+/** One split-role connection owner. API processes publish and the singleton worker subscribes. */
+export function startSplitRoleWakes(channelPrefix: string, voiceWake?: () => void) {
+    const { promise: ready, resolve } = Promise.withResolvers<void>();
+    let initializing = true;
+    const worker = voiceWake && {
+        wakeVoice: voiceWake,
+        initial(subscribed: boolean) {
+            if (!initializing) return false;
+            initializing = false;
+            resolve();
+            return subscribed;
+        },
+    };
+    const current = { channel: `${channelPrefix}#due-work`, pending: new Set<DueWake>(), worker };
+    dueWake = current;
+    if (worker) {
+        const connection = ensureWakeSubscriber();
+        if (connection.status === 'ready') subscribeDueWakeChannel(connection);
+    } else {
+        resolve();
+    }
+    return {
+        ready,
+        stop() {
+            if (dueWake !== current) return;
+            worker?.initial(false);
+            dueWake = undefined;
+            if (worker && hostedPresetRedisListeners.size && hostedPresetSubscriber?.status === 'ready') {
+                void hostedPresetSubscriber.unsubscribe(current.channel).catch(() => undefined);
+            }
+            closeWakeSubscriberIfIdle();
+        },
     };
 }

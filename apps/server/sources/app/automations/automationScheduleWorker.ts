@@ -13,7 +13,7 @@ import { admitDueAutomationScheduleTriggersTx } from "./automationRunQueueServic
 import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
 import { subscribeAutomationScheduleWake } from "./automationScheduleWake";
 import { resolveAutomationPresetPoolSelections } from './automationPresetPoolSelection';
-import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+import type { MachineDaemonPresenceSocketServer, ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
 
 /** Retain the existing database-failure recovery cadence; healthy idle has no timer. */
 const AUTOMATION_SCHEDULE_DATABASE_RECOVERY_MS = 10_000;
@@ -132,6 +132,7 @@ async function findEligibleScheduleTriggerPage(params: Readonly<{
 export async function runAutomationScheduleWorkerPass(params: Readonly<{
     now: Date;
     io?: MachineDaemonPresenceSocketServer;
+    readMachinePresence?: ReadMachineDaemonPresence;
     forwardRpcForUser?: Parameters<typeof resolveAutomationPresetPoolSelections>[0]['forwardRpcForUser'];
     scanCursor?: AutomationScheduleScanCursor | null;
     shouldStop?: () => boolean;
@@ -177,8 +178,10 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
         accountId: string,
         candidates: readonly DueScheduleCandidate[],
     ): Promise<boolean> => {
-        const presetPoolSelections = params.io && params.forwardRpcForUser ? await resolveAutomationPresetPoolSelections({
-            accountId, io: params.io, forwardRpcForUser: params.forwardRpcForUser, requests: candidates.map(candidate => ({
+        const presence = params.io ? { io: params.io }
+            : params.readMachinePresence ? { readMachinePresence: params.readMachinePresence } : undefined;
+        const presetPoolSelections = presence && params.forwardRpcForUser ? await resolveAutomationPresetPoolSelections({
+            accountId, ...presence, forwardRpcForUser: params.forwardRpcForUser, requests: candidates.map(candidate => ({
                 automationId: candidate.automationId,
                 requestKey: `${candidate.id}:${candidate.nextRunAt.getTime()}`,
             })),
@@ -253,8 +256,10 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
     };
 }
 
-export function startAutomationScheduleWorker(io?: MachineDaemonPresenceSocketServer,
-    forwardRpcForUser?: Parameters<typeof resolveAutomationPresetPoolSelections>[0]['forwardRpcForUser']): Readonly<{ stop: () => Promise<void> }> {
+export function startAutomationScheduleWorker(transport?: Readonly<{
+    readMachinePresence: ReadMachineDaemonPresence;
+    forwardRpcForUser: Parameters<typeof resolveAutomationPresetPoolSelections>[0]['forwardRpcForUser'];
+}>): Readonly<{ stop: () => Promise<void> }> {
     let stopped = false;
     let cancelTimer: (() => void) | null = null;
     let active: Promise<void> | null = null;
@@ -297,8 +302,7 @@ export function startAutomationScheduleWorker(io?: MachineDaemonPresenceSocketSe
             try {
                 pass = await runAutomationScheduleWorkerPass({
                     now: new Date(),
-                    ...(io ? { io } : {}),
-                    ...(forwardRpcForUser ? { forwardRpcForUser } : {}),
+                    ...transport,
                     scanCursor,
                     shouldStop: () => stopped,
                 });

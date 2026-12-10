@@ -45,6 +45,42 @@ updates directly.
 See the [environment reference](/self-hosting/env) for settings and
 [Docker and Kubernetes](/self-hosting/docker) for deployment recipes.
 
+### Same-host API replicas
+
+In 0.3 development builds, two API replicas can share one supervised worker on
+the same Linux host. Use external PostgreSQL, shared file storage, matching Home
+identity and keyrings, and one Redis Streams adapter scope. Bind each API to a
+different loopback port and route public traffic to those ports through the
+reverse proxy. Keep one worker with both `runtime` and `connection` enabled.
+It owns the Voice callback listener and lease sweeper, schedule firing, and
+Automation reply handoffs.
+
+Set `HAPPIER_AUTOMATION_WORKER_API_SOCKETS` on each API to its own absolute Unix
+socket path. Set it on the worker to both API socket paths in preferred order,
+separated by a comma. Set `HAPPIER_VOICE_WORKER_SOCKET` to the same absolute path
+on all three processes. The worker serves Voice readiness there and the API
+checks it when minting a hosted Voice lease. Route the provider's bridge
+callbacks to the worker's existing private TCP listener and keep its callback
+secret configured.
+
+Give each service its own supervisor-managed runtime directory, writable by
+that service and searchable by the trusted shared service group. Give each
+socket the shared group through directory group inheritance and start each
+unit with `UMask=0007`. Verify cross-unit access as the service users. The
+worker can switch API endpoints when a connection fails before sending. If
+an acknowledgement is lost after sending, the Automation occurrence owner
+recovers its existing claim. These internal operations use Unix sockets
+exclusively.
+
+Drain and stop the former `all` process before starting the API pool and worker.
+During subsequent compatible API rolls, drain and replace one API at a time.
+When rolling the worker, wait for the old process to exit before starting its
+replacement. Verify Voice callbacks and Automation backlog recovery after
+replacement. Redis wakes prompt the worker to read durable due work and its
+startup and subscription recovery scans cover commits made during interruptions.
+Keep optional Home Iroh and Home search disabled for the initial full Cloud
+deployment.
+
 ## Redis cluster transport
 
 The following applies to development builds using Redis Streams adapter `0.3.1`;

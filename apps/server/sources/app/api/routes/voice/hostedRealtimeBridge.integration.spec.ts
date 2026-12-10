@@ -82,7 +82,8 @@ it("projects the authenticated account balance and admits only known personas an
     app.register(fastifyRateLimit, { global: false });
     voiceRoutes(app, () => true);
     const internalApp = createAuthenticatedTestApp();
-    registerVoiceBridgeLeaseRoutes(internalApp);
+    const onLeaseCommitted = vi.fn();
+    registerVoiceBridgeLeaseRoutes(internalApp, onLeaseCommitted);
     try {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const headers = { "x-test-user-id": account.id };
@@ -111,15 +112,18 @@ it("projects the authenticated account balance and admits only known personas an
         expect(claim.statusCode).toBe(200);
         expect(claim.json().providerUsage).not.toHaveProperty("interruptedInputTokens");
         expect(claim.json().providerUsage).not.toHaveProperty("interruptedOutputTokens");
+        expect(onLeaseCommitted).toHaveBeenCalledTimes(1);
         const providerUsage = { inputTokens: 10, outputTokens: 4, cachedInputTokens: 2, sttAudioBytes: 240_000,
             ttsCharacters: 0, llmUsageIncomplete: false };
         expect((await callback("heartbeat", { sessionId: "dictation-1", durationSeconds: 12,
             providerUsage: { ...providerUsage, interruptedInputTokens: 3, interruptedOutputTokens: 5 },
         })).statusCode).toBe(200);
+        expect(onLeaseCommitted, "heartbeat extends the existing deadline without waking the sweeper").toHaveBeenCalledTimes(1);
         expect((await callback("close", {
             sessionId: "dictation-1", durationSeconds: 15, startedAtMs: now, endedAtMs: now + 15_000,
             providerUsage: { ...providerUsage, interruptedOutputTokens: 2 },
         })).statusCode).toBe(200);
+        expect(onLeaseCommitted).toHaveBeenCalledTimes(2);
         const complete = () => app.inject({
             method: "POST", url: "/v1/voice/session/complete", headers,
             payload: { leaseId, providerConversationId: "dictation-1" },

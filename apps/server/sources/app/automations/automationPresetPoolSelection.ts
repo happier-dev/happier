@@ -1,6 +1,6 @@
 import { parseAutomationStoredWorkflowDefinitionRecipeV2,
     type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+import type { MachineDaemonPresenceSource } from '@/app/machines/machineDaemonPresence';
 import { db } from '@/storage/db';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Fastify } from '@/app/api/types';
@@ -27,9 +27,8 @@ export async function resolveAutomationPresetPoolSelections(params: Readonly<{
     requests: readonly Readonly<{ automationId: string; requestKey: string;
         /** A just-authored Session birth has not inserted its Automation row yet. */
         executionRecipe?: AutomationStoredWorkflowDefinitionRecipeV2 }>[];
-    io: MachineDaemonPresenceSocketServer;
     forwardRpcForUser: Fastify['forwardRpcForUser'];
-}>): Promise<ReadonlyMap<string, AutomationPresetPoolSelection>> {
+}> & MachineDaemonPresenceSource): Promise<ReadonlyMap<string, AutomationPresetPoolSelection>> {
     const requestKeys = new Map<string, (typeof params.requests)[number]>();
     for (const request of params.requests) {
         if (!requestKeys.has(request.automationId)) requestKeys.set(request.automationId, request);
@@ -64,7 +63,8 @@ export async function resolveAutomationPresetPoolSelections(params: Readonly<{
         const resolved = await resolveManagedPresetPool({ accountId: params.accountId,
             input: { purpose: 'managed-preset', poolId, requestKey: request.requestKey,
                 preset: { homeId, id: presetId, revision: found.preset.revision } },
-            io: params.io, forwardRpcForUser: params.forwardRpcForUser });
+            ...('io' in params ? { io: params.io } : { readMachinePresence: params.readMachinePresence }),
+            forwardRpcForUser: params.forwardRpcForUser });
         const value = resolved.value;
         selected.set(automationId, value.kind === 'resolved' && value.managedPreset
             ? { kind: 'resolved', homeId, presetId, presetRevision: found.preset.revision,

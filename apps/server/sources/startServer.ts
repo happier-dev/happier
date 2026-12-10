@@ -468,6 +468,10 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         // Expose health + metrics in all roles (metrics server can be disabled via METRICS_ENABLED=false).
         const metricsServerStarted = await startMetricsServer();
 
+        const { prepareServerRoleWork } = await import('@/app/workers/serverRoleWork');
+        const roleWork = prepareServerRoleWork({ env: process.env, role, roles: workerRoles,
+            redisChannelPrefix: shouldEnableRedisAdapter ? socketAdapterConfig.redisStreamsOptions.channelPrefix : undefined });
+        if (roleWork.stopWakes) onShutdown('keepAlive:split-role-wakes', async () => roleWork.stopWakes?.());
         let apiListenerOwner: Awaited<ReturnType<typeof import('@/app/api/api').startApi>> | null = null;
         if (role === 'all' || role === 'api') {
             const [
@@ -488,6 +492,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             const homeConnectionDescriptorContinuityStore =
                 createHomeConnectionDescriptorContinuityStoreForServer(process.env);
             const api = await startApi({
+                ...roleWork.voiceMint,
                 homeConnectionDescriptorContinuityStore,
             });
             apiListenerOwner = api;
@@ -499,6 +504,9 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 resolveCurrentEnv: () => readHomeConfigEnv(),
             });
         }
+
+        const stopRoleWork = await roleWork.start(apiListenerOwner ?? undefined);
+        onShutdown('keepAlive:server-role-work', stopRoleWork);
 
         // Realtime delivery is ready. The presence owner drains bootstrap on shutdown
         // and recovers failed enrollment on its normal deadline wake.

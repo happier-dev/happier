@@ -12,6 +12,7 @@ import { parseIntEnv } from "@/config/env";
 import { createHostedRealtimeBridge, hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import { isResolvedServerFeatureEnabledForGating, resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
 import { pruneExpiredVoiceSessionLeases } from "@/app/voice/pruneExpiredVoiceSessionLeases";
+import type { ServerRoleVoiceMint } from "@/app/workers/serverRoleWork";
 import type { VoiceMintRateLimitHandler } from "./voiceMintRateLimit";
 import { voiceSessionCorrelationIdSchema } from "./voiceSessionLifecycleSchemas";
 import { type Fastify } from "../../types";
@@ -60,7 +61,7 @@ export function registerVoiceMintRoute(
     app: Fastify,
     path: "/v1/voice/token" | "/v1/voice/lease/mint",
     mintRateLimit: VoiceMintRateLimitHandler | undefined,
-    voiceBridgeCallbacksReady: () => boolean,
+    voiceBridgeCallbacksReady: ServerRoleVoiceMint["voiceBridgeCallbacksReady"],
     onLeaseCommitted?: () => void,
 ): void {
     app.post(path, {
@@ -128,8 +129,21 @@ export function registerVoiceMintRoute(
             return reply.code(403).send({ allowed: false, reason: "voice_disabled" satisfies VoiceDenyReason });
         }
 
-        const bridge = voiceBridgeCallbacksReady() ? createHostedRealtimeBridge(env) : null;
+        const bridge = createHostedRealtimeBridge(env);
         if (!bridge) {
+            return reply.code(503).send({ allowed: false, reason: "misconfigured" satisfies VoiceDenyReason });
+        }
+        const disconnected = new AbortController();
+        const abort = () => disconnected.abort();
+        reply.raw.once("close", abort);
+        const signal = AbortSignal.any([request.signal, disconnected.signal]);
+        let ready: boolean;
+        try {
+            ready = await voiceBridgeCallbacksReady(signal);
+        } finally {
+            reply.raw.off("close", abort);
+        }
+        if (!ready || signal.aborted) {
             return reply.code(503).send({ allowed: false, reason: "misconfigured" satisfies VoiceDenyReason });
         }
 

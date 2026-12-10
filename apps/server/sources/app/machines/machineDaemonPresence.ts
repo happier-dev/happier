@@ -2,6 +2,13 @@ import { getMachineSocketRoom, getUserMachinesSocketRoom } from "@/app/api/socke
 import { readSocketRoomSnapshot, type SocketRoomDiscoveryServer, type SocketRoomSnapshot } from '@/app/api/socket/socketRoomDiscovery';
 
 export type MachineDaemonPresenceSocketServer = SocketRoomDiscoveryServer;
+export type ReadMachineDaemonPresence = (input: Readonly<{
+    accountId: string;
+    machineIds?: readonly string[];
+}>) => Promise<MachineDaemonPresenceInventory>;
+export type MachineDaemonPresenceSource =
+    | Readonly<{ io: MachineDaemonPresenceSocketServer }>
+    | Readonly<{ readMachinePresence: ReadMachineDaemonPresence }>;
 
 export interface MachineScopedSocketIdentity {
     readonly accountId: string;

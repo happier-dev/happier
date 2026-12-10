@@ -1,3 +1,8 @@
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1 } from "@happier-dev/protocol";
 import type { Server } from "socket.io";
 import { describe, expect, it, vi } from "vitest";
@@ -220,4 +225,33 @@ describe("createAutomationReplyHandoffDaemonDispatcher", () => {
             code: "contractInvalid",
         });
     });
+});
+
+it.skipIf(process.platform === 'win32')('does not send a claimed reply handoff to a second API after losing the first acknowledgment', async () => {
+    const { connectAutomationWorkerRuntime, startWorkerSocket } = await import('./workerSocket');
+    const directory = await mkdtemp(join(tmpdir(), 'u4-'));
+    const first = join(directory, 'first.sock');
+    const second = join(directory, 'second.sock');
+    const backupDispatch = vi.fn(async () => ({ kind: 'unavailable', code: 'targetUnavailable' } as const));
+    const closeBackup = await startWorkerSocket(second, { replyHandoff: backupDispatch });
+    const firstReceived = vi.fn();
+    const dropping = createServer(incoming => {
+        incoming.resume();
+        incoming.on('end', () => { firstReceived(); incoming.socket.destroy(); });
+    });
+    try {
+        const worker = connectAutomationWorkerRuntime([first, second]);
+        await expect(worker.dispatchReplyHandoff(request)).resolves.toEqual({ kind: 'unavailable', code: 'targetUnavailable' });
+        expect(backupDispatch).toHaveBeenCalledTimes(1);
+
+        dropping.listen(first);
+        await once(dropping, 'listening');
+        await expect(worker.dispatchReplyHandoff(request)).resolves.toEqual({ kind: 'unavailable', code: 'contractInvalid' });
+        expect(firstReceived).toHaveBeenCalledTimes(1);
+        expect(backupDispatch).toHaveBeenCalledTimes(1);
+    } finally {
+        await closeBackup();
+        if (dropping.listening) await new Promise<void>((resolve, reject) => dropping.close(error => error ? reject(error) : resolve()));
+        await rm(directory, { recursive: true, force: true });
+    }
 });

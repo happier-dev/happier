@@ -1,8 +1,13 @@
 import { once } from "node:events";
 import { createServer } from "node:net";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { voiceHeartbeatIntervalMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { auth } from "@/app/auth/auth";
+import { getHostedWorkerRolesFromEnv, getServerRoleFromEnv } from "@/config/backends";
+import { prepareServerRoleWork } from "@/app/workers/serverRoleWork";
 import { resolveVoiceQuotaWindow } from "@/app/voice/voiceQuotaWindow";
 import { db } from "@/storage/db";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
@@ -43,6 +48,15 @@ beforeEach(async () => {
     });
 });
 
+async function startRoleApi() {
+    const { startApi } = await import("@/app/api/api");
+    const roleWork = prepareServerRoleWork({ env: process.env, role: getServerRoleFromEnv(process.env),
+        roles: getHostedWorkerRolesFromEnv(process.env) });
+    const app = await startApi(roleWork.voiceMint);
+    shutdownHandlers.set("server-role-work", await roleWork.start(app));
+    return app;
+}
+
 async function stopApi(): Promise<void> {
     const handlers = [...shutdownHandlers.values()].reverse();
     shutdownHandlers.clear();
@@ -76,18 +90,17 @@ async function createMintAccount() {
 }
 
 it("refuses both hosted mint aliases without private callbacks and admits Voice once configured", async () => {
-    const { startApi } = await import("@/app/api/api");
     const { account, mint } = await createMintAccount();
 
     harness.resetEnv({ VOICE_BRIDGE_INTERNAL_PORT: "0" });
-    const configuredApp = await startApi();
+    const configuredApp = await startRoleApi();
     const admitted = await mint(configuredApp.listeningOrigin, "/v1/voice/token");
     expect(admitted.status).toBe(200);
     expect(await admitted.json()).toMatchObject({ allowed: true, leaseId: expect.any(String), token: expect.any(String) });
     await stopApi();
 
     harness.resetEnv();
-    const unconfiguredApp = await startApi();
+    const unconfiguredApp = await startRoleApi();
     for (const path of ["/v1/voice/token", "/v1/voice/lease/mint"]) {
         const refused = await mint(unconfiguredApp.listeningOrigin, path);
         expect(refused.status).toBe(503);
@@ -97,7 +110,6 @@ it("refuses both hosted mint aliases without private callbacks and admits Voice 
 });
 
 it("keeps Home HTTP available and refuses minting when the private callback listener fails to bind", async () => {
-    const { startApi } = await import("@/app/api/api");
     const occupied = createServer();
     const listening = once(occupied, "listening");
     occupied.listen(0, "127.0.0.1");
@@ -107,7 +119,7 @@ it("keeps Home HTTP available and refuses minting when the private callback list
         if (!address || typeof address === "string") throw new Error("Missing TCP fixture address");
         harness.resetEnv({ VOICE_BRIDGE_INTERNAL_PORT: String(address.port) });
         const { account, mint } = await createMintAccount();
-        const app = await startApi();
+        const app = await startRoleApi();
         const refused = await mint(app.listeningOrigin, "/v1/voice/lease/mint");
         expect(refused.status).toBe(503);
         expect(await refused.json()).toEqual({ allowed: false, reason: "misconfigured" });
@@ -118,7 +130,6 @@ it("keeps Home HTTP available and refuses minting when the private callback list
 });
 
 it("starts recovery of expired attested leases even with the private listener disabled", async () => {
-    const { startApi } = await import("@/app/api/api");
     const account = await createFixtureAccount();
     const now = new Date();
     const claimedAt = new Date(now.getTime() - 120_000);
@@ -143,7 +154,7 @@ it("starts recovery of expired attested leases even with the private listener di
         expiresAt: new Date(now.getTime() + 60_000),
     } });
 
-    await startApi();
+    await startRoleApi();
     await stopApi();
 
     expect(await db.voiceConversation.findMany({
@@ -153,7 +164,6 @@ it("starts recovery of expired attested leases even with the private listener di
 });
 
 it("sweeps once on startup, stays idle with no leases, and wakes for committed mint and claim", async () => {
-    const { startApi } = await import("@/app/api/api");
     const { account, mint } = await createMintAccount();
     const bindProbe = createServer();
     const listening = once(bindProbe, "listening");
@@ -168,33 +178,32 @@ it("sweeps once on startup, stays idle with no leases, and wakes for committed m
     let leaseReads = 0;
     const stopObserving = observePrismaRequests(db, {
         after(request) {
-            if (request.model !== "VoiceSessionLease" || !request.action.startsWith("find")) return;
-            const where = (request.args as { where?: { accountId?: string; id?: string } }).where;
-            // The account-scoped mint quota and prune reads are outside recovery work.
-            if (where?.accountId && !where.id) return;
-            leaseReads++;
+            if (request.model !== "VoiceSessionLease" || request.action !== "findMany") return;
+            const where = (request.args as { where?: { endedAt?: null; claimedAt?: unknown; accountId?: string } }).where;
+            // Count the stale-candidate read once per sweep, separate from callback and quota reads.
+            if (where?.endedAt === null && where.claimedAt && !where.accountId) leaseReads++;
         },
     });
     try {
-        const app = await startApi();
-        await vi.waitFor(() => expect(leaseReads).toBe(3));
+        const app = await startRoleApi();
+        await vi.waitFor(() => expect(leaseReads).toBe(1));
         await vi.advanceTimersByTimeAsync(4 * voiceHeartbeatIntervalMs);
-        expect(leaseReads, "empty Home performs zero recurring lease reads").toBe(3);
+        expect(leaseReads, "empty Home performs zero recurring lease reads").toBe(1);
 
         const admitted = await mint(app.listeningOrigin, "/v1/voice/token");
         expect(admitted.status).toBe(200);
-        expect(await admitted.json()).toMatchObject({ allowed: true, leaseId: expect.any(String) });
-        const readsAfterMint = leaseReads;
-        await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs - 1);
-        expect(leaseReads).toBe(readsAfterMint);
-        await vi.advanceTimersByTimeAsync(1);
-        await vi.waitFor(() => expect(leaseReads).toBe(readsAfterMint + 3));
+        const granted = await admitted.json() as { leaseId: string; expiresAtMs: number };
+        expect(granted).toMatchObject({ allowed: true, leaseId: expect.any(String), expiresAtMs: expect.any(Number) });
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.waitFor(() => expect(leaseReads).toBe(2));
+        await vi.advanceTimersByTimeAsync(granted.expiresAtMs - Date.now() - 1);
+        expect(leaseReads).toBe(2);
 
-        // An unclaimed mint stops needing recovery when its reservation expires.
-        await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs);
-        await vi.waitFor(() => expect(leaseReads).toBe(readsAfterMint + 6));
+        // An unclaimed mint stops needing recovery at its reservation deadline.
+        await vi.advanceTimersByTimeAsync(1);
+        await vi.waitFor(() => expect(leaseReads).toBe(3));
         await vi.advanceTimersByTimeAsync(4 * voiceHeartbeatIntervalMs);
-        expect(leaseReads).toBe(readsAfterMint + 6);
+        expect(leaseReads).toBe(3);
 
         // A callback can reach this Home for a lease minted by a different replica.
         const now = new Date();
@@ -214,19 +223,21 @@ it("sweeps once on startup, stays idle with no leases, and wakes for committed m
         const claimed = await post("claim", { sessionId });
         expect(claimed.status).toBe(200);
         expect(await claimed.json()).toMatchObject({ ok: true, reservedSeconds: 30, attestedDurationSeconds: 0 });
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.waitFor(() => expect(leaseReads).toBe(4));
         const heartbeat = await post("heartbeat", { sessionId, durationSeconds: 9 });
         expect(heartbeat.status).toBe(200);
         expect(await heartbeat.json()).toEqual({ ok: true });
 
         const readsAfterClaim = leaseReads;
         await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs);
-        await vi.waitFor(() => expect(leaseReads).toBe(readsAfterClaim + 3));
+        expect(leaseReads).toBe(readsAfterClaim);
         await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs);
-        await vi.waitFor(() => expect(leaseReads).toBe(readsAfterClaim + 8));
         await vi.waitFor(async () => expect(await db.voiceConversation.findUnique({ where: { leaseId: lease.id } }))
             .toMatchObject({ durationSeconds: 9, providerConversationId: sessionId }));
+        const readsAfterSettlement = leaseReads;
         await vi.advanceTimersByTimeAsync(4 * voiceHeartbeatIntervalMs);
-        expect(leaseReads).toBe(readsAfterClaim + 8);
+        expect(leaseReads).toBe(readsAfterSettlement);
 
         const finalMint = await mint(app.listeningOrigin, "/v1/voice/lease/mint");
         expect(finalMint.status).toBe(200);
@@ -238,5 +249,51 @@ it("sweeps once on startup, stays idle with no leases, and wakes for committed m
         await stopApi();
         stopObserving();
         vi.useRealTimers();
+    }
+});
+
+it.skipIf(process.platform === "win32")("keeps both API replicas free of worker lifecycles and mints only with the worker's bound callback", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "u4-"));
+    harness.resetEnv({ SERVER_ROLE: "api", VOICE_BRIDGE_INTERNAL_PORT: "0",
+        HAPPIER_VOICE_WORKER_SOCKET: join(directory, "voice.sock") });
+    const { mint } = await createMintAccount();
+    const publicApis: Awaited<ReturnType<typeof startRoleApi>>[] = [];
+    let stopWorker: (() => Promise<void>) | undefined;
+    const owners = new Set<string>();
+    const stopObserving = observePrismaRequests(db, {
+        after(request) {
+            if (!request.action.startsWith("find")) return;
+            if (request.model === "AutomationTrigger") owners.add("schedule");
+            if (request.model === "AutomationRun") owners.add("reply");
+            if (request.model === "VoiceSessionLease") owners.add("voice");
+        },
+    });
+    try {
+        for (let i = 0; i < 2; i++) {
+            const app = await startRoleApi();
+            publicApis.push(app);
+            const refused = await mint(app.listeningOrigin, "/v1/voice/token");
+            expect(refused.status).toBe(503);
+            expect(await refused.json()).toEqual({ allowed: false, reason: "misconfigured" });
+        }
+        expect([...owners]).toEqual([]);
+
+        const worker = prepareServerRoleWork({ env: process.env, role: "worker",
+            roles: new Set(["runtime_worker", "connection_worker"]) });
+        stopWorker = await worker.start();
+        await vi.waitFor(() => expect(owners).toEqual(new Set(["voice", "schedule", "reply"])));
+        const admitted = await mint(publicApis[1]!.listeningOrigin, "/v1/voice/lease/mint");
+        expect(admitted.status).toBe(200);
+        expect(await admitted.json()).toMatchObject({ allowed: true, leaseId: expect.any(String) });
+        await stopWorker();
+        stopWorker = undefined;
+        const refusedAfterStop = await mint(publicApis[0]!.listeningOrigin, "/v1/voice/token");
+        expect(refusedAfterStop.status).toBe(503);
+        expect(await refusedAfterStop.json()).toEqual({ allowed: false, reason: "misconfigured" });
+    } finally {
+        stopObserving();
+        await stopWorker?.();
+        await Promise.all(publicApis.map(app => app.close()));
+        await rm(directory, { recursive: true, force: true });
     }
 });

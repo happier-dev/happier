@@ -1,3 +1,4 @@
+import type { ServerRoleVoiceMint } from '@/app/workers/serverRoleWork';
 import { REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { errorCodes, type FastifyBodyParser, type FastifyInstance } from "fastify";
 import type { FastifyCorsOptions } from "@fastify/cors";
@@ -39,8 +40,6 @@ import { machinesRoutes } from "./routes/machines/machinesRoutes";
 import { devRoutes } from "./routes/dev/devRoutes";
 import { versionRoutes } from "./routes/version/versionRoutes";
 import { voiceRoutes } from "./routes/voice/voiceRoutes";
-import { startVoiceBridgeInternalApi } from "./voiceBridgeInternalApi";
-import { startHostedVoiceLeaseSweeper } from "@/app/voice/hostedVoiceLeaseSweeper";
 import { artifactsRoutes } from "./routes/artifacts/artifactsRoutes";
 import { registerReportRoutes } from "@/app/reports/registerReportRoutes";
 import { registerGrowthMediaDeliveryRoute } from "./routes/growthMediaDelivery";
@@ -87,8 +86,6 @@ import { registerPluginWebhookEndpointRoutes } from "./routes/plugins/webhooks/r
 import { emitPluginWebhookDeliveryCommittedWakeV1 } from "@/app/plugins/webhooks/wake";
 import { registerLocalServiceRoutes } from "./routes/local/services/registerRoutes";
 import { V2_SESSION_LIST_SERVER_TIMING_REQUEST_HEADER } from "@/app/session/listing/timing";
-import { startAutomationReplyHandoffWorker } from "@/app/automations/automationReplyHandoffWorker";
-import { startAutomationScheduleWorker } from "@/app/automations/automationScheduleWorker";
 import { registerExternalActionRoutes } from "./routes/actions/registerExternalActionRoutes";
 import { registerRemoteMcpRoutes } from "./routes/mcp/registerRemoteMcpRoutes";
 import { registerExternalProviderApiRoutes } from "./routes/providers/registerExternalProviderApiRoutes";
@@ -214,7 +211,7 @@ export function enableContentTypeParsers(
 }
 
 export function registerApiRoutes(typed: Fastify, params: Readonly<{
-    voiceBridgeCallbacksReady?: () => boolean;
+    voiceBridgeCallbacksReady?: ServerRoleVoiceMint['voiceBridgeCallbacksReady'];
     onHostedVoiceLeaseCommitted?: () => void;
     resolveHomeSearchCapability?: () => ReturnType<HomeSearchLifecycle['capability']> | undefined;
     homeConnectionDescriptorContinuityStore?: HomeConnectionDescriptorContinuityStore | null;
@@ -365,7 +362,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     });
 }
 
-export async function startApi(params: Readonly<{
+export async function startApi(params: Readonly<Partial<ServerRoleVoiceMint> & {
     homeConnectionDescriptorContinuityStore?: HomeConnectionDescriptorContinuityStore | null;
 }> = {}) {
 
@@ -374,8 +371,6 @@ export async function startApi(params: Readonly<{
 
     // Start API
     const app = createApiServer();
-    let voiceBridgeInternalApi: Awaited<ReturnType<typeof startVoiceBridgeInternalApi>> = null;
-    let voiceLeaseSweeper: ReturnType<typeof startHostedVoiceLeaseSweeper> | undefined;
     const irohIngress = installHomeIrohIngress(app);
     enableContentTypeParsers(app);
     await enableApiCompression(app);
@@ -411,8 +406,8 @@ export async function startApi(params: Readonly<{
 
     // Routes
     registerApiRoutes(typed, {
-        voiceBridgeCallbacksReady: () => voiceBridgeInternalApi?.server.listening === true,
-        onHostedVoiceLeaseCommitted: () => voiceLeaseSweeper?.wake(),
+        voiceBridgeCallbacksReady: params.voiceBridgeCallbacksReady,
+        onHostedVoiceLeaseCommitted: params.onHostedVoiceLeaseCommitted,
         resolveHomeSearchCapability: homeSearch ? () => homeSearch.capability() : undefined,
         homeConnectionDescriptorContinuityStore: params.homeConnectionDescriptorContinuityStore,
     });
@@ -426,27 +421,9 @@ export async function startApi(params: Readonly<{
 
     // Start HTTP 
     const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3005;
-    app.addHook('onClose', async () => {
-        await Promise.all([voiceBridgeInternalApi?.close(), voiceLeaseSweeper?.stop()]);
-    });
     await app.listen({ port, host: resolveApiListenHost(process.env) });
-    voiceLeaseSweeper = startHostedVoiceLeaseSweeper();
-    voiceBridgeInternalApi = await startVoiceBridgeInternalApi(process.env, voiceLeaseSweeper.wake).catch(() => {
-        log({ module: 'voice', level: 'warn' }, 'Voice bridge internal listener unavailable; ordinary HTTP remains available');
-        return null;
-    });
     await irohIngress.listen().catch(() => {
         log({ module: 'iroh', level: 'warn' }, 'Home Iroh ingress unavailable; ordinary HTTP remains available');
-    });
-    const automationReplyHandoffWorker = startAutomationReplyHandoffWorker({
-        dispatch: async (request) => await typed.forwardAutomationReplyHandoffToMachine(request),
-    });
-    onShutdown('automation-reply-handoff-worker', async () => {
-        await automationReplyHandoffWorker.stop();
-    });
-    const automationScheduleWorker = startAutomationScheduleWorker(typed.machineDaemonPresence, typed.forwardRpcForUser);
-    onShutdown('automation-schedule-worker', async () => {
-        await automationScheduleWorker.stop();
     });
     onShutdown('api:http', async () => {
         await app.close();

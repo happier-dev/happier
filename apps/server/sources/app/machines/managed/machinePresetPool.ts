@@ -4,7 +4,7 @@ import type { MachinePoolResolveInputV1, MachinePoolResolveResultV1 } from '@hap
 import { MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1, ManagedRepositoryPresenceResponseV1Schema } from '@happier-dev/protocol/machines/managed/repositoryPresenceV1';
 import type { ForwardRpcForUser } from '@/app/api/socket/serverRpcForwarder';
 import { resolveMachinePoolForManagedPresetInTx, type MachinePoolCandidateSnapshot } from '@/app/machines/pools/machinePoolService';
-import { getMachineDaemonPresenceInventory, type MachineDaemonPresenceInventory, type MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+import { getMachineDaemonPresenceInventory, type MachineDaemonPresenceInventory, type MachineDaemonPresenceSource } from '@/app/machines/machineDaemonPresence';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -78,9 +78,8 @@ function readLocalityControllers(snapshot: MachinePoolCandidateSnapshot, candida
 /** The only pool selection: fresh acquire resolves once; admission later consumes its exact input. */
 export async function resolveManagedPresetPool(params: Context & Readonly<{
     input: Extract<MachinePoolResolveInputV1, { purpose: 'managed-preset' }>;
-    io: MachineDaemonPresenceSocketServer;
     forwardRpcForUser: ForwardRpcForUser;
-}>): Promise<Readonly<{ ok: true; value: MachinePoolResolveResultV1 }>> {
+}> & MachineDaemonPresenceSource): Promise<Readonly<{ ok: true; value: MachinePoolResolveResultV1 }>> {
     const unavailable = (code: ConstructorParameters<typeof ManagedMachineError>[0],
         reason: Extract<MachinePoolResolveResultV1, { kind: 'unavailable' }>['reason'] = 'managed_preset_unavailable') =>
         ({ ok: true as const, value: { kind: 'unavailable' as const, poolId: params.input.poolId, reason, code } });
@@ -95,8 +94,10 @@ export async function resolveManagedPresetPool(params: Context & Readonly<{
             return { ...pool, preset };
         });
         if (initial.enabledMachineIds.length === 0) return unavailable('pool_no_available_machine', 'empty');
-        const presence = await getMachineDaemonPresenceInventory({ accountId: initial.custodianAccountId, io: params.io,
-            machineIds: initial.enabledMachineIds });
+        const presenceInput = { accountId: initial.custodianAccountId, machineIds: initial.enabledMachineIds };
+        const presence = 'io' in params
+            ? await getMachineDaemonPresenceInventory({ ...presenceInput, io: params.io })
+            : await params.readMachinePresence(presenceInput);
         if (presence.state === 'unavailable') return unavailable('controller_unavailable', 'presence_unavailable');
         if (presence.machineIds.size === 0) return unavailable('controller_unavailable',
             presence.state === 'known' ? 'no_available_machine' : 'presence_unavailable');
