@@ -24,7 +24,8 @@ export async function recordMuseUsageObservation(input: Readonly<{
   const result = await input.accountUsage.recordSnapshot({
     snapshot: buildAgentSessionAccountUsageSnapshot({
       providerId, sessionId: input.sessionId, observedAtMs: observation.observedAtMs, fetchedAtMs: observation.observedAtMs,
-      planLabel: observation.planLabel, meters: mapMuseUsageObservationMeters(observation, 'provider_event'),
+      ...(observation.planLabel ? { planLabel: observation.planLabel } : {}),
+      meters: mapMuseUsageObservationMeters(observation, 'provider_event'),
     }),
     ...(source ? { source: { serviceId: source.serviceId, env: input.env } } : {}),
   }, { signal: input.signal });
