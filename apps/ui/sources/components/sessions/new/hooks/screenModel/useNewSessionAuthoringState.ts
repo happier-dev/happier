@@ -75,7 +75,8 @@ export function useNewSessionAuthoringState(params: Readonly<{
     sessionPlacement?: SessionAuthoringDraft['sessionPlacement'];
     agentEnvironment?: Readonly<{
         placement: SessionAuthoringDraft['sessionPlacement'];
-        providerSessionResume: SessionAuthoringDraft['providerSessionResume'];
+        providerEnvironment?: SessionAuthoringDraft['providerEnvironment'];
+        providerSessionResume?: SessionAuthoringDraft['providerSessionResume'];
         checkoutPath?: string;
     }>;
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
@@ -178,6 +179,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         memoryEnabled: params.memoryEnabled,
         isolationOverride: params.isolationOverride,
         sessionPlacement: agentEnvironment ? agentEnvironment.placement : params.sessionPlacement,
+        providerEnvironment: agentEnvironment?.providerEnvironment,
         providerSessionResume: agentEnvironment?.providerSessionResume,
         executionTarget: params.executionTarget,
         temporaryComputerActivationRef: params.temporaryComputerActivationRef,
@@ -309,6 +311,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
                 checkoutCreationDraft: params.checkoutCreationDraft,
                 sessionPlacement: params.sessionPlacement,
                 resumeSessionId: params.resumeSessionId,
+                providerEnvironment: undefined,
                 providerSessionResume: undefined,
                 initialTriggers: params.initialTriggers,
             };

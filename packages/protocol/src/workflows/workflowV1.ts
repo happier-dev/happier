@@ -216,7 +216,7 @@ export const WorkflowStepExecutionSelectionSchema = lazyZodSchema(() => (<T exte
   /** Execution-only launch environment in the Session spawn vocabulary, composed by the Session spawn owner. */
   environmentVariables: zMini.optional(SessionSpawnEnvironmentVariablesV2Schema),
   /** Native Agent continuation; the Happier conversation may still be fresh. */
-  providerSessionResume: zMini.optional(AgentSessionProviderResumeV1Schema),
+  providerSessionResume: zMini.optional(zMini.omit(AgentSessionProviderResumeV1Schema, { source: true })),
   conversation: zMini.optional(WorkflowConversationSelectionSchema),
   workspace: zMini.optional(WorkflowWorkspaceSelectionSchema),
   // New Session choices reuse the Session spawn selection's own fields and schemas,

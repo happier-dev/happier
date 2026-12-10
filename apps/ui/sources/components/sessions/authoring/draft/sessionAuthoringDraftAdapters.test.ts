@@ -524,7 +524,7 @@ describe('sessionAuthoringDraftAdapters', () => {
     it('preserves the exact Cloud environment and selected controller through hosted draft authoring', () => {
         const executionTarget = { serverId: 'server-1', machineId: 'machine-1' };
         const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
-        const providerSessionResume = { kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: ' codex-environment ' } as const;
+        const providerEnvironment = { selection: { savedEnvironmentId: ' codex-environment ' } } as const;
         const spawn = {
             executionTarget,
             agentTarget,
@@ -536,7 +536,7 @@ describe('sessionAuthoringDraftAdapters', () => {
                 model: { value: null, updatedAtMs: 1 },
                 permissionIntent: { value: 'default', updatedAtMs: 1 },
                 options: {},
-                providerSessionResume,
+                providerEnvironment,
             },
         } as const;
         const authored = buildSessionAuthoringDraftFromServerStartSpawnDraftV1({
@@ -554,7 +554,7 @@ describe('sessionAuthoringDraftAdapters', () => {
             agentTarget,
             directory: spawn.directory,
             sessionPlacement: spawn.sessionPlacement,
-            configuration: { providerSessionResume },
+            configuration: { providerEnvironment },
         });
     });
 

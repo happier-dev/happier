@@ -195,10 +195,10 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
 }>;
 
 export type BackendExecutionSurfaces = Readonly<{
-    resolveRetainedSource?: (
-        selection: Parameters<NonNullable<AgentSessionRuntimeFactory['resolveRetainedSourceDescriptor']>>[0],
+    resolveCloudSource?: (
+        selection: Parameters<NonNullable<AgentSessionRuntimeFactory['resolveCloudSourceDescriptor']>>[0],
     ) => Readonly<{
-        descriptor: NonNullable<ReturnType<NonNullable<AgentSessionRuntimeFactory['resolveRetainedSourceDescriptor']>>>;
+        descriptor: NonNullable<ReturnType<NonNullable<AgentSessionRuntimeFactory['resolveCloudSourceDescriptor']>>>;
         cloudCredentialPurpose?: AgentSessionRuntimeFactory['cloudCredentialPurpose'];
     }> | null;
     resolveTerminalPresentation?: (

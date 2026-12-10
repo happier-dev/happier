@@ -1264,7 +1264,7 @@ describe('loadRetainedAgentRuntimeLeaf', () => {
         agentId: 'acme.runner-loader/fixture',
         manifestOverrides: { contributes: { agents: [agent] } },
         moduleBytes: `export function createFixtureAgentRuntime() { return { sessions: {
-          resolveRetainedSourceDescriptor: () => ({v:1,agentId:'fixture',agent:{source:'cloud'}}),
+          resolveCloudSourceDescriptor: () => ({v:1,agentId:'fixture',agent:{source:'cloud'}}),
           open: (request, context) => ({ cloudSession: request.providerSessionId, sameSignal: context.signal != null }),
         } }; }`,
       });

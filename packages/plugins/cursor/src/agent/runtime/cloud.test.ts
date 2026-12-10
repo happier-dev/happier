@@ -69,7 +69,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     } satisfies Pick<HttpService, 'request' | 'requestStream'>;
     const signal = new AbortController().signal;
     const runtime = createCursorAgentRuntime({ plugin: { id: 'happier.agent.cursor', version: '0.0.0' }, agent: { id: 'cursor' }, signal });
-    const descriptor = runtime.sessions.resolveRetainedSourceDescriptor?.({ kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'saved-one' });
+    const descriptor = runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'saved-one' } });
     expect(descriptor).toMatchObject({ v: 1, agentId: 'cursor', agent: { source: 'cloud' } });
     const session = await runtime.sessions.open({ kind: 'create', sessionId: 'session', cwd: '/fixture', runtimeDescriptorV1: descriptor! }, {
       signal, services: { http },

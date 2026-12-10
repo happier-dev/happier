@@ -108,14 +108,14 @@ describe('UI Session authoring preparation', () => {
         };
         const selection = { kind: 'provider_session.v1', source: 'cloud' } as const;
         const fresh = await prepare({
-            ...base, configuration: { ...configuration, providerSessionResume: { ...selection, savedEnvironmentId: 'environment-5' } },
+            ...base, configuration: { ...configuration, providerEnvironment: { selection: { savedEnvironmentId: 'environment-5' } } },
         }, { surface: 'ui' });
         const retained = await prepare({
             ...base, configuration: { ...configuration, providerSessionResume: { ...selection, providerSessionId: 'thread-8' } },
         }, { surface: 'ui' });
 
         expect(fresh.defaults.context.memberDefaults?.approvalProfileId).toBe('cloud-controller-approval');
-        expect(fresh.input.configuration?.providerSessionResume).toEqual({ ...selection, savedEnvironmentId: 'environment-5' });
+        expect(fresh.input.configuration?.providerEnvironment).toEqual({ selection: { savedEnvironmentId: 'environment-5' } });
         expect(retained.defaults.context.memberDefaults?.approvalProfileId).toBeUndefined();
     });
 

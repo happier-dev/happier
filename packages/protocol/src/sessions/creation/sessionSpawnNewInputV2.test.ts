@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { z } from '../../zodRuntimePolicy.js';
-import { AgentSessionProviderResumeV1Schema } from '../../runtime/agentSessionConfigurationV1.js';
 import { SessionAuthoringValueV1Schema, SyncedSessionAuthoringValueV2Schema } from '../authoring/index.js';
 
 import {
@@ -41,49 +39,44 @@ describe('SessionSpawnNewInputV2Schema', () => {
     source: 'cloud',
     providerSessionId: '5db9d20b-19f9-41b8-a786-0f42369fd81d',
   } as const;
-  const freshEnvironment = {
-    kind: 'provider_session.v1',
-    source: 'cloud',
-    savedEnvironmentId: ' vendor-env-7 ',
-  } as const;
+  const freshEnvironment = { selection: { savedEnvironmentId: ' vendor-env-7 ' } } as const;
+
+  it('carries plugin environment data independently of retained continuation identity', () => {
+    const schema = sessionSpawnInput.SessionSpawnNewActionInputV2Schema;
+    const providerEnvironment = { selection: { pluginSpecific: ['repo', { branch: 'vendor grammar' }] } };
+    const configuration = { ...cloudConfiguration, providerEnvironment };
+    const cloud = { ...cloudController, configuration };
+    expect(schema.parse(cloud)).toEqual(cloud);
+    expect(schema.safeParse({
+      ...cloud, configuration: { ...configuration, providerSessionResume: exactThread },
+    }).success).toBe(false);
+  });
 
   it('admits fresh Cloud Action birth on the selected controller without a retained identity', () => {
-    const cloud = { ...cloudController, configuration: { ...cloudConfiguration, providerSessionResume: freshEnvironment } };
+    const cloud = { ...cloudController, configuration: { ...cloudConfiguration, providerEnvironment: freshEnvironment } };
     const action = sessionSpawnInput.SessionSpawnNewActionInputV2Schema.parse(cloud);
     expect(sessionSpawnInput.admitSessionSpawnNewActionInputV2(action)).toEqual(cloud);
     expect(SessionSpawnNewInputV2Schema.parse(cloud)).toEqual(cloud);
     expect(sessionSpawnInput.SessionSpawnNewTargetedAuthoringInputV2Schema.parse(cloud)).toEqual(cloud);
-    for (const invalid of [
-      { ...freshEnvironment, savedEnvironmentId: '  ' },
-      { ...freshEnvironment, providerSessionId: exactThread.providerSessionId },
-      { ...freshEnvironment, source: undefined },
-    ]) {
-      expect(sessionSpawnInput.SessionSpawnNewActionInputV2Schema.safeParse({
-        ...cloud, configuration: { ...cloudConfiguration, providerSessionResume: invalid },
-      }).success).toBe(false);
-    }
+    expect(sessionSpawnInput.SessionSpawnNewActionInputV2Schema.safeParse({
+      ...cloud,
+      configuration: { ...cloudConfiguration, providerSessionResume: {
+        kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'old-environment-shape',
+      } },
+    }).success).toBe(false);
   });
 
-  it('admits an explicit Cloud repository and branch only in a managed directory without copying Project files', () => {
+  it('keeps explicit plugin environment data in a managed directory without copying Project files', () => {
     const schema = sessionSpawnInput.SessionSpawnNewActionInputV2Schema;
-    const selection = { kind: 'provider_session.v1', source: 'cloud',
-      repository: { repo: 'example-owner/my-repo', branch: 'feature/exact' } } as const;
-    const cloud = { ...cloudController, configuration: { ...cloudConfiguration, providerSessionResume: selection } };
+    const providerEnvironment = {
+      selection: { repository: { repo: 'example-owner/my-repo', branch: 'feature/exact' } },
+    };
+    const cloud = { ...cloudController, configuration: { ...cloudConfiguration, providerEnvironment } };
     expect(sessionSpawnInput.admitSessionSpawnNewActionInputV2(schema.parse(cloud))).toEqual(cloud);
     expect(schema.safeParse({ ...cloud, directory: input.directory }).success).toBe(false);
     expect(schema.safeParse({ ...cloud, sessionPlacement: {
       ...cloudController.sessionPlacement, projectFiles: { kind: 'copy_once' },
     } }).success).toBe(false);
-    for (const invalid of [
-      { ...selection, savedEnvironmentId: 'environment' },
-      { ...selection, providerSessionId: 'retained' },
-      { ...selection, repository: { ...selection.repository, repo: 'example-owner/..' } },
-      { ...selection, repository: { ...selection.repository, branch: 'feature/.invalid' } },
-    ]) {
-      expect(schema.safeParse({ ...cloud,
-        configuration: { ...cloudConfiguration, providerSessionResume: invalid },
-      }).success).toBe(false);
-    }
   });
 
   it('carries the default Cloud project checkout without requesting Project files', () => {
@@ -91,7 +84,7 @@ describe('SessionSpawnNewInputV2Schema', () => {
     const cloud = {
       ...cloudController,
       directory: input.directory,
-      configuration: { ...cloudConfiguration, providerSessionResume: { kind: 'provider_session.v1', source: 'cloud' } },
+      configuration: { ...cloudConfiguration, providerEnvironment: {} },
     } as const;
     expect(sessionSpawnInput.admitSessionSpawnNewActionInputV2(schema.parse(cloud))).toEqual(cloud);
     expect(SessionSpawnNewInputV2Schema.parse(cloud)).toEqual(cloud);
@@ -103,19 +96,8 @@ describe('SessionSpawnNewInputV2Schema', () => {
       ...cloud, sessionPlacement: { ...cloudController.sessionPlacement, projectFiles: { kind: 'copy_once' } },
     }).success).toBe(false);
     expect(schema.safeParse({
-      ...cloud, configuration: { ...cloudConfiguration, providerSessionResume: freshEnvironment },
+      ...cloud, configuration: { ...cloudConfiguration, providerEnvironment: freshEnvironment },
     }).success).toBe(false);
-  });
-
-  it('preserves the retained shape on a strict pre-Cloud-creation peer', () => {
-    // The configuration carrier in 95d784d17ea before saved environment selection.
-    const previousSelection = z.extend(AgentSessionProviderResumeV1Schema, {
-      source: z.optional(z.literal('cloud')),
-    });
-    const { source: _source, ...localResume } = exactThread;
-    expect(previousSelection.parse(localResume)).toEqual(localResume);
-    expect(previousSelection.parse(exactThread)).toEqual(exactThread);
-    expect(previousSelection.safeParse(freshEnvironment).success).toBe(false);
   });
 
   it('continues the exact Cloud thread only with a managed directory, no transfer and the first text', () => {
@@ -150,7 +132,7 @@ describe('SessionSpawnNewInputV2Schema', () => {
 
   it('retains the Cloud environment in a hosted draft whose first prompt is supplied separately', () => {
     const { initialInput, ...controller } = cloudController;
-    const draft = { ...controller, configuration: { ...cloudConfiguration, providerSessionResume: freshEnvironment } };
+    const draft = { ...controller, configuration: { ...cloudConfiguration, providerEnvironment: freshEnvironment } };
     expect(sessionSpawnInput.SessionServerStartSpawnDraftV1Schema.parse(draft)).toEqual(draft);
     expect(SessionSpawnNewInputV2Schema.safeParse(draft).success).toBe(false);
     expect(SessionSpawnNewInputV2Schema.parse({ ...draft, initialInput })).toEqual({ ...draft, initialInput });

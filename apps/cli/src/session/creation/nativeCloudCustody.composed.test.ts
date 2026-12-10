@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import axios from 'axios';
-import { it } from 'vitest';
+import { expect, it } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -27,7 +27,7 @@ it.each(cases)('requires the native Cloud payer to be the requester before launc
   const machineId = 'shared-controller';
   const executionTarget = { serverId, machineId };
   const settings = accountSettingsParse({ memoryUpkeepInNewBots: false });
-  const run = async (actorAccountId: string) => {
+  const run = async (actorAccountId: string, useSandboxPolicy = false) => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: actorAccountId })).toString('base64url')}.fixture`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
     const effects = { preparation: 0, readiness: 0, vendorStarts: 0 };
@@ -43,7 +43,16 @@ it.each(cases)('requires the native Cloud payer to be the requester before launc
               value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [] }) },
           } } }),
       sessionSpawnDirectTargetTransport: {
-        machineId, readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
+        machineId, readMachineMetadataSnapshot: () => ({
+          status: 'ready', metadataVersion: 1,
+          metadata: useSandboxPolicy ? { isolationPolicyV1: {
+            configuredSandboxes: {
+              local: { provisioner: { pluginId: 'fixture.sandbox', localId: 'local' }, presetId: 'fixture' },
+            },
+            workKinds: { sessions: { kind: 'sandbox', configuredSandboxId: 'local', lifecycle: 'fresh' },
+              botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } },
+          } } : {},
+        }),
         prepare: async () => {
           effects.preparation++;
           return { ok: true, directory: '/fixture/observer', directoryKind: 'managed', directoryCreationRequired: false, checkout: null };
@@ -52,7 +61,7 @@ it.each(cases)('requires the native Cloud payer to be the requester before launc
           // Substitute the target's native process boundary. The admission owner, receiving
           // catalog and Cloud descriptor resolution run with the actual Agent.
           spawn: async request => {
-            assert.equal(request.runtimeDescriptorV1?.agent.source, 'cloud');
+            expect(request.runtimeDescriptorV1?.agent).toMatchObject({ source: 'cloud', ...environment });
             effects.vendorStarts++;
             return { type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Synthetic vendor launch reached' };
           },
@@ -69,7 +78,7 @@ it.each(cases)('requires the native Cloud payer to be the requester before launc
       sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } },
       configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
         permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
-        providerSessionResume: { kind: 'provider_session.v1', source: 'cloud', ...environment } },
+        providerEnvironment: { selection: environment } },
     });
     const callerSurface = caller.kind === 'session' ? 'agent' : 'cli';
     const context: ActionExecutorContext = {
@@ -116,6 +125,11 @@ it.each(cases)('requires the native Cloud payer to be the requester before launc
       const denied = await run('requester');
       assert.deepEqual(denied, { result: { type: 'error', code: 'permission_denied', retryable: false },
         effects: { preparation: 0, readiness: 0, vendorStarts: 0 } });
+      if (agentId === 'codex') {
+        const refused = await run(custodianAccountId, true);
+        assert.deepEqual(refused, { result: { type: 'error', code: 'cloud_placement_unsupported', retryable: false },
+          effects: { preparation: 0, readiness: 0, vendorStarts: 0 } });
+      }
       const owned = await run(custodianAccountId);
       assert.deepEqual(owned.effects, { preparation: 1, readiness: 1, vendorStarts: 1 }, JSON.stringify(owned));
     } finally {

@@ -200,7 +200,7 @@ describe('reviewed native root approval origin', () => {
           model: { value: null, updatedAtMs: 0 },
           permissionIntent: { value: 'read-only', updatedAtMs: 0 },
           options: {},
-          providerSessionResume: { kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: ' saved-env ' },
+          providerEnvironment: { selection: { savedEnvironmentId: ' saved-env ' } },
         },
       } : {}),
     });

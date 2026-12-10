@@ -1010,7 +1010,7 @@ describe('session.spawn_new canonical execution', () => {
       configuration: {
         mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
         permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
-        providerSessionResume: { kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'saved-env' },
+        providerEnvironment: { selection: { savedEnvironmentId: 'saved-env' } },
       },
     }, { ...context, serverIdentityId });
 

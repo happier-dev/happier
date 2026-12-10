@@ -2480,7 +2480,7 @@ describe('daemon managed Machine Action factory', () => {
             model: { value: null, updatedAtMs: 1 },
             permissionIntent: { value: null, updatedAtMs: 1 },
             options: {},
-            providerSessionResume: { kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'env-private' } as const,
+            providerEnvironment: { selection: { savedEnvironmentId: 'env-private' } } as const,
         };
         const start = { creationKey: SessionCreationKeyV1Schema.parse('start'), directory: { kind: 'managed' as const },
             ...(sessionPlacement ? { sessionPlacement } : {}),

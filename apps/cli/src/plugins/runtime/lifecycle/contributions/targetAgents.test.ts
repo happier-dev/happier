@@ -2647,7 +2647,7 @@ describe('target Agent runtime registry', () => {
         const signal = TEST_RETIREMENT_SIGNAL;
         const factory: AgentRuntimeFactory = async () => ({
             sessions: {
-                resolveRetainedSourceDescriptor: () => ({ v: 1, agentId, agent: { source: 'cloud' } }),
+                resolveCloudSourceDescriptor: () => ({ v: 1, agentId, agent: { source: 'cloud' } }),
                 async open(request) {
                     if (request.runtimeDescriptorV1?.agent.source !== 'cloud') throw new Error('Unselected cloud factory');
                     return { runtimeDescriptorV1: request.runtimeDescriptorV1,
@@ -2672,8 +2672,8 @@ describe('target Agent runtime registry', () => {
         expect(lease.providerBinding).toBeDefined();
         expect(lease.sessionRunnerFactoryBinding).toHaveProperty('locator');
         const sessions = (await lease.createRuntime({ signal })).sessions!;
-        const descriptor = sessions.resolveRetainedSourceDescriptor?.({
-            kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'project',
+        const descriptor = sessions.resolveCloudSourceDescriptor?.({
+            kind: 'environment', selection: { savedEnvironmentId: 'project' },
         });
         expect(descriptor).toEqual({ v: 1, agentId, agent: { source: 'cloud' } });
         const services = createUnavailablePluginServices();

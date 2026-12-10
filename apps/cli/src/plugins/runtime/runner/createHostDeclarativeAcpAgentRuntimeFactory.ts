@@ -11,16 +11,15 @@ export function createHostDeclarativeAcpAgentRuntimeFactory(
         if (!options.cloudFactory) return local;
 
         const cloudSessions = (await options.cloudFactory(context)).sessions;
-        if (!cloudSessions?.resolveRetainedSourceDescriptor || typeof cloudSessions.open !== 'function') {
+        if (!cloudSessions?.resolveCloudSourceDescriptor || typeof cloudSessions.open !== 'function') {
             throw new Error('Declared Cloud Agent factory must provide Session open and descriptor resolution');
         }
         const localSessions = local.sessions!;
-        const resolveCloudDescriptor = cloudSessions.resolveRetainedSourceDescriptor.bind(cloudSessions);
+        const resolveCloudDescriptor = cloudSessions.resolveCloudSourceDescriptor.bind(cloudSessions);
         const sessions: NonNullable<typeof local.sessions> = {
             ...localSessions,
             ...(cloudSessions.cloudCredentialPurpose ? { cloudCredentialPurpose: cloudSessions.cloudCredentialPurpose } : {}),
-            resolveRetainedSourceDescriptor(selection) {
-                if (selection.source !== 'cloud') return null;
+            resolveCloudSourceDescriptor(selection) {
                 const descriptor = resolveCloudDescriptor(selection);
                 return descriptor?.agent.source === 'cloud' ? descriptor : null;
             },

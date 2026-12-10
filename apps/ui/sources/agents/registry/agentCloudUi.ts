@@ -1,6 +1,5 @@
 import type { ComponentType } from 'react';
 import type { MachineSpawnReadinessV1 } from '@happier-dev/protocol/machines/machineSpawnReadinessV1';
-import type { AgentCloudRepositoryV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import type { SessionCredentialReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
@@ -31,9 +30,11 @@ export type AgentCloudEnvironmentProps = AgentCloudControllerProps & Readonly<{
     onChange: (savedEnvironmentId: string) => void;
 }>;
 
+export type AgentCloudRepositoryDraft = Readonly<{ repo: string; branch: string }>;
+
 export type AgentCloudRepositoryProps = Readonly<{
-    value: AgentCloudRepositoryV1 | undefined;
-    onChange: (repository: AgentCloudRepositoryV1) => void;
+    value: AgentCloudRepositoryDraft | undefined;
+    onChange: (repository: AgentCloudRepositoryDraft) => void;
 }>;
 
 export type AgentCloudHeaderPresentation = Readonly<{

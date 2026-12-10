@@ -24,11 +24,13 @@ function identifier(value: unknown): value is string {
   return readNonBlankOpaqueIdentifier(value) !== null;
 }
 
-export const resolveFactoryCloudDescriptor: NonNullable<AgentSessionRuntimeFactory['resolveRetainedSourceDescriptor']> = selection => {
-  if (!('source' in selection) || selection.source !== 'cloud' || 'repository' in selection) return null;
-  if (!('providerSessionId' in selection)) {
-    if (selection.savedEnvironmentId === undefined || !readFactoryWorkspace(selection.savedEnvironmentId)) return null;
-    return { v: 1, agentId: 'droid', agent: { source: 'cloud', savedEnvironmentId: selection.savedEnvironmentId } };
+export const resolveFactoryCloudDescriptor: NonNullable<AgentSessionRuntimeFactory['resolveCloudSourceDescriptor']> = selection => {
+  if (selection.kind === 'environment') {
+    const environment = selection.selection;
+    const savedEnvironmentId = isRecord(environment) && Object.keys(environment).length === 1
+      ? environment.savedEnvironmentId : undefined;
+    if (!identifier(savedEnvironmentId) || !readFactoryWorkspace(savedEnvironmentId)) return null;
+    return { v: 1, agentId: 'droid', agent: { source: 'cloud', savedEnvironmentId } };
   }
   return identifier(selection.providerSessionId)
     ? { v: 1, agentId: 'droid', agent: { source: 'cloud', providerSessionId: selection.providerSessionId } }

@@ -1,3 +1,4 @@
+import { isRecord } from '@happier-dev/plugin-sdk';
 import type {
   AgentAcpRuntimeOptions,
   AgentExecutionRunConversationRuntimeV1,
@@ -14,6 +15,7 @@ import { KILO_ACP_COMMAND } from '../acp/command.js';
 import { AGENT_DEFINITION } from '../definition.js';
 import { kiloProviderModelControls } from '../providerBinding/models.js';
 import { openKiloCloudSession } from './cloud.js';
+import { readKiloCloudRepository } from './cloudRepository.js';
 import { readKiloCloudTaskId } from './cloudCli.js';
 import { prepareKiloConnectedAccount } from './connectedAccounts.js';
 export { kiloExternalSessionsContribution } from '../externalSessions/contribution.js';
@@ -66,12 +68,13 @@ function verifiesKiloLaunchPermission(
 
 export const createKiloAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
-    resolveRetainedSourceDescriptor(selection) {
-      if (!('source' in selection) || selection.source !== 'cloud') return null;
-      if ('repository' in selection) {
-        return { v: 1, agentId: AGENT_DEFINITION.id, agent: { source: 'cloud', repository: selection.repository } };
+    resolveCloudSourceDescriptor(selection) {
+      if (selection.kind === 'environment') {
+        const environment = selection.selection;
+        const repository = isRecord(environment) && Object.keys(environment).length === 1
+          ? readKiloCloudRepository(environment.repository) : null;
+        return repository ? { v: 1, agentId: AGENT_DEFINITION.id, agent: { source: 'cloud', repository } } : null;
       }
-      if (!('providerSessionId' in selection)) return null;
       const providerSessionId = readKiloCloudTaskId(selection.providerSessionId);
       return providerSessionId ? { v: 1, agentId: AGENT_DEFINITION.id, agent: { source: 'cloud', providerSessionId } } : null;
     },

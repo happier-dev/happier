@@ -53,13 +53,13 @@ In 0.3 development source, an Agent can keep its declarative local ACP runtime
 and add a vendor Cloud runtime. Set `runtime: { kind: 'acp', cloud: true, transport }`
 and provide `factory` and the usual `sessionRunnerFactory` locator.
 
-The Cloud factory implements `sessions.resolveRetainedSourceDescriptor` for the
-admitted Cloud selection. Its returned Agent descriptor uses `agent.source:
-'cloud'`. The host selects the Cloud factory when opening that admitted
-descriptor, including when a retained Session reopens. Other opens use the
-host's ACP factory. The Cloud leaf receives the existing Session services and
-requester context. Use the Agent's declared Connected Account purpose for
-vendor credentials.
+The Cloud factory implements `sessions.resolveCloudSourceDescriptor`. Validate
+the plugin's environment data for a fresh Session or the exact provider Session
+ID for a continuation. Return an Agent descriptor with `agent.source: 'cloud'`
+when the selection is valid. Admission stores the descriptor, and the host uses
+it to open or reopen the Cloud Session. Other opens use the host's ACP factory.
+The Cloud leaf receives the existing Session services and requester context. Use
+the Agent's declared Connected Account purpose for vendor credentials.
 
 ## Custom ACP composition
 

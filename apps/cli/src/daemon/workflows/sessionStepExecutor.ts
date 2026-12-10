@@ -1,4 +1,4 @@
-import { readAgentSessionCloudProviderSelectionV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
+import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
@@ -218,7 +218,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       throw new WorkflowSessionCompositionError('target_unavailable');
     }
     if (launch) {
-      if (readAgentSessionCloudProviderSelectionV1(launch.configuration?.providerSessionResume)) {
+      if (readAgentSessionCloudLaunchV1(launch.configuration)) {
         throw new WorkflowSessionCompositionError('cloud_placement_unsupported');
       }
       const sameHome = launch.executionTarget.serverId === deps.serverId

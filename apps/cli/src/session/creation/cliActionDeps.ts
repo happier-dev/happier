@@ -1,5 +1,5 @@
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { readAgentSessionCloudProviderSelectionV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
+import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isResolvedSessionProjectFilesV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
@@ -398,7 +398,12 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const reviewedOpinionSpawn = input.context?.externalActionExecutionAuthorization?.binding.actionId === 'discussion.second_opinion.start';
       const providerSelection = input.configuration?.providerSessionResume;
       const retainedProviderId = readRetainedProviderSessionIdV1(providerSelection);
-      const cloudSelection = readAgentSessionCloudProviderSelectionV1(providerSelection);
+      const cloudSelection = readAgentSessionCloudLaunchV1(input.configuration);
+      const cloudPlacementRefusal = { type: 'error', code: 'cloud_placement_unsupported', retryable: false } as const;
+      if (cloudSelection && (input.managedTargetPlacement
+        || (params.sessionSpawnBirthContext?.sessionPlacement ?? input.sessionPlacement)?.kind === 'in_place')) {
+        return cloudPlacementRefusal;
+      }
       const needsTargetAction = cloudSelection !== undefined && params.sessionSpawnDirectTargetTransport?.machineId !== input.executionTarget.machineId;
       if (!continuation && input.admittedInput && params.credentials
         && params.credentials.credentialProvenance !== 'api_token'
@@ -939,7 +944,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         if (cloudSelection) {
           const { resolveBackendEngineAdapterResolution } = await import('@/agent/runtime/registry/engineRegistry');
           const resolution = await resolveBackendEngineAdapterResolution(undefined, { agentTarget });
-          selectedRuntimeSource = resolution?.executionSurfaces.resolveRetainedSource?.(cloudSelection);
+          selectedRuntimeSource = resolution?.executionSurfaces.resolveCloudSource?.(cloudSelection);
           if (!selectedRuntimeSource) {
             return { ok: false as const, result: { type: 'error' as const, code: 'invalid_input' as const, retryable: false } };
           }
@@ -1136,6 +1141,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       // Resolve policy once. A retained Session may rejoin despite a later policy
       // refusal, so the fresh-only callback consumes the captured outcome.
       const isolationDecision = reviewedIsolation?.decision ?? captureSpawnIsolation(defaults.resolveIsolation);
+      if (cloudSelection && (context?.sessionCreationDefaults?.managedPresetAcquisition
+        || (isolationDecision.ok && isolationDecision.value?.choice.kind === 'sandbox'))) {
+        return cloudPlacementRefusal;
+      }
       const prepareProjectFiles = needsEnrolledSessionProjectFilesOpenV1({ placement: sessionPlacement,
         projectFiles: effectiveProjectFiles, executionTarget });
       // The captured source path belongs to its Machine. Only the target owner

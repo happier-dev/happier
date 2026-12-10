@@ -1793,7 +1793,7 @@ describe('useCreateNewSession permission seeding', () => {
 
     it.each(['local', 'cloud'] as const)('keeps %s provider configuration and the first message in the strict Action request', async source => {
         const isCloud = source === 'cloud';
-        const providerSessionResume = { kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'env/Ab+1=' } as const;
+        const providerEnvironment = { selection: { savedEnvironmentId: 'env/Ab+1=' } } as const;
         const controller = { machineId: 'm1', serverId: 'server-a' };
         const sessionPlacement = { kind: 'machine', target: controller, projectFiles: { kind: 'none' } } as const;
         const {
@@ -1849,7 +1849,7 @@ describe('useCreateNewSession permission seeding', () => {
                             permissionMode: 'default' as PermissionMode, automation: createScheduleAutomationDraft({ name: 'Cloud' }) }),
                         automation: null, directoryKind: 'managed' as const, checkoutIntent: undefined,
                         executionTarget: { kind: 'machine' as const, target: controller },
-                        sessionPlacement, providerSessionResume,
+                        sessionPlacement, providerEnvironment,
                     },
                 } : {}),
                 selectedMachine: createMachineFixture({ id: 'm1' }),
@@ -1892,9 +1892,9 @@ describe('useCreateNewSession permission seeding', () => {
         expect(captured.value).toEqual(expect.objectContaining({
             initialInput: { text: 'PROMPT' },
             configuration: expect.objectContaining({
-                providerSessionResume: isCloud ? providerSessionResume : {
-                    kind: 'provider_session.v1', providerSessionId: 'sess_old',
-                },
+                ...(isCloud ? { providerEnvironment } : {
+                    providerSessionResume: { kind: 'provider_session.v1', providerSessionId: 'sess_old' },
+                }),
             }),
         }));
         if (isCloud) expect(captured.value).toMatchObject({ directory: { kind: 'managed' }, sessionPlacement });

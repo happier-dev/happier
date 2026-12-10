@@ -64,7 +64,7 @@ describe('Factory hosted Droid Session', () => {
       occurrenceId: 'factory-fixture', correlationId: 'factory-foreign-account', surface: 'cli', signal,
       retirementSignal: signal, isOccurrenceCurrent: () => true,
     }, [{ purpose, serviceRefs: [account.service], operations: ['use'], materializationKinds: ['httpHeaders'] }]);
-    const descriptor = factory.runtime.sessions.resolveRetainedSourceDescriptor?.({ kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'computer:own-computer' });
+    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'computer:own-computer' } });
     try {
       await expect(factory.runtime.sessions.open({ kind: 'create', sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
         runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose, account }] }, {
@@ -82,7 +82,7 @@ describe('Factory hosted Droid Session', () => {
 
   it('keeps the accepted factory session and a vendor-held elicitation through requested history', async () => {
     const factory = fixture();
-    const descriptor = factory.runtime.sessions.resolveRetainedSourceDescriptor?.({ kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'environment:env-one' });
+    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' } });
     expect(descriptor).toMatchObject({ agentId: 'droid', agent: { source: 'cloud', savedEnvironmentId: 'environment:env-one' } });
     const session = await factory.runtime.sessions.open({ kind: 'create', sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
       runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose: 'factory-cloud', account }] }, factory.context);
@@ -145,8 +145,8 @@ describe('Factory hosted Droid Session', () => {
     { unlistedTools: 'ask' },
   ] as const)('refuses unenforceable Cloud configuration %j before a Factory request', async restriction => {
     const factory = fixture();
-    const descriptor = factory.runtime.sessions.resolveRetainedSourceDescriptor?.({
-      kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'environment:env-one',
+    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({
+      kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' },
     });
     const configuration = {
       mode: { value: null, updatedAtMs: 0 },
@@ -180,7 +180,7 @@ describe('Factory hosted Droid Session', () => {
   it('resumes the retained Factory ID and declines to resubmit an unacknowledged turn', async () => {
     const factory = fixture();
     const { purpose } = FACTORY_CLOUD_QUALIFIED_PURPOSE;
-    const descriptor = factory.runtime.sessions.resolveRetainedSourceDescriptor?.({ kind: 'provider_session.v1', source: 'cloud', providerSessionId: 'factory-session' });
+    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: 'factory-session' });
     expect(descriptor).toMatchObject({ agent: { source: 'cloud', providerSessionId: 'factory-session' } });
     const session = await factory.runtime.sessions.open({ kind: 'resume', sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
       providerSessionId: 'factory-session', runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose, account }] }, factory.context);

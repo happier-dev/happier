@@ -3,7 +3,7 @@ import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { SessionGoalControlFailureV1 } from '../actions/dtos/pluginActionDtoSupport.generated.js';
 import type { SkillCatalogItemV1 } from '@happier-dev/protocol/runtime/catalog/skills';
 import type { SessionRollbackEffects, SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
-import type { AgentSessionConfigurationSnapshotV1 } from '@happier-dev/protocol/runtime';
+import type { AgentSessionCloudLaunchV1 } from '@happier-dev/protocol/runtime';
 import type { QualifiedConnectedAccountPurposeV1 } from '../connectedAccounts.js';
 import type {
   AgentSessionExecutionRunRuntimeFactoryV1,
@@ -290,9 +290,9 @@ export interface AgentSessionRuntimeFactory {
   readonly transcriptIdentity?: AgentTranscriptIdentityCodec;
   /** An API-native Cloud launch uses this requester-bound purpose instead of native CLI qualification. */
   readonly cloudCredentialPurpose?: QualifiedConnectedAccountPurposeV1;
-  /** Resolve the Agent-owned runtime descriptor from the admitted Cloud selection. */
-  readonly resolveRetainedSourceDescriptor?: (
-    selection: NonNullable<AgentSessionConfigurationSnapshotV1['providerSessionResume']>,
+  /** Validate Cloud authoring and capture its Agent-owned runtime descriptor before Session birth. */
+  readonly resolveCloudSourceDescriptor?: (
+    selection: AgentSessionCloudLaunchV1,
   ) => NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']> | null;
   /** Developer Preview: selected runtime owns placement and captures its launch intent. */
   readonly resolveTerminalPresentation?: (selection: Readonly<

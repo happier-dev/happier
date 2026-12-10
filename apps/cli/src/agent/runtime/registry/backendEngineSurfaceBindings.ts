@@ -673,10 +673,10 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
     });
     const terminal = runtimeSurfaces?.terminal;
     const sessions = params.runtime.sessions;
-    const retainedSourceBinding: Pick<BackendExecutionSurfaces, 'resolveRetainedSource'> = sessions?.resolveRetainedSourceDescriptor
-        ? { resolveRetainedSource(selection) {
+    const cloudSourceBinding: Pick<BackendExecutionSurfaces, 'resolveCloudSource'> = sessions?.resolveCloudSourceDescriptor
+        ? { resolveCloudSource(selection) {
             assertCurrentNativeAgentSurfaceGeneration(params);
-            const descriptor = sessions.resolveRetainedSourceDescriptor?.(selection);
+            const descriptor = sessions.resolveCloudSourceDescriptor?.(selection);
             if (!descriptor) return null;
             return { descriptor,
                 ...(descriptor.agent.source === 'cloud' && sessions.cloudCredentialPurpose
@@ -705,7 +705,7 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
         return selected;
     };
     if (!terminal) return {
-        ...retainedSourceBinding,
+        ...cloudSourceBinding,
         resolveTerminalPresentation,
         terminalRuntime: null,
         externalSession: null,
@@ -723,7 +723,7 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
             pluginId: params.backend.pluginId,
         });
         return {
-            ...retainedSourceBinding,
+            ...cloudSourceBinding,
             resolveTerminalPresentation,
             terminalRuntime: null,
             externalSession: null,
@@ -945,7 +945,7 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
     }) satisfies TerminalRuntimeLaunch;
 
     return {
-        ...retainedSourceBinding,
+        ...cloudSourceBinding,
         resolveTerminalPresentation,
         terminalRuntime: Object.freeze({ launch }),
         externalSession: null,

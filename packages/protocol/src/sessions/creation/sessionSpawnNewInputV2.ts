@@ -1,5 +1,5 @@
 import { VoiceConversationBirthV1Schema } from '../../voice/voiceConversationBirthV1.js';
-import { readAgentSessionCloudProviderSelectionV1, usesDefaultCloudEnvironmentV1 } from '../../runtime/agentSessionConfigurationV1.js';
+import { readAgentSessionCloudLaunchV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import { ResolvedSessionProjectFilesV1Schema } from '../../machines/machineIsolationV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -186,10 +186,10 @@ type CloudSessionPlacementInput = Pick<z.infer<typeof SessionSpawnNewInputV2Base
 function refineCloudSessionPlacement(
   input: CloudSessionPlacementInput,
   context: z.core.$RefinementCtx,
+  selection = readAgentSessionCloudLaunchV1(input.configuration),
 ): void {
-  const selection = readAgentSessionCloudProviderSelectionV1(input.configuration?.providerSessionResume);
   if (!selection) return;
-  if (input.directory.kind !== 'managed' && !usesDefaultCloudEnvironmentV1(selection)) {
+  if (input.directory.kind !== 'managed' && (selection.kind !== 'environment' || selection.selection !== undefined)) {
     context.addIssue({ code: 'custom', path: ['directory'], message: 'Cloud Sessions require a managed directory' });
   }
   if (input.checkoutCreationDraft != null) {
@@ -209,12 +209,13 @@ function refineCloudSessionPlacement(
   }
 }
 
-export function refineCloudResume(
+export function refineCloudSessionSpawn(
   input: CloudSessionPlacementInput & Pick<z.infer<typeof SessionSpawnNewInputV2BaseSchema>, 'initialInput'>,
   context: z.core.$RefinementCtx,
 ): void {
-  if (!readAgentSessionCloudProviderSelectionV1(input.configuration?.providerSessionResume)) return;
-  refineCloudSessionPlacement(input, context);
+  const selection = readAgentSessionCloudLaunchV1(input.configuration);
+  if (!selection) return;
+  refineCloudSessionPlacement(input, context, selection);
   const first = input.initialInput;
   if (!first?.text?.trim() || first.attachments || first.structuredInput || first.reviewComments) {
     context.addIssue({ code: 'custom', path: ['initialInput'], message: 'Cloud Sessions require a first text message in the same Action' });
@@ -222,7 +223,7 @@ export function refineCloudResume(
 }
 
 export const SessionSpawnNewInputV2Schema: typeof SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => SessionSpawnNewInputV2BaseSchema.check(
-  z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudResume),
+  z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionSpawn),
 ));
 
 export type SessionSpawnNewInputV2 = z.infer<typeof SessionSpawnNewInputV2Schema>;
@@ -230,7 +231,7 @@ export type SessionSpawnNewInputV2 = z.infer<typeof SessionSpawnNewInputV2Schema
 /** The destination is admitted; its ordinary creation owner still selects an omitted Agent. */
 export const SessionSpawnNewTargetedAuthoringInputV2Schema = lazyZodSchema(() => z.partial(SessionSpawnNewInputV2BaseSchema, {
   agentTarget: true,
-}).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudResume)));
+}).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionSpawn)));
 export type SessionSpawnNewTargetedAuthoringInputV2 = z.infer<typeof SessionSpawnNewTargetedAuthoringInputV2Schema>;
 
 /** Action admission translates product vocabulary once into the existing creation graph. */
@@ -257,13 +258,14 @@ export const SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => z.stri
   organizationPlacement: z.optional(SessionSectionPlacementV1Schema),
 }));
 export const SessionSpawnNewActionInputV2Schema: typeof SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => SessionSpawnNewActionInputV2BaseSchema.check(
-  z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudResume),
+  z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionSpawn),
 ));
 export type SessionSpawnNewActionAuthoringInputV2 = z.infer<typeof SessionSpawnNewActionInputV2Schema>;
 
 /** Whether this authoring can use a pool before the destination Account's preference is opened. */
 export function couldUseMultiProviderPoolOnSessionSpawnV2(input: SessionSpawnNewActionAuthoringInputV2): boolean {
-  if (input.sourceContext || input.configuration?.providerSessionResume || input.multiProviderPoolId === null) return false;
+  if (input.sourceContext || input.configuration?.providerSessionResume || input.configuration?.providerEnvironment
+    || input.multiProviderPoolId === null) return false;
   if (input.multiProviderPoolId !== undefined) return true;
   const model = input.modelSelection?.ref;
   if (model && ('source' in model ? model.source !== 'native' : model.providerConnectionId !== null)) return false;
@@ -328,13 +330,13 @@ export function projectSessionSpawnNewActionInputV2(input: SessionSpawnNewInputV
 export const SessionSpawnNewActionAgentAuthoringInputV2Schema = lazyZodSchema(() => z.partial(z.omit(SessionSpawnNewActionInputV2BaseSchema, { observeSessionCommit: true, isolationOverride: true, sideChatUiRouteV1: true }), {
   executionTarget: true,
   agentTarget: true,
-}).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudResume)));
+}).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionSpawn)));
 
 /** Session Agents may inherit these choices; the start owner resolves them before creation admission. */
 export const SessionSpawnNewAgentAuthoringInputV2Schema = lazyZodSchema(() => z.partial(z.omit(SessionSpawnNewInputV2BaseSchema, { observeSessionCommit: true, isolationOverride: true, sideChatUiRouteV1: true }), {
   executionTarget: true,
   agentTarget: true,
-}).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudResume)));
+}).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionSpawn)));
 
 /**
  * Browser-safe omission of host-sealed creation facts. The daemon-only

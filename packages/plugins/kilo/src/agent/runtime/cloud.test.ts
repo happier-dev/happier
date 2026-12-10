@@ -65,9 +65,14 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
   it('preserves the native vendor credential scope refusal without accepting the input', async () => {
     const { activation, sessions, context } = await fixture();
     const repository = request.runtimeDescriptorV1.agent.repository;
-    const runtimeDescriptorV1 = sessions.resolveRetainedSourceDescriptor?.({
-      kind: 'provider_session.v1', source: 'cloud', repository,
+    const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({
+      kind: 'environment', selection: { repository },
     });
+    for (const invalid of [{ repo: 'owner/..', branch: 'main' }, { repo: 'owner/repo', branch: 'feature/.invalid' }]) {
+      expect(sessions.resolveCloudSourceDescriptor?.({
+        kind: 'environment', selection: { repository: invalid },
+      })).toBeNull();
+    }
     assert.ok(runtimeDescriptorV1, 'Expected a Kilo Cloud repository descriptor');
     expect(runtimeDescriptorV1).toEqual(request.runtimeDescriptorV1);
     const session = await sessions.open({ ...request, runtimeDescriptorV1 }, context);
@@ -134,8 +139,8 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     run.mockResolvedValueOnce(cliOutput({ ...receipt, status: 'started' }))
       .mockResolvedValueOnce(cliOutput({ ...receipt, status: 'running' }, 2))
       .mockResolvedValueOnce(cliOutput({ ...receipt, status: 'completed', assistant: { messageId: assistantId, text: 'Confirmed' } }));
-    const runtimeDescriptorV1 = sessions.resolveRetainedSourceDescriptor?.({
-      kind: 'provider_session.v1', source: 'cloud', providerSessionId: taskId,
+    const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({
+      kind: 'resume', providerSessionId: taskId,
     });
     assert.ok(runtimeDescriptorV1, 'Expected a retained Kilo Cloud task descriptor');
     expect(runtimeDescriptorV1).toEqual({ v: 1, agentId: 'kilo', agent: { source: 'cloud', providerSessionId: taskId } });
@@ -166,7 +171,7 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
 
   it('leaves a lost submit receipt in uncertain custody without running another send', async () => {
     const { activation, sessions, context, run } = await fixture();
-    const runtimeDescriptorV1 = sessions.resolveRetainedSourceDescriptor?.({ kind: 'provider_session.v1', source: 'cloud', providerSessionId: taskId });
+    const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: taskId });
     assert.ok(runtimeDescriptorV1);
     const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
     const events: AgentSessionRuntimeEvent[] = [];

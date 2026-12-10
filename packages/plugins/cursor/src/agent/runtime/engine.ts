@@ -1,3 +1,5 @@
+import { isRecord } from '@happier-dev/plugin-sdk';
+import { readNonBlankOpaqueIdentifier } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { openCursorAcpExecutionRun, openCursorAcpSession } from '../acp/connection.js';
@@ -7,10 +9,12 @@ import { buildCursorCloudDescriptor, openCursorCloudSession, readCursorCloudDesc
 export const createCursorAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
     cloudCredentialPurpose: CURSOR_CLOUD_SESSION_PURPOSE,
-    resolveRetainedSourceDescriptor(selection) {
-      if (!('source' in selection) || selection.source !== 'cloud' || 'repository' in selection) return null;
-      if (!('providerSessionId' in selection)) {
-        return selection.savedEnvironmentId ? buildCursorCloudDescriptor({ savedEnvironmentId: selection.savedEnvironmentId }) : null;
+    resolveCloudSourceDescriptor(selection) {
+      if (selection.kind === 'environment') {
+        const environment = selection.selection;
+        const savedEnvironmentId = isRecord(environment) && Object.keys(environment).length === 1
+          ? readNonBlankOpaqueIdentifier(environment.savedEnvironmentId) : null;
+        return savedEnvironmentId ? buildCursorCloudDescriptor({ savedEnvironmentId }) : null;
       }
       const providerSessionId = readCursorCloudAgentId(selection.providerSessionId);
       return providerSessionId ? buildCursorCloudDescriptor({ providerSessionId }) : null;

@@ -84,7 +84,8 @@ export {
 export { AgentSessionToolPolicyShapeV1 } from './permissionIntentV1.js';
 export {
   AgentSessionProviderResumeV1Schema,
-  readAgentSessionCloudProviderSelectionV1,
+  readAgentSessionCloudLaunchV1,
+  type AgentSessionCloudLaunchV1,
   readRetainedProviderSessionIdV1,
   AgentSessionConfigurationSnapshotV1Schema,
   AgentSessionConfigurationUpdateV1Schema,

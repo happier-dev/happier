@@ -386,10 +386,15 @@ import {
     settlePersistedMaterializedTemporaryComputerSession,
 } from '@/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession';
 import { resolveAgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
-import { AgentSessionCloudProviderSelectionV1Schema, readAgentSessionCloudProviderSelectionV1, readRetainedProviderSessionIdV1, usesDefaultCloudEnvironmentV1, type AgentCloudRepositoryV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
+import {
+    AgentSessionProviderEnvironmentV1Schema,
+    AgentSessionProviderResumeV1Schema,
+    readAgentSessionCloudLaunchV1,
+    type AgentSessionCloudLaunchV1,
+} from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
-import { resolveCloudPlacementUi, type AgentCloudControllerProps } from '@/agents/registry/agentCloudUi';
+import { resolveCloudPlacementUi, type AgentCloudControllerProps, type AgentCloudRepositoryDraft } from '@/agents/registry/agentCloudUi';
 import type { CloudWhereChoice } from '../placement/remoteWorkspacePlacementPresentation';
 import { AgentCloudReadiness } from '@/agents/registry/AgentCloudReadiness';
 import { showAgentSetupSheet } from '@/components/machines/agents/AgentSetupSheet';
@@ -1645,8 +1650,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ? resolveCloudPlacementUi(selectedBackendEntry.agentCatalogEntry) : undefined;
     const hydratedCloudSelection = React.useMemo(() => hydratedTempBackendTarget
         && resolveBackendTargetKeyV2(hydratedTempBackendTarget) === selectedBackendTargetKey
-        ? readAgentSessionCloudProviderSelectionV1(hydratedTempAuthoringDraft?.providerSessionResume)
-        : undefined, [hydratedTempAuthoringDraft?.providerSessionResume, hydratedTempBackendTarget, selectedBackendTargetKey]);
+        ? readAgentSessionCloudLaunchV1(hydratedTempAuthoringDraft)
+        : undefined, [hydratedTempAuthoringDraft?.providerEnvironment, hydratedTempAuthoringDraft?.providerSessionResume, hydratedTempBackendTarget, selectedBackendTargetKey]);
     const cloudSelected = Boolean(cloudUi && (agentOptionState?.cloudSelected === true
         || (agentOptionState?.cloudSelected === undefined && hydratedCloudSelection !== undefined)));
     const automationAvailability = resolveAutomationAuthoringAvailability({
@@ -1655,16 +1660,27 @@ export function useNewSessionScreenModel(input?: Readonly<{
     });
     const automationFeatureEnabled = automationAvailability === 'available';
     const supportsDefaultCloudEnvironment = cloudUi?.supportsDefaultEnvironment === true;
-    const cloudSelection = React.useMemo(() => {
-        if (agentOptionState?.providerSessionResume === undefined) {
-            return hydratedCloudSelection ?? (supportsDefaultCloudEnvironment
-                ? { kind: 'provider_session.v1', source: 'cloud' } as const : undefined);
+    const cloudSelection = React.useMemo<AgentSessionCloudLaunchV1 | undefined>(() => {
+        if (agentOptionState?.providerSessionResume === undefined && agentOptionState?.providerEnvironment === undefined) {
+            return hydratedCloudSelection ?? (supportsDefaultCloudEnvironment ? { kind: 'environment' } : undefined);
         }
-        const parsed = AgentSessionCloudProviderSelectionV1Schema.safeParse(agentOptionState.providerSessionResume);
-        return parsed.success ? parsed.data : undefined;
-    }, [agentOptionState?.providerSessionResume, hydratedCloudSelection, supportsDefaultCloudEnvironment]);
-    const cloudEnvironmentId = cloudSelection && 'savedEnvironmentId' in cloudSelection ? cloudSelection.savedEnvironmentId ?? '' : '';
-    const cloudRepository = cloudSelection && 'repository' in cloudSelection ? cloudSelection.repository : undefined;
+        const resume = AgentSessionProviderResumeV1Schema.safeParse(agentOptionState.providerSessionResume);
+        const environment = AgentSessionProviderEnvironmentV1Schema.safeParse(agentOptionState.providerEnvironment);
+        return readAgentSessionCloudLaunchV1({
+            providerSessionResume: resume.success ? resume.data : undefined,
+            providerEnvironment: environment.success ? environment.data : undefined,
+        });
+    }, [agentOptionState?.providerSessionResume, agentOptionState?.providerEnvironment, hydratedCloudSelection, supportsDefaultCloudEnvironment]);
+    const authoredCloudEnvironment = cloudSelection?.kind === 'environment' ? cloudSelection.selection : undefined;
+    const cloudEnvironmentId = authoredCloudEnvironment && typeof authoredCloudEnvironment === 'object'
+        && 'savedEnvironmentId' in authoredCloudEnvironment && typeof authoredCloudEnvironment.savedEnvironmentId === 'string'
+        ? authoredCloudEnvironment.savedEnvironmentId : '';
+    const repositoryDraft = authoredCloudEnvironment && typeof authoredCloudEnvironment === 'object'
+        && 'repository' in authoredCloudEnvironment ? authoredCloudEnvironment.repository : undefined;
+    const cloudRepository = repositoryDraft && typeof repositoryDraft === 'object'
+        && 'repo' in repositoryDraft && typeof repositoryDraft.repo === 'string'
+        && 'branch' in repositoryDraft && typeof repositoryDraft.branch === 'string'
+        ? { repo: repositoryDraft.repo, branch: repositoryDraft.branch } : undefined;
     const setCloudModeForTarget = React.useCallback((targetKey: string, selected: boolean) => {
         setBackendNewSessionOptionStateByTargetKey(previous => previous[targetKey]?.cloudSelected === selected ? previous : ({
             ...previous,
@@ -1674,36 +1690,43 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const selectCloudMode = React.useCallback((selected: boolean) => {
         setCloudModeForTarget(selectedBackendTargetKey, selected);
     }, [selectedBackendTargetKey, setCloudModeForTarget]);
-    const setCloudSelection = React.useCallback((draft: unknown) => {
-        const selection = AgentSessionCloudProviderSelectionV1Schema.safeParse(draft);
+    const setCloudSelection = React.useCallback((launch: AgentSessionCloudLaunchV1 | null) => {
         setBackendNewSessionOptionStateByTargetKey(previous => ({
             ...previous,
             [selectedBackendTargetKey]: {
                 ...previous[selectedBackendTargetKey],
-                providerSessionResume: selection.success ? selection.data : null,
+                providerEnvironment: launch?.kind === 'environment'
+                    ? launch.selection === undefined ? {} : { selection: launch.selection }
+                    : null,
+                providerSessionResume: launch?.kind === 'resume'
+                    ? { kind: 'provider_session.v1', source: 'cloud', providerSessionId: launch.providerSessionId }
+                    : null,
             },
         }));
     }, [selectedBackendTargetKey, setBackendNewSessionOptionStateByTargetKey]);
     const setCloudEnvironmentId = React.useCallback((savedEnvironmentId: string) => {
-        setCloudSelection({ kind: 'provider_session.v1', source: 'cloud',
-            ...(supportsDefaultCloudEnvironment && !savedEnvironmentId.trim() ? {} : { savedEnvironmentId }),
-        });
-    }, [setCloudSelection, supportsDefaultCloudEnvironment]);
-    const setCloudRepository = React.useCallback((repository: AgentCloudRepositoryV1) => {
-        setCloudSelection({ kind: 'provider_session.v1', source: 'cloud', repository });
-    }, [setCloudSelection]);
-    // CG-007: a Cloud thread resumes by its original vendor id, the retained arm of the same Cloud selection (no saved
-    // environment beside it). Clearing it hands the selection back to the environment field's owner.
-    const cloudResumeSessionId = (cloudSelected ? readRetainedProviderSessionIdV1(cloudSelection) : undefined) ?? '';
-    const setCloudResumeSessionId = React.useCallback((next: React.SetStateAction<string>) => {
-        const value = typeof next === 'function' ? next(cloudResumeSessionId) : next;
-        if (readNonBlankOpaqueIdentifier(value) === null) {
-            setCloudEnvironmentId('');
+        if (readNonBlankOpaqueIdentifier(savedEnvironmentId) === null) {
+            setCloudSelection(supportsDefaultCloudEnvironment ? { kind: 'environment' } : null);
             return;
         }
-        setCloudSelection({ kind: 'provider_session.v1', source: 'cloud', providerSessionId: value });
+        setCloudSelection({ kind: 'environment', selection: { savedEnvironmentId } });
+    }, [setCloudSelection, supportsDefaultCloudEnvironment]);
+    const setCloudRepository = React.useCallback((repository: AgentCloudRepositoryDraft) => {
+        setCloudSelection(repository.repo.trim() && repository.branch.trim()
+            ? { kind: 'environment', selection: { repository } } : null);
+    }, [setCloudSelection]);
+    // CG-007 resumes the exact vendor thread with its existing environment.
+    const cloudResumeSessionId = cloudSelected && cloudSelection?.kind === 'resume' ? cloudSelection.providerSessionId : '';
+    const setCloudResumeSessionId = React.useCallback((next: React.SetStateAction<string>) => {
+        const value = typeof next === 'function' ? next(cloudResumeSessionId) : next;
+        const parsed = AgentSessionProviderResumeV1Schema.safeParse({
+            kind: 'provider_session.v1', source: 'cloud', providerSessionId: value,
+        });
+        if (parsed.success) setCloudSelection({ kind: 'resume', providerSessionId: parsed.data.providerSessionId });
+        else setCloudEnvironmentId('');
     }, [cloudResumeSessionId, setCloudEnvironmentId, setCloudSelection]);
-    const cloudUsesCheckout = cloudSelected && supportsDefaultCloudEnvironment && usesDefaultCloudEnvironmentV1(cloudSelection);
+    const cloudUsesCheckout = cloudSelected && supportsDefaultCloudEnvironment
+        && cloudSelection?.kind === 'environment' && cloudSelection.selection === undefined;
     const cloudUsesManagedDirectory = cloudSelected && !cloudUsesCheckout;
     const launchDirectoryKind = cloudSelected ? cloudUsesCheckout ? 'path' : 'managed' : directoryKind;
     const connectedServicesAgent = React.useMemo(() => resolveNewSessionConnectedServicesAgent({
@@ -3307,7 +3330,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
     });
 
     const cloudAuthoringPlacement = React.useMemo(() => ({
-        placement: sessionPlacement, providerSessionResume: cloudSelection,
+        placement: sessionPlacement,
+        ...(cloudSelection?.kind === 'resume'
+            ? { providerSessionResume: { kind: 'provider_session.v1' as const, source: 'cloud' as const,
+                providerSessionId: cloudSelection.providerSessionId } }
+            : cloudSelection?.kind === 'environment' ? { providerEnvironment: cloudSelection.selection === undefined
+                ? {} : { selection: cloudSelection.selection } } : {}),
         ...(cloudUsesCheckout ? { checkoutPath: selectedPath } : {}),
     }), [cloudSelection, cloudUsesCheckout, selectedPath, sessionPlacement]);
     // A Bot draft's face is drawn from the draft's own seed until another is chosen; birth carries the same seed.
@@ -3542,7 +3570,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const cloudEnvironmentField = React.useMemo(() => cloudUi?.Environment
         ? <cloudUi.Environment {...cloudControllerProps} value={cloudEnvironmentId} onChange={setCloudEnvironmentId} />
         : null, [cloudControllerProps, cloudEnvironmentId, cloudUi, setCloudEnvironmentId]);
-    const cloudRepositoryField = React.useMemo(() => cloudUi?.Repository && !(cloudSelection && 'providerSessionId' in cloudSelection)
+    const cloudRepositoryField = React.useMemo(() => cloudUi?.Repository && cloudSelection?.kind !== 'resume'
         ? <cloudUi.Repository key={selectedBackendTargetKey} value={cloudRepository} onChange={setCloudRepository} />
         : null, [cloudRepository, cloudSelection, cloudUi, selectedBackendTargetKey, setCloudRepository]);
     const cloudWhere = React.useMemo<CloudWhereChoice | undefined>(() => cloudUi ? {

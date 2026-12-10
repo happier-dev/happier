@@ -171,7 +171,7 @@ describe('Session spawn defaults at admission', () => {
       permissionIntent: { value: null, updatedAtMs: 1 }, options: {},
     };
     const fresh = SessionSpawnNewInputV2Schema.parse({ ...request, configuration: {
-      ...configuration, providerSessionResume: { kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'env' },
+      ...configuration, providerEnvironment: { selection: { savedEnvironmentId: 'env' } },
     } });
     const retained = SessionSpawnNewInputV2Schema.parse({ ...request, configuration: {
       ...configuration, providerSessionResume: { kind: 'provider_session.v1', source: 'cloud', providerSessionId: 'thread' },

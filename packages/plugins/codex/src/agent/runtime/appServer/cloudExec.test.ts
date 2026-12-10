@@ -87,8 +87,8 @@ function createExecFixture(count = 1, gitOrigin?: string) {
     },
   } as unknown as AgentSessionRuntimeContext;
   const runtime = createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '1.0.0' }, agent: { id: 'codex' }, signal });
-  const descriptor = runtime.sessions.resolveRetainedSourceDescriptor({ kind: 'provider_session.v1', source: 'cloud', providerSessionId: threadId })!;
-  const freshDescriptor = runtime.sessions.resolveRetainedSourceDescriptor({ kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'saved-env' })!;
+  const descriptor = runtime.sessions.resolveCloudSourceDescriptor({ kind: 'resume', providerSessionId: threadId })!;
+  const freshDescriptor = runtime.sessions.resolveCloudSourceDescriptor({ kind: 'environment', selection: { savedEnvironmentId: 'saved-env' } })!;
   const request = { sessionId: 'session', cwd: '/private-cwd', sessionDirectoryKind: 'managed', runtimeDescriptorV1: descriptor } as const;
   return {
     children, spawn, run, resolve, runtime, request, context, freshDescriptor,
@@ -109,8 +109,8 @@ describe('Codex Cloud Session Exec boundary', () => {
     'https://fixture@github.com:443/hapier-qa/cloud-fixture.git?fixture=1',
   ])('starts through the default GitHub project environment for %s', async origin => {
     const fixture = createExecFixture(2, origin);
-    const runtimeDescriptorV1 = fixture.runtime.sessions.resolveRetainedSourceDescriptor({
-      kind: 'provider_session.v1', source: 'cloud',
+    const runtimeDescriptorV1 = fixture.runtime.sessions.resolveCloudSourceDescriptor({
+      kind: 'environment',
     });
     expect(runtimeDescriptorV1).not.toBeNull();
     const { session } = await fixture.open({
@@ -141,8 +141,8 @@ describe('Codex Cloud Session Exec boundary', () => {
     'https://github.com/a/../b/c', 'https://github.com/a/r%65po', 'ssh://git@ssh.github.com:8443/a/b'])(
     'refuses a default Cloud environment without a qualifying origin (%s)', async origin => {
       const fixture = createExecFixture(1, origin);
-      const runtimeDescriptorV1 = fixture.runtime.sessions.resolveRetainedSourceDescriptor({
-        kind: 'provider_session.v1', source: 'cloud',
+      const runtimeDescriptorV1 = fixture.runtime.sessions.resolveCloudSourceDescriptor({
+        kind: 'environment',
       });
       expect(runtimeDescriptorV1).not.toBeNull();
       await expect(fixture.open({
@@ -360,8 +360,8 @@ describe('Codex Cloud Session Exec boundary', () => {
       ...fixture.request,
       kind: 'resume',
       providerSessionId: threadId,
-      runtimeDescriptorV1: fixture.runtime.sessions.resolveRetainedSourceDescriptor({
-        kind: 'provider_session.v1', source: 'cloud', providerSessionId: otherThreadId,
+      runtimeDescriptorV1: fixture.runtime.sessions.resolveCloudSourceDescriptor({
+        kind: 'resume', providerSessionId: otherThreadId,
       })!,
     })).rejects.toMatchObject({ code: 'agent_startup_transport_failed' });
     expect(fixture.resolve).not.toHaveBeenCalled();

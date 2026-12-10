@@ -14,8 +14,9 @@ import type {
 import {
   createExecutionRunHostBackendFromConversationRuntime,
   resolveProviderAttachStartingMode,
+  readNonBlankOpaqueIdentifier,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
 
 import { buildCodexNativeAcpRuntimeOptions } from '../acp/backend.js';
 import { resolveCanonicalCodexBackendModeFromCompatInput } from '../lifecycle/backendMode.js';
@@ -172,13 +173,17 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
   return {
     sessions: {
       ...controls,
-      resolveRetainedSourceDescriptor(selection) {
-        if (!('source' in selection) || selection.source !== 'cloud' || 'repository' in selection) return null;
-        if (!('providerSessionId' in selection)) {
-          return buildCodexAgentRuntimeDescriptorV1({
-            backendMode: 'appServer', appServerTransport: 'cloud',
-            ...(selection.savedEnvironmentId === undefined ? {} : { savedEnvironmentId: selection.savedEnvironmentId }),
-          });
+      resolveCloudSourceDescriptor(selection) {
+        if (selection.kind === 'environment') {
+          if (selection.selection === undefined) {
+            return buildCodexAgentRuntimeDescriptorV1({ backendMode: 'appServer', appServerTransport: 'cloud' });
+          }
+          const environment = selection.selection;
+          const savedEnvironmentId = isRecord(environment) && Object.keys(environment).length === 1
+            ? readNonBlankOpaqueIdentifier(environment.savedEnvironmentId) : null;
+          return savedEnvironmentId ? buildCodexAgentRuntimeDescriptorV1({
+            backendMode: 'appServer', appServerTransport: 'cloud', savedEnvironmentId,
+          }) : null;
         }
         const providerSessionId = readCodexCloudThreadId(selection.providerSessionId);
         return providerSessionId ? buildCodexAgentRuntimeDescriptorV1({

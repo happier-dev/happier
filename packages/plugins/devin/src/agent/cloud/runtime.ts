@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { isPluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { isPluginError, isRecord, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     createCloudTurnRuntime,
@@ -50,10 +50,10 @@ function readSessionState(session: RestSession) {
 export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
     sessions: {
         cloudCredentialPurpose: DEVIN_CLOUD_CREDENTIAL_PURPOSE,
-        resolveRetainedSourceDescriptor(selection) {
-            if (!('source' in selection) || selection.source !== 'cloud' || 'repository' in selection) return null;
-            if (!('savedEnvironmentId' in selection)) return null;
-            const environment = readDevinCloudEnvironment(selection.savedEnvironmentId);
+        resolveCloudSourceDescriptor(selection) {
+            if (selection.kind !== 'environment' || !isRecord(selection.selection)
+                || Object.keys(selection.selection).length !== 1) return null;
+            const environment = readDevinCloudEnvironment(selection.selection.savedEnvironmentId);
             return environment ? buildDevinCloudDescriptor(environment) : null;
         },
         async resolveTerminalPresentation(selection) {

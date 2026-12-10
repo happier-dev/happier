@@ -85,7 +85,7 @@ async function openDroid<Request extends AgentSessionOpenRequest | AgentExecutio
 
 export const createDroidAgentRuntime: AgentRuntimeFactory = () => ({ surfaces: { terminal: DROID_TERMINAL_CONTRIBUTION }, sessions: {
   cloudCredentialPurpose: FACTORY_CLOUD_QUALIFIED_PURPOSE,
-  resolveRetainedSourceDescriptor: resolveFactoryCloudDescriptor,
+  resolveCloudSourceDescriptor: resolveFactoryCloudDescriptor,
   open(request, context) {
     if (request.runtimeDescriptorV1?.agent.source === 'cloud') return openFactoryCloudSession(request, context, request.runtimeDescriptorV1);
     return openDroid(request, context, prepared => context.protocols.acp.open(prepared.request, prepared.options));

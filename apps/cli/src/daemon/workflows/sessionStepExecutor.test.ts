@@ -4023,7 +4023,7 @@ describe('workflow Session step executor', () => {
       configuration: {
         mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
         permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
-        providerSessionResume: { kind: 'provider_session.v1', source: 'cloud', savedEnvironmentId: 'test-environment' },
+        providerEnvironment: { selection: { savedEnvironmentId: 'test-environment' } },
       },
       directory: { kind: 'managed' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
