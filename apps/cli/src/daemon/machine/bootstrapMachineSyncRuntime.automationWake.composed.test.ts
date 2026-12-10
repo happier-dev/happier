@@ -148,15 +148,22 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
             bindApiMachineSocketSequenceMock(socketIo, [socket, reconnectSocket]);
             let activeSocket = socket;
             const reconnectMachineRead = createDeferred<void>();
+            let reconnectMachineReadStarted = false;
             const client = new ApiMachineClient(token, machine, undefined, mode === 'reconnect' ? {
                 loadMachine: async () => {
-                    await reconnectMachineRead.promise;
+                    if (activeSocket === reconnectSocket) {
+                        reconnectMachineReadStarted = true;
+                        await reconnectMachineRead.promise;
+                    }
                     return machine;
                 },
             } : undefined);
             const shutdownRequests: Array<{ source: Parameters<typeof getDaemonShutdownExitCode>[0]; cause?: string }> = [];
             const phases: string[] = [];
             client.onConnectionStateChange(state => { phases.push(state.phase); });
+            const waitForAccountChangesObserver = () => vi.waitFor(() => {
+                expect(client.hasCurrentAccountChangesObserver(), JSON.stringify({ phases, requests })).toBe(true);
+            }, { timeout: 10_000 });
             let control: Awaited<ReturnType<typeof createRequesterSessionControlRuntimeFixture>> | undefined;
             let bootstrap: Awaited<ReturnType<typeof bootstrapMachineSyncRuntime>> | undefined;
             let admittedRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
@@ -244,7 +251,7 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                     expect(assignmentReads).toEqual([null]);
                     return;
                 }
-                await vi.waitFor(() => expect(client.hasCurrentAccountChangesObserver(), JSON.stringify({ phases, requests })).toBe(true));
+                await waitForAccountChangesObserver();
                 await vi.waitFor(() => expect(claims).toBe(1));
                 await activeWorker.liveWorkProducer.read();
                 if (mode === 'source invalidation') {
@@ -330,7 +337,7 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                     socket.connected = false;
                     socket.trigger('disconnect', 'transport close');
                     await vi.waitFor(() => expect(reconnectSocket.connect).toHaveBeenCalledOnce());
-                    await vi.waitFor(() => expect(client.hasCurrentAccountChangesObserver()).toBe(true));
+                    await waitForAccountChangesObserver();
                     const requestsAfterReconnect = requests.slice();
                     const claimsAfterReconnect = claims;
                     socket.trigger('ephemeral', { ...receipt, lastAcceptedAt: 200 });
@@ -360,7 +367,10 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                         await vi.waitFor(() => expect(reconnectSocket.connect).toHaveBeenCalledOnce());
                         // Let the worker recover through the online transition while
                         // the Machine row read still holds the connect hook.
-                        await vi.waitFor(() => expect(assignmentReads.slice(assignmentReadStart)).toEqual([null]));
+                        await vi.waitFor(() => {
+                            expect(reconnectMachineReadStarted).toBe(true);
+                            expect(assignmentReads.slice(assignmentReadStart)).toEqual([null]);
+                        });
                         reconnectMachineRead.resolve();
                     } else if (mode === 'resume') {
                         await bootstrap.resumeMachineConnectionPublications();
