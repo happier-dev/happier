@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { findAllHostTestInstances, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -19,6 +21,7 @@ import type { WorkspaceNavigationContextValue } from '@/components/appShell/work
 import { hrefForDestinationRef, resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { ModalProvider } from '@/modal/ModalProvider';
 import { installWorkflowActionHttpBoundary } from '@/dev/testkit/fixtures/workflowActionHttpBoundary';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createWorkflowRunRecentSummaryFixture as recent } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -1243,7 +1246,7 @@ describe('workflow library page anatomy', () => {
         // The rows' own Library section is the only one: no second titled placeholder section above it.
         expect(screen.findHostByTestId('workflows-home:collection:skeleton-row')).toBeNull();
     });
-    it('offers removal for a named Cloud Data View schedule in the Library', async () => {
+    it('presents the private Account View title, available fallback, and previous Cloud schedule names in the Library', async () => {
         const { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionListResponseSchema } =
             await import('@happier-dev/protocol/automations/automationApiV3');
         const detail = AutomationDefinitionDetailSchema.parse({
@@ -1258,12 +1261,20 @@ describe('workflow library page anatomy', () => {
         const { triggers, ...listItem } = detail;
         const list = AutomationDefinitionListResponseSchema.parse({ automations: [{ ...listItem,
             triggers: triggers.map(({ triggerDefinitionEnvelope: _privateEnvelope, ...trigger }) => trigger) }], nextCursor: null });
+        const viewArtifactId = 'checkout-view-artifact';
+        const linked = { id: 'checkout-cloud-schedule', name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, hostedDataViewArtifactId: viewArtifactId };
+        const unavailable = { ...linked, id: 'locked-cloud-schedule', hostedDataViewArtifactId: 'unavailable-view-artifact' };
+        const title = 'Checkout conversion';
+        httpBoundary!.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: viewArtifactId, title,
+            header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title }, isDecrypted: true,
+            headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'account-a'));
         automationDefinitionResponse = async (url, init) => {
             if (url.pathname === '/v3/automations/query' && init?.method === 'POST') {
                 const query = AutomationDefinitionDetailsRequestSchema.parse(JSON.parse(String(init.body)));
-                return Response.json({ automations: query.scope === 'account_saved' ? [] : [detail], nextCursor: null });
+                return Response.json({ automations: query.scope === 'account_saved' ? [] : [detail, { ...detail, ...linked }, { ...detail, ...unavailable }], nextCursor: null });
             }
-            return url.pathname === '/v3/automations' ? Response.json(list) : undefined;
+            return url.pathname === '/v3/automations' ? Response.json({ ...list,
+                automations: [...list.automations, { ...list.automations[0], ...linked }, { ...list.automations[0], ...unavailable }] }) : undefined;
         };
         execute.mockImplementation(async (actionId: string) => {
             if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
@@ -1276,6 +1287,8 @@ describe('workflow library page anatomy', () => {
         const row = () => screen.findAll(node => node.props.testID === testID && Array.isArray(node.props.secondaryActions))[0];
         await vi.waitFor(() => expect(row()).toBeDefined());
         expect(screen.getTextContent()).toContain('Revenue by day');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(title));
+        expect(screen.getTextContent()).toContain('workflows.triggers.hosted.view');
         expect(row()?.props.secondaryActions).toMatchObject([{ id: 'remove', destructive: true }]);
         expect(screen.getTextContent()).toContain('setupOnboarding.relayCloudTitle');
         expect(screen.getTextContent()).toContain('UTC');

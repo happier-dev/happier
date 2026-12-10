@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
-import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import { databaseActionLocalIdV1, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
@@ -42,8 +42,13 @@ export async function createRegisteredWorkbenchFixture(
     for (const ref of refs) {
         await queryRows.put({ rowId: ref.rowId, body: {
             ...ref, queryId: 'orders', label: 'Recent orders', connectionRef,
-            sql: 'SELECT ? AS status, id AS "Order" FROM orders ORDER BY id',
-            parameters: [{ name: 'status', defaultValue: { type: 'text', value: 'all' } }],
+            sql: `SELECT ? AS status, id AS "Order" FROM orders
+                  WHERE CAST(substr(id, 3) AS INTEGER) BETWEEN ? AND ? ORDER BY id`,
+            parameters: [
+                { name: 'status', defaultValue: { type: 'text', value: 'all' } },
+                { name: 'from', defaultValue: { type: 'integer', value: '1' } },
+                { name: 'to', defaultValue: { type: 'integer', value: '4096' } },
+            ],
             visibility: 'private',
         }, events: [] }, { expectedRevision: 'absent' });
     }
@@ -98,8 +103,8 @@ export async function createRegisteredWorkbenchFixture(
     const storage = createMemoryDaemonStorageFixture().storage;
     const unsupported = async (): Promise<never> => { throw new Error('Unexpected Saved Secret operation'); };
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
-    const invoke = (localId: string, input: JsonValue, accountId: string, sessionId?: string) => kit.invokeAction(localId, input, {
-        requesterAccount: { accountId }, chosenMachine, authority: 'present_user',
+    const invocation = (accountId: string, sessionId?: string) => ({
+        requesterAccount: { accountId }, chosenMachine, authority: 'present_user' as const,
         agentCaller: sessionId !== undefined,
         ...(sessionId ? { sessionId, surface: 'agent' as const } : {}),
         services: { storage: { ...storage, account: accountStorage(accountId) }, secrets: {
@@ -107,8 +112,13 @@ export async function createRegisteredWorkbenchFixture(
             saveShared: unsupported, status: unsupported, get: unsupported, set: unsupported, delete: unsupported,
         } },
     });
+    const invoke = (localId: string, input: JsonValue, accountId: string, sessionId?: string) =>
+        kit.invokeAction(localId, input, invocation(accountId, sessionId));
     return {
         readSecretsFor,
+        observeDefinition(input: JsonValue, invalidate: PluginActionReadInvalidation, accountId: string, sessionId?: string) {
+            return kit.observeAction(definitionRead.localId, input, invalidate, invocation(accountId, sessionId));
+        },
         async invoke(ref: PluginContributionRef, input: JsonValue, accountId: string, sessionId?: string) {
             if (ref.pluginId !== plugin.manifest.id || (ref.localId !== definitionRead.localId && ref.localId !== run)) {
                 throw new Error(`Unexpected source Action ${ref.pluginId}/${ref.localId}`);

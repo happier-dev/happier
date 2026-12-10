@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
-import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
+import { parseQualifiedPluginActionId, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import {
+    TELEMETRY_ANALYTICS_SCHEMAS_V1, TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+    type DatabaseStatementResultV1,
+} from '@happier-dev/plugin-sdk/database';
+import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
+import { plugin } from './manifest.js';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from './viewArtifact.js';
 import { projectAnalyticsViewSeries } from './viewSeries.js';
 import { analyticsViewDocumentResource } from './viewWidget.js';
 
@@ -9,6 +17,67 @@ const queryRef = { ownerAccountId: 'data-owner', rowId: 'hourly-orders-v1', revi
 const mapping = { periodColumn: 'bucket', measureColumn: 'orders', granularity: 'hour' } as const;
 
 describe('analytics-views performance cost contracts', () => {
+    it.each(['trend', 'breakdown'] as const)('projects a collector %s without rereading unconsumed result fields', async operation => {
+        const machineId = 'collector-machine';
+        const input = { serverId: 'home', environmentId: 'prod', since: 0, until: HOUR_MS };
+        const query = operation === 'trend'
+            ? { operation, input: { ...input, bucketMs: HOUR_MS } }
+            : { operation, input: { ...input, dimension: { kind: 'service' }, limit: 10 } };
+        const actionRef = parseQualifiedPluginActionId(operation === 'trend'
+            ? TELEMETRY_EVENTS_TREND_ACTION_ID_V1 : TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1);
+        const artifactId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
+        let unusedFieldReads = 0;
+        function trackUnusedMeasure<Row extends { uniqueActors: number | null }>(row: Row): Row {
+            return new Proxy(row, { getOwnPropertyDescriptor(target, key) {
+                if (key === 'uniqueActors') unusedFieldReads += 1;
+                return Reflect.getOwnPropertyDescriptor(target, key);
+            } });
+        }
+        const execute = async (action: unknown, operand: unknown, options?: { machineId?: string }) => {
+            if (action === 'artifact.get') return ArtifactActionOutputSchemasV1['artifact.get'].parse({ artifact: {
+                artifactId, ownerAccountId: 'viewer', access: 'owner', publicAudience: 'none',
+                revision: { headerVersion: 1, bodyVersion: 1 },
+                header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'Events' },
+                body: JSON.stringify({ v: 1, source: { kind: 'product-analytics', collectorMachineId: machineId, query },
+                    presentation: { kind: 'chart', measure: 'events' } }),
+                seq: 1, createdAt: 1, updatedAt: 1,
+            } });
+            expect(action).toEqual(actionRef);
+            expect(operand).toEqual(query.input);
+            expect(options?.machineId).toBe(machineId);
+            // The collector validates the result before the Actions service settles it for Analytics Views.
+            if (operation === 'trend') {
+                const result = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse({
+                    totalEvents: 10, uniqueActors: 8, buckets: [{ at: 0, events: 10, uniqueActors: 8 }],
+                });
+                return { ...result, buckets: result.buckets.map(trackUnusedMeasure) };
+            }
+            const result = TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.result.parse({
+                rows: [{ key: 'api', events: 10, uniqueActors: 8 }], hasMore: false,
+            });
+            return { ...result, rows: result.rows.map(trackUnusedMeasure) };
+        };
+        const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+        try {
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId }, {
+                requesterAccount: { accountId: 'viewer' },
+                services: { actions: {
+                    execute: execute as ActionsService['execute'], observe: unavailable,
+                    executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
+                    executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
+                } },
+            })).resolves.toMatchObject({ chart: {
+                style: operation === 'trend' ? 'line' : 'bar',
+                rows: [{ key: operation === 'trend' ? new Date(0).toISOString() : 'api', value: 10, partial: false }],
+                hasMore: false,
+            } });
+            expect(unusedFieldReads).toBe(0);
+        } finally {
+            await kit.dispose();
+        }
+    });
+
     it('rereads a pinned widget once when its saved View changes', async () => {
         let title = 'Orders';
         let publish = (_artifactId: string) => {};

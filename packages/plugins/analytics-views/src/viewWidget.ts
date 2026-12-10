@@ -10,7 +10,7 @@ import {
     type PluginUiDeclarativeNodeV2,
 } from '@happier-dev/plugin-sdk/ui';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
-import { AnalyticsViewReadInputV1Schema } from './viewActions.js';
+import { AnalyticsViewWidgetInputV1Schema } from './viewActions.js';
 import { productAnalyticsChartNodes } from './viewProductAnalytics.js';
 
 const columnKey = (index: number) => `c${index}`;
@@ -35,7 +35,7 @@ function displayCell(cell: DatabaseCellV1): string {
 
 const runtime: PluginDynamicResourceRuntime = {
     async read({ context, readAction: read, signal }) {
-        const input = AnalyticsViewReadInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
+        const input = AnalyticsViewWidgetInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
         const outcome = await read(readAction, { ...input, includeTrust: true }, { signal });
         if (!outcome.ok) {
             throw new PluginError({
@@ -131,7 +131,7 @@ const runtime: PluginDynamicResourceRuntime = {
         return JSON.stringify(definePluginDeclarativeDocumentV1(document));
     },
     observe(invalidate, { context, observeAction, signal }) {
-        const input = AnalyticsViewReadInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
+        const input = AnalyticsViewWidgetInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
         return observeAction(readAction, { ...input, includeTrust: true }, invalidate, { signal });
     },
 };

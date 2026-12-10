@@ -1,4 +1,6 @@
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { WORKFLOW_TRIGGER_SET_STORAGE_NAME } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -43,7 +45,15 @@ export function isWorkflowLibraryTriggerSetOff(set: WorkflowTriggerSetV1): boole
     return !set.enabled || (set.triggers.length > 0 && set.triggers.every(trigger => !trigger.enabled));
 }
 
-export function describeAccountWorkflowLibraryRecord(set: WorkflowTriggerSetV1) {
+function readStoredHostedViewTitle(name: string | undefined) {
+    return name === AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 || name === WORKFLOW_TRIGGER_SET_STORAGE_NAME ? undefined : name;
+}
+
+export function readHostedViewTitleArtifactId(set: WorkflowTriggerSetV1) {
+    return readStoredHostedViewTitle(set.name) === undefined ? set.hostedDataViewArtifactId : undefined;
+}
+
+export function describeAccountWorkflowLibraryRecord(set: WorkflowTriggerSetV1, hostedViewTitles?: ReadonlyMap<string, string>) {
     const sourceGone = isWorkflowTriggerSourceGone(set);
     const inline = set.target?.kind === 'inline' ? set.target.definition.blocks : null;
     const standaloneAction = inline?.length === 1 && inline[0]?.kind === 'action' ? inline[0] : undefined;
@@ -57,7 +67,11 @@ export function describeAccountWorkflowLibraryRecord(set: WorkflowTriggerSetV1) 
     // Automatic deployment observers can store their Environment identity as the name.
     const named = set.name === set.automationId || set.name === set.observationOnly?.deploymentEnvironment?.environmentId
         ? undefined : set.name;
+    const hostedViewArtifactId = set.hostedDataViewArtifactId;
     const name = sourceGone ? t('workflows.triggers.row.workflowUnavailable')
+        : cloudSchedule ? readStoredHostedViewTitle(named)
+            ?? (hostedViewArtifactId === undefined ? undefined : hostedViewTitles?.get(hostedViewArtifactId))
+            ?? t('workflows.triggers.hosted.view')
         : named ?? describeLegacyTriggerSet(set)?.title
             ?? (standaloneAction ? workflowBlockReferenceLabel(standaloneAction)
                 : set.observationOnly ? summary : describeTriggerTarget(set.target, () => null));
@@ -70,6 +84,7 @@ export function projectWorkflowLibraryRecords(input: Readonly<{
     accountTriggers: readonly WorkflowTriggerSetV1[];
     summaries: ReadonlyMap<string, WorkflowLibraryRunSummary> | null;
     automationSummaries: ReadonlyMap<string, WorkflowAutomationRunSummary> | null;
+    hostedViewTitles?: ReadonlyMap<string, string>;
     savedLibraryIncomplete?: boolean;
     inventoryPending?: boolean;
     previous?: readonly WorkflowLibraryRecordRow[];
@@ -118,7 +133,7 @@ export function projectWorkflowLibraryRecords(input: Readonly<{
         if (definitionRef !== null && (representedDefinitions.has(definitionRef)
             || (input.savedLibraryIncomplete && !isWorkflowTriggerSourceGone(set)))) return [];
         const lastRunSummary = input.automationSummaries?.get(set.automationId);
-        const { name, sourceGone, triggerSummary } = describeAccountWorkflowLibraryRecord(set);
+        const { name, sourceGone, triggerSummary } = describeAccountWorkflowLibraryRecord(set, input.hostedViewTitles);
         // Nothing of a gone source is editable, so its row is one press: remove the retained set.
         const triggerOpenTargets = (set.triggers.length && !sourceGone ? set.triggers.map(trigger => trigger.id) : [null]).map(triggerId => ({
             kind: 'accountTrigger' as const, automationId: set.automationId, triggerId,

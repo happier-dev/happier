@@ -226,7 +226,10 @@ function definitionCommon(
     lifecycleStatuses: ReadonlyMap<string, AutomationSessionLifecycleTriggerStatus>,
     includeDefinitions: boolean,
     parsedTemplate: ParsedAutomationProjectionTemplate,
-    includeObservationDisplayCarrier = false,
+    options: Readonly<{
+        includeObservationDisplayCarrier?: boolean;
+        hostedViewArtifactIds?: ReadonlyMap<string, string>;
+    }>,
 ) {
     const observationOnly = parsedTemplate.kind === "observationOnly" ? parsedTemplate.definition : null;
     const deploymentEnvironment = observationOnly?.deploymentEnvironment
@@ -238,8 +241,10 @@ function definitionCommon(
     }
     if (observationOnly && (item.targetType !== null || observationOnly.templateVersion !== item.templateVersion
         || item.assignments.length > 0)) throw new AutomationStoredContentReadError("contentInvalid");
+    const hostedDataViewArtifactId = item.cloudDataViewId === null ? undefined : options.hostedViewArtifactIds?.get(item.cloudDataViewId);
     return {
         ...(observationOnly ? { observationOnly } : {}),
+        ...(hostedDataViewArtifactId === undefined ? {} : { hostedDataViewArtifactId }),
         id: item.id, name: item.name, description: item.description, enabled: item.enabled,
         ...(item.priority != null ? { priority: 'high' } : {}),
         ...(item.maxConcurrentRuns != null ? { maxConcurrentRuns: item.maxConcurrentRuns } : {}),
@@ -262,7 +267,7 @@ function definitionCommon(
             statuses,
             lifecycleStatuses,
             includeDefinitions,
-            includeObservationDisplayCarrier && observationOnly !== null,
+            options.includeObservationDisplayCarrier === true && observationOnly !== null,
         )),
     };
 }
@@ -338,6 +343,7 @@ export function toAutomationDefinitionListItemApiDto(
     statuses: ReadonlyMap<string, AutomationEventStatusProjection> = new Map(),
     lifecycleStatuses: ReadonlyMap<string, AutomationSessionLifecycleTriggerStatus> = new Map(),
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1,
+    hostedViewArtifactIds?: ReadonlyMap<string, string>,
 ) {
     const parsedTemplate = parseAutomationProjectionTemplateOnce(item.templateCiphertext);
     const carrier = accountCurrentness === undefined
@@ -351,7 +357,7 @@ export function toAutomationDefinitionListItemApiDto(
             lifecycleStatuses,
             false,
             parsedTemplate,
-            carrier.includeObservationDisplayCarrier,
+            { includeObservationDisplayCarrier: carrier.includeObservationDisplayCarrier, hostedViewArtifactIds },
         ),
         ...(carrier.executionRecipe === undefined ? {} : { executionRecipe: carrier.executionRecipe }),
     });
@@ -363,12 +369,13 @@ export function toAutomationDefinitionDetailApiDto(
     lastRunAt: number | null,
     statuses: ReadonlyMap<string, AutomationEventStatusProjection> = new Map(),
     lifecycleStatuses: ReadonlyMap<string, AutomationSessionLifecycleTriggerStatus> = new Map(),
+    hostedViewArtifactIds?: ReadonlyMap<string, string>,
 ) {
     assertPrivateTriggerDefinitionEnvelopes(item, accountCurrentness);
     const parsedTemplate = parseAutomationProjectionTemplateOnce(item.templateCiphertext);
     if (parsedTemplate.kind === "observationOnly") {
         return AutomationDefinitionDetailSchema.parse(
-            definitionCommon(item, lastRunAt, statuses, lifecycleStatuses, true, parsedTemplate),
+            definitionCommon(item, lastRunAt, statuses, lifecycleStatuses, true, parsedTemplate, { hostedViewArtifactIds }),
         );
     }
     let content: Readonly<{ executionRecipe: unknown }> | Readonly<{ templateCiphertext: string }>;
@@ -385,7 +392,7 @@ export function toAutomationDefinitionDetailApiDto(
         assertWorkflowEnvelopeOuterMode(parsedTemplate.recipe.workflow, accountCurrentness.mode);
         content = { executionRecipe: parsedTemplate.recipe };
         return AutomationDefinitionDetailSchema.parse({
-            ...definitionCommon(item, lastRunAt, statuses, lifecycleStatuses, true, parsedTemplate),
+            ...definitionCommon(item, lastRunAt, statuses, lifecycleStatuses, true, parsedTemplate, { hostedViewArtifactIds }),
             ...content,
         });
     } else {
@@ -404,7 +411,7 @@ export function toAutomationDefinitionDetailApiDto(
         content = { templateCiphertext: item.templateCiphertext };
     }
     return AutomationDefinitionDetailSchema.parse({
-        ...definitionCommon(item, lastRunAt, statuses, lifecycleStatuses, true, parsedTemplate),
+        ...definitionCommon(item, lastRunAt, statuses, lifecycleStatuses, true, parsedTemplate, { hostedViewArtifactIds }),
         ...content,
     });
 }

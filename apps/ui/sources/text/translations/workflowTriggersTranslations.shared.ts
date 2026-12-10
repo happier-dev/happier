@@ -433,6 +433,7 @@ export const en = {
         view: 'Data View',
         noViews: 'No owned Data Views yet',
         consent: ({ title }: { title: string }) => `Allow Happier Cloud to read the saved query and database login for “${title}” and run this Data View on schedule.`,
+        sourceConsent: ({ title }: { title: string }) => `Allow Happier Cloud to read the saved analytics query for “${title}” and run this Data View on schedule.`,
         cloudReadableLogin: 'Save a Cloud-readable database login for this Data View, then try again.',
     },
     editor: {

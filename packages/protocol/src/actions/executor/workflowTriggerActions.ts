@@ -27,6 +27,7 @@ import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
 import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { ActionRefusalDiagnosticV1Schema } from '../actionRefusalDiagnostic.js';
 import { resolveWorkflowRunVisibleTeamV1 } from '../../workflows/workflowRunVisibilityV1.js';
+import { deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
 import {
   WorkflowTriggerAddRequestV1Schema, WorkflowTriggerListRequestV1Schema,
   WorkflowSubjectsListRequestV1Schema, type WorkflowSubjectsListRequestV1, type WorkflowSubjectsListResultV1,
@@ -832,6 +833,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     // such a Workflow by what it runs. A 0.2 Automation or a named observation keeps its own name.
     const name = workflowTriggerDisplayNameV1({ name: row.name });
     return { automationId: row.id, ...(name === undefined ? {} : { name }), updatedAt: row.updatedAt,
+      ...(row.hostedDataViewArtifactId === undefined ? {} : { hostedDataViewArtifactId: row.hostedDataViewArtifactId }),
       ...(row.scheduleOccurrences === undefined ? {} : {
         missedSchedules: missedSchedules ?? readMissedSchedules(row, Date.now()),
       }),
@@ -1431,11 +1433,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (input.trigger.kind === 'sessionLifecycle' && input.trigger.policy.kind === 'currentTurn'
         && (!('subject' in input.trigger) || input.trigger.subject?.kind !== 'session')) refuseInput('session_trigger_current_turn_requires_session');
       if (input.observationOnly) {
-        if (scope || input.trigger.kind !== 'pluginEvent') refuse('invalid_input');
-        const automationId = deps.newId('automation');
-        const triggerId = AutomationTriggerIdSchema.parse(deps.newId('trigger'));
-        const row = await deps.automations.create({ automationId, name: input.name ?? 'Event observation',
+        if (scope) refuse('invalid_input');
+        const requestId = caller?.actionRequestId;
+        const identity = requestId ? [WORKFLOW_TRIGGER_ADD_ACTION_ID, caller?.runtimeAccountId ?? '', requestId] : null;
+        const automationId = identity ? deriveWorkflowReplacementId([...identity, 'automation']) : deps.newId('automation');
+        const triggerId = AutomationTriggerIdSchema.parse(
+          identity ? deriveWorkflowReplacementId([...identity, 'trigger']) : deps.newId('trigger'));
+        const row = await deps.automations.create({ automationId,
+          name: input.name ?? 'Event observation',
           description: null, enabled: true, observationOnly: { ...input.observationOnly, templateVersion: 1 },
+          ...(input.cloudDataView === undefined ? {} : { cloudDataView: input.cloudDataView }),
           assignments: [], triggers: [{ triggerId, trigger: input.trigger }] }, undefined, caller?.signal);
         return writeResult(row, row.triggers[0]?.id ?? triggerId, input.includeEventDefinition === true);
       }
@@ -1527,18 +1534,20 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (row.templateVersion !== input.expectedRevision) refuse('currentness_conflict', { revision: row.templateVersion });
       if (input.triggerId && !row.triggers.some((item) => item.id === input.triggerId)) refuse('content_unavailable');
       if (row.observationOnly) {
-        if (scope || Object.keys(input.patch).some(key => key !== 'enabled' && key !== 'trigger')
-          || (input.patch.trigger !== undefined && input.patch.trigger.kind !== 'pluginEvent')) refuse('invalid_input');
-        const enablingDisabledSet = input.triggerId !== undefined && input.patch.enabled === true && !row.enabled;
+        const { cloudDataView, enabled, trigger, ...otherChanges } = input.patch;
+        if (scope || Object.keys(otherChanges).length > 0
+          || (cloudDataView === undefined && trigger !== undefined && trigger.kind !== 'pluginEvent')) refuse('invalid_input');
+        const enablingDisabledSet = input.triggerId !== undefined && enabled === true && !row.enabled;
         const triggers = retainedTriggers(row).map((item, index) => item.triggerId === input.triggerId
-          ? { ...item, ...(input.patch.enabled === undefined ? {} : { enabled: input.patch.enabled }),
-              ...(input.patch.trigger === undefined ? {} : { trigger: input.patch.trigger }) }
+          ? { ...item, ...(enabled === undefined ? {} : { enabled }), ...(trigger === undefined ? {} : { trigger }) }
           : enablingDisabledSet && row.triggers[index]?.enabled ? { ...item, enabled: false } : item);
         return writeResult(await deps.automations.reconcile(row.id, { expectedTemplateVersion: row.templateVersion,
           name: row.name, description: row.description,
-          enabled: enablingDisabledSet ? true : input.triggerId === undefined ? input.patch.enabled ?? row.enabled : row.enabled,
+          enabled: enablingDisabledSet ? true : input.triggerId === undefined ? enabled ?? row.enabled : row.enabled,
+          ...(cloudDataView === undefined ? {} : { cloudDataView }),
           assignments: [], triggers, removedTriggers: [] }, row, undefined, caller?.signal), input.triggerId);
       }
+      if (input.patch.cloudDataView !== undefined) refuse('invalid_input');
       let current: Awaited<ReturnType<typeof opened>>;
       let reviewedProject: WorkflowProjectTargetV1 | undefined;
       if (input.confirmLegacyConversion) {
@@ -1549,7 +1558,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         reviewedProject = (await deps.resolveSession(sessionId, caller)).project;
         current = { target: input.patch.target, context: triggerContext(input.patch, input.patch.target, input.patch.project) };
       } else current = await opened(row, false, caller);
-      const { target: nextTarget, project: nextProject, cloudGrowth, enabled, trigger, deployment, actionApproval, managedGithubRepositoryId: registrationRepository, priority, maxActiveRuns, ...contextPatch } = input.patch;
+      const { target: nextTarget, project: nextProject, cloudDataView: _cloudDataView, cloudGrowth, enabled, trigger, deployment, actionApproval, managedGithubRepositoryId: registrationRepository, priority, maxActiveRuns, ...contextPatch } = input.patch;
       const usesInvocationPlacement = row.executionRecipe?.v === 2 && row.executionRecipe.placement === 'action_invocation';
       if (usesInvocationPlacement && !nextProject
         && (trigger && (trigger.kind !== 'action' || 'consentFor' in trigger)

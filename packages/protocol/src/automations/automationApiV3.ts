@@ -579,6 +579,8 @@ const AutomationDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   updatedAt: TIMESTAMP_SCHEMA,
   assignments: z.array(AutomationAssignmentSchema),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
+  /** Opaque Account Artifact reference for the hosted Data View, available before its first Run. */
+  hostedDataViewArtifactId: z.optional(IDENTIFIER_SCHEMA),
 }));
 
 function requireExactlyOneDefinitionContent(

@@ -16,7 +16,7 @@ import { OPAQUE_CURSOR_SCHEMA } from '../../automations/automationActionSpecsV1.
 import { AutomationEventSourceStatusV1Schema } from '../../automations/automationEventSourceStatusV1.js';
 import { AutomationHealthCheckSubjectV1Schema } from '../../automations/automationSubjectV1.js';
 import { AutomationTriggerReferenceV1Schema } from '../../automations/automationTriggerIdentity.js';
-import { AutomationCloudGrowthTargetSchema, AutomationDefinitionListRequestSchema, AutomationEnvironmentHealthCheckSelectionV1Schema, AutomationScheduleHoldV1Schema, AutomationV3RulePrioritySchema, AutomationV3RuleMaxConcurrentRunsSchema } from '../../automations/automationApiV3.js';
+import { AutomationCloudDataViewTargetSchema, AutomationCloudGrowthTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListRequestSchema, AutomationEnvironmentHealthCheckSelectionV1Schema, AutomationScheduleHoldV1Schema, AutomationV3RulePrioritySchema, AutomationV3RuleMaxConcurrentRunsSchema } from '../../automations/automationApiV3.js';
 import { AutomationRunStateV3Schema } from '../../automations/automationRunStateV3.js';
 import { WorkflowRunLastStartedSummaryV1Schema } from '../workflowProgressV1.js';
 import { AutomationSubjectV1Schema, type AutomationSubjectV1 } from '../../automations/automationSubjectV1.js';
@@ -352,6 +352,7 @@ export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
     typeof WorkflowTriggerExecutableAddRequestV1Schema,
     z.ZodMiniObject<{
         observationOnly: ReturnType<typeof z.omit<typeof AutomationObservationOnlyDefinitionV1Schema, { templateVersion: true }>>;
+        cloudDataView: z.ZodMiniOptional<typeof AutomationCloudDataViewTargetSchema>;
         includeEventDefinition: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
         name: z.ZodMiniOptional<z.ZodMiniString<string>>;
         trigger: typeof AutomationTriggerDefinitionInputSchema;
@@ -363,12 +364,14 @@ export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
   WorkflowTriggerExecutableAddRequestV1Schema,
   z.strictObject({
     observationOnly: z.omit(AutomationObservationOnlyDefinitionV1Schema, { templateVersion: true }),
+    cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
     /** Return the retained private Event definition, including when enrollment rejoins an existing source. */
     includeEventDefinition: z.optional(z.literal(true)),
     name: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
     trigger: AutomationTriggerDefinitionInputSchema,
     workflow: z.optional(z.never()), target: z.optional(z.never()), project: z.optional(z.never()),
-  }).check(z.refine(value => value.trigger.kind === 'pluginEvent', 'Observation-only definitions require an Event source')),
+  }).check(z.refine(value => value.cloudDataView !== undefined || value.trigger.kind === 'pluginEvent',
+    'Observation-only definitions require an Event source or a hosted Data View')),
 ]));
 export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   automationId: asProtocolZod(AutomationIdV1Schema),
@@ -379,6 +382,7 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
     ...workflowTriggerDispatchFields(),
     project: zMini.optional(WorkflowProjectTargetV1Schema),
     cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
+    cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
     ...zMini.partial(ContextFields).shape,
     target: zMini.optional(TriggerTargetV1Schema),
     enabled: z.optional(z.boolean()),
@@ -442,6 +446,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   scopeSessionId: zMini.ZodMiniOptional<zMini.ZodMiniNullable<ProtocolZodSchema<string, string>>>;
   health: z.ZodMiniEnum<{ available: 'available'; source_unavailable: 'source_unavailable' }>;
   observationOnly: z.ZodMiniOptional<typeof AutomationObservationOnlyDefinitionV1Schema>;
+  hostedDataViewArtifactId: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId;
   legacy: z.ZodMiniOptional<z.ZodMiniObject<{
     editable: z.ZodMiniLiteral<false>;
     reason: z.ZodMiniLiteral<'created_in_0_2'>;
@@ -485,6 +490,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   scopeSessionId: zMini.optional(zMini.nullable(asProtocolZod(SessionIdSchema))),
   health: z.enum(['available', 'source_unavailable']),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
+  hostedDataViewArtifactId: AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId,
   legacy: z.optional(z.strictObject({ editable: z.literal(false), reason: z.literal('created_in_0_2'),
     lockedReason: z.optional(z.enum(['session_key_required', 'migration_required', 'decryption_failed', 'review_required'])),
     placements: z.optional(z.array(zMini.pick(WorkflowProjectTargetV1Schema, { machineId: true, directory: true }))),

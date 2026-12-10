@@ -41586,6 +41586,9 @@ export type ActionDtoShape_b46c15e1edce1732 = [
         runId?: string;
     }
 ][0];
+export type ActionDtoShape_b46d4188ce20d433 = [
+    undefined | ActionDtoShape_cd49842d9d862a8f
+][0];
 export type ActionDtoShape_b47379e79f3fbea3 = [
     {
         segments: ActionDtoShape_56c9a5e4d13fb351[];
@@ -47438,6 +47441,12 @@ export type ActionDtoShape_cd46a874733b95d2 = [
     {
         daemon?: string | undefined;
         development?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_cd49842d9d862a8f = [
+    {
+        dataViewId: string;
+        revision: number;
     }
 ][0];
 export type ActionDtoShape_cd4d422748fd8438 = [

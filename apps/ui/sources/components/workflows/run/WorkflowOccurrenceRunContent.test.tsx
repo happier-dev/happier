@@ -274,7 +274,7 @@ async function respond(row: AutomationV3RunListItem, overrides: Partial<Automati
     return screen;
 }
 
-async function seedHostedViewOccurrence(errorCode: string) {
+async function seedHostedViewOccurrence(errorCode: string, viewKind: 'saved SQL' | 'native Analytics' = 'saved SQL') {
     const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } =
         await import('@happier-dev/protocol/storage/artifactStoredContent');
     const { deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
@@ -282,10 +282,15 @@ async function seedHostedViewOccurrence(errorCode: string) {
         await import('@happier-dev/database-protocol/v1');
     const artifactId = '11c490a5-79b2-4c64-be98-5fae7ad9e093';
     const hostedDataViewId = 'hosted-revenue';
-    const view = AnalyticsViewDefinitionInputV1Schema.parse({ title: 'Revenue by day',
+    const view = AnalyticsViewDefinitionInputV1Schema.parse(viewKind === 'saved SQL' ? { title: 'Revenue by day',
         source: { kind: 'database-query', savedQuery: SavedDatabaseQueryRefV1Schema.parse({
             ownerAccountId: 'account-a', rowId: 'query-revenue', revision: 1,
-        }) }, presentation: { kind: 'table' }, parameters: [{ type: 'text', value: 'settled' }] });
+        }) }, presentation: { kind: 'table' }, parameters: [{ type: 'text', value: 'settled' }] } : {
+        title: 'Revenue by day',
+        source: { kind: 'product-analytics', query: { operation: 'trend', input: { serverId: RUN_HOME_IDENTITY,
+            environmentId: 'analytics-environment', since: 0, until: 3_600_000, bucketMs: 3_600_000 } } },
+        presentation: { kind: 'chart', measure: 'events' },
+    });
     const { header, body } = encodeAnalyticsViewArtifact({ ...view, hostedDataViewId });
     const response = await harness.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
         id: artifactId, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, kind: deriveArtifactStoredKindV1(header),
@@ -386,14 +391,15 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requests.some(request => request.method === 'PUT' && request.path === '/v3/automations/a1')).toBe(false);
     });
 
-    it('saves the same View, grants Cloud access to the saved revision, and reconciles the existing schedule on Renew', async () => {
-        const { row, artifactId, hostedDataViewId, view } = await seedHostedViewOccurrence('hosted_worker_use_not_allowed');
+    it.each(['saved SQL', 'native Analytics'] as const)('renews a %s View with Cloud access to the saved revision and reconciles the existing schedule', async (viewKind) => {
+        const { row, artifactId, hostedDataViewId, view } = await seedHostedViewOccurrence(
+            viewKind === 'saved SQL' ? 'hosted_worker_use_not_allowed' : 'data_view_revision_invalidated', viewKind);
         const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
         const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
         const { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
         const { HAPPIER_CLOUD_TERMS_VERSION } = await import('@happier-dev/protocol/auth/hostedTermsAcceptance');
         const { PluginProjectedActionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
-        const { AnalyticsViewUpdateInputV1Schema, AnalyticsViewHostedConsentInputV1Schema } = await import('@happier-dev/database-protocol/v1');
+        const { AnalyticsViewUpdateInputV1Schema } = await import('@happier-dev/database-protocol/v1');
         const { AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
         const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
         const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
@@ -426,7 +432,7 @@ describe('canonical Run page occurrence target', () => {
                 return publication;
             },
         });
-        await harness.setActionPolicy(serverId, [ACTION_INVOKE_ACTION_ID_V1], 'ui', 'allowed');
+        await harness.setActionPolicy(serverId, [ACTION_INVOKE_ACTION_ID_V1, 'workflow.trigger.update'], 'ui', 'allowed');
         const schedule = { id: '8322b1f8-07e8-44ab-bbc1-4d284e41f72f', revision: 4, kind: 'schedule', enabled: true,
             createdAt: 1, updatedAt: 2, nextRunAt: 60_000, triggerDefinitionEnvelope: null,
             schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } };
@@ -437,7 +443,8 @@ describe('canonical Run page occurrence target', () => {
         harness.answer(serverId, `GET ${definitionPath}`, { body: definition });
         harness.answer(serverId, `PUT ${definitionPath}`, { select: input => {
             effects.push({ reconciliation: input });
-            return { body: { ...definition, templateVersion: 6 } };
+            return { body: { ...definition, templateVersion: 6,
+                observationOnly: { kind: 'observationOnly', templateVersion: 6 } } };
         } });
         const withdraw = publishCommittedAppShellPluginUiProjection(() => ({ ...EMPTY_PLUGIN_UI_PROJECTION, actionsById }));
         try {
@@ -445,6 +452,7 @@ describe('canonical Run page occurrence target', () => {
             await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')).toBeTruthy());
             await screen.pressByTestIdAsync('hosted-data-view-result-renew');
             await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-accept')).toBeTruthy());
+            const consentLabel = screen.findByTestId('hosted-terms-accept')?.props.accessibilityLabel;
             expect(effects).toEqual([]);
             await screen.pressByTestIdAsync('hosted-terms-accept');
             await screen.pressByTestIdAsync('hosted-terms-continue');
@@ -457,14 +465,17 @@ describe('canonical Run page occurrence target', () => {
                 { ...requester, action: { pluginId, localId: ANALYTICS_VIEW_ACTION_IDS.update },
                     input: AnalyticsViewUpdateInputV1Schema.parse({ artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, ...view }) },
                 { ...requester, action: { pluginId, localId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent },
-                    input: AnalyticsViewHostedConsentInputV1Schema.parse({ viewRef: { artifactId, revision: savedRevision },
-                        consent: { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true }, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } }) },
+                    input: { viewRef: { artifactId, revision: savedRevision },
+                        consent: viewKind === 'saved SQL' ? { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true } : { cloudMayReadSource: true },
+                        termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } },
                 { reconciliation: AutomationDefinitionReconcileRequestSchema.parse({ expectedTemplateVersion: 5,
                     name: definition.name, description: definition.description, enabled: true, assignments: [],
                     cloudDataView: { dataViewId: publication.id, revision: publication.revision },
                     triggers: [{ kind: 'existing', triggerId: schedule.id, expectedRevision: schedule.revision }], removedTriggers: [],
                 }) },
             ]));
+            expect(consentLabel).toBe(viewKind === 'saved SQL' ? 'workflows.triggers.hosted.consent'
+                : 'workflows.triggers.hosted.sourceConsent');
             await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renewed')).toBeTruthy());
         } finally {
             withdraw();

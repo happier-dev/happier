@@ -25,7 +25,7 @@ import { FeedResponseSchema } from '@/sync/domains/social/feedTypes';
 import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
 import { createEmptyAccountBootstrapHttpResponse } from './accountBootstrapHttpBoundary';
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, type ArtifactStoreBoundary } from '../harness/artifactStoreBoundary';
-import { deriveArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { deriveArtifactKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createPlainMachineReadHttpResponseFixture } from './machineFixtures';
 
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
@@ -120,7 +120,8 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
             const seed = createWorkflowDefinitionFixture({ defaults: { agentTarget: {
                 kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' },
             } } });
-            artifacts = page.definitions.map((item, index) => {
+            const workflows = page.definitions.map((item, index) => {
+                if (item.access === 'comment') throw new Error('Workflow HTTP fixture requires Artifact list access');
                 const definition = createWorkflowDefinitionFixture({ ...seed, blocks: Array.from(
                     { length: item.contentStatus === 'available' ? item.stepCount : 1 },
                     (_, ordinal) => ({ ...seed.blocks[0]!, id: `fixture-step-${ordinal}` }),
@@ -142,6 +143,7 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
                     seq: 1, createdAt: 1, updatedAt: page.definitions.length - index,
                 } satisfies Artifact;
             });
+            artifacts = [...artifacts.filter(artifact => artifact.kindHint !== WORKFLOW_DEFINITION_ARTIFACT_KIND_V1), ...workflows];
             automations = AutomationDefinitionListResponseSchema.parse({ automations: page.definitions.filter(item => item.triggers.length).map(item => ({
                 id: `automation-${item.definitionId}`, name: 'Fixture triggers', description: null, enabled: true,
                 workflowDefinitionId: item.definitionId, scopeSessionId: null, targetType: null, existingSessionId: null,

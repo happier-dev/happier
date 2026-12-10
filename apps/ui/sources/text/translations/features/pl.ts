@@ -22386,6 +22386,7 @@ const pl: WorkflowTriggersCopy = {
         view: 'Widok danych',
         noViews: 'Nie masz jeszcze własnych widoków danych',
         consent: ({ title }) => `Zezwól Happier Cloud na odczyt zapisanego zapytania i danych logowania do bazy dla „${title}” oraz uruchamianie tego widoku zgodnie z harmonogramem.`,
+        sourceConsent: ({ title }) => `Zezwól Happier Cloud na odczyt zapisanego zapytania analitycznego dla „${title}” oraz uruchamianie tego widoku zgodnie z harmonogramem.`,
         cloudReadableLogin: 'Zapisz dla tego widoku dane logowania do bazy dostępne w chmurze i spróbuj ponownie.',
     },
     editor: {

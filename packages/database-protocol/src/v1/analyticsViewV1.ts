@@ -31,6 +31,12 @@ const ProductAnalyticsViewRefV1Schema = defineProtocolObject({
 export const DataViewRefV1Schema = defineProtocolUnion([DatabaseQueryViewRefV1Schema, ProductAnalyticsViewRefV1Schema]);
 export type DataViewRefV1 = ProtocolSchemaOutput<typeof DataViewRefV1Schema>;
 
+export function resolveAnalyticsViewHostedSourceV1(source: DataViewRefV1) {
+    if (source.kind === 'database-query') return { kind: 'database_query', savedQuery: source.savedQuery } as const;
+    if (source.collectorMachineId !== undefined) return { kind: 'machine_only', code: 'data_view_invalid_request' } as const;
+    return { kind: 'analytics_view', definition: source.query } as const;
+}
+
 export const AnalyticsViewSeriesMappingV1Schema = defineProtocolObject({
     periodColumn: id,
     measureColumn: id,
@@ -130,9 +136,10 @@ export type AnalyticsViewUpdateResultV1 = ProtocolSchemaOutput<typeof AnalyticsV
 const viewRef = defineProtocolObject({ artifactId: id, revision: artifactRevision }, closed);
 
 const rangeInstant = defineProtocolNumber({ integer: true, minimum: 0 });
+export const AnalyticsViewRangeV1Schema = defineProtocolObject({ from: rangeInstant, to: rangeInstant }, closed);
 export const AnalyticsViewSeriesInputV1Schema = defineProtocolObject({
     viewRef,
-    range: defineProtocolObject({ from: rangeInstant, to: rangeInstant }, closed),
+    range: AnalyticsViewRangeV1Schema,
 }, closed);
 export type AnalyticsViewSeriesInputV1 = ProtocolSchemaOutput<typeof AnalyticsViewSeriesInputV1Schema>;
 
@@ -141,7 +148,7 @@ const consentFlag = defineProtocolUnion([defineProtocolLiteral(true), defineProt
 /** A person's consent for this View revision. The source and login come from their owners. */
 export const AnalyticsViewHostedConsentInputV1Schema = defineProtocolObject({
     viewRef,
-    consent: defineProtocolObject({ cloudMayReadSource: consentFlag, cloudMayReadDatabaseLogin: consentFlag }, closed),
+    consent: defineProtocolObject({ cloudMayReadSource: consentFlag, cloudMayReadDatabaseLogin: consentFlag.optional() }, closed),
     termsAcceptance: defineProtocolObject({ version: defineProtocolLiteral(HAPPIER_CLOUD_TERMS_VERSION) }, closed).optional(),
     deliveryIntent: defineProtocolUnion([defineProtocolLiteral('alert'), defineProtocolLiteral('digest')]).optional(),
 }, closed);

@@ -22298,6 +22298,7 @@ const es: WorkflowTriggersCopy = {
         view: 'Vista de datos',
         noViews: 'Todavía no tienes vistas de datos propias',
         consent: ({ title }) => `Permite que Happier Cloud lea la consulta guardada y las credenciales de la base de datos de «${title}» y ejecute esta vista según el horario.`,
+        sourceConsent: ({ title }) => `Permite que Happier Cloud lea la consulta de análisis guardada de «${title}» y ejecute esta vista según el horario.`,
         cloudReadableLogin: 'Guarda para esta vista unas credenciales de base de datos que la nube pueda leer y vuelve a intentarlo.',
     },
     editor: {

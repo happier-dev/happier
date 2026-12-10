@@ -22376,6 +22376,7 @@ const ca: WorkflowTriggersCopy = {
         view: 'Vista de dades',
         noViews: 'Encara no tens cap vista de dades',
         consent: ({ title }) => `Permet que Happier Cloud llegeixi la consulta desada i les credencials de la base de dades de «${title}» i executi aquesta vista de dades segons la programació.`,
+        sourceConsent: ({ title }) => `Permet que Happier Cloud llegeixi la consulta d’anàlisi desada de «${title}» i executi aquesta vista de dades segons la programació.`,
         cloudReadableLogin: 'Desa unes credencials de base de dades que el núvol pugui llegir per a aquesta vista de dades i torna-ho a provar.',
     },
     editor: {

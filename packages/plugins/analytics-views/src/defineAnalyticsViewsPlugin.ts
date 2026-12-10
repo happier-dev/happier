@@ -3,13 +3,14 @@ import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
-import { createAnalyticsViewActions } from './viewActions.js';
+import { AnalyticsViewArtifactIdV1Schema, AnalyticsViewWidgetInputV1Schema, createAnalyticsViewActions } from './viewActions.js';
 import { analyticsViewDocumentResource } from './viewWidget.js';
 
 const renderer = 'saved-view-document';
 const savedViewInputType = 'saved-view-reference';
 const savedViewOptions = 'saved-view-options';
-const savedViewIdSchema = { type: 'string', minLength: 1 } as const;
+const widgetInputSchema = AnalyticsViewWidgetInputV1Schema.jsonSchema;
+const savedViewIdSchema = AnalyticsViewArtifactIdV1Schema.jsonSchema;
 const artifactInput = {
     path: 'artifactId', title: 'Saved view', widget: 'select', required: true,
     inputType: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: savedViewInputType },
@@ -39,11 +40,11 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
                 title: 'Analytics view', renderer,
                 home: { default: 'available' },
                 sizeDeclaration: { sizes: ['wide'], defaultSize: 'wide' },
-                inputs: { fields: [artifactInput] },
-                inputSchema: {
-                    type: 'object', additionalProperties: false, required: ['artifactId'],
-                    properties: { artifactId: savedViewIdSchema },
-                },
+                inputs: { fields: [artifactInput,
+                    { path: 'range', title: 'Period', widget: 'json' },
+                    { path: 'parameters', title: 'Query parameters', widget: 'json' },
+                ] },
+                inputSchema: widgetInputSchema,
             }],
         },
         resources: {

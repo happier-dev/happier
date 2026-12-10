@@ -162,16 +162,28 @@ function collectManagedWebhookRemovals(app: Fastify, accountId: string) {
     };
 }
 
+/** Load the opaque Artifact references for exactly this Account's admitted definition page. */
+async function loadHostedDataViewArtifactIds(accountId: string, rows: readonly AutomationListItem[]) {
+    const ids = [...new Set(rows.flatMap(row => row.cloudDataViewId === null ? [] : [row.cloudDataViewId]))];
+    if (ids.length === 0) return undefined;
+    const views = await db.dataView.findMany({
+        where: { accountId, id: { in: ids } },
+        select: { id: true, viewArtifactId: true },
+    });
+    return new Map(views.map(view => [view.id, view.viewArtifactId]));
+}
+
 async function toAutomationDefinitionDetailWithCurrentEventStatus(
     automation: AutomationListItem,
     accountCurrentness: AutomationAccountCurrentnessWitnessV1,
 ) {
-    const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds] = await Promise.all([
+    const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds, hostedViewArtifactIds] = await Promise.all([
         loadAutomationEventStatusProjections({ automations: [automation], includePayloadSchemas: true }),
         loadAutomationSessionLifecycleStatusProjections({ automations: [automation] }),
         loadAutomationLastRunAtProjections(automation.accountId, [automation.id]),
         loadAutomationScheduleOccurrences(automation.accountId, [automation.id]),
         loadAutomationScheduleHolds(automation.accountId, [automation]),
+        loadHostedDataViewArtifactIds(automation.accountId, [automation]),
     ]);
     return { ...toAutomationDefinitionDetailApiDto(
         automation,
@@ -179,6 +191,7 @@ async function toAutomationDefinitionDetailWithCurrentEventStatus(
         lastRunAt.get(automation.id) ?? null,
         eventProjections,
         lifecycleProjections.get(automation.id),
+        hostedViewArtifactIds,
     ), scheduleOccurrences: scheduleOccurrences.get(automation.id) ?? [], scheduleHolds: scheduleHolds.get(automation.id) };
 }
 
@@ -253,7 +266,7 @@ export function registerAutomationV3Routes(
             const includeSharedWorkflowSummaries = !('details' in query)
                 && !query.cursor
                 && (query.workflowDefinitionIds !== undefined || query.workflowDefinitionId !== undefined);
-            const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds, accountCurrentness, sharedWorkflowSummaries] = await Promise.all([
+            const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds, accountCurrentness, sharedWorkflowSummaries, hostedViewArtifactIds] = await Promise.all([
                 loadAutomationEventStatusProjections({ automations: rows, ...('details' in query ? { includePayloadSchemas: true as const } : {}) }),
                 loadAutomationSessionLifecycleStatusProjections({ automations: rows }),
                 loadAutomationLastRunAtProjections(accountId, rows.map(row => row.id)),
@@ -263,12 +276,13 @@ export function registerAutomationV3Routes(
                 includeSharedWorkflowSummaries
                     ? readSharedWorkflowTriggerSummaries({ accountId, workflowDefinitionIds: query.workflowDefinitionIds ?? [query.workflowDefinitionId!] })
                     : undefined,
+                loadHostedDataViewArtifactIds(accountId, rows),
             ]);
             if (!accountCurrentness) return sendStoredContentFailure(reply);
             if ('details' in query) {
                 return {
                     automations: rows.map(row => ({ ...toAutomationDefinitionDetailApiDto(row, accountCurrentness, lastRunAt.get(row.id) ?? null,
-                        eventProjections, lifecycleProjections.get(row.id)), scheduleOccurrences: scheduleOccurrences?.get(row.id) ?? [],
+                        eventProjections, lifecycleProjections.get(row.id), hostedViewArtifactIds), scheduleOccurrences: scheduleOccurrences?.get(row.id) ?? [],
                         scheduleHolds: scheduleHolds?.get(row.id) })),
                     nextCursor: page.nextCursor,
                 };
@@ -281,6 +295,7 @@ export function registerAutomationV3Routes(
                     eventProjections,
                     lifecycleProjections.get(row.id),
                     accountCurrentness,
+                    hostedViewArtifactIds,
                 )),
                 nextCursor: page.nextCursor,
             };

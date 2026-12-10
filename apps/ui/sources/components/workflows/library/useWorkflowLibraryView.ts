@@ -5,7 +5,7 @@ import { workflowDefinitionPreviewReviewScopesV1 } from '@happier-dev/protocol/w
 import { hasWorkingWorkflowLibraryRun } from './workflowRunStrip';
 import { useWorkflowDefinitionLibrary, type WorkflowLibraryDefinition } from './workflowLibraryReads';
 import { useWorkflowLibrarySummaries, useWorkflowAutomationSummaries, type WorkflowLibraryRunSummary } from './useWorkflowLibrarySummaries';
-import { projectWorkflowLibraryRecords, type WorkflowLibraryRecordRow } from './workflowLibraryCollection';
+import { projectWorkflowLibraryRecords, readHostedViewTitleArtifactId, type WorkflowLibraryRecordRow } from './workflowLibraryCollection';
 import { useWorkflowSections } from './useWorkflowSections';
 import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
 import { splitLibraryDefinitions } from '../column/workflowsColumnModel';
@@ -22,6 +22,8 @@ import { getUnsupportedEntityFilterFieldsV1 } from '@happier-dev/protocol/collec
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import { createCollectionSpaceDraftStore, useCollectionSpaceFilter } from '@/components/ui/lists/collection/useCollectionSpaceFilter';
 import { t, tLoose, usePreferredLanguage } from '@/text';
+import { normalizeNonEmptyString } from '@/utils/strings/normalizeNonEmptyString';
+import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 
 export type { WorkflowLibraryView } from '@happier-dev/protocol/actions/scopeActionFamily';
 
@@ -132,6 +134,15 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         [enabled, accountWorkflows.sets]);
     const automationSummaries = useWorkflowAutomationSummaries(automationIds, summaryObservation);
     const lifetime = useActiveServerAccountScopeLifetime();
+    const hostedViewArtifactIds = React.useMemo(() => enabled ? [...new Set(accountWorkflows.sets.flatMap(set => {
+        const id = readHostedViewTitleArtifactId(set);
+        return id === undefined ? [] : [id];
+    }))] : EMPTY_STRING_IDS, [enabled, accountWorkflows.sets]);
+    const artifactTitles = useArtifactTitleProjections(lifetime?.scope ?? null, hostedViewArtifactIds, activeFocus);
+    const hostedViewTitles = React.useMemo(() => new Map(hostedViewArtifactIds.flatMap((id, index) => {
+        const title = normalizeNonEmptyString(artifactTitles[index]);
+        return title ? [[id, title] as const] : [];
+    })), [artifactTitles, hostedViewArtifactIds]);
     const previousRecords = React.useRef<Readonly<{
         lifetime: ServerAccountScopeLifetime | null;
         rows: readonly WorkflowLibraryRecordRow[];
@@ -140,11 +151,11 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         if (!enabled) return EMPTY_RECORD_ROWS;
         const previous = previousRecords.current?.lifetime === lifetime ? previousRecords.current.rows : undefined;
         const rows = projectWorkflowLibraryRecords({ definitions: split, accountTriggers: accountWorkflows.sets,
-            summaries, automationSummaries: automationSummaries.summaries, savedLibraryIncomplete, inventoryPending, previous });
+            summaries, automationSummaries: automationSummaries.summaries, hostedViewTitles, savedLibraryIncomplete, inventoryPending, previous });
         previousRecords.current = { lifetime, rows };
         return rows;
     },
-        [enabled, lifetime, split, accountWorkflows.sets, summaries, automationSummaries.summaries, savedLibraryIncomplete, inventoryPending, language]);
+        [enabled, lifetime, split, accountWorkflows.sets, summaries, automationSummaries.summaries, hostedViewTitles, savedLibraryIncomplete, inventoryPending, language]);
     const libraryRows = React.useMemo(() => records.filter(row => row.group === 'library'), [records]);
     const libraryCount = libraryRows.length;
     const workflowSections = useWorkflowSections(activeFocus, lifetime, summaryIds);

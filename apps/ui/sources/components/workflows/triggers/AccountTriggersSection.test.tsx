@@ -1997,19 +1997,35 @@ describe('Account Workflow Library and settings', () => {
         expect(writes()).toHaveLength(0);
     });
 
-    it.each(['declines', 'accepts'] as const)('handles a Cloud Data View schedule when the person %s consent', async (decision) => {
+    it.each([
+        { viewKind: 'saved SQL', decision: 'declines' },
+        { viewKind: 'saved SQL', decision: 'accepts' },
+        { viewKind: 'native Analytics', decision: 'accepts' },
+        { viewKind: 'machine-only Analytics', decision: 'cannot give' },
+    ] as const)('handles a Cloud Data View schedule for $viewKind when the person $decision consent', async ({ viewKind, decision }) => {
+        const { encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
         const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
         const { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
-        const { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
         const { HAPPIER_CLOUD_TERMS_VERSION } = await import('@happier-dev/protocol/auth/hostedTermsAcceptance');
         const { AutomationSchedulePreviewRequestSchema } = await import('@happier-dev/protocol/automations/automationSchedule');
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const { WorkflowsColumnActions } = await import('../column/WorkflowsColumnActions');
         const id = 'view-revenue';
-        const header = { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'Revenue by day' };
+        const title = 'Revenue by day';
+        const { header, body } = encodeAnalyticsViewArtifact(viewKind === 'saved SQL' ? {
+            title,
+            source: { kind: 'database-query', savedQuery: { ownerAccountId: 'account-a', rowId: 'query-revenue', revision: 1 } },
+            presentation: { kind: 'table' },
+        } : {
+            title,
+            source: { kind: 'product-analytics', ...(viewKind === 'machine-only Analytics' ? { collectorMachineId: project.machineId } : {}),
+                query: { operation: 'trend', input: { serverId, environmentId: 'analytics-environment', since: 0, until: 3_600_000, bucketMs: 3_600_000 } } },
+            presentation: { kind: 'chart', measure: 'events' },
+        });
         await home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id,
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, kind: deriveArtifactStoredKindV1(header),
-            header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: 'view-definition' }),
+            header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body }),
         }) });
         home.answer(serverId, 'POST /v3/automations/query', { select: raw => {
             const preview = AutomationSchedulePreviewRequestSchema.safeParse(raw);
@@ -2020,7 +2036,7 @@ describe('Account Workflow Library and settings', () => {
         const action = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent };
         const occurrenceId = 'published-view-authoring';
         const publish = vi.fn((_input: unknown, _context: unknown) => ({ id: target.dataViewId, revision: target.revision }));
-        if (decision === 'accepts') {
+        if (decision !== 'declines') {
             const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
             const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contributionKey');
             const { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema,
@@ -2086,9 +2102,17 @@ describe('Account Workflow Library and settings', () => {
         await waitForHomeGovernance(() => expect(view()?.props.items).toMatchObject([{ id: `view:${id}` }]));
         await act(async () => view()?.props.onSelect(`view:${id}`));
         await screen.pressByTestIdAsync(submit);
-        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-cancel')).not.toBeNull());
         const scheduleWrites = () => home.requests.filter(request => request.method === 'POST' && request.path === '/v3/automations');
         expect(scheduleWrites()).toEqual([]);
+        if (decision === 'cannot give') {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-new-trigger-popover-failure')).toBeTruthy());
+            expect(screen.findByTestId('hosted-terms-accept')).toBeNull();
+            expect(publish).not.toHaveBeenCalled();
+            expect(scheduleWrites()).toEqual([]);
+            return;
+        }
+        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-cancel')).not.toBeNull());
+        const consentLabel = screen.findByTestId('hosted-terms-accept')?.props.accessibilityLabel;
         if (decision === 'accepts') {
             expect(publish).not.toHaveBeenCalled();
             await screen.pressByTestIdAsync('hosted-terms-accept');
@@ -2096,13 +2120,15 @@ describe('Account Workflow Library and settings', () => {
             await waitForHomeGovernance(() => expect(rows, screen.getTextContent()).toHaveLength(1));
             expect(publish).toHaveBeenCalledExactlyOnceWith({ action, expectedContributorOccurrenceId: occurrenceId, input: {
                 viewRef: { artifactId: id, revision: { headerVersion: 1, bodyVersion: 1 } },
-                consent: { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true },
+                consent: viewKind === 'saved SQL' ? { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true } : { cloudMayReadSource: true },
                 termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
             } }, { target: machineTarget, accountId: 'account-a',
                 invocation: expect.objectContaining({ surface: 'ui', authority: 'present_user', caller: { kind: 'host' },
                     presentUserConfirmation: expect.objectContaining({ actionId: ACTION_INVOKE_ACTION_ID_V1,
                         accountId: 'account-a', target: machineTarget }) }),
             });
+            expect(consentLabel).toBe(viewKind === 'saved SQL' ? 'workflows.triggers.hosted.consent(title=Revenue by day)'
+                : 'workflows.triggers.hosted.sourceConsent(title=Revenue by day)');
             expect(scheduleWrites()).toHaveLength(1);
             expect(scheduleWrites()[0]?.input).toMatchObject({ cloudDataView: target, observationOnly: { kind: 'observationOnly' } });
             expect(rows[0]).toMatchObject({ workflowDefinitionId: null, scopeSessionId: null, assignments: [],

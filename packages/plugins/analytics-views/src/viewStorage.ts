@@ -1,10 +1,11 @@
 import {
-    bindSavedDatabaseQueryParametersV1, DatabaseConnectionSavedSecretReadResultV1Schema, SavedDatabaseQueryReadResultV1Schema,
-    type SavedDatabaseQueryRefV1,
+    bindSavedDatabaseQueryParametersV1, resolveAnalyticsViewHostedSourceV1,
+    type AnalyticsViewSeriesMappingV1, type DatabaseConnectionSavedSecretReadResultV1Schema, type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { DatabaseValueV1 } from '@happier-dev/plugin-sdk/database';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
-import { parseSavedSecretRefV1, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { parseSavedSecretRefV1, pluginJsonValuesEqual, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import {
     isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
     type ActionsService, type PluginActionResultById,
@@ -52,15 +53,6 @@ export async function readAnalyticsView(
     return openAnalyticsViewArtifact(result.artifact);
 }
 
-export async function readAnalyticsViewSourceDefinition(
-    context: ViewStorageContext,
-    action: PluginContributionRef,
-    reference: SavedDatabaseQueryRefV1,
-) {
-    const result = await context.services.actions.execute(action, reference, { signal: context.signal });
-    return isPluginActionApprovalRequestCreated(result) ? result : SavedDatabaseQueryReadResultV1Schema.parse(result);
-}
-
 async function writeAnalyticsView(
     context: ViewStorageContext,
     artifactId: string,
@@ -99,7 +91,7 @@ export async function consentToHostedAnalyticsView(
 ) {
     const { artifactId, revision } = input.viewRef;
     const { consent, termsAcceptance, deliveryIntent } = input;
-    if (!consent.cloudMayReadSource || !consent.cloudMayReadDatabaseLogin) {
+    if (!consent.cloudMayReadSource) {
         throw new PluginError({ code: 'data_view_consent_required' });
     }
     const current = await readAnalyticsView(context, artifactId);
@@ -109,13 +101,50 @@ export async function consentToHostedAnalyticsView(
     if (!pluginJsonValuesEqual(current.revision, revision)) {
         throw new PluginError({ code: 'version_mismatch' });
     }
-    if (current.source.kind !== 'database-query') {
-        throw new PluginError({ code: 'data_view_invalid_request' });
+    const source = resolveAnalyticsViewHostedSourceV1(current.source);
+    if (source.kind === 'machine_only') throw new PluginError({ code: source.code });
+    if (source.kind === 'database_query' && !consent.cloudMayReadDatabaseLogin) {
+        throw new PluginError({ code: 'data_view_consent_required' });
     }
-    const definition = await readAnalyticsViewSourceDefinition(context, queryReadAction, current.source.savedQuery);
-    if (isPluginActionApprovalRequestCreated(definition)) {
-        throw new PluginError({ code: 'analytics_view_source_approval_required', details: definition });
+    const series = deliveryIntent === 'alert' && current.presentation.kind === 'table' ? current.presentation.series : undefined;
+    const publication = source.kind === 'database_query'
+        ? { source: await readHostedDatabaseQuerySource(context, source.savedQuery, current.parameters ?? [],
+            queryReadAction, connectionReadAction, series), consent }
+        : { source, consent: { cloudMayReadSource: true } };
+
+    const hostedDataViewId = current.hostedDataViewId ?? crypto.randomUUID();
+    // Delivery requests go to Home's existing refusal before any View link is written.
+    const viewRef = current.hostedDataViewId === undefined && deliveryIntent === undefined
+        ? await writeAnalyticsView(context, artifactId, revision, { ...current, hostedDataViewId })
+        : input.viewRef;
+    const result = await context.services.actions.execute('dataViews.hosted.publish', {
+        id: hostedDataViewId, viewArtifactId: artifactId, viewRevision: viewRef.revision.bodyVersion,
+        consent: publication.consent,
+        ...(termsAcceptance === undefined ? {} : { termsAcceptance }),
+        ...(deliveryIntent === undefined ? {} : { deliveryIntent }),
+        sourceJson: JSON.stringify(publication.source),
+    }, { signal: context.signal });
+    if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required', details: result });
+    if (!result.ok) throw new PluginError({ code: result.code });
+    return { id: result.id, revision: result.revision };
+}
+
+async function readHostedDatabaseQuerySource(
+    context: ViewStorageContext,
+    savedQuery: SavedDatabaseQueryRefV1,
+    parameters: readonly DatabaseValueV1[],
+    queryReadAction: PluginContributionRef,
+    connectionReadAction: PluginContributionRef,
+    series: AnalyticsViewSeriesMappingV1 | undefined,
+) {
+    const { actions } = context.services;
+    const options = { signal: context.signal };
+    const queryResult = await actions.execute(queryReadAction, savedQuery, options);
+    if (isPluginActionApprovalRequestCreated(queryResult)) {
+        throw new PluginError({ code: 'analytics_view_source_approval_required', details: queryResult });
     }
+    // The Workbench Actions validate their declared results before the service returns them.
+    const definition = queryResult as SavedDatabaseQueryReadResultV1;
     if (definition.status !== 'verified') {
         throw new PluginError({
             code: ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1, details: { status: definition.status },
@@ -126,15 +155,14 @@ export async function consentToHostedAnalyticsView(
         throw new PluginError({ code: 'analytics_view_source_definition_unavailable' });
     }
     const { connectionRef, statement } = bindSavedDatabaseQueryParametersV1(
-        { parameters: current.parameters ?? [] }, { ...definition, sql },
+        { parameters },
+        { connectionRef: definition.connectionRef, parameters: definition.parameters, sql },
     );
-    const { actions } = context.services;
-    const options = { signal: context.signal };
     const referencedConnection = await actions.execute(connectionReadAction, connectionRef, options);
     if (isPluginActionApprovalRequestCreated(referencedConnection)) {
         throw new PluginError({ code: 'approval_required', details: referencedConnection });
     }
-    const { engine, secretId, sharedSecretRef } = DatabaseConnectionSavedSecretReadResultV1Schema.parse(referencedConnection);
+    const { engine, secretId, sharedSecretRef } = referencedConnection as ProtocolSchemaOutput<typeof DatabaseConnectionSavedSecretReadResultV1Schema>;
     if (engine !== 'postgresql' && engine !== 'mysql') throw new PluginError({ code: 'data_view_invalid_request' });
     const reference = sharedSecretRef === undefined ? undefined : parseSavedSecretRefV1(sharedSecretRef);
     const resourceId = reference?.kind === 'shared_resource' ? reference.resourceId : secretId;
@@ -148,25 +176,9 @@ export async function consentToHostedAnalyticsView(
     const { resources } = eligibility as PluginActionResultById[typeof SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1];
     const credential = resources[0]!;
 
-    const hostedDataViewId = current.hostedDataViewId ?? crypto.randomUUID();
-    // Delivery requests go to Home's existing refusal before any View link is written.
-    const viewRef = current.hostedDataViewId === undefined && deliveryIntent === undefined
-        ? await writeAnalyticsView(context, artifactId, revision, { ...current, hostedDataViewId })
-        : input.viewRef;
-    const series = deliveryIntent === 'alert' && current.presentation.kind === 'table' ? current.presentation.series : undefined;
-    const publication = {
-        id: hostedDataViewId, viewArtifactId: artifactId, viewRevision: viewRef.revision.bodyVersion,
-        consent,
-        ...(termsAcceptance === undefined ? {} : { termsAcceptance }),
-        ...(deliveryIntent === undefined ? {} : { deliveryIntent }),
-        sourceJson: JSON.stringify({
-            kind: 'database_query', savedQuery: current.source.savedQuery, contentDigest: definition.contentDigest,
-            engine, credentialResourceId: credential.resourceId, credentialRevision: credential.revision,
-            definition: { statement, connectionRef, parameters: definition.parameters, ...(series ? { series } : {}) },
-        }),
+    return {
+        kind: 'database_query', savedQuery, contentDigest: definition.contentDigest,
+        engine, credentialResourceId: credential.resourceId, credentialRevision: credential.revision,
+        definition: { statement, connectionRef, parameters: definition.parameters, ...(series ? { series } : {}) },
     };
-    const result = await actions.execute('dataViews.hosted.publish', publication, options);
-    if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required', details: result });
-    if (!result.ok) throw new PluginError({ code: result.code });
-    return { id: result.id, revision: result.revision };
 }

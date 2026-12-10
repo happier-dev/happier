@@ -12100,6 +12100,19 @@ adds the ID list, so its producer and readers load together in 0.3 development.
 The original Action manifest and executable validation retain the full result
 schema. No predecessor data or published SDK epoch changes.
 
+The unreleased 0.3 Analytics Views hosted-consent Action takes a closed request
+with the Artifact's exact `viewRef`, explicit Cloud source consent, and the
+current Cloud Terms acceptance when required. A hosted Product Analytics View
+uses source consent alone. A saved SQL View also requires
+`cloudMayReadDatabaseLogin: true`. Analytics Views resolves the Verified saved
+query and the existing login pin under the requester's authority. The Saved
+Secret hosted-credentials Action accepts an exact standalone resource ID for
+`data_view_query` alongside its existing qualified Connected Account request.
+Source consent returns the hosted View ID and revision for Automation placement. Home's typed delivery refusal
+passes through the View Action. Older Analytics Views readers require the login
+operand even for a Product Analytics View. Use matching UI, daemon, Protocol,
+plugin, and Home builds for this development cut.
+
 In unreleased 0.3, the hosted Data View publication Action accepts an optional
 `deliveryIntent` of `alert` or `digest`. This value carries neither rule content
 nor recipient information. Home returns `needs_machine_or_cloud_delivery_consent`
@@ -12221,16 +12234,17 @@ The existing Run settlement stores a nullable hosted alert outcome of
 Run timestamps with the current scheduled time and the authored cooldown.
 Earlier Runs have a null outcome. The additive column carries the outcome alone.
 
-The unreleased 0.3 Analytics Views hosted-consent Action takes a closed request
-with the Artifact's exact `viewRef`, explicit Cloud source and database-login
-consent, and the current Cloud Terms acceptance when required. Analytics Views
-resolves the Verified saved query and the existing login pin under the
-requester's authority. The Saved Secret hosted-credentials Action accepts an
-exact standalone resource ID for `data_view_query` alongside its existing
-qualified Connected Account request. Source consent returns the hosted view
-ID and revision for Automation placement. Home's typed delivery refusal
-passes through the View Action. Use matching UI, daemon, Protocol, plugin, and
-Home builds for this development cut.
+In unreleased 0.3, the observation-only `workflow.trigger.add` request and
+the `workflow.trigger.update` patch accept an optional `cloudDataView` pin.
+It identifies a hosted Data View revision that already has Cloud consent.
+Home validates the pin when it creates or reconciles the schedule. A create
+retry with the same Action request ID and matching input rejoins the same
+Automation and trigger. Authorized Automation list and detail reads and
+their Workflow Trigger Set can include the opaque `hostedDataViewArtifactId`
+before the first Run. Account clients can open the private View title through
+the existing Artifact reader. Older strict readers reject the new fields when
+present. Use matching Home, UI, CLI, and daemon builds for this development
+cut. Existing schedule records keep their formats.
 
 The unreleased 0.3 Analytics View Artifact also accepts the closed
 `product-analytics` source with a trend or breakdown query and chart

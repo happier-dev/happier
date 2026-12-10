@@ -4,6 +4,7 @@ export {
     AnalyticsViewHostedConsentInputV1Schema,
     AnalyticsViewHostedConsentResultV1Schema,
     AnalyticsViewParametersV1Schema,
+    AnalyticsViewRangeV1Schema,
     AnalyticsViewSeriesInputV1Schema,
     AnalyticsViewSeriesMappingV1Schema,
     AnalyticsViewUpdateInputV1Schema,

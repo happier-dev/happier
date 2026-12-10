@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
-import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
+import { createCliActionExecutor } from '../../../../cli/src/session/actions/createCliActionExecutor';
 import { createAutomation, getAutomation, reconcileAutomationDefinition } from './automationCrudService';
 import { runAutomationScheduleWorkerPass } from './automationScheduleWorker';
 import { AutomationValidationError } from './automationValidation';
@@ -17,7 +21,7 @@ describe('hosted Data View Automation definition', () => {
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-cloud-view-definition-',
-            env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' }, initEncrypt: true });
+            env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' }, initAuth: true, initEncrypt: true });
     }, 120_000);
 
     afterEach(async () => {
@@ -33,6 +37,70 @@ describe('hosted Data View Automation definition', () => {
     });
 
     afterAll(async () => { await harness.close(); });
+
+    it('creates and renews a consented View schedule through the signed Account CLI Actions', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const view = await db.dataView.create({ data: {
+            accountId: owner.id, viewArtifactId: randomUUID(), sourceKind: 'analytics_view',
+            sourceRef: { kind: 'analytics_view', id: 'checkout' }, revision: 1,
+            hostedSourceCiphertext: Buffer.from('server-sealed-view'), rowLimit: 1000, outputBytesLimit: 65536,
+        } });
+        const token = await auth.createToken(owner.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        await withAuthenticatedTestApp(app => {
+            registerAutomationV3Routes(app);
+            accountRoutes(app);
+        }, async app => {
+            const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+            const credentials = { token, encryption: null };
+            const executor = createCliActionExecutor({ token, credentials, serverHttpBaseUrl, sessionId: 'cli-global',
+                getCurrentSessionMetadata: () => ({}), mode: 'plain', ctx: null,
+                resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+                    features: { features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {} } }),
+            });
+            const context = { surface: 'cli', authority: 'present_user', bypassApprovals: true } as const;
+            const addInput = {
+                name: 'Checkout', observationOnly: { kind: 'observationOnly' },
+                cloudDataView: { dataViewId: view.id, revision: 1 },
+                trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 1_000_000 } },
+            };
+            const requestId = randomUUID();
+            const create = () => executor.execute('workflow.trigger.add', addInput, { ...context, actionRequestId: requestId });
+            const created = await create();
+            expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
+            if (!created.ok) throw new Error(created.errorCode);
+            const { set, triggerId } = WorkflowTriggerWriteResultV1Schema.parse(created.result);
+            const replay = await create();
+            expect(replay, JSON.stringify(replay)).toMatchObject({ ok: true, result: { set: { automationId: set.automationId }, triggerId } });
+            expect(await db.automation.count({ where: { accountId: owner.id } })).toBe(1);
+            const read = () => getAutomation({ accountId: owner.id, automationId: set.automationId });
+            expect(await read()).toMatchObject({
+                name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1,
+                cloudJobKind: 'data_view_run', cloudDataViewId: view.id, cloudDataViewRevision: 1,
+                assignments: [], triggers: [{ id: triggerId, kind: 'schedule' }],
+            });
+            expect(await db.automationRun.count({ where: { automationId: set.automationId } })).toBe(0);
+            const list = await app.inject({ method: 'GET', url: '/v3/automations', headers: { authorization: `Bearer ${token}` } });
+            expect(list.statusCode, list.body).toBe(200);
+            expect(list.json()).toMatchObject({ automations: [{ id: set.automationId, hostedDataViewArtifactId: view.viewArtifactId }] });
+            const exact = await executor.execute('workflow.trigger.list', { automationId: set.automationId }, context);
+            expect(exact).toMatchObject({ ok: true, result: { sets: [{ automationId: set.automationId, hostedDataViewArtifactId: view.viewArtifactId }] } });
+
+            await db.dataView.update({ where: { id: view.id }, data: { revision: 2 } });
+            const update = (revision: number, expectedRevision = set.revision) => executor.execute('workflow.trigger.update', {
+                automationId: set.automationId, expectedRevision,
+                patch: { cloudDataView: { dataViewId: view.id, revision } },
+            }, context);
+            expect(await update(1)).toMatchObject({ ok: false, errorCode: 'workflow_http_error', details: { status: 400 } });
+            const renewed = await update(2);
+            expect(renewed, JSON.stringify(renewed)).toMatchObject({ ok: true });
+            if (!renewed.ok) throw new Error(renewed.errorCode);
+            const current = WorkflowTriggerWriteResultV1Schema.parse(renewed.result).set;
+            expect(current.automationId).toBe(set.automationId);
+            expect(await read()).toMatchObject({ cloudDataViewRevision: 2, triggers: [{ id: triggerId, kind: 'schedule' }] });
+            expect(await update(2)).toMatchObject({ ok: false, errorCode: 'currentness_conflict', details: { revision: current.revision } });
+        }, { authentication: 'real' });
+    });
 
     it('requires at least fifteen minutes between hosted interval runs on create and reconciliation', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

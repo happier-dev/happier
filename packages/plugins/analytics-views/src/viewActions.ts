@@ -16,13 +16,14 @@ import {
 } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_WIDGET_ID } from './actionIds.js';
 import {
-    AnalyticsViewDefinitionInputV1Schema, AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewHostedConsentResultV1Schema, AnalyticsViewParametersV1Schema,
+    AnalyticsViewDefinitionInputV1Schema, AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewHostedConsentResultV1Schema, AnalyticsViewParametersV1Schema, AnalyticsViewRangeV1Schema,
     AnalyticsViewSeriesInputV1Schema, AnalyticsViewUpdateInputV1Schema, AnalyticsViewUpdateResultV1Schema,
     type AnalyticsViewDefinitionInputV1, type AnalyticsViewSeriesInputV1,
     type AnalyticsViewHostedConsentInputV1, type AnalyticsViewUpdateInputV1,
 } from './viewContract.js';
 import { readAnalyticsViewSeries, readAnalyticsViewSeriesDefinition } from './viewSeriesAction.js';
 import { isProductAnalyticsView, readProductAnalyticsChart } from './viewProductAnalytics.js';
+import { observeAnalyticsView } from './viewObservation.js';
 import {
     consentToHostedAnalyticsView, createAnalyticsView, listAnalyticsViews, readAnalyticsView, updateAnalyticsView,
 } from './viewStorage.js';
@@ -33,9 +34,14 @@ type ActionContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs'> & {
 
 const text = defineProtocolString({ minLength: 1 });
 const closed = { policy: 'closed' } as const;
-const artifactRef = { artifactId: text };
+export const AnalyticsViewArtifactIdV1Schema = text;
+const artifactRef = { artifactId: AnalyticsViewArtifactIdV1Schema };
+const viewInputs = {
+    ...artifactRef, parameters: AnalyticsViewParametersV1Schema.optional(), range: AnalyticsViewRangeV1Schema.optional(),
+};
+export const AnalyticsViewWidgetInputV1Schema = defineProtocolObject(viewInputs, closed);
 export const AnalyticsViewReadInputV1Schema = defineProtocolObject({
-    ...artifactRef, parameters: AnalyticsViewParametersV1Schema.optional(),
+    ...viewInputs,
     includeTrust: defineProtocolLiteral(true).optional(),
 }, closed);
 
@@ -77,17 +83,18 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
             ...readOnly, title: 'Read analytics view',
             inputSchema: AnalyticsViewReadInputV1Schema,
             observeRead({ artifactId }: ReturnType<typeof AnalyticsViewReadInputV1Schema.parse>, invalidate: PluginActionReadInvalidation, context: PluginInvocationContext) {
-                return context.services.actions.observe('artifact.get', { artifactId }, invalidate, { signal: context.signal });
+                return observeAnalyticsView(artifactId, queryReadAction, invalidate, context);
             },
-            async run({ artifactId, parameters, includeTrust }: ReturnType<typeof AnalyticsViewReadInputV1Schema.parse>, context: ActionContext) {
+            async run({ artifactId, parameters, range, includeTrust }: ReturnType<typeof AnalyticsViewReadInputV1Schema.parse>, context: ActionContext) {
                 const view = await readAnalyticsView(context, artifactId);
                 if (isProductAnalyticsView(view)) {
                     if (parameters !== undefined) throw new PluginError({ code: 'analytics_view_invalid' });
-                    return projectNativeJsonValueForTransport(await readProductAnalyticsChart(view, context));
+                    return projectNativeJsonValueForTransport(await readProductAnalyticsChart(view, context, range));
                 }
                 const operand: DatabaseStatementReadSavedQueryInputV1 = {
                     operation: 'statement.run', mode: 'read',
                     savedQuery: view.source.savedQuery, parameters: [...(parameters ?? view.parameters ?? [])],
+                    ...(range ? { range } : {}),
                 };
                 const output = await context.services.actions.execute(runStatement, operand, { signal: context.signal });
                 if (isPluginActionApprovalRequestCreated(output)) return projectNativeJsonValueForTransport(output);
@@ -125,7 +132,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
         [ANALYTICS_VIEW_ACTION_IDS.hostedConsent]: {
             ...common, surfaces: ['ui', 'cli', 'plugin'] as const, personOnly: true as const,
             dangerLevel: 'externalSideEffect' as const, title: 'Consent to host analytics view',
-            confirmation: { title: 'Let Happier Cloud read this query and database login?' },
+            confirmation: { title: 'Let Happier Cloud read this View’s source and any database login you approve?' },
             inputSchema: AnalyticsViewHostedConsentInputV1Schema,
             resultSchema: AnalyticsViewHostedConsentResultV1Schema,
             run(input: AnalyticsViewHostedConsentInputV1, context: PluginInvocationContext) {

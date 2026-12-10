@@ -4,10 +4,10 @@ import { freezePluginDeclarativeDataNodeV1, isPluginDeclarativeDataNodeV1 } from
 import { PluginDeclarativeDocumentV1Schema, type PluginDeclarativeDocumentV1 } from '../plugins/contributions/ui/declarativeDocumentAuthoringV1.js';
 import type { PluginDeclarativeDocumentSourceV1 } from '../plugins/contributions/ui/v2.js';
 import type { PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
-import { composeWidgetGroupContextV1 } from './widgetActionInputResolverV1.js';
+import { composeWidgetGroupContextV1, inheritWidgetGroupViewerBindingsV1 } from './widgetActionInputResolverV1.js';
 import { resolveConfiguredWidgetInputs } from './widgetInputAdmissionV1.js';
 import type { WidgetDefinitionV1 } from './widgetDefinitionV1.js';
-import type { WidgetInputBindingsV1, WidgetInstanceRefV1, WidgetInstanceV1, WidgetSurfaceRefV1 } from './widgetInstanceV1.js';
+import type { WidgetInputBindingV1, WidgetInputBindingsV1, WidgetInstanceRefV1, WidgetInstanceV1, WidgetSurfaceRefV1 } from './widgetInstanceV1.js';
 import { projectWidgetSnapshotPreviewV1, type WidgetSnapshotMetadataV1, type WidgetSnapshotPreviewV1 } from './widgetSnapshotV1.js';
 
 export type WidgetDeclarativeSnapshotCaptureResultV1 =
@@ -31,10 +31,6 @@ export type WidgetDeclarativeSnapshotCaptureRequestV1 = Readonly<{
   }>): Promise<Readonly<{ kind: 'success'; output: unknown }> | Readonly<{ kind: 'failure'; errorCode: string }>>;
 }>;
 
-function hasViewerBinding(bindings: WidgetInputBindingsV1 | undefined): boolean {
-  return Object.values(bindings ?? {}).some(binding => binding.kind === 'viewer');
-}
-
 /**
  * Frozen snapshots retain only declarative data nodes that the runtime can read with the exact
  * machine-resolved Widget input. Interactive/viewer-bound data stays outside unattended capture.
@@ -45,14 +41,20 @@ export async function captureWidgetDeclarativeSnapshotV1(
   if (request.definition.body.kind !== 'declarative' && (request.definition.body.kind !== 'installed' || !request.installedDocumentSource)) {
     return { kind: 'unavailable', errorCode: 'widget_declarative_snapshot_unavailable' };
   }
-  if (hasViewerBinding(request.instance.bindings) || hasViewerBinding(request.groupBindings)) {
-    return { kind: 'unavailable', errorCode: 'widget_viewer_binding_unavailable' };
+  const { groupBindings } = request;
+  const instance = inheritWidgetGroupViewerBindingsV1(request.instance, groupBindings, request.definition.inputs.fields);
+  const followedGroupBindings: Array<[string, WidgetInputBindingV1]> = [];
+  for (const binding of Object.values(instance.bindings)) {
+    if (binding.kind === 'viewer') return { kind: 'unavailable', errorCode: 'widget_viewer_binding_unavailable' };
+    if (binding.kind === 'context' && groupBindings && Object.hasOwn(groupBindings, binding.slot)) {
+      followedGroupBindings.push([binding.slot, groupBindings[binding.slot]!]);
+    }
   }
   const resolved = resolveConfiguredWidgetInputs({
     descriptor: { inputs: request.definition.inputs, inputSchema: request.definition.inputSchema },
-    instance: request.instance,
+    instance,
     providedContext: composeWidgetGroupContextV1({ providedContext: {}, surfaceOwner: request.surface.owner,
-      groupBindings: request.groupBindings }),
+      groupBindings: Object.fromEntries(followedGroupBindings) }),
     viewerValues: {},
   });
   if (resolved.status !== 'ready') {

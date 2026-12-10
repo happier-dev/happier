@@ -11,7 +11,8 @@ import { createWorkBoardWidgetActionPortV1 } from '../../../protocol/src/widgets
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '../../../protocol/src/artifacts/artifactActionsV1.js';
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import { WidgetInstanceActionInputSchemasV1 } from '../../../protocol/src/widgets/actionsV1.js';
-import { resolveWidgetBindingsV1 } from '../../../protocol/src/widgets/widgetInstanceV1.js';
+import { composeWidgetGroupContextV1 } from '../../../protocol/src/widgets/widgetActionInputResolverV1.js';
+import { resolveConfiguredWidgetInputs } from '../../../protocol/src/widgets/widgetInputAdmissionV1.js';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '../../../protocol/src/deployments/deploymentActionIdsV1.js';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
 import { createRegisteredWorkbenchFixture, definitionRead, sourceRefusalCode } from './databaseWorkbench.testkit.js';
@@ -102,6 +103,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         const widget = registeredPlugin.manifest.contributes?.ui?.views?.find(view => view.id === ANALYTICS_VIEW_WIDGET_ID);
         const resource = kit.registration('resources', ANALYTICS_VIEW_DOCUMENT_ID);
         if (widget?.container !== 'widget' || !widget.inputs || !resource) throw new Error('The saved-view definition is unavailable');
+        const descriptor = { inputs: widget.inputs, inputSchema: widget.inputSchema };
         const bucketMs = 3_600_000;
         const query = { operation: 'trend', input: { serverId: 'home', environmentId: 'prod', since: 0, until: 1.5 * bucketMs, bucketMs } } as const;
         const productSource = { kind: 'product-analytics', query } as const;
@@ -110,6 +112,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         let writes = 0;
         const lists: string[] = [];
         const reads: string[] = [];
+        const queryInputs: unknown[] = [];
         const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
         function bindRequester(accountId: string) {
             const signal = new AbortController().signal;
@@ -146,7 +149,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                     return response.result;
                 }
                 if (action !== DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) throw new Error(`Unexpected fixture Action ${action}`);
-                expect(parsePluginHostActionInvocation(action, input).input).toEqual(query);
+                queryInputs.push(parsePluginHostActionInvocation(action, input).input);
                 reads.push(accountId);
                 if (accountId === 'refused') throw new PluginError({ code: 'deployment_access_denied' });
                 return { ok: true, result: { totalEvents: 15, uniqueActors: 12, buckets: [
@@ -192,10 +195,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             expect(placement?.bindings).toEqual({ artifactId: { kind: 'value', value: artifactId } });
             expect(reads).toEqual([]);
             if (!placement) throw new Error('The widget was not placed');
-            const binding = resolveWidgetBindingsV1({
-                instance: placement, fields: widget.inputs.fields, context: {}, viewerValues: {},
-                validateValue: () => ({ status: 'valid' }),
-            });
+            const binding = resolveConfiguredWidgetInputs({ instance: placement, descriptor, providedContext: {}, viewerValues: {} });
             if (binding.status !== 'ready') throw new Error('The saved-view reference did not bind');
             const viewer = bindRequester('second-viewer');
             const document = JSON.parse(String(await resource.read(createTestResourceInvocationContext({
@@ -214,6 +214,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 expect.objectContaining({ kind: 'text', text: expect.stringContaining('(to date)') }),
             ]));
             expect(reads).toEqual(['second-viewer']);
+            expect(queryInputs).toEqual([query]);
             await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, binding.input, bindRequester('withdrawn-viewer')))
                 .rejects.toMatchObject({ code: 'analytics_view_not_found' });
             await expect(resource.read(createTestResourceInvocationContext({
@@ -223,6 +224,20 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId }, bindRequester('refused')))
                 .rejects.toMatchObject({ code: 'deployment_access_denied' });
             expect(reads).toEqual(['second-viewer', 'refused']);
+            const filtered = resolveConfiguredWidgetInputs({
+                instance: { ...placement, bindings: { ...placement.bindings, range: { kind: 'context', slot: 'range' } } },
+                descriptor, viewerValues: {},
+                providedContext: composeWidgetGroupContextV1({ providedContext: {}, surfaceOwner: surface.owner,
+                    groupBindings: { range: { kind: 'value', value: { from: 0, to: bucketMs } } } }),
+            });
+            expect(filtered).toMatchObject({ status: 'ready' });
+            if (filtered.status !== 'ready') throw new Error('The Board period did not bind');
+            await resource.read(createTestResourceInvocationContext({
+                context: { kind: 'surface', mountInstanceKey: 'board-visits', launchInput: filtered.input },
+                readAction: async (ref, input) => ({ ok: true, result: await kit.invokeAction(ref.localId, input, viewer) }),
+            }));
+            expect(reads).toEqual(['second-viewer', 'refused', 'second-viewer']);
+            expect(queryInputs.at(-1)).toEqual({ ...query, input: { ...query.input, until: bucketMs } });
             expect(lists).toEqual([surface.accountId]);
             expect(writes).toBe(1);
         } finally {
@@ -239,11 +254,13 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         const widget = plugin.manifest.contributes?.ui?.views?.find(view => view.id === ANALYTICS_VIEW_WIDGET_ID);
         const resource = kit.registration('resources', ANALYTICS_VIEW_DOCUMENT_ID);
         if (widget?.container !== 'widget' || !widget.inputs || !resource) throw new Error('The saved-view definition is unavailable');
+        const descriptor = { inputs: widget.inputs, inputSchema: widget.inputSchema };
         let saved: { header: Record<string, unknown>; body: string } | undefined;
         const statementRequests: Array<{ accountId: string; sessionId?: string; input: unknown }> = [];
         const definitionRequests: string[] = [];
         let artifactWrites = 0;
         let savedRevision = revision;
+        const artifactWatchers = new Set<() => void>();
         const workbench = await createRegisteredWorkbenchFixture([savedQuery, repinnedSource.savedQuery], {
             queryViewers: [surface.accountId, 'second-viewer', 'agent-account', 'refused'],
             connectionViewers: ['second-viewer', 'agent-account'],
@@ -299,10 +316,15 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 ...(sessionId ? { sessionId, agentCaller: true, surface: 'agent' as const } : {}),
                 signal, services: { actions: {
                     execute: execute as ActionsService['execute'],
-                    async observe(action, input) {
+                    async observe(action, input, invalidate) {
+                        if (typeof action === 'object') {
+                            expect(action).toEqual(definitionRead);
+                            return workbench.observeDefinition(input, Object.assign(() => invalidate(), { retire: invalidate }), accountId, sessionId);
+                        }
                         expect(action).toBe('artifact.get');
                         expect(input).toEqual({ artifactId });
-                        return { dispose() {} };
+                        artifactWatchers.add(invalidate);
+                        return { dispose() { artifactWatchers.delete(invalidate); } };
                     },
                     executeAdmittedTargetedOperation: unavailable,
                     observeAdmittedTargetedOperation: unavailable,
@@ -340,10 +362,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             definitionRequests.length = 0;
             expect(JSON.parse(saved!.body)).toEqual({ v: 1, source, presentation: { kind: 'table' } });
             if (!placement) throw new Error('The widget was not placed');
-            const binding = resolveWidgetBindingsV1({
-                instance: placement, fields: widget.inputs.fields, context: {}, viewerValues: {},
-                validateValue: () => ({ status: 'valid' }),
-            });
+            const binding = resolveConfiguredWidgetInputs({ instance: placement, descriptor, providedContext: {}, viewerValues: {} });
             if (binding.status !== 'ready') throw new Error('The saved-view reference did not bind');
             const viewer = bindRequester('second-viewer');
             const demand = createTestResourceInvocationContext({
@@ -359,7 +378,8 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                     viewer,
                 ),
             });
-            const subscription = await resource.observe(() => {}, demand);
+            const invalidated = vi.fn();
+            const subscription = await resource.observe(invalidated, demand);
             expect(statementRequests).toEqual([]);
             expect(definitionRequests).toEqual([]);
             const document = () => Promise.resolve(resource.read(demand)).then(bytes => JSON.parse(String(bytes)));
@@ -374,7 +394,10 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             expect(parseCount).toBe(1);
             expect(definitionRequests).toEqual([]);
             expect(statementRequests).toEqual([{ accountId: 'second-viewer', sessionId: undefined, input: statementRequest() }]);
+            await workbench.verify(repinnedSource.savedQuery);
+            expect(invalidated).not.toHaveBeenCalled();
             await workbench.verify(savedQuery);
+            expect(invalidated).toHaveBeenCalledTimes(1);
             await expect(document()).resolves.toMatchObject({ root: { children: expect.arrayContaining([
                 expect.objectContaining({ kind: 'status', value: 'Verified' }),
             ]) } });
@@ -431,9 +454,14 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             });
             await expect(update({ source: repinnedSource, expectedRevision: revision, parameters: [] }))
                 .rejects.toMatchObject({ code: 'version_mismatch' });
+            for (const watcher of artifactWatchers) watcher();
+            await vi.waitFor(() => expect(invalidated).toHaveBeenCalledTimes(2));
+            await workbench.deprecate(savedQuery);
+            expect(invalidated).toHaveBeenCalledTimes(2);
             await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId }, bindRequester('agent-account', 'agent-session'));
             expect(statementRequests.at(-1)?.input).toEqual(statementRequest(repinnedSource.savedQuery, parameters));
             await workbench.deprecate(repinnedSource.savedQuery);
+            expect(invalidated).toHaveBeenCalledTimes(3);
             await consent('deprecated');
             expect(artifactWrites).toBe(5);
             await expect(document()).resolves.toMatchObject({ root: { children: expect.arrayContaining([
@@ -445,7 +473,32 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 expect(DatabaseStatementReadSavedQueryInputV1Schema.safeParse(input).success).toBe(true);
             }
             expect(artifactWrites).toBe(5);
+            const range = { from: 2, to: 4 };
+            const filtered = resolveConfiguredWidgetInputs({
+                instance: { ...placement, bindings: { ...placement.bindings,
+                    range: { kind: 'context', slot: 'range' }, parameters: { kind: 'context', slot: 'parameters' },
+                } },
+                descriptor, viewerValues: {},
+                providedContext: composeWidgetGroupContextV1({ providedContext: {}, surfaceOwner: surface.owner,
+                    groupBindings: { range: { kind: 'value', value: range }, parameters: { kind: 'value', value: [{ type: 'text', value: 'shipped' }] } } }),
+            });
+            expect(filtered).toMatchObject({ status: 'ready' });
+            if (filtered.status !== 'ready') throw new Error('The Board filter did not bind');
+            await expect(Promise.resolve(resource.read({ ...demand,
+                context: { kind: 'surface', mountInstanceKey: 'board-orders', launchInput: filtered.input },
+            })).then(bytes => JSON.parse(String(bytes)))).resolves.toMatchObject({ root: { children: expect.arrayContaining([
+                expect.objectContaining({ kind: 'table', data: { kind: 'value', value: { rows: [
+                    { c0: 'shipped', c1: 'R-00002' }, { c0: 'shipped', c1: 'R-00003' }, { c0: 'shipped', c1: 'R-00004' },
+                ] } } }),
+            ]) } });
+            expect(statementRequests.at(-1)).toEqual({ accountId: 'second-viewer', sessionId: undefined,
+                input: { ...statementRequest(repinnedSource.savedQuery, [{ type: 'text', value: 'shipped' }]), range } });
+            await expect(kit.observeAction(ANALYTICS_VIEW_ACTION_IDS.read, binding.input,
+                Object.assign(() => {}, { retire() {} }), bindRequester('other-account', 'other-agent-session')))
+                .rejects.toMatchObject({ code: sourceRefusalCode });
+            expect(artifactWatchers.size).toBe(1);
             await subscription.dispose();
+            expect(artifactWatchers.size).toBe(0);
         } finally {
             try { await kit.dispose(); }
             finally { await workbench.dispose(); }

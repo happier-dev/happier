@@ -4,13 +4,15 @@ import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { prepareBoardDigest } from './reportBoardDigest';
 
+const periodInputSchema = { type: 'object', properties: { period: { type: 'string' } }, required: ['period'], additionalProperties: false };
+
 const definition = WidgetDefinitionV1Schema.parse({
   v: 1, id: 'sales-definition', name: 'Sales', sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
-  inputs: { fields: [] }, inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  inputs: { fields: [{ path: 'period', title: 'Period', widget: 'text', required: true }] }, inputSchema: periodInputSchema,
   provenance: { source: { kind: 'authored' } },
   body: { kind: 'declarative', document: { version: 1, root: { kind: 'stack', children: [{
     kind: 'metric', label: 'Revenue', data: { kind: 'resource', resource: { pluginId: 'acme.sales', localId: 'summary' },
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      inputSchema: periodInputSchema,
       outputSchema: { type: 'object', properties: { total: { type: 'number' } }, required: ['total'], additionalProperties: false } },
     value: { path: ['total'], type: 'number' },
   }] } } },
@@ -19,7 +21,7 @@ const definition = WidgetDefinitionV1Schema.parse({
 const board = WorkBoardV1Schema.parse({
   id: 'revenue', name: 'Revenue', source: { picked: [] }, positionsByItemRef: {}, pinnedInSessions: false,
   widgets: [{ kind: 'widget', ref: { surface: { serverId: 'home', accountId: 'owner', owner: { kind: 'workBoard', boardId: 'revenue' } }, instanceId: 'sales' },
-    instance: { v: 1, id: 'sales', definition: { kind: 'inline', definition }, bindings: {} }, size: 'medium' }],
+    instance: { v: 1, id: 'sales', definition: { kind: 'inline', definition }, bindings: { period: { kind: 'value', value: 'week' } } }, size: 'medium' }],
 });
 
 describe('prepareBoardDigest', () => {
@@ -73,5 +75,57 @@ describe('prepareBoardDigest', () => {
     expect(renderArtifact).toHaveBeenCalledWith('snapshot-artifact', expect.objectContaining({
       v: 1, board: { id: 'revenue', name: 'Revenue', revision: { headerVersion: 4, bodyVersion: 7 } },
     }));
+  });
+
+  it('only refuses the widget that follows a viewer-bound Board slot', async () => {
+    const literal = board.widgets![0]!;
+    const pinned = { ...literal,
+      ref: { ...literal.ref, instanceId: 'period-follower' },
+      instance: { ...literal.instance, id: 'period-follower', bindings: { period: { kind: 'context', slot: 'period' } } },
+    };
+    const follower = { ...literal,
+      ref: { ...literal.ref, instanceId: 'connection-follower' },
+      instance: { ...literal.instance, id: 'connection-follower', definition: { kind: 'inline', definition: {
+        ...definition,
+        inputs: { fields: [{ path: 'connection', title: 'Connection', widget: 'select', connectedAccountOptions: true }] },
+        inputSchema: { type: 'object', properties: { connection: { type: 'string' } }, required: ['connection'] },
+      } }, bindings: { connection: { kind: 'context', slot: 'warehouse' } } },
+    };
+    const mixed = WorkBoardV1Schema.parse({ ...board, widgets: [literal, pinned, follower],
+      context: { warehouse: { kind: 'viewer', purpose: 'read' }, period: { kind: 'value', value: 'month' },
+        currency: { kind: 'value', value: 'USD' } },
+    });
+    let contextScans = 0;
+    const accessedSlots = new Set<PropertyKey>();
+    const context = new Proxy(mixed.context!, {
+      ownKeys(target) {
+        contextScans += 1;
+        return Reflect.ownKeys(target);
+      },
+      get(target, key, receiver) {
+        accessedSlots.add(key);
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const persistSnapshot = vi.fn(async () => ({ kind: 'success' as const, artifactId: 'snapshot-artifact' }));
+    const readResource = vi.fn(async () => ({ kind: 'success' as const, output: { total: 42 } }));
+    const result = await prepareBoardDigest({ boardId: 'revenue', asOf: '2026-12-07T10:00:00.000Z',
+      readBoardAccess: async () => ({ board: { ...mixed, context }, revision: { headerVersion: 4, bodyVersion: 7 } }),
+      readWidgetDefinition: async () => null,
+      readResource, persistSnapshot,
+      renderArtifact: async () => ({ kind: 'success', html: '<p>Revenue</p>', attachments: [] }),
+    });
+
+    expect(result.kind).toBe('ready');
+    expect.soft(persistSnapshot).toHaveBeenCalledWith(expect.objectContaining({ widgets: [
+      expect.objectContaining({ kind: 'snapshot', ref: literal.ref }),
+      expect.objectContaining({ kind: 'snapshot', ref: pinned.ref }),
+      expect.objectContaining({ kind: 'failure', ref: follower.ref, errorCode: 'widget_viewer_binding_unavailable' }),
+    ] }));
+    expect.soft(contextScans).toBe(0);
+    expect.soft(accessedSlots).toEqual(new Set(['period', 'warehouse']));
+    expect(readResource).toHaveBeenCalledTimes(2);
+    expect(readResource).toHaveBeenCalledWith(expect.objectContaining({ ref: literal.ref, input: { period: 'week' } }));
+    expect(readResource).toHaveBeenCalledWith(expect.objectContaining({ ref: pinned.ref, input: { period: 'month' } }));
   });
 });

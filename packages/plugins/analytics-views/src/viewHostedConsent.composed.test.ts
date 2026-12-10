@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
     DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1,
-    SavedDatabaseQueryReadResultV1Schema, type SavedDatabaseQueryTrustStatusV1,
+    DatabaseConnectionSavedSecretReadResultV1Schema, SavedDatabaseQueryReadResultV1Schema, type SavedDatabaseQueryTrustStatusV1,
+    type DataViewRefV1,
 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, type ActionsService } from '@happier-dev/plugin-sdk/actions';
@@ -27,11 +28,17 @@ const sql = 'SELECT ? AS status';
 const parameterDefinitions = [{ name: 'status', defaultValue: { type: 'text', value: 'all' } }];
 const login = { resourceId: 'orders-login', revision: 7, displayName: 'Orders', source: 'standalone' };
 const consent = { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true };
+const sourceConsent = { cloudMayReadSource: true };
 const termsAcceptance = { version: HAPPIER_CLOUD_TERMS_VERSION };
 const originalBody = JSON.stringify({
     v: 1, source: { kind: 'database-query', savedQuery: sourceRef }, presentation: { kind: 'table' },
     parameters: [{ type: 'text', value: 'paid' }],
 });
+const nativeSource = {
+    kind: 'product-analytics', query: { operation: 'trend', input: {
+        serverId: 'home', environmentId: 'prod', since: 0, until: 7_200_000, bucketMs: 3_600_000,
+    } },
+} as const satisfies DataViewRefV1;
 
 async function createConsentFixture(options: {
     loseFirstReply?: boolean;
@@ -44,29 +51,45 @@ async function createConsentFixture(options: {
     loginUnavailable?: boolean;
     engine?: string;
     series?: { periodColumn: string; measureColumn: string; granularity: 'day' };
+    analyticsSource?: Extract<DataViewRefV1, { kind: 'product-analytics' }>;
 } = {}) {
-    let body = options.series ? JSON.stringify({
-        ...JSON.parse(originalBody), presentation: { kind: 'table', series: options.series },
-    }) : originalBody;
+    let body = options.analyticsSource === undefined
+        ? (options.series ? JSON.stringify({
+            ...JSON.parse(originalBody), presentation: { kind: 'table', series: options.series },
+        }) : originalBody)
+        : JSON.stringify({ v: 1, source: options.analyticsSource, presentation: { kind: 'chart', measure: 'events' } });
     let revision = { headerVersion: 1, bodyVersion: 1 };
     const effectOrder: string[] = [];
     const publishRequests: HostedDataViewPublishInputV1[] = [];
+    let queryLabelReads = 0;
+    let teamReadSecretRefReads = 0;
     const requester = options.editor ? 'team-editor' : viewOwner;
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
     const execute = async (action: string | PluginContributionRef, input: unknown): Promise<unknown> => {
         if (typeof action === 'object') {
+            expect(options.analyticsSource).toBeUndefined();
             if (action.localId === DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1.localId) {
                 expect(action).toEqual(DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1);
                 expect(input).toEqual(connectionRef);
-                return { engine: options.engine ?? 'postgresql', secretId: login.resourceId };
+                const result = DatabaseConnectionSavedSecretReadResultV1Schema.parse({
+                    engine: options.engine ?? 'postgresql', secretId: login.resourceId, teamReadSecretRef: 'team-read-login',
+                });
+                return new Proxy(result, { getOwnPropertyDescriptor(target, key) {
+                    if (key === 'teamReadSecretRef') teamReadSecretRefReads += 1;
+                    return Reflect.getOwnPropertyDescriptor(target, key);
+                } });
             }
             expect(action).toEqual(SAVED_DATABASE_QUERY_READ_ACTION_V1);
             expect(input).toEqual(sourceRef);
-            return SavedDatabaseQueryReadResultV1Schema.parse({
+            const result = SavedDatabaseQueryReadResultV1Schema.parse({
                 ...sourceRef, queryId: 'orders', label: 'Recent orders', status: options.trustStatus ?? 'verified',
                 visibility: 'shared', access: 'view', parameters: parameterDefinitions, connectionRef, contentDigest,
                 ...(options.omitSql ? {} : { sql }),
             });
+            return new Proxy(result, { getOwnPropertyDescriptor(target, key) {
+                if (key === 'label') queryLabelReads += 1;
+                return Reflect.getOwnPropertyDescriptor(target, key);
+            } });
         }
         if (action === 'artifact.get') {
             return { artifact: {
@@ -86,6 +109,7 @@ async function createConsentFixture(options: {
             return { artifactId, revision };
         }
         if (action === SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1) {
+            expect(options.analyticsSource).toBeUndefined();
             expect(input).toEqual({ purpose: 'data_view_query', resourceId: login.resourceId });
             if (options.loginUnavailable) throw new PluginError({ code: 'secret_requires_home_managed_storage' });
             return { resources: [login] };
@@ -105,9 +129,10 @@ async function createConsentFixture(options: {
     const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
     return {
         effectOrder, publishRequests, readBody: () => JSON.parse(body), dispose: () => kit.dispose(),
+        countUnconsumedResultFieldReads: () => ({ queryLabel: queryLabelReads, teamReadSecretRef: teamReadSecretRefReads }),
         consent: (overrides: Partial<AnalyticsViewHostedConsentInputV1> = {}) => kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.hostedConsent, {
             viewRef: { artifactId, revision }, consent: { ...consent, cloudMayReadDatabaseLogin: !options.noConsent },
-            ...(!options.termsRequired ? { termsAcceptance } : {}), ...overrides,
+            ...(!options.termsRequired && !options.analyticsSource ? { termsAcceptance } : {}), ...overrides,
         }, {
             requesterAccount: { accountId: requester },
             authority: 'present_user', surface: 'ui',
@@ -137,6 +162,50 @@ describe('hosted consent through the declared analytics view Action', () => {
         expect(AnalyticsViewHostedConsentInputV1Schema.safeParse({ ...input, sql }).success).toBe(false);
     });
 
+    it.each([
+        { label: 'omitted', input: sourceConsent },
+        { label: 'false', input: { ...sourceConsent, cloudMayReadDatabaseLogin: false } },
+    ])('enrolls native analytics with the login bit $label', async ({ input }) => {
+        const fixture = await createConsentFixture({ analyticsSource: nativeSource });
+        try {
+            await expect(fixture.consent({ consent: input })).resolves.toMatchObject({ revision: 2 });
+            const { hostedDataViewId } = fixture.readBody();
+            expect(typeof hostedDataViewId).toBe('string');
+            expect(fixture.readBody()).toEqual({ v: 1, source: nativeSource, hostedDataViewId,
+                presentation: { kind: 'chart', measure: 'events' } });
+            expect(fixture.effectOrder).toEqual(['write', 'publish']);
+            expect(fixture.publishRequests).toHaveLength(1);
+            const publication = fixture.publishRequests[0]!;
+            expect(publication).toMatchObject({ id: hostedDataViewId, viewArtifactId: artifactId, viewRevision: 2 });
+            expect(publication.consent).toEqual(sourceConsent);
+            expect(JSON.parse(publication.sourceJson)).toEqual({ kind: 'analytics_view', definition: nativeSource.query });
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
+    it('refuses PostgreSQL publication with the login bit omitted', async () => {
+        const fixture = await createConsentFixture();
+        try {
+            await expect(fixture.consent({ consent: sourceConsent })).rejects.toMatchObject({ code: 'data_view_consent_required' });
+            expect(fixture.effectOrder).toEqual([]);
+            expect(fixture.readBody()).toEqual(JSON.parse(originalBody));
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
+    it('refuses a Machine collector view before linking or publishing it', async () => {
+        const fixture = await createConsentFixture({ analyticsSource: { ...nativeSource, collectorMachineId: 'collector' } });
+        try {
+            await expect(fixture.consent({ consent: sourceConsent })).rejects.toMatchObject({ code: 'data_view_invalid_request' });
+            expect(fixture.effectOrder).toEqual([]);
+            expect(fixture.readBody().hostedDataViewId).toBeUndefined();
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
     it('attaches the client id before publication and reuses it after a lost reply', async () => {
         const fixture = await createConsentFixture({ loseFirstReply: true });
         try {
@@ -156,6 +225,8 @@ describe('hosted consent through the declared analytics view Action', () => {
                 credentialResourceId: login.resourceId, credentialRevision: login.revision,
                 definition: { connectionRef, parameters: parameterDefinitions, statement: { sql, parameters: [{ type: 'text', value: 'paid' }] } },
             });
+            // The Action approval discriminator inspects each result once per attempt.
+            expect(fixture.countUnconsumedResultFieldReads()).toEqual({ queryLabel: 2, teamReadSecretRef: 2 });
         } finally {
             await fixture.dispose();
         }

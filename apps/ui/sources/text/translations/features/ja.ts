@@ -22294,6 +22294,7 @@ const ja: WorkflowTriggersCopy = {
         view: 'データビュー',
         noViews: '所有しているデータビューはまだありません',
         consent: ({ title }) => `Happier Cloud が「${title}」の保存済みクエリとデータベースの認証情報を読み取り、スケジュールに従ってこのデータビューを実行することを許可します。`,
+        sourceConsent: ({ title }) => `Happier Cloud が「${title}」の保存済み分析クエリを読み取り、スケジュールに従ってこのデータビューを実行することを許可します。`,
         cloudReadableLogin: 'このデータビュー用にクラウドから読み取れるデータベースの認証情報を保存してから、再試行してください。',
     },
     editor: {

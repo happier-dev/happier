@@ -9091,9 +9091,11 @@ keeps the query and its trust status.
 returns the Artifact revision and `executableChanged` after the revision-guarded write. Pinning
 a different query revision or changing the ordered parameter values sets that fact.
 
-The hosted consent Action requires explicit approval and a Verified source revision.
-Until the hosted transport is registered, consent and executable edits to a linked view
-return a typed unavailable result before changing the Artifact.
+The hosted consent Action pins the exact Analytics View Artifact revision and requires
+explicit Cloud access to its source. Publishing a saved database query requires a
+Verified revision and approval for its existing login. Publishing a cloud-hosted
+Product Analytics chart uses the chart's saved analytics operation with source consent.
+Views pinned to a Machine collector are unavailable for hosted enrollment.
 
 Database Workbench Activity starts its first sample while the Account refresh
 cadence loads. When the cadence arrives it schedules subsequent samples.

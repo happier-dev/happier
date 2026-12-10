@@ -44,6 +44,15 @@ the value selected there; changing that filter updates every widget that follows
 it. A widget with its own input value keeps that value. Board filters are saved
 with the Board, so reopening it restores the selections.
 
+For an **Analytics view** widget, set **Period** or **Query parameters** in the
+Board's filter bar, then open the widget's **Edit inputs** and choose
+**Following group** for each input you want to share. A period uses a JSON
+object with `from` and `to` Unix timestamps in milliseconds. Saved database
+queries need parameters named `from` and `to` with integer or temporal defaults
+to use that period. For a saved database query, **Query parameters** takes a JSON
+array of typed values in parameter order, such as `[{ "type": "text", "value": "paid" }]`.
+Leave either input unset to use the saved View's settings.
+
 Sources can be combined. The same item appears once even if it matches a source
 and was also added by hand. Removing a hand-picked item does not remove it while
 an automatic source still includes it. Change that source or its filter if you
