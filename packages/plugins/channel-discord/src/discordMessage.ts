@@ -121,6 +121,8 @@ type DiscordForwardedSnapshotBody =
   | Readonly<{ kind: 'supported'; content: string }>
   | Readonly<{ kind: 'unsupported' }>;
 
+const WHITESPACE_CHAR_RE = /\s/u;
+
 const DISCORD_SNAPSHOT_MESSAGE_KEYS = new Set([
   'type',
   'content',
@@ -374,10 +376,13 @@ export function parseDiscordMessageDispatch(input: Readonly<{
   let text = content;
   if (contentProvenance === 'original' && addressingEvidence === 'directIntegrationMention') {
     const addressed = content.trimStart();
-    for (const mention of [`<@${input.context.botUserId}>`, `<@!${input.context.botUserId}>`]) {
-      if (addressed.startsWith(mention) && /\s/u.test(addressed.charAt(mention.length))) {
-        text = addressed.slice(mention.length).trimStart();
-        break;
+    const directMention = `<@${input.context.botUserId}>`;
+    if (addressed.startsWith(directMention) && WHITESPACE_CHAR_RE.test(addressed.charAt(directMention.length))) {
+      text = addressed.slice(directMention.length).trimStart();
+    } else {
+      const nickMention = `<@!${input.context.botUserId}>`;
+      if (addressed.startsWith(nickMention) && WHITESPACE_CHAR_RE.test(addressed.charAt(nickMention.length))) {
+        text = addressed.slice(nickMention.length).trimStart();
       }
     }
   }

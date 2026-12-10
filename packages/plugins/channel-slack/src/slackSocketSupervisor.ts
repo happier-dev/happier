@@ -110,9 +110,12 @@ export function createSlackSocketSupervisor() {
   const addFact = (snapshot: Snapshot, fact: Fact): void => {
     const key = factKey(snapshot);
     const existing = pendingFacts.get(key);
-    const facts = existing?.facts ?? [];
-    if (!facts.some(value => sameFact(value, fact))) {
-      pendingFacts.set(key, { connectionId: snapshot.connectionId, facts: [...facts, fact] });
+    if (existing) {
+      if (!existing.facts.some(value => sameFact(value, fact))) {
+        existing.facts.push(fact);
+      }
+    } else {
+      pendingFacts.set(key, { connectionId: snapshot.connectionId, facts: [fact] });
     }
     wake();
   };
@@ -211,8 +214,8 @@ export function createSlackSocketSupervisor() {
     if (updateRequired || context.signal.aborted) return false;
     const key = factKey(snapshot);
     const pendingEntry = pendingFacts.get(key);
-    const facts = pendingEntry?.facts;
-    if (!facts?.length) return true;
+    if (!pendingEntry || pendingEntry.facts.length === 0) return true;
+    const facts = [...pendingEntry.facts];
     const reported = new Set<Fact>();
     const statusesToProject: PluginEventSourceConnectionStatusV1[] = [];
     const retainUnreported = (): void => {

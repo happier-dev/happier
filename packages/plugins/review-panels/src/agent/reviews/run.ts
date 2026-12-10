@@ -3,6 +3,9 @@ import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-servi
 import type { FileSystemService } from '@happier-dev/plugin-sdk/fs';
 import { normalizeRoborevReview, RoborevReviewError, type RoborevReviewResult } from './document.js';
 
+const ROBOREV_UTF8_ENCODER = new TextEncoder();
+const ROBOREV_UTF8_DECODER = new TextDecoder();
+
 export type RoborevReviewRunInput = Readonly<{
   /** Host-issued unique create-run identity; this adapter does not resume runs. */
   runId: string;
@@ -29,7 +32,7 @@ export async function runRoborevReview(
   input.signal.throwIfAborted();
   const configuration = (input.instructions ? `review_guidelines = ${JSON.stringify(input.instructions)}\n` : '') + (input.configuration ?? '');
   if (configuration) await services.fs.writeFile({ root: 'pluginData', relativePath: `runs/${input.runId}/config.toml` },
-    new TextEncoder().encode(configuration), { signal: input.signal });
+    ROBOREV_UTF8_ENCODER.encode(configuration), { signal: input.signal });
   const launch = {
     executable: input.executable, cwd: input.cwd,
     env: { ...input.env, ROBOREV_DATA_DIR: dataDirectory, ROBOREV_TELEMETRY_ENABLED: '0', NO_COLOR: '1' },
@@ -64,7 +67,7 @@ export async function runRoborevReview(
     await command('review', ['review', ...input.reviewArgs, '--quiet']);
     const listed = await command('list', ['job', 'list', '--json']);
     let jobs: unknown;
-    try { jobs = JSON.parse(new TextDecoder().decode(listed.stdout)); }
+    try { jobs = JSON.parse(ROBOREV_UTF8_DECODER.decode(listed.stdout)); }
     catch { throw new RoborevReviewError('roborev_job_missing', 'list'); }
     if (!Array.isArray(jobs) || jobs.length !== 1) throw new RoborevReviewError('roborev_job_missing', 'list');
     const selected: unknown = jobs[0];
@@ -81,7 +84,7 @@ export async function runRoborevReview(
     const shown = await command('show', ['job', 'show', '--job', String(jobId), '--json'], { signal: input.signal });
     let record: unknown;
     try {
-      record = JSON.parse(new TextDecoder().decode(shown.stdout));
+      record = JSON.parse(ROBOREV_UTF8_DECODER.decode(shown.stdout));
     } catch {
       throw new RoborevReviewError('roborev_document_invalid', 'document');
     }

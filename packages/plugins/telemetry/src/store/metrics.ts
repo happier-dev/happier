@@ -4,11 +4,16 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev
 import type { NormalizedMetricPoint } from '../otlp/types.js';
 import { captureUpsert, writeCaptureRows } from './writeRows.js';
 
+const compareDimensionEntry = (left: readonly [string, unknown], right: readonly [string, unknown]): number =>
+ left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0;
+
 /** Same emitter stream, independent of its samples and aggregation start/reset. */
 export function metricSeriesKey(point: NormalizedMetricPoint): string {
+ const dims = Object.entries(point.dimensions);
+ if (dims.length > 1) dims.sort(compareDimensionEntry);
  return JSON.stringify([point.name,point.unit,point.metricType,point.temporality,point.scopeName,point.scopeVersion,
   point.resourceSchemaUrl,point.scopeSchemaUrl,point.serviceName,point.serviceVersion,point.serviceInstanceId,point.streamIdentity,
-  Object.entries(point.dimensions).sort(([a],[b]) => a.localeCompare(b)), point.metricType === 'sum' ? point.isMonotonic : null]);
+  dims, point.metricType === 'sum' ? point.isMonotonic : null]);
 }
 function metricPointId(series: string, point: NormalizedMetricPoint): string {
  return createHash('sha256').update(JSON.stringify([series,point.startTimeUnixNano,point.timeUnixNano])).digest('hex');

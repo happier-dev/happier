@@ -290,11 +290,25 @@ function log(value: unknown, resource: NormalizedResourceIdentity, scopeName: st
     };
 }
 
+const compareCanonicalKeys = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
+
+function canonicalizeTelemetryValue(item: TelemetryValue): TelemetryValue {
+    if (Array.isArray(item)) return item.map(canonicalizeTelemetryValue);
+    if (item === null || typeof item !== 'object') return item;
+    const keys = Object.keys(item);
+    if (keys.length === 0) return {};
+    if (keys.length > 1) keys.sort(compareCanonicalKeys);
+    const sorted: Record<string, TelemetryValue> = {};
+    for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]!;
+        sorted[key] = canonicalizeTelemetryValue(item[key]!);
+    }
+    return sorted;
+}
+
 /** Canonical opaque identity: retain emitter stream distinctions without raw arbitrary attributes. */
 function metricAttributeIdentity(value: TelemetryValue): string {
-    const canonical = (item: TelemetryValue): TelemetryValue => Array.isArray(item) ? item.map(canonical)
-        : item !== null && typeof item === 'object' ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => [key, canonical(value)])) : item;
-    return createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
+    return createHash('sha256').update(JSON.stringify(canonicalizeTelemetryValue(value))).digest('hex');
 }
 const METRIC_DIMENSION_KEYS = [
     'http.route', 'http.request.method', 'http.response.status_code', 'http.method', 'http.status_code',

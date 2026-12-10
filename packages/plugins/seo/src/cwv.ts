@@ -1,3 +1,4 @@
+const CWV_UTF8_DECODER = new TextDecoder();
 import { randomUUID } from 'node:crypto';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
@@ -58,7 +59,7 @@ function date(value: unknown) {
 }
 
 function cruxPeriods(body: Uint8Array) {
-    const record = object(object(JSON.parse(new TextDecoder().decode(body))).record);
+    const record = object(object(JSON.parse(CWV_UTF8_DECODER.decode(body))).record);
     if (!Array.isArray(record.collectionPeriods)) throw new PluginError({ code: 'invalid_provider_response' });
     const metrics = object(record.metrics);
     const points = Object.values(fieldMetrics).map(id => object(object(metrics[id]).percentilesTimeseries).p75s);
@@ -179,7 +180,7 @@ export async function runLab(input: ReturnType<typeof labInput.parse>, context: 
             ...(key ? { headers: { 'x-goog-api-key': key } } : {}) }, { signal });
         if (response.status === 429) return { status: 'rate_limited' };
         if (response.status !== 200) throw new PluginError({ code: 'psi_unavailable' });
-        report = labReport(object(JSON.parse(new TextDecoder().decode(response.body))).lighthouseResult);
+        report = labReport(object(JSON.parse(CWV_UTF8_DECODER.decode(response.body))).lighthouseResult);
     }
     const run: LabRun = { ...report, id: randomUUID(), url: url.href, source, strategy,
         ...deploy, commitSha: input.commitSha ?? deploy.commitSha, observedAt: Date.now() };

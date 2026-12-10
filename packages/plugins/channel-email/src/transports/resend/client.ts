@@ -15,6 +15,7 @@ import { isResendApiKey, RESEND_API_KEY_ENVIRONMENT_KEY } from './credentials.js
 export const RESEND_API_ORIGIN = 'https://api.resend.com';
 export const RESEND_API_ACCESS_ID = 'resend-receiving-api';
 const RECEIVING_PATH = `${RESEND_API_ORIGIN}/emails/receiving`;
+const RESEND_CLIENT_UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 const ResponseString = defineProtocolString({ minLength: 1 });
 const ResendEmailId = defineProtocolString({ pattern: '^[0-9a-fA-F-]+$' });
 const MessageId = defineProtocolString({ pattern: '^<[^<>\\r\\n\\x00]+>$' });
@@ -86,7 +87,7 @@ async function readResendReceivedEmail(apiKey: string, emailId: string, context:
   const result = await requestResend(apiKey, `${RECEIVING_PATH}/${encodeURIComponent(emailId)}?html_format=cid`, context);
   if (result.kind === 'notReady') return result;
   try {
-    const message = ResponseMessage.safeParse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.body)));
+    const message = ResponseMessage.safeParse(JSON.parse(RESEND_CLIENT_UTF8_FATAL_DECODER.decode(result.body)));
     if (message.success && message.data.id === emailId) return { kind: 'message', data: message.data } as const;
   } catch { /* The receiving API returned a malformed response. */ }
   return { kind: 'notReady', reason: 'invalidConfiguration' } as const;

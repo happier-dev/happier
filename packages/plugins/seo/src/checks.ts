@@ -132,8 +132,10 @@ export function checkCrawlGraph(input: {
         for (let bit = -1; bit < 32; bit++) {
             const match = fingerprints.get(bit < 0 ? fingerprint : fingerprint ^ (1 << bit));
             if (!match || match.digest === digest) continue;
-            const urls = [url, match.url].sort();
-            const pair = JSON.stringify(urls);
+            const first = url <= match.url ? url : match.url;
+            const second = url <= match.url ? match.url : url;
+            const pair = `${first.length}:${first}|${second}`;
+            const urls = [first, second];
             if (!nearPairs.has(pair)) {
                 nearPairs.add(pair);
                 report('near_duplicate_content', 'Pages have similar normalized content.', urls);

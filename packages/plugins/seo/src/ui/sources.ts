@@ -1,3 +1,4 @@
+import { formatSeoNumber } from './seoIntlCache.js';
 /**
  * Where each Growth number comes from, and how a number that cannot be read is said. One owner for every v2 surface:
  * a source that is missing, unconnected or has no samples yet is never drawn as 0 (Plan 03 degradation matrix).
@@ -112,7 +113,7 @@ export function measureText(
 }
 
 export function formatCount(value: number): string {
-  return Math.round(value).toLocaleString('en-US');
+  return formatSeoNumber(Math.round(value));
 }
 
 /** A rate that only exists when both sides were measured and the base is not zero. */

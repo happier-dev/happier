@@ -3,7 +3,7 @@ import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { basename, dirname, join } from 'node:path';
 import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
 import type { ScmWorktreeEnrichmentEntry } from '@happier-dev/plugin-sdk/scm';
-import { inspectGitCheckoutIdentity, resolveGitAdminPath } from '../checkoutIdentity.js';
+import { inspectGitCheckoutIdentity, resolveGitAdminPath, type GitCheckoutIdentity } from '../checkoutIdentity.js';
 import { runScmCommand } from '../runtime.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { parseGitStatusPorcelainShortZ } from '../statusParser.js';
@@ -37,6 +37,7 @@ async function inspectGitOrphanWorktreeWithList(
     path: string,
     commonDirPath: string,
     backReferenceBasePath = path,
+    knownWorktrees?: ReturnType<typeof parseGitWorktreeListPorcelain>,
 ): Promise<{ backReference: string; worktrees: ReturnType<typeof parseGitWorktreeListPorcelain> } | null> {
     try {
         const leaf = join(path, '.git');
@@ -52,10 +53,13 @@ async function inspectGitOrphanWorktreeWithList(
             || canonicalAbsolutePathsEqual(admin, join(commonDirPath, 'worktrees'))) return null;
         try { await files.lstat(files.commandPaths?.fromCommandPath(admin) ?? admin); return null; }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null; }
-        const registered = await runScmCommand({ bin: 'git', cwd: commonDirPath,
-            args: ['worktree', 'list', '--porcelain', '-z'], env: buildScmNonInteractiveEnv() });
-        if (!registered.success) return null;
-        const worktrees = parseGitWorktreeListPorcelain({ worktreesOutput: registered.stdout, currentWorktreePath: null });
+        let worktrees = knownWorktrees;
+        if (worktrees === undefined) {
+            const registered = await runScmCommand({ bin: 'git', cwd: commonDirPath,
+                args: ['worktree', 'list', '--porcelain', '-z'], env: buildScmNonInteractiveEnv() });
+            if (!registered.success) return null;
+            worktrees = parseGitWorktreeListPorcelain({ worktreesOutput: registered.stdout, currentWorktreePath: null });
+        }
         if (worktrees.some(worktree => canonicalAbsolutePathsEqual(worktree.path, path)
             || canonicalAbsolutePathsEqual(worktree.path, backReferenceBasePath))) return null;
         return { backReference: contents, worktrees };
@@ -63,8 +67,13 @@ async function inspectGitOrphanWorktreeWithList(
 }
 
 /** A missing registration is proved by the original Git back-reference, never a directory name. */
-export async function inspectGitOrphanWorktree(path: string, commonDirPath: string, backReferenceBasePath = path): Promise<string | null> {
-    const result = await inspectGitOrphanWorktreeWithList(path, commonDirPath, backReferenceBasePath);
+export async function inspectGitOrphanWorktree(
+    path: string,
+    commonDirPath: string,
+    backReferenceBasePath = path,
+    knownWorktrees?: ReturnType<typeof parseGitWorktreeListPorcelain>,
+): Promise<string | null> {
+    const result = await inspectGitOrphanWorktreeWithList(path, commonDirPath, backReferenceBasePath, knownWorktrees);
     return result ? result.backReference : null;
 }
 
@@ -111,12 +120,29 @@ async function mapBounded<T, R>(
 }
 
 /** Failure to read any loss fact leaves the main checkout unreviewable. No network/fetch is performed. */
-export async function readGitRetentionFacts(path: string, repositoryPath: string): Promise<Retention | undefined> {
-    const repository = await inspectGitCheckoutIdentity({ cwd: repositoryPath });
+export type ReadGitRetentionFactsPreResolved = Readonly<{
+    repository?: GitCheckoutIdentity | null;
+    orphanBackReference?: string | null;
+}>;
+
+export async function readGitRetentionFacts(
+    path: string,
+    repositoryPath: string,
+    preResolved?: ReadGitRetentionFactsPreResolved,
+): Promise<Retention | undefined> {
+    const repository = preResolved?.repository !== undefined
+        ? preResolved.repository
+        : await inspectGitCheckoutIdentity({ cwd: repositoryPath });
     if (!repository) return undefined;
-    const backReference = await inspectGitOrphanWorktree(path, repository.commonDirPath);
+    const backReference = preResolved?.orphanBackReference !== undefined
+        ? preResolved.orphanBackReference
+        : await inspectGitOrphanWorktree(path, repository.commonDirPath);
     if (backReference !== null) return { kind: 'orphan', commonDirPath: repository.commonDirPath,
         fingerprint: `sha256:${createHash('sha256').update(backReference).digest('hex')}` };
+    const repositoryIsMain = canonicalAbsolutePathsEqual(repository.gitDirPath, repository.commonDirPath);
+    if (repositoryIsMain && !canonicalAbsolutePathsEqual(path, repository.worktreePath)) {
+        return undefined;
+    }
     const identity = canonicalAbsolutePathsEqual(path, repositoryPath)
         ? repository
         : await inspectGitCheckoutIdentity({ cwd: path });

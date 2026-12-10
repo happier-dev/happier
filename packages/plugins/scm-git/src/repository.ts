@@ -437,18 +437,25 @@ export async function getGitWorktreesEnrichment(input: {
         }
     }
 
-    const requestedCanonicals = await Promise.all(paths.map((path) => canonicalizeWorktreePathForCompare(path)));
+    const [requestedCanonicals, repositoryIdentity] = await Promise.all([
+        Promise.all(paths.map((path) => canonicalizeWorktreePathForCompare(path))),
+        inspectGitCheckoutIdentity({ cwd: repoRoot }),
+    ]);
+    const orphanChecks = await Promise.all(requestedCanonicals.map((canonical, index) => {
+        if (canonicalToRegisteredPath.has(canonical) || !repositoryIdentity) return Promise.resolve(null);
+        return inspectGitOrphanWorktree(paths[index]!, repositoryIdentity.commonDirPath, paths[index]!, knownWorktrees);
+    }));
     const allowedPaths: string[] = [];
     const seenAllowed = new Set<string>();
-    const repositoryIdentity = await inspectGitCheckoutIdentity({ cwd: repoRoot });
+    const orphanBackRefByPath = new Map<string, string | null>();
     for (let index = 0; index < requestedCanonicals.length; index++) {
         const canonical = requestedCanonicals[index]!;
         const registered = canonicalToRegisteredPath.get(canonical);
-        const orphan = registered === undefined && repositoryIdentity
-            ? await inspectGitOrphanWorktree(paths[index]!, repositoryIdentity.commonDirPath) : null;
+        const orphan = orphanChecks[index] ?? null;
         const allowed = registered ?? (orphan !== null ? paths[index]! : undefined);
         if (allowed === undefined || seenAllowed.has(allowed)) continue;
         seenAllowed.add(allowed);
+        orphanBackRefByPath.set(allowed, registered !== undefined ? null : orphan);
         allowedPaths.push(allowed);
     }
 
@@ -458,7 +465,10 @@ export async function getGitWorktreesEnrichment(input: {
 
     const entries = await readWorktreeStatusEnrichmentForPaths({ worktreePaths: allowedPaths });
     await Promise.all(entries.map(async entry => {
-        const retention = await readGitRetentionFacts(entry.path, repoRoot);
+        const retention = await readGitRetentionFacts(entry.path, repoRoot, {
+            repository: repositoryIdentity,
+            orphanBackReference: orphanBackRefByPath.get(entry.path) ?? null,
+        });
         if (retention) entry.retention = retention;
     }));
     return {

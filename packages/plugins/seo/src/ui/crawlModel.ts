@@ -209,15 +209,20 @@ export function indexNowReceipts(
   rows: readonly SeoIndexNowReceiptRow[],
   deploys: readonly SeoDeployRef[],
 ): readonly SeoIndexNowReceipt[] {
+  const deployById = new Map<string, SeoDeployRef>();
+  for (const entry of deploys) {
+    const id = entry.deploymentId;
+    if (id && !deployById.has(id)) deployById.set(id, entry);
+  }
   const deployAt = (id: string | null) => {
-    const deploy = id ? deploys.find((entry) => entry.deploymentId === id) : undefined;
+    const deploy = id ? deployById.get(id) : undefined;
     return deploy ? (deploy.deploymentObservedAt ?? deploy.startedAt) : -1;
   };
   const deployName = (id: string | null) => {
-    const sha = deploys.find((entry) => entry.deploymentId === id)?.commitSha;
+    const sha = id ? deployById.get(id)?.commitSha : undefined;
     return sha ? `Deploy ${sha.slice(0, 7)}` : 'An earlier deploy';
   };
-  const byKey = new Map<string, { receipt: SeoIndexNowReceipt; at: number }>();
+  const byKey = new Map<string, { receipt: SeoIndexNowReceipt; hosts: SeoIndexNowHost[]; at: number }>();
   for (const row of rows) {
     const selection = row.key.startsWith(SELECTION_PREFIX);
     const host: SeoIndexNowHost = {
@@ -226,18 +231,20 @@ export function indexNowReceipts(
     };
     const entry = byKey.get(row.key);
     if (entry) {
-      byKey.set(row.key, { ...entry, receipt: { ...entry.receipt, hosts: [...entry.receipt.hosts, host] } });
+      entry.hosts.push(host);
       continue;
     }
+    const hosts: SeoIndexNowHost[] = [host];
     byKey.set(row.key, {
       at: deployAt(selection ? row.deploymentId : row.key),
+      hosts,
       receipt: {
         deploymentId: row.key,
         label: selection
           ? row.deploymentId ? `Selected pages · ${deployName(row.deploymentId)}` : 'Selected pages'
           : deployName(row.key),
         retryable: !selection,
-        hosts: [host],
+        hosts,
       },
     });
   }

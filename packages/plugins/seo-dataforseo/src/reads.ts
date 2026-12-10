@@ -1,3 +1,4 @@
+const DATAFORSEO_READS_UTF8_ENCODER = new TextEncoder();
 import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { z } from 'zod/v4-mini';
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -40,7 +41,7 @@ export function createDataForSeoClient(
             response = await services.http.request({
                 method: 'POST', url: `${DATAFORSEO_ORIGIN}/v3${path}`, redirect: 'error',
                 headers: { ...credential.headers, accept: 'application/json', 'content-type': 'application/json' },
-                body: new TextEncoder().encode(JSON.stringify([input])),
+                body: DATAFORSEO_READS_UTF8_ENCODER.encode(JSON.stringify([input])),
             }, { signal });
         } catch (error) {
             signal.throwIfAborted();

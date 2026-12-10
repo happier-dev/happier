@@ -8,6 +8,7 @@ import { readTriageSessionSetEnvelopeV1, TriageListInvocationErrorV1Schema, TRIA
 import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksResultV1Schema, normalizeTriageSourceSessionLinksCoverageV1 } from '../actions/sessionLinksProtocol.js';
 
 export const TRIAGE_SESSION_LINKS_RESOURCE_LOCAL_ID_V1 = 'session-links-v1';
+const SESSION_LINKS_UTF8_DECODER = new TextDecoder();
 const relationAction = { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1 } as const;
 const channelsAction = { pluginId: 'happier.channels', localId: SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1 } as const;
 
@@ -46,7 +47,7 @@ async function readChannelsRelations(options: PluginDynamicResourceInvocationOpt
 
 /** Both Resource consumers share the private envelope and the source Action's existing schema. */
 export function decodeTriageSessionLinksResource(bytes: Uint8Array) {
-    const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    const value: unknown = JSON.parse(SESSION_LINKS_UTF8_DECODER.decode(bytes));
     if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected Session links.');
     const { channels, sourceReadError, ...source } = value as { channels?: unknown; sourceReadError?: unknown };
     const native = channels === undefined ? undefined : SessionPullRequestBindingResultV1Schema.parse(channels);

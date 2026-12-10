@@ -15,6 +15,8 @@ import {
 
 import { DISCORD_HOME_GATEWAY_WEBHOOK_ID, DISCORD_PLUGIN_ID } from './discordPluginConstants.js';
 
+const HOME_GATEWAY_UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+
 export async function receiveDiscordHomeGatewayDelivery(rawInput: unknown, context: PluginInvocationContext): Promise<PluginWebhookActionResult> {
   const caller = context.caller;
   if (context.surface !== 'plugin' || caller?.kind !== 'host' || caller.domain !== 'ingress' || caller.originSurface !== 'webhook'
@@ -33,7 +35,7 @@ export async function receiveDiscordHomeGatewayDelivery(rawInput: unknown, conte
   let observation: ReturnType<typeof ConversationNormalizedIngressV1Schema.parse>;
   try {
     observation = ConversationNormalizedIngressV1Schema.parse(
-      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decodePluginWebhookActionRawBody(input))),
+      JSON.parse(HOME_GATEWAY_UTF8_FATAL_DECODER.decode(decodePluginWebhookActionRawBody(input))),
     );
   } catch {
     return { kind: 'deadLetter', code: 'discord_home_gateway_payload_invalid' };

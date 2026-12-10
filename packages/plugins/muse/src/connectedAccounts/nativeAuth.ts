@@ -1,3 +1,4 @@
+const MUSE_AUTH_UTF8_DECODER = new TextDecoder();
 export type MuseNativeMetaAuth = Readonly<{
   access_token: string; api_key: string; api_base_url: string; obtained_via: string;
   mechanism?: string; expires_at?: number; subs_active?: boolean;
@@ -44,7 +45,7 @@ export function resolveMuseNativeAccessExpiryMs(accessToken: string): number | n
   if (parts.length !== 3) return null;
   try {
     const payload = atob(parts[1].replaceAll('-', '+').replaceAll('_', '/'));
-    const claims = museRecord(JSON.parse(new TextDecoder().decode(Uint8Array.from(payload, character => character.charCodeAt(0)))));
+    const claims = museRecord(JSON.parse(MUSE_AUTH_UTF8_DECODER.decode(Uint8Array.from(payload, character => character.charCodeAt(0)))));
     const expiry = claims?.exp;
     return typeof expiry === 'number' && expiry > 0 && Number.isFinite(expiry * 1000) ? expiry * 1000 : null;
   } catch { return null; }

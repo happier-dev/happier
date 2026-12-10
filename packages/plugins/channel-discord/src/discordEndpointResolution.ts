@@ -31,9 +31,18 @@ function requireNonEmpty(value: string, name: string): string {
   return normalized;
 }
 
-function matchesQuery(query: string, values: readonly (string | undefined)[]): boolean {
-  const normalizedQuery = query.toLocaleLowerCase();
-  return values.some((value) => value !== undefined && value.toLocaleLowerCase().includes(normalizedQuery));
+function matchesNormalizedQuery(
+  normalizedQuery: string,
+  channelId: string,
+  label: string | undefined,
+  parentChannelId: string | undefined,
+  parentLabel: string | undefined,
+): boolean {
+  if (channelId.toLocaleLowerCase().includes(normalizedQuery)) return true;
+  if (label !== undefined && label.toLocaleLowerCase().includes(normalizedQuery)) return true;
+  if (parentChannelId !== undefined && parentChannelId.toLocaleLowerCase().includes(normalizedQuery)) return true;
+  if (parentLabel !== undefined && parentLabel.toLocaleLowerCase().includes(normalizedQuery)) return true;
+  return false;
 }
 
 function endpointFromKnownChannel(channel: DiscordEndpointChannel): ConversationResolvedEndpointV1 {
@@ -78,6 +87,7 @@ export function resolveDiscordEndpointCandidates(input: Readonly<{
   kinds?: readonly ConversationEndpointKindV1[];
 }>): readonly ConversationResolvedEndpointV1[] {
   const query = requireNonEmpty(input.query, 'Discord endpoint query');
+  const normalizedQuery = query.toLocaleLowerCase();
   const allowedKinds = input.kinds ? new Set(input.kinds) : null;
   const seen = new Set<string>();
   const resolved: ConversationResolvedEndpointV1[] = [];
@@ -85,8 +95,8 @@ export function resolveDiscordEndpointCandidates(input: Readonly<{
   for (const channel of input.knownChannels) {
     if (channel.kind === 'permissionParent') continue;
     if (allowedKinds && !allowedKinds.has(channel.kind)) continue;
+    if (!matchesNormalizedQuery(normalizedQuery, channel.channelId, channel.label, channel.parentChannelId, channel.parentLabel)) continue;
     const candidate = endpointFromKnownChannel(channel);
-    if (!matchesQuery(query, [channel.channelId, channel.label, channel.parentChannelId, channel.parentLabel])) continue;
     const dedupeKey = `${candidate.kind}:${candidate.id}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);

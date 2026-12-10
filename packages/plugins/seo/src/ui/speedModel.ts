@@ -1,3 +1,4 @@
+import { formatSeoNumber } from './seoIntlCache.js';
 /**
  * The Speed tab's view model: three sources of Core Web Vitals kept apart (Real users from Happier Analytics, Chrome
  * users from CrUX, Lab runs from Local Chrome or PageSpeed Insights) on one time axis, and the lab run detail. A lab
@@ -216,7 +217,7 @@ export function speedLanes(
         ? [
             {
               icon: 'globe' as const,
-              text: `${samples.toLocaleString('en-US')} visits`,
+              text: `${formatSeoNumber(samples)} visits`,
             },
           ]
         : []),
@@ -230,7 +231,7 @@ export function speedLanes(
 
   const field =
     input.cwv.kind === 'ready'
-      ? [...input.cwv.value.field].sort((a, b) => a.end.localeCompare(b.end))
+      ? [...input.cwv.value.field].sort((a, b) => (a.end < b.end ? -1 : a.end > b.end ? 1 : 0))
       : [];
   const fieldLast = field.at(-1);
   const cruxValue =

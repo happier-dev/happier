@@ -1,3 +1,5 @@
+const MUSE_ACCOUNT_UTF8_ENCODER = new TextEncoder();
+const MUSE_ACCOUNT_UTF8_DECODER = new TextDecoder();
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { requestDeviceGrantStep, type ConnectedAccountAuthCompletionResult, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { META_INFERENCE_HEADERS, META_API_KEY_ENV_KEY, MUSE_CODE_CREDENTIAL_ENV_KEY, MUSE_NATIVE_AUTH_FILE_ID } from './declarations.js';
@@ -92,7 +94,7 @@ async function mintAccountKey(context: AuthContext, options?: SignalOptions): Pr
   try {
     response = await context.services.http.request({ url: `${META_API_ORIGIN}/muse-code/key`, method: 'POST', redirect: 'error',
       headers: { ...META_HEADERS, 'Content-Type': 'application/json', Authorization: `Bearer ${await read(context.attemptCredentials, 'accountToken', options)}` },
-      body: new TextEncoder().encode('{}'),
+      body: MUSE_ACCOUNT_UTF8_ENCODER.encode('{}'),
     }, { signal });
   } catch (error) {
     signal.throwIfAborted();
@@ -106,7 +108,7 @@ async function mintAccountKey(context: AuthContext, options?: SignalOptions): Pr
       : { status: 'outcomeUnknown', diagnostic: failure };
   }
   let body: Record<string, unknown> | null;
-  try { body = museRecord(JSON.parse(new TextDecoder().decode(response.body))); } catch { body = null; }
+  try { body = museRecord(JSON.parse(MUSE_ACCOUNT_UTF8_DECODER.decode(response.body))); } catch { body = null; }
   if (body?.require_payment === true || body?.is_subs_active === false) {
     return { status: 'rejected', diagnostic: diagnostic('connected_account_authentication_failed', body.require_payment === true ? 'payment_required' : 'subscription_inactive') };
   }
@@ -267,9 +269,9 @@ export const museConnectedAccountRuntime: ConnectedAccountRuntime = {
       if (!meta.access_token) throw new PluginError({ code: 'plugin_connected_account_credentials_unavailable', message: 'The Muse account token is unavailable; reconnect the account.' });
       if (!key) {
         const { api_key: _custodianInferenceKey, ...accessOnlyMeta } = meta;
-        files[MUSE_NATIVE_AUTH_FILE_ID] = new TextEncoder().encode(JSON.stringify({ schema_version: 1, providers: { meta: accessOnlyMeta } }));
+        files[MUSE_NATIVE_AUTH_FILE_ID] = MUSE_ACCOUNT_UTF8_ENCODER.encode(JSON.stringify({ schema_version: 1, providers: { meta: accessOnlyMeta } }));
       } else {
-        files[MUSE_NATIVE_AUTH_FILE_ID] = new TextEncoder().encode(JSON.stringify(buildMuseNativeAuth(meta)));
+        files[MUSE_NATIVE_AUTH_FILE_ID] = MUSE_ACCOUNT_UTF8_ENCODER.encode(JSON.stringify(buildMuseNativeAuth(meta)));
       }
     }
     return { kind: 'files', files };

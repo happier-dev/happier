@@ -1,3 +1,5 @@
+const EXPORT_LS_TREE_ROW_RE = /^(\d{6}) (blob|commit) ([a-f0-9]+)\t([\s\S]+)$/u;
+const EXPORT_UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 import { chmodSync, closeSync, openSync, symlinkSync, writeSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join, posix, resolve, sep } from 'node:path';
@@ -96,8 +98,8 @@ export const exportGitCommit: NonNullable<WorkspaceIntegrationHandlers['exportCo
                 while ((end = pending.indexOf('\0')) >= 0) {
                     const line = pending.slice(0, end);
                     pending = pending.slice(end + 1);
-                    const match = /^(\d{6}) (blob|commit) ([a-f0-9]+)\t([\s\S]+)$/u.exec(line);
-                    if (!match || match[2] !== 'blob' || !['100644', '100755', '120000'].includes(match[1])) throw refuse('unsupported');
+                    const match = EXPORT_LS_TREE_ROW_RE.exec(line);
+                    if (!match || match[2] !== 'blob' || (match[1] !== '100644' && match[1] !== '100755' && match[1] !== '120000')) throw refuse('unsupported');
                     rows.push({ mode: match[1], objectId: match[3], path: match[4] });
                 }
                 return 'continue';
@@ -142,7 +144,7 @@ export const exportGitCommit: NonNullable<WorkspaceIntegrationHandlers['exportCo
             const finishBlob = () => {
                 const row = currentRow!;
                 if (row.mode === '120000') {
-                    const target = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(symlinkChunks));
+                    const target = EXPORT_UTF8_FATAL_DECODER.decode(Buffer.concat(symlinkChunks));
                     symlinkChunks = [];
                     symlinkSync(target, currentSourcePath);
                 } else {

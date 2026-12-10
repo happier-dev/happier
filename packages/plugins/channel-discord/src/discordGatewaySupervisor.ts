@@ -315,11 +315,15 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
   const addFact = (snapshot: ConversationProviderConnectionReconciliationSnapshotV1, fact: PendingTransportFact): void => {
     const key = connectionFactKey(snapshot);
     const existing = pendingFacts.get(key);
-    const facts = existing?.facts ?? [];
-    if (!facts.some((candidate) => sameFact(candidate, fact))) {
-      pendingFacts.set(key, { connectionId: snapshot.connectionId, facts: [...facts, fact] });
-      invalidateSupervisor();
+    if (existing) {
+      if (!existing.facts.some((candidate) => sameFact(candidate, fact))) {
+        existing.facts.push(fact);
+        invalidateSupervisor();
+      }
+      return;
     }
+    pendingFacts.set(key, { connectionId: snapshot.connectionId, facts: [fact] });
+    invalidateSupervisor();
   };
 
   const stopWorker = (entry: WorkerEntry, intent: WorkerStopIntent): void => {
@@ -629,8 +633,8 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     if (updateRequired || context.signal.aborted) return skipWorker(snapshot, context, updateRequired ? 'collectionUpdateRequired' : 'invocationAborted');
     const key = connectionFactKey(snapshot);
     const pendingEntry = pendingFacts.get(key);
-    const facts = pendingEntry?.facts;
-    if (!facts || facts.length === 0) return true;
+    if (!pendingEntry || pendingEntry.facts.length === 0) return true;
+    const facts = [...pendingEntry.facts];
     const reported = new Set<PendingTransportFact>();
     let hasHistoryGap = false;
     const retainUnreported = (): void => {

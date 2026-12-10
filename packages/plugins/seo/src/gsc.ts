@@ -14,11 +14,24 @@ import { httpUrl, readSite, sites, text, writeSiteHistory, type Site } from './s
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
 
 const day = 86_400_000;
+const GSC_UTF8_DECODER = new TextDecoder();
+const GSC_UTF8_ENCODER = new TextEncoder();
+const CALIFORNIA_DATE_FORMATTER = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit',
+});
 const date = (timestamp: number) => new Date(timestamp).toISOString().slice(0, 10);
 const offset = (value: string, days: number) => date(Date.parse(value) + days * day);
 const californiaDate = (timestamp: number) => {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(timestamp);
-    return ['year', 'month', 'day'].map(type => parts.find(part => part.type === type)?.value).join('-');
+    const parts = CALIFORNIA_DATE_FORMATTER.formatToParts(timestamp);
+    let year = '';
+    let month = '';
+    let dayPart = '';
+    for (const part of parts) {
+        if (part.type === 'year') year = part.value;
+        else if (part.type === 'month') month = part.value;
+        else if (part.type === 'day') dayPart = part.value;
+    }
+    return `${year}-${month}-${dayPart}`;
 };
 function backfillStart(end: string) {
     const value = new Date(end);
@@ -49,12 +62,25 @@ const SEARCH_ANALYTICS_ROW_LIMIT = 25_000;
 
 function parseRows(body: Uint8Array, keyCount: number): SearchRow[] {
     try {
-        const data = JSON.parse(new TextDecoder().decode(body)) as { rows?: unknown };
+        const data = JSON.parse(GSC_UTF8_DECODER.decode(body)) as { rows?: unknown };
         if (data.rows === undefined) return [];
-        if (Array.isArray(data.rows) && data.rows.every((row): row is SearchRow => row && Array.isArray(row.keys)
-            && row.keys.length === keyCount && row.keys.every((key: unknown) => typeof key === 'string')
-            && ['clicks', 'impressions', 'ctr', 'position'].every(field => Number.isFinite(row[field])))) {
-            return data.rows.map(({ keys, clicks, impressions, ctr, position }) => ({ keys, clicks, impressions, ctr, position }));
+        if (Array.isArray(data.rows)) {
+            const parsed: SearchRow[] = new Array(data.rows.length);
+            for (let i = 0; i < data.rows.length; i += 1) {
+                const row = data.rows[i];
+                if (!row || typeof row !== 'object' || !Array.isArray(row.keys) || row.keys.length !== keyCount) {
+                    throw new PluginError({ code: 'gsc_invalid_response' });
+                }
+                for (let k = 0; k < keyCount; k += 1) {
+                    if (typeof row.keys[k] !== 'string') throw new PluginError({ code: 'gsc_invalid_response' });
+                }
+                const { clicks, impressions, ctr, position } = row;
+                if (!Number.isFinite(clicks) || !Number.isFinite(impressions) || !Number.isFinite(ctr) || !Number.isFinite(position)) {
+                    throw new PluginError({ code: 'gsc_invalid_response' });
+                }
+                parsed[i] = { keys: row.keys, clicks, impressions, ctr, position };
+            }
+            return parsed;
         }
     } catch { /* The provider response is untrusted. */ }
     throw new PluginError({ code: 'gsc_invalid_response' });
@@ -94,7 +120,7 @@ export async function inspectUrl(input: ReturnType<typeof gscInspectInput.parse>
         body: Buffer.from(JSON.stringify({ inspectionUrl: target.href, siteUrl: property })),
     }, { signal });
     checkSearchStatus(response.status);
-    const result = JSON.parse(new TextDecoder().decode(response.body));
+    const result = JSON.parse(GSC_UTF8_DECODER.decode(response.body));
     if (!result?.inspectionResult || typeof result.inspectionResult !== 'object') throw new PluginError({ code: 'gsc_invalid_response' });
     return { inspectionResult: result.inspectionResult };
 }
@@ -113,7 +139,7 @@ function createSearchClient(property: string, headers: Readonly<Record<string, s
         const response = await http.request({
             url, method: 'POST', redirect: 'error',
             headers: { ...headers, 'content-type': 'application/json' },
-            body: new TextEncoder().encode(JSON.stringify({
+            body: GSC_UTF8_ENCODER.encode(JSON.stringify({
                 ...window, dataState: 'final', dimensions, rowLimit: SEARCH_ANALYTICS_ROW_LIMIT,
                 ...(filters.length ? { dimensionFilterGroups: [{ groupType: 'and', filters }] } : {}),
             })),
@@ -430,20 +456,23 @@ export async function reportSearch(input: ReturnType<typeof gscReportInput.parse
     };
     const property = await gscStorageProperty(db, site.id, site.gscProperty ?? '', signal);
     const latestFinalDate = await getLatestFinalDate(db, site.id, property, signal);
-    let daily: DailyRow[];
+    let dailyPromise: Promise<DailyRow[]>;
     if (filters.length) {
         const endDate = end ?? latestFinalDate ?? californiaDate(Date.now());
         const startDate = start ?? backfillStart(endDate);
         if (startDate > endDate) throw new PluginError({ code: 'gsc_invalid_date' });
-        daily = (await search(['date'], { startDate, endDate }))
-            .map(({ keys: [date], clicks, impressions, ctr, position }) => ({ date, clicks, impressions, ctr, position }));
+        dailyPromise = search(['date'], { startDate, endDate })
+            .then(rows => rows.map(({ keys: [date], clicks, impressions, ctr, position }) => ({ date, clicks, impressions, ctr, position })));
     } else {
-        daily = await collectPages<DailyRow>(last => readJsonPage(db, GSC_DAILY_SQL, [site.id, property, start, start, end, end, last?.date ?? null, last?.date ?? null], 'date DESC', signal));
+        dailyPromise = collectPages<DailyRow>(last => readJsonPage(db, GSC_DAILY_SQL, [site.id, property, start, start, end, end, last?.date ?? null, last?.date ?? null], 'date DESC', signal));
     }
-    const queries = await readDimension(db, site.id, property, 'query', signal);
-    const pages = await readDimension(db, site.id, property, 'page', signal);
-    const unobserved = await collectPages<{ url: string; robotsMeta: string | null; impressions: number | null }>(last => readJsonPage(db, GSC_UNOBSERVED_SQL, [site.id, property, site.id, site.id, property, last?.url ?? ''], 'url', signal));
-    const deploys = await collectPages<DeployRow>(last => readJsonPage(db, GSC_DEPLOYS_SQL, [site.id, last?.crawlId ?? null, last?.startedAt ?? null, last?.crawlId ?? null], 'started_at, id', signal));
+    const [daily, queries, pages, unobserved, deploys] = await Promise.all([
+        dailyPromise,
+        readDimension(db, site.id, property, 'query', signal),
+        readDimension(db, site.id, property, 'page', signal),
+        collectPages<{ url: string; robotsMeta: string | null; impressions: number | null }>(last => readJsonPage(db, GSC_UNOBSERVED_SQL, [site.id, property, site.id, site.id, property, last?.url ?? ''], 'url', signal)),
+        collectPages<DeployRow>(last => readJsonPage(db, GSC_DEPLOYS_SQL, [site.id, last?.crawlId ?? null, last?.startedAt ?? null, last?.crawlId ?? null], 'started_at, id', signal)),
+    ]);
     return projectSearchReport(input, { daily, queries, pages, unobserved, deploys, latestFinalDate }, search);
 }
 
@@ -453,12 +482,17 @@ async function projectSearchReport(input: ReturnType<typeof gscReportInput.parse
     deploys: DeployRow[]; latestFinalDate: string | null;
 }>, search: (groupBy: Dimension[], window: Window) => Promise<SearchRow[]>) {
     const { daily, queries, pages, unobserved, deploys, latestFinalDate } = data;
-    daily.sort((a, b) => a.date.localeCompare(b.date));
+    daily.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     queries.sort((a, b) => b.impressions - a.impressions);
     pages.sort((a, b) => b.impressions - a.impressions);
     // Compare with the observed site CTR rather than imposing a universal CTR cutoff.
-    const total = pages.reduce((sum, row) => ({ clicks: sum.clicks + row.clicks, impressions: sum.impressions + row.impressions }), { clicks: 0, impressions: 0 });
-    const ctr = total.impressions ? total.clicks / total.impressions : 0;
+    let totalClicks = 0;
+    let totalImpressions = 0;
+    for (const row of pages) {
+        totalClicks += row.clicks;
+        totalImpressions += row.impressions;
+    }
+    const ctr = totalImpressions ? totalClicks / totalImpressions : 0;
     const indexable = unobserved.filter(row => !noindex(row.robotsMeta));
     const opportunities = {
         strikingDistance: queries.filter(row => row.position >= 4 && row.position <= 20 && row.impressions > 0),

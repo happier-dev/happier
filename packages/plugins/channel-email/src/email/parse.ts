@@ -66,20 +66,35 @@ async function parseEmailParts(raw: Uint8Array, options: EmailContentOptions, pa
   return shapeEmailParts(await readEmailParts(raw), options, parentParts, inlinePartPrefix);
 }
 
-async function readEmailParts(raw: Uint8Array) {
-  const [mailparser, { shapeEmailBody }] = await Promise.all([
+const HEADER_UNFOLD_RE = /\r?\n[\t ]+/g;
+const EML_EXT_RE = /\.eml$/i;
+const PARSER_OPTIONS = { skipImageLinks: true, skipHtmlToText: true, skipTextToHtml: true, ignoreEmbedded: true } as const;
+
+let emailParserDepsPromise: Promise<Readonly<{
+  simpleParser: typeof import('mailparser').simpleParser;
+  shapeEmailBody: typeof import('./shape.js').shapeEmailBody;
+}>> | undefined;
+
+function loadEmailParserDeps() {
+  emailParserDepsPromise ??= Promise.all([
     import('mailparser'),
     import('./shape.js'),
-  ]);
-  const { simpleParser } = { ...mailparser.default, ...mailparser };
+  ]).then(([mailparser, { shapeEmailBody }]) => {
+    const simpleParser = mailparser.simpleParser ?? mailparser.default?.simpleParser;
+    return { simpleParser, shapeEmailBody };
+  });
+  return emailParserDepsPromise;
+}
+
+async function readEmailParts(raw: Uint8Array) {
+  const { simpleParser, shapeEmailBody } = await loadEmailParserDeps();
   // Mailparser forwards ignoreEmbedded to its MIME splitter. Keep original
   // message bytes here; this owner already shapes forwarded content recursively.
-  const parserOptions = { skipImageLinks: true, skipHtmlToText: true, skipTextToHtml: true, ignoreEmbedded: true };
-  const mail = await simpleParser(Buffer.from(raw), parserOptions);
+  const mail = await simpleParser(Buffer.from(raw), PARSER_OPTIONS);
   const headers = new Map<string, string[]>();
   for (const { key, line } of mail.headerLines) {
     const values = headers.get(key) ?? [];
-    values.push(line.slice(line.indexOf(':') + 1).replace(/\r?\n[\t ]+/g, ' ').trim());
+    values.push(line.slice(line.indexOf(':') + 1).replace(HEADER_UNFOLD_RE, ' ').trim());
     headers.set(key, values);
   }
   const identity: EmailThreadIdentity = {
@@ -117,7 +132,7 @@ async function shapeEmailParts(parsed: Awaited<ReturnType<typeof readEmailParts>
       : attachment.contentType === 'text/calendar' ? 'invite.ics' : `attachment-${index + 1}`);
     const bytes = new Uint8Array(attachment.content);
     if (!wasInlineMessage || attachment.filename) attachments.push({ attachmentId, name, mediaType: attachment.contentType, bytes });
-    if (isMessage || /\.eml$/i.test(name)) {
+    if (isMessage || EML_EXT_RE.test(name)) {
       const nested = await parseEmailParts(bytes, { ...options, quotedHistory: 'never', stripSignatures: false, knownThread: false },
         wasInlineMessage ? parentParts : parts, wasInlineMessage ? `${partId}.` : '');
       forwarded = true;

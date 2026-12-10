@@ -5,11 +5,12 @@ import {
   type PluginUiResourceProjectionSnapshot,
 } from '@happier-dev/plugin-ui';
 
+const REVIEW_READ_UTF8_DECODER = new TextDecoder();
 type ReviewRead = PluginActionResultById['review.get'];
 const reviewRead: PluginUiResourceProjection<ReviewRead> = {
   // The admitted host Resource is the Review owner's typed read; the summary in the body reads the same one.
   decode: (content) =>
-    JSON.parse(new TextDecoder().decode(content.bytes)) as ReviewRead,
+    JSON.parse(REVIEW_READ_UTF8_DECODER.decode(content.bytes)) as ReviewRead,
 };
 /**
  * What a Review entry asks of the reader, from the Review owner's own read: no findings leaves nothing to fix (its Fix is

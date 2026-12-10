@@ -82,25 +82,40 @@ export function countPage(counts: ReturnType<typeof emptyPageCounts>, page: Pick
     if (band === 2 || band === 3 || band === 4 || band === 5) counts[`pages${band}xx`]++;
 }
 
+const CRAWL_UTF8_ENCODER = new TextEncoder();
+
+function measureRetainedPageDiffBytes(
+    page: Page,
+    analysis: NonNullable<Page['analysis']>,
+    edges: NonNullable<NonNullable<Page['analysis']>['edges']>,
+): number {
+    const candidate: Page = { ...page, analysis: { ...analysis, edges, edgesTruncated: true } };
+    const values = pageValues('', candidate);
+    const diffValue = JSON.stringify({ url: page.url, current: values, previous: null });
+    return CRAWL_UTF8_ENCODER.encode(JSON.stringify([{ value: diffValue, more: 1 }])).byteLength;
+}
+
 function retainPageEvidence(page: Page): Page {
     const { analysis } = page;
     if (!analysis?.edges?.length) return page;
     // Machine history diff returns two page values per result row, with the nested JSON encoded as text.
     const { maximumInputBytes, maximumResultBytes } = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1;
     const budget = Math.min(maximumInputBytes, Math.floor(maximumResultBytes / 2));
-    const edges: NonNullable<typeof analysis.edges> = [];
-    const retained: Page = { ...page, analysis: { ...analysis, edges, edgesTruncated: true } };
-    for (const edge of analysis.edges) {
-        edges.push(edge);
-        const values = pageValues('', retained);
-        const diffValue = JSON.stringify({ url: page.url, current: values, previous: null });
-        const bytes = new TextEncoder().encode(JSON.stringify([{ value: diffValue, more: 1 }])).byteLength;
-        if (bytes > budget) {
-            edges.pop();
-            return retained;
+    // Byte length is strictly monotonic in edge prefix length: check the full list in O(1) first.
+    if (measureRetainedPageDiffBytes(page, analysis, analysis.edges) <= budget) {
+        return page;
+    }
+    let low = 0;
+    let high = analysis.edges.length - 1;
+    while (low < high) {
+        const mid = (low + high + 1) >> 1;
+        if (measureRetainedPageDiffBytes(page, analysis, analysis.edges.slice(0, mid)) <= budget) {
+            low = mid;
+        } else {
+            high = mid - 1;
         }
     }
-    return page;
+    return { ...page, analysis: { ...analysis, edges: analysis.edges.slice(0, low), edgesTruncated: true } };
 }
 
 export function createCrawlRecord(crawlId: string, header: CrawlHeader, output: CrawlOutput) {

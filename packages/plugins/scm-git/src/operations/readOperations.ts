@@ -1,3 +1,4 @@
+const BLAME_UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 import type {
   ScmDiffCommitRequest,
   ScmDiffCommitResponse,
@@ -120,7 +121,7 @@ export async function gitBlameFile(input: {
         const hash = createHash('sha256').update(bytes).digest('hex');
         if (request.expectedHash && request.expectedHash !== hash) return { success: false, errorCode: 'stale_file' };
         if (bytes.includes(0)) return { success: false, errorCode: 'unsupported_path', error: 'Binary files have no line blame' };
-        try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+        try { BLAME_UTF8_FATAL_DECODER.decode(bytes); }
         catch { return { success: false, errorCode: 'unsupported_path', error: 'Blame requires UTF-8 text' }; }
         const reader = createGitBlameReader();
         // Unlike diff, blame takes one literal filename, not a Git pathspec.

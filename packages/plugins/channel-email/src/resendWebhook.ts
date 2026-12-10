@@ -16,6 +16,8 @@ import { evaluateEmailTrust } from './email/trust.js';
 import { readEmailTransport } from './transportInvocation.js';
 import { RESEND_RECEIPT_READ_RESULT, SignedResendReceipt } from './transports/resend/client.js';
 
+const RESEND_WEBHOOK_UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+
 function providerFailure(failure: ConversationProviderFailureV1): PluginWebhookActionResult {
   const code = `email_resend_${failure.reason.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)}`;
   return { kind: failure.reason === 'network' || failure.reason === 'rateLimited' ? 'retry' : 'deadLetter', code };
@@ -45,7 +47,7 @@ export async function receiveResendEmail(
   if (connectionId === null) return { kind: 'deadLetter', code: 'email_resend_source_invalid' };
   let receipt: ReturnType<typeof SignedResendReceipt.safeParse>;
   try {
-    receipt = SignedResendReceipt.safeParse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decodePluginWebhookActionRawBody(input))));
+    receipt = SignedResendReceipt.safeParse(JSON.parse(RESEND_WEBHOOK_UTF8_FATAL_DECODER.decode(decodePluginWebhookActionRawBody(input))));
   } catch {
     return { kind: 'deadLetter', code: 'email_resend_payload_invalid' };
   }

@@ -15,9 +15,19 @@ function headerValues(headers: ReadonlyMap<string, readonly string[]>, name: str
     return result;
 }
 
+const HEADER_FOLD_RE = /\r\n[\t ]+/g;
+const HEADER_CTL_RE = /[\x00-\x08\x0a-\x1f\x7f]/;
+const AUTH_METHOD_RE = /^([a-z][a-z0-9_-]*)(?:\/1)?$/i;
+const AUTH_RESULT_RE = /^[a-z][a-z0-9_-]*$/i;
+const AUTH_PROP_KEY_RE = /^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$/;
+
+function isAuthResultsDelimiter(code: number): boolean {
+    return code === 9 || code === 32 || code === 34 || code === 40 || code === 41 || code === 59 || code === 61;
+}
+
 function unfoldHeader(value: string): string | null {
-    const unfolded = value.replace(/\r\n[\t ]+/g, ' ');
-    return /[\x00-\x08\x0a-\x1f\x7f]/.test(unfolded) ? null : unfolded;
+    const unfolded = value.replace(HEADER_FOLD_RE, ' ');
+    return HEADER_CTL_RE.test(unfolded) ? null : unfolded;
 }
 
 function tokenizeAuthenticationResults(value: string): HeaderToken[] | null {
@@ -65,7 +75,7 @@ function tokenizeAuthenticationResults(value: string): HeaderToken[] | null {
             continue;
         }
         const start = index;
-        while (index < input.length && !/[\t ()";=]/.test(input[index]!)) index += 1;
+        while (index < input.length && !isAuthResultsDelimiter(input.charCodeAt(index))) index += 1;
         tokens.push({ kind: 'atom', value: input.slice(start, index) });
     }
     return tokens;
@@ -90,16 +100,16 @@ function authenticationResults(value: string): {
         if (!separator(index++, ';')) return null;
         const methodToken = tokens[index++];
         if (methodToken?.kind !== 'atom') return null;
-        const method = /^([a-z][a-z0-9_-]*)(?:\/1)?$/i.exec(methodToken.value)?.[1]?.toLowerCase();
+        const method = AUTH_METHOD_RE.exec(methodToken.value)?.[1]?.toLowerCase();
         if (!method || !separator(index++, '=')) return null;
         const result = tokens[index++];
-        if (result?.kind !== 'atom' || !/^[a-z][a-z0-9_-]*$/i.test(result.value)) return null;
+        if (result?.kind !== 'atom' || !AUTH_RESULT_RE.test(result.value)) return null;
         const properties = new Map<string, string>();
         while (index < tokens.length && !separator(index, ';')) {
             const keyToken = tokens[index++];
             if (keyToken?.kind !== 'atom') return null;
             const key = keyToken.value.toLowerCase();
-            if (key !== 'reason' && !/^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$/.test(key)) return null;
+            if (key !== 'reason' && !AUTH_PROP_KEY_RE.test(key)) return null;
             if (!separator(index++, '=')) return null;
             const propertyValue = tokens[index++];
             if (!propertyValue || propertyValue.kind === 'separator' || properties.has(key)) return null;

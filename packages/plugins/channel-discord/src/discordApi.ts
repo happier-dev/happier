@@ -188,9 +188,12 @@ export function readDiscordApplicationMessageContentIntentPermission(
   };
 }
 
+const DISCORD_API_UTF8_DECODER = new TextDecoder();
+const DISCORD_API_UTF8_ENCODER = new TextEncoder();
+
 function parseJson(body: Uint8Array): unknown | null {
   try {
-    return JSON.parse(new TextDecoder().decode(body));
+    return JSON.parse(DISCORD_API_UTF8_DECODER.decode(body));
   } catch {
     return null;
   }
@@ -223,7 +226,7 @@ function apiPath(path: string): string {
 }
 
 function encodeJson(value: unknown): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(value));
+  return DISCORD_API_UTF8_ENCODER.encode(JSON.stringify(value));
 }
 
 function parseGatewayBot(value: unknown): DiscordGatewayBotInfo | null {

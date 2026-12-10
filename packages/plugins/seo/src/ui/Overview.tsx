@@ -1,3 +1,4 @@
+import { formatSeoNumber } from './seoIntlCache.js';
 /**
  * The site's Overview: what search did over the period (four measures and their chart, deploys marked on it), how
  * healthy the pages are, and the crawls behind both. Every value comes from the view model; this file only lays it out
@@ -621,12 +622,12 @@ function HealthSection(
           <Row gap="xsmall" align="baseline">
             <Text
               variant="title"
-              value={health.indexable.toLocaleString('en-US')}
+              value={formatSeoNumber(health.indexable)}
             />
             <Text
               variant="body"
               tone="secondary"
-              value={`/ ${health.total.toLocaleString('en-US')} indexable`}
+              value={`/ ${formatSeoNumber(health.total)} indexable`}
             />
             <Stack grow />
             <Text

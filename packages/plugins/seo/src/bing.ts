@@ -1,3 +1,4 @@
+const BING_UTF8_DECODER = new TextDecoder();
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
@@ -86,7 +87,7 @@ export async function fetchBing(site: Site, selection: ReturnType<typeof bingAcc
         if (response.status === 429) throw new PluginError({ code: 'rate_limited' });
         if (response.status === 401 || response.status === 403) throw new PluginError({ code: 'bing_access_denied' });
         if (response.status !== 200) throw new PluginError({ code: 'bing_unavailable' });
-        const rows = record(JSON.parse(new TextDecoder().decode(response.body))).d;
+        const rows = record(JSON.parse(BING_UTF8_DECODER.decode(response.body))).d;
         if (!Array.isArray(rows)) throw new PluginError({ code: 'invalid_provider_response' });
         return rows;
     }

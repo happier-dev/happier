@@ -10,9 +10,12 @@ import type { PullRequestReviewRuleOccurrenceV1, PullRequestReviewStepRulesV1 } 
 
 const UTF8_DECODER = new TextDecoder();
 const REGEX_META_CHARS = '.+^${}()|[]\\';
+const compiledGlobCache = new Map<string, RegExp>();
 
 /** The Account artifact shares these path and ref globs across browser and Node runtimes. */
 function compileGlob(pattern: string): RegExp {
+    const cached = compiledGlobCache.get(pattern);
+    if (cached !== undefined) return cached;
     let source = '';
     for (let index = 0; index < pattern.length; index += 1) {
         const char = pattern[index]!;
@@ -32,7 +35,9 @@ function compileGlob(pattern: string): RegExp {
             source += REGEX_META_CHARS.includes(char) ? `\\${char}` : char;
         }
     }
-    return new RegExp(`^${source}$`);
+    const compiled = new RegExp(`^${source}$`);
+    compiledGlobCache.set(pattern, compiled);
+    return compiled;
 }
 
 const BaseFileRulesV1Schema = defineProtocolObject(PULL_REQUEST_REVIEW_BASE_FILE_RULE_MEMBERS_V1, { policy: 'closed' });

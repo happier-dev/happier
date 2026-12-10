@@ -5,16 +5,18 @@ export const DATAFORSEO_ORIGIN = 'https://api.dataforseo.com';
 export const DATAFORSEO_ACCOUNT = 'dataforseo';
 export const DATAFORSEO_PURPOSE = 'dataforseo-read';
 export const DATAFORSEO_NETWORK = 'dataforseo-api';
+const DATAFORSEO_UTF8_ENCODER = new TextEncoder();
+const DATAFORSEO_UTF8_DECODER = new TextDecoder();
 
 export function basicAuthorization(login: string, password: string): string {
-    const bytes = new TextEncoder().encode(`${login}:${password}`);
+    const bytes = DATAFORSEO_UTF8_ENCODER.encode(`${login}:${password}`);
     return `Basic ${btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))}`;
 }
 
 export function checkDataForSeoStatus(status: number) {
-    const code = [401, 40100].includes(status) ? 'reconnect_required'
-        : [402, 40200, 40210].includes(status) ? 'insufficient_balance'
-        : [429, 40202, 40209].includes(status) ? 'rate_limited'
+    const code = status === 401 || status === 40100 ? 'reconnect_required'
+        : status === 402 || status === 40200 || status === 40210 ? 'insufficient_balance'
+        : status === 429 || status === 40202 || status === 40209 ? 'rate_limited'
         : 'provider_unavailable';
     throw new PluginError({ code });
 }
@@ -26,7 +28,7 @@ export function decodeDataForSeoResponse(response: { status: number; body: Uint8
     if (response.status < 200 || response.status >= 300) checkDataForSeoStatus(response.status);
     let json: unknown;
     try {
-        json = JSON.parse(new TextDecoder().decode(response.body));
+        json = JSON.parse(DATAFORSEO_UTF8_DECODER.decode(response.body));
     } catch {
         throw new PluginError({ code: 'invalid_provider_response' });
     }

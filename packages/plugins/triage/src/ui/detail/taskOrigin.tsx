@@ -1,3 +1,4 @@
+const TASK_ORIGIN_UTF8_DECODER = new TextDecoder();
 import * as React from 'react';
 import { Button, Stack, Status, Text, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
@@ -61,7 +62,7 @@ export function TriageTaskOrigin(props: Readonly<{ entryRef: TriageEntryRefV1; r
     setFailed(false);
     const input = { v: 1, entryRef: props.entryRef };
     void host.readResource(TRIAGE_TASK_ORIGIN_RESOURCE_LOCAL_ID_V1, { input, signal: controller.signal })
-      .then(content => TriageTaskOriginResourceResultV1Schema.parse(JSON.parse(new TextDecoder().decode(content.bytes))))
+      .then(content => TriageTaskOriginResourceResultV1Schema.parse(JSON.parse(TASK_ORIGIN_UTF8_DECODER.decode(content.bytes))))
       .then(({ originError, originReview }) => {
         if (!controller.signal.aborted) { setOrigin(originError); setOriginReview(originReview); }
       })

@@ -1,3 +1,5 @@
+const GSC_ACCOUNT_UTF8_ENCODER = new TextEncoder();
+const GSC_ACCOUNT_UTF8_DECODER = new TextDecoder();
 import { createPrivateKey, sign } from 'node:crypto';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountRuntime, ConnectedAccountMutationContext,
@@ -42,14 +44,14 @@ export async function exchangeGscServiceAccountToken(input: {
     const response = await input.http.request({
         url: TOKEN_URL, method: 'POST', redirect: 'error',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new TextEncoder().encode(new URLSearchParams({
+        body: GSC_ACCOUNT_UTF8_ENCODER.encode(new URLSearchParams({
             grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion,
         }).toString()),
     }, { signal: input.signal });
     if (response.status === 400 || response.status === 401 || response.status === 403) throw new PluginError(invalidCredentials);
     if (response.status !== 200) throw new PluginError({ code: 'gsc_unavailable' });
     let parsed: unknown;
-    try { parsed = JSON.parse(new TextDecoder().decode(response.body)); }
+    try { parsed = JSON.parse(GSC_ACCOUNT_UTF8_DECODER.decode(response.body)); }
     catch { throw new PluginError({ code: 'gsc_invalid_response' }); }
     if (!parsed || typeof parsed !== 'object' || !('access_token' in parsed)
         || typeof parsed.access_token !== 'string' || !parsed.access_token) {

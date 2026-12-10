@@ -1,3 +1,4 @@
+const PREVIEW_BADGES_UTF8_DECODER = new TextDecoder();
 import * as React from 'react';
 import {
   applyDeploymentPreviewHeadV1,
@@ -62,7 +63,7 @@ type Preview = Readonly<{
 }>;
 const previews: PluginUiResourceProjection<ReadonlyMap<string, readonly Preview[]>> = {
   decode(content) {
-    const { items } = JSON.parse(new TextDecoder().decode(content.bytes)) as Collection;
+    const { items } = JSON.parse(PREVIEW_BADGES_UTF8_DECODER.decode(content.bytes)) as Collection;
     const byPullRequest = new Map<string, Item[]>();
     for (const item of items) {
       const id = item.environment.previewPullRequestId;

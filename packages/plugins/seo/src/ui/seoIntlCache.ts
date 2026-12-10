@@ -1,0 +1,102 @@
+/**
+ * Hermes-safe cached Intl formatters for SEO view models and surfaces.
+ * Guards constructor availability and resets caches if a runtime/test swaps
+ * Intl.DateTimeFormat or Intl.NumberFormat.
+ */
+
+type DateTimeFormatCtor = typeof Intl.DateTimeFormat;
+type NumberFormatCtor = typeof Intl.NumberFormat;
+
+let cachedDateTimeCtor: DateTimeFormatCtor | null = null;
+const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+
+let cachedNumberCtor: NumberFormatCtor | null = null;
+let cachedEnUsNumberFormatter: Intl.NumberFormat | null = null;
+const numberFormatters = new Map<string, Intl.NumberFormat>();
+
+function getDateTimeFormatter(
+  key: string,
+  locale: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat | null {
+  if (typeof Intl === 'undefined' || typeof Intl.DateTimeFormat !== 'function') {
+    return null;
+  }
+  const ctor = Intl.DateTimeFormat;
+  if (ctor !== cachedDateTimeCtor) {
+    cachedDateTimeCtor = ctor;
+    dateTimeFormatters.clear();
+  }
+  let formatter = dateTimeFormatters.get(key);
+  if (!formatter) {
+    formatter = new ctor(locale, options);
+    dateTimeFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+
+function getNumberFormatter(locale: string): Intl.NumberFormat | null {
+  if (typeof Intl === 'undefined' || typeof Intl.NumberFormat !== 'function') {
+    return null;
+  }
+  const ctor = Intl.NumberFormat;
+  if (ctor !== cachedNumberCtor) {
+    cachedNumberCtor = ctor;
+    numberFormatters.clear();
+    cachedEnUsNumberFormatter = null;
+  }
+  if (locale === 'en-US') {
+    return (cachedEnUsNumberFormatter ??= new ctor('en-US'));
+  }
+  let formatter = numberFormatters.get(locale);
+  if (!formatter) {
+    formatter = new ctor(locale);
+    numberFormatters.set(locale, formatter);
+  }
+  return formatter;
+}
+
+export function formatSeoDay(date: string, locale = 'en-US'): string {
+  const ms = Date.parse(`${date}T00:00:00Z`);
+  const formatter = getDateTimeFormatter(`day:${locale}`, locale, {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+  return formatter ? formatter.format(ms) : date;
+}
+
+export function formatSeoSearchDay(at: number): string {
+  const formatter = getDateTimeFormatter('searchDay:en-CA', 'en-CA', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  return formatter ? formatter.format(at) : new Date(at).toISOString().slice(0, 10);
+}
+
+export function formatSeoTimeUtc(at: number, locale = 'en-US'): string {
+  const formatter = getDateTimeFormatter(`time:${locale}`, locale, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'UTC',
+  });
+  return formatter ? formatter.format(at) : new Date(at).toISOString().slice(11, 16);
+}
+
+export function formatSeoWeekdayDayUtc(at: number, locale = 'en-US'): string {
+  const formatter = getDateTimeFormatter(`weekdayDay:${locale}`, locale, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+  return formatter ? formatter.format(at) : new Date(at).toISOString().slice(0, 10);
+}
+
+export function formatSeoNumber(value: number, locale = 'en-US'): string {
+  const formatter = getNumberFormatter(locale);
+  return formatter ? formatter.format(value) : String(value);
+}

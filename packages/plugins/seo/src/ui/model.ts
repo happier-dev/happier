@@ -11,6 +11,7 @@ import type { diffCrawl } from '../history.js';
 import type { projectCrawl } from '../crawlRepository.js';
 import type { AuditResult } from '../manifest.js';
 import type { reportSearch } from '../gsc.js';
+import { formatSeoDay, formatSeoNumber, formatSeoSearchDay, formatSeoTimeUtc, formatSeoWeekdayDayUtc } from './seoIntlCache.js';
 
 export type SeoCrawl = ReturnType<typeof projectCrawl>;
 export type SeoCrawlList = Readonly<{
@@ -50,46 +51,17 @@ export function formatCompact(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
 }
 
-const MAX_FORMATTER_CACHE = 32;
-const dayFormatters = new Map<string, Intl.DateTimeFormat>();
-const timeFormatters = new Map<string, Intl.DateTimeFormat>();
-const weekdayDayFormatters = new Map<string, Intl.DateTimeFormat>();
-let searchDayFormatter: Intl.DateTimeFormat | null = null;
-
-function cachedFormatter(
-  cache: Map<string, Intl.DateTimeFormat>,
-  locale: string,
-  options: Intl.DateTimeFormatOptions,
-): Intl.DateTimeFormat {
-  let formatter = cache.get(locale);
-  if (!formatter) {
-    if (cache.size >= MAX_FORMATTER_CACHE) {
-      const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
-    }
-    formatter = new Intl.DateTimeFormat(locale, options);
-    cache.set(locale, formatter);
-  }
-  return formatter;
+function compareIsoDate(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 export function formatDay(date: string, locale = 'en-US'): string {
-  return cachedFormatter(dayFormatters, locale, {
-    month: 'short',
-    day: 'numeric',
-    timeZone: 'UTC',
-  }).format(Date.parse(`${date}T00:00:00Z`));
+  return formatSeoDay(date, locale);
 }
 
 /** The Search Console day a moment falls on (its data is reported in Pacific time). */
 export function searchDay(at: number): string {
-  searchDayFormatter ??= new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Los_Angeles',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  });
-  return searchDayFormatter.format(at);
+  return formatSeoSearchDay(at);
 }
 
 export function formatMoment(
@@ -97,25 +69,15 @@ export function formatMoment(
   now: number,
   locale = 'en-US',
 ): string {
-  const time = cachedFormatter(timeFormatters, locale, {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-    timeZone: 'UTC',
-  }).format(at);
+  const time = formatSeoTimeUtc(at, locale);
   if (searchDay(at) === searchDay(now)) return `Today, ${time}`;
-  const day = cachedFormatter(weekdayDayFormatters, locale, {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    timeZone: 'UTC',
-  }).format(at);
+  const day = formatSeoWeekdayDayUtc(at, locale);
   return `${day} · ${time}`;
 }
 
 const shortSha = (sha: string | null) => (sha ? sha.slice(0, 7) : null);
 const plural = (count: number, one: string, many: string) =>
-  `${count.toLocaleString('en-US')} ${count === 1 ? one : many}`;
+  `${formatSeoNumber(count)} ${count === 1 ? one : many}`;
 
 /** A page as a path when it is on the site, so rows read `/pricing` rather than the whole URL. */
 export function pagePath(url: string, baseUrl?: string): string {
@@ -274,7 +236,7 @@ export function overviewKpis(
   period: SeoPeriod,
 ): SeoKpi[] {
   const days = PERIOD_DAYS[period];
-  const ordered = [...daily].sort((a, b) => a.date.localeCompare(b.date));
+  const ordered = [...daily].sort((a, b) => compareIsoDate(a.date, b.date));
   const current = ordered.slice(-days);
   const previous = ordered.slice(-2 * days, -days);
   const now = sum(current);
@@ -327,7 +289,7 @@ export function overviewKpis(
 /** The days the KPI changes are compared with ("Oct 5 – Nov 1"); null without a full previous period. */
 export function comparisonWindow(daily: readonly Daily[], period: SeoPeriod): string | null {
   const days = PERIOD_DAYS[period];
-  const previous = [...daily].sort((a, b) => a.date.localeCompare(b.date)).slice(-2 * days, -days);
+  const previous = [...daily].sort((a, b) => compareIsoDate(a.date, b.date)).slice(-2 * days, -days);
   if (previous.length < days) return null;
   return `${formatDay(previous[0]!.date)} – ${formatDay(previous.at(-1)!.date)}`;
 }
@@ -337,7 +299,7 @@ export function chartDays(
   period: SeoPeriod,
 ): SeoChartDay[] {
   return [...daily]
-    .sort((a, b) => a.date.localeCompare(b.date))
+    .sort((a, b) => compareIsoDate(a.date, b.date))
     .slice(-PERIOD_DAYS[period])
     .map((row) => ({
       id: row.date,
@@ -841,7 +803,7 @@ export function queryRow(row: SeoReport['queries'][number], metric?: SeoKeywordM
     query: row.key,
     position: row.position.toFixed(1),
     impressions: formatCompact(row.impressions),
-    clicks: row.clicks.toLocaleString('en-US'),
+    clicks: formatSeoNumber(row.clicks),
     volume: metric?.volume != null ? `${formatCompact(metric.volume)}/mo` : null,
     difficulty: metric?.difficulty ?? null,
   };

@@ -11,6 +11,7 @@ export type MetricWindowAnalysis = Readonly<{
 }>;
 
 type IntervalPoint = { point: NormalizedMetricPoint; since: number; until: number };
+const compareAnalysisDimensionKey = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
 const time = (value:string) => Number(BigInt(value)) / 1_000_000;
 function sameNumberArray(left:readonly number[],right:readonly number[]):boolean {
  if(left===right)return true;
@@ -36,7 +37,7 @@ function inMemorySeriesKey(point:NormalizedMetricPoint):string {
   `${point.metricType==='sum'?String(point.isMonotonic):'-'}`;
  const dimKeys=Object.keys(point.dimensions);
  if(dimKeys.length>0) {
-  dimKeys.sort((a,b)=>a.localeCompare(b));
+  if(dimKeys.length>1) dimKeys.sort(compareAnalysisDimensionKey);
   for(let i=0;i<dimKeys.length;i++) {
    const k=dimKeys[i]!;
    const v=String(point.dimensions[k]);

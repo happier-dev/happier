@@ -1,3 +1,4 @@
+import { formatSeoNumber } from './seoIntlCache.js';
 /**
  * Crawl and indexation: the graph-backed findings at a glance (opening each in the Audit list), AI and other
  * crawlers by purpose with their vendor mark, llms.txt (experimental), the read-only Search Console URL Inspection,
@@ -44,7 +45,7 @@ export function SeoLinkGraph(
       description={
         props.pages === null
           ? 'Crawl the site to check its links.'
-          : `Read from the ${props.pages.toLocaleString('en-US')} pages already crawled. Checking links costs no new requests.`
+          : `Read from the ${formatSeoNumber(props.pages)} pages already crawled. Checking links costs no new requests.`
       }
       testID="seo-link-graph"
     >

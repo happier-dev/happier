@@ -15,6 +15,8 @@ export type TriageSessionPullRequestCardV1 = Readonly<{ kind: 'branchHint'; pull
         number?: number | null; url: string; title: string;
     }>; binding: TriageSessionPullRequestBindingV1 }>;
 
+const PR_STATUS_UTF8_DECODER = new TextDecoder();
+
 function leaf<T>(previous: T | undefined, next: T): T {
     return previous !== undefined && pluginJsonValuesEqual(previous, next) ? previous : next;
 }
@@ -22,7 +24,7 @@ function leaf<T>(previous: T | undefined, next: T): T {
 /** One typed admission at the existing shared Resource entry, never a second acquisition owner. */
 export const TRIAGE_SESSION_PULL_REQUEST_STATUS_PROJECTION_V1: PluginUiResourceProjection<SessionPullRequestStatusResourceResultV1> = {
     decode(content, previous) {
-        const next = SessionPullRequestStatusResourceResultV1Schema.parse(JSON.parse(new TextDecoder().decode(content.bytes)));
+        const next = SessionPullRequestStatusResourceResultV1Schema.parse(JSON.parse(PR_STATUS_UTF8_DECODER.decode(content.bytes)));
         if (next.kind !== 'ready' || previous?.kind !== 'ready' || next.sessionId !== previous.sessionId) return next;
         const old = new Map(previous.pullRequests.map(binding => [binding.bindingId, binding]));
         const pullRequests = next.pullRequests.map(binding => {
