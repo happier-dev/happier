@@ -242,3 +242,83 @@ describe('signed native setup child admission', () => {
       requesterOwnedReview: false, execute })).toBeNull();
   });
 });
+
+describe('sealed preset creation child admission', () => {
+  beforeEach(async () => {
+    const currentness = await createRequesterCurrentnessSocketHarness();
+    onTestFinished(() => currentness.close());
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'owner' } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      throw new Error('Unexpected preset creation Home read');
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('restores machines.setup.apply for a sealed preset acquire continuation and refuses one-off or unrelated actions', async () => {
+    const controller = { machineId: 'controller', installationId: 'controller-installation' };
+    const target = { kind: 'machine' as const, machineId: 'guest' };
+    const makeContext = async (actionId: 'machines.setup.apply' | 'machines.managed.delete'): Promise<ActionExecutorContext> => {
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1, token: 'preset-setup-child', binding: {
+          actionId, accountId: 'owner', custodianAccountId: 'owner', requestId: 'acquire-1',
+          machineId: 'guest', installationId: 'guest-installation', serverIdentityId: 'home',
+          authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+          requestEnvelopeDigest: 'a'.repeat(43), target, admittedMachineRole: 'manage',
+          managedContinuation: { managedId: 'managed', creationRequestId: 'acquire-1', expectedIntentRevision: 0,
+            controller, acquireRequestEnvelopeDigest: 'b'.repeat(43) },
+        },
+      });
+      const requester = await admitRequesterAccountActionContext({
+        authorization, credentials: { token: 'preset-owner', encryption: null },
+        serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test',
+        isCurrent: async () => true,
+      });
+      if (!requester) throw new Error('Missing preset creation requester custody');
+      onTestFinished(() => requester.dispose());
+      return {
+        externalActionExecutionAuthorization: requester.authorization,
+        externalActionTarget: target, runtimeAccountId: 'owner', defaultSessionMachineId: 'guest',
+        serverIdentityId: 'home', actionRequestId: 'acquire-1', surface: 'ui',
+      };
+    };
+    const presetParent = {
+      actionId: 'machines.managed.acquire' as const,
+      input: { selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 1 },
+        controller, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+    };
+    const oneOffParent = {
+      actionId: 'machines.managed.acquire' as const,
+      input: {
+        enrollmentIdentity: { kind: 'existingUser', role: 'adopted' },
+        selection: { kind: 'one-off', homeId: 'home', controller,
+          launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'vm', choices: {} },
+          retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+      },
+    };
+    const execute = vi.fn(async (_input: unknown, issued: ActionExecutorContext) => ({
+      ok: true as const, result: { parent: readHostReviewedParentV1(issued)?.actionId },
+    }));
+    const actionInput = { homeId: 'home', machineId: 'guest', targets: [] };
+
+    expect(await invokeAdmittedReviewedChild({
+      parent: presetParent, requesterOwnedReview: true, actionId: 'machines.setup.apply',
+      actionInput, context: await makeContext('machines.setup.apply'), execute,
+    })).toEqual({ ok: true, result: { parent: 'machines.managed.acquire' } });
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    expect(await invokeAdmittedReviewedChild({
+      parent: oneOffParent, requesterOwnedReview: true, actionId: 'machines.setup.apply',
+      actionInput, context: await makeContext('machines.setup.apply'), execute,
+    })).toBeNull();
+
+    expect(await invokeAdmittedReviewedChild({
+      parent: presetParent, requesterOwnedReview: true, actionId: 'machines.managed.delete',
+      actionInput: { homeId: 'home', managedId: 'managed' }, context: await makeContext('machines.managed.delete'), execute,
+    })).toBeNull();
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+});
