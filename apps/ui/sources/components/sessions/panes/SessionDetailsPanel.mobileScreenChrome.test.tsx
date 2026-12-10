@@ -7,8 +7,6 @@ import { installSessionDetailsPanelCommonModuleMocks } from './sessionDetailsPan
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-const closeDetailsSpy = vi.fn();
-
 installSessionDetailsPanelCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -71,33 +69,6 @@ vi.mock('@/components/sessions/agents/details/SessionSubagentDetailsView', () =>
     SessionSubagentDetailsView: (props: any) => React.createElement('SessionSubagentDetailsView', props),
 }));
 
-vi.mock('@/components/appShell/panes/hooks/useAppPaneScope', () => ({
-    useAppPaneScope: () => ({
-        closeDetails: closeDetailsSpy,
-        closeDetailsTab: vi.fn(),
-        pinDetailsTab: vi.fn(),
-        setActiveDetailsTab: vi.fn(),
-        openDetailsTab: vi.fn(),
-        scopeState: {
-            details: {
-                isOpen: true,
-                tabState: {},
-                activeTabKey: 'file:src/app.ts',
-                tabs: [
-                    {
-                        key: 'file:src/app.ts',
-                        kind: 'file',
-                        title: 'app.ts',
-                        isPinned: true,
-                        isPreview: false,
-                        resource: { kind: 'file', path: 'src/app.ts' },
-                    },
-                ],
-            },
-        },
-    }),
-}));
-
 function findParentContaining(
     root: renderer.ReactTestInstance,
     child: renderer.ReactTestInstance,
@@ -117,18 +88,36 @@ function getStyleValue(node: renderer.ReactTestInstance, key: string): unknown {
 
 // Compile the real graph during collection, after its boundaries are installed, so a cold import is not
 // charged to the first test's deadline.
-await import('./SessionDetailsPanel');
+const { SessionDetailsPanel } = await import('./SessionDetailsPanel');
+const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+
+function SeedFileTab({ children }: React.PropsWithChildren) {
+    const { openDetailsTab } = useAppPaneScope('session:s1');
+    React.useLayoutEffect(() => {
+        openDetailsTab({
+            key: 'file:src/app.ts',
+            kind: 'file',
+            title: 'app.ts',
+            resource: { kind: 'file', path: 'src/app.ts' },
+        }, { intent: 'pinned', present: false });
+    }, [openDetailsTab]);
+    return <>{children}</>;
+}
+
+function PaneFixture({ children }: React.PropsWithChildren) {
+    return <AppPaneProvider><SeedFileTab>{children}</SeedFileTab></AppPaneProvider>;
+}
 
 describe('SessionDetailsPanel (mobile screen chrome)', () => {
     beforeEach(() => {
-        closeDetailsSpy.mockClear();
         vi.clearAllMocks();
     });
 
     it('renders the screen close affordance as a leading back button on native', async () => {
-        const { SessionDetailsPanel } = await import('./SessionDetailsPanel');
         const screen = await renderScreen(
             <SessionDetailsPanel sessionId="s1" scopeId="session:s1" presentation="screen" />,
+            { wrapper: PaneFixture },
         );
 
         const closeButton = screen.findByTestId('session-details-close');
@@ -155,7 +144,6 @@ describe('SessionDetailsPanel (mobile screen chrome)', () => {
     });
 
     it('hides details header actions when embedded inside session cockpit chrome', async () => {
-        const { SessionDetailsPanel } = await import('./SessionDetailsPanel');
         const screen = await renderScreen(
             <SessionDetailsPanel
                 sessionId="s1"
@@ -163,6 +151,7 @@ describe('SessionDetailsPanel (mobile screen chrome)', () => {
                 presentation="screen"
                 showHeaderActions={false}
             />,
+            { wrapper: PaneFixture },
         );
 
         expect(screen.findByTestId('session-details-close')).toBeNull();
@@ -173,18 +162,18 @@ describe('SessionDetailsPanel (mobile screen chrome)', () => {
         [true, 'offers'],
         [false, 'hides'],
     ])('%s: %s the right-pane toggle in a pane presentation', async (showHeaderActions) => {
-        const { SessionDetailsPanel } = await import('./SessionDetailsPanel');
         const screen = await renderScreen(
             <SessionDetailsPanel sessionId="s1" scopeId="session:s1" showHeaderActions={showHeaderActions} />,
+            { wrapper: PaneFixture },
         );
 
         expect(screen.findByTestId('session-details-right-pane-toggle') !== null).toBe(showHeaderActions);
     });
 
     it('keeps the browser opener discoverable on native screen presentations', async () => {
-        const { SessionDetailsPanel } = await import('./SessionDetailsPanel');
         const screen = await renderScreen(
             <SessionDetailsPanel sessionId="s1" scopeId="session:s1" presentation="screen" />,
+            { wrapper: PaneFixture },
         );
 
         expect(screen.findByTestId('session-details-open-browser')).not.toBeNull();
