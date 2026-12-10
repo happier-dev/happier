@@ -95,13 +95,14 @@ export async function discoverRpcTargets(params: Readonly<{
     io: Server;
     userId: string;
     method: string;
+    room?: string;
     fetchTimeoutMs?: number;
     excludedSocketId?: string;
     answeringClient?: SocketRpcAnsweringClientV1;
     targetGuard?: RpcForwardTargetGuard;
     correlation?: Readonly<{ requestId: string; callerSocketId?: string }>;
 }>): Promise<Readonly<{ targets: RpcAckResponseEmitter[]; methodRoomEmpty: boolean; failureCause?: ActionFailureCauseV1 }>> {
-    const room = buildRpcMethodRoom({
+    const room = params.room ?? buildRpcMethodRoom({
         userId: params.userId,
         method: params.method,
     });

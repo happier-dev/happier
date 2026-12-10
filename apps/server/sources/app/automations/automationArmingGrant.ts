@@ -10,16 +10,19 @@ import {
 } from '@happier-dev/protocol/automations/automationApiV3';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import type { TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 
 import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
 import { allowSavedSecretAutomationUsesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT, resolveTeamCredentialEntitlementForResourceInTx } from '@/app/teams/credentials/resourceAccess';
 import { resolveTeamCredentialResourceSourceInTx } from '@/app/teams/credentials/resourceSourceResolver';
 import { readTeamCredentialSourceBinding } from '@/app/teams/credentials/sourceBindingRead';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
+import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { persistentMachineWhere } from '@/app/machines/machineSelection';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
@@ -109,6 +112,18 @@ export async function hasFullControllerInTx(
         },
         select: { id: true },
     }) !== null;
+}
+
+export async function readTeamControllerArmingInstallationInTx(tx: Tx, scope: TeamControllerArmingScopeV1) {
+    const { accountId, homeId, delegate } = scope;
+    if (scope.expiresAtMs <= Date.now() || accountId === delegate.accountId
+        || !await hasFullControllerInTx(tx, delegate.accountId, delegate.machineId, delegate.installationId)) return null;
+    const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: accountId, machineId: delegate.machineId, purpose: 'workflow' });
+    if (admission.kind !== 'admitted' || admission.availability !== 'available'
+        || admission.custodianAccountId !== delegate.accountId || admission.installationId !== delegate.installationId) return null;
+    if (await selectedResourceRefusalInTx(tx, accountId, scope.resources) !== null) return null;
+    const recipient = (await readCurrentAccountResourceRecipientsInTx(tx, [delegate.accountId], delegate)).get(delegate.accountId);
+    return recipient?.installation?.homeId === homeId ? recipient.installation : null;
 }
 
 export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{

@@ -486,8 +486,10 @@ export type WorkflowMachineAdmission = Exclude<MachineAdmission, { kind: 'admitt
         availability: 'available' | 'replaced';
     });
 type WorkflowMachineAdmissionInput = MachineActor & Readonly<{ purpose: 'workflow' }>;
-export async function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput): Promise<MachineAdmission> {
-    const admissions = await resolveMachineAdmissionsInTx(tx, { ...input, machineIds: [input.machineId] });
+export function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput & WorkflowMachineAdmissionInput): Promise<WorkflowMachineAdmission>;
+export function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput): Promise<MachineAdmission>;
+export async function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>): Promise<MachineAdmission | WorkflowMachineAdmission> {
+    const { admissions } = await resolveMachineAdmissionsCoreInTx(tx, { ...input, machineIds: [input.machineId] });
     return admissions.get(input.machineId)!;
 }
 

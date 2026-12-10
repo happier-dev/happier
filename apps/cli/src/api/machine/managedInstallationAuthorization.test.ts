@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import tweetnacl from 'tweetnacl';
+import {
+  attestTeamControllerArmingKeyV1,
+  TEAM_CONTROLLER_ARMING_KEY_METHOD_V1,
+  TeamControllerArmingScopeV1Schema,
+} from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ManagedInstallationServerOriginV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -37,6 +43,48 @@ function stamp(taskId = 'task') {
 }
 
 describe('managed installation RPC authorization', () => {
+  it('returns the scoped controller attestation over authenticated Home transport to an E2EE Full daemon', async () => {
+    const scope = TeamControllerArmingScopeV1Schema.parse({
+      v: 1, homeId: 'srv_arming_home', accountId: 'requester', automationId: 'automation', templateVersion: 1,
+      armingGrantId: '62f4b790-e312-4b1c-88a5-f04bcb3cce54', presetId: 'preset', resources: [],
+      expiresAtMs: Date.now() + 60_000, capability: 'restrictedEnrollmentAndFirstRun',
+      delegate: { kind: 'teamController', accountId: 'owner', machineId: 'controller', installationId: 'installation' },
+    });
+    let installedId = scope.delegate.installationId;
+    const target: MachineRpcAdmissionBoundary = {
+      machineId: 'controller', resolveCustodianAccountId: async () => 'owner',
+      resolveInstallationId: () => installedId, resolveHomeServerIdentityId: async () => scope.homeId,
+      verifyMachineAdmission: async () => false,
+    };
+    const rpc = new RpcHandlerManager({
+      scopePrefix: 'controller', localMachineId: 'controller',
+      encryptionMode: 'e2ee', encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'legacy',
+      logger: () => undefined,
+      authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, target, source),
+    });
+    const installationSecretKey = tweetnacl.sign.keyPair().secretKey;
+    registerCapabilitiesHandlers(rpc, {
+      attestTeamControllerArmingKey: async scope => attestTeamControllerArmingKeyV1({ scope, installationSecretKey }),
+    });
+    const packet = {
+      method: 'controller:' + RPC_METHODS.CAPABILITIES_INVOKE,
+      params: { id: 'tool.systemTasks', method: TEAM_CONTROLLER_ARMING_KEY_METHOD_V1, params: scope },
+      authorization: { kind: 'automation.controllerArmingKey.serverOrigin' as const, scope },
+    };
+    try {
+      expect(await rpc.handleRequest(packet, undefined, 'authenticated_home_socket')).toEqual({
+        ok: true, result: await attestTeamControllerArmingKeyV1({ scope, installationSecretKey }),
+      });
+      expect(await rpc.invokeLocal(RPC_METHODS.CAPABILITIES_INVOKE, packet.params))
+        .toMatchObject({ ok: false, error: { code: RPC_ERROR_CODES.FORBIDDEN } });
+      installedId = 'replacement';
+      expect(await rpc.handleRequest(packet, undefined, 'authenticated_home_socket'))
+        .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    } finally {
+      installationSecretKey.fill(0);
+    }
+  });
+
   it('refuses a managed installation disclosure without an installed Machine boundary or the authenticated Home socket', async () => {
     const authorization = stamp();
     const { phase: _phase, ...purpose } = authorization.purpose;

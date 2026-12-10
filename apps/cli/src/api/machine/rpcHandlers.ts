@@ -362,6 +362,9 @@ export type MachineRpcHandlerDeps = Readonly<{
     featureGate: Readonly<{ isEnabled(featureId: 'providers'): boolean }>;
   }>;
   agentCatalogObservation?: AgentProviderCatalogObservationService;
+  attestTeamControllerArmingKey?: NonNullable<
+    Parameters<typeof registerCapabilitiesHandlers>[1]
+  >['attestTeamControllerArmingKey'];
   secretSources?: NonNullable<Parameters<typeof registerCapabilitiesHandlers>[1]>['secretSources'];
   savedSecretOperationContext?: NonNullable<Parameters<typeof registerCapabilitiesHandlers>[1]>['savedSecretOperationContext'];
   createCapabilitiesApiClient?: NonNullable<
@@ -616,6 +619,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   // no Admin target picker, Session projection, or parallel daemon registry.
   const hostCapabilities = registerCapabilitiesHandlers(rpcHandlerManager, {
     warmOnRegister: true,
+    ...(params.deps?.attestTeamControllerArmingKey ? { attestTeamControllerArmingKey: params.deps.attestTeamControllerArmingKey } : {}),
     ...(params.deps?.secretSources ? { secretSources: params.deps.secretSources } : {}),
     ...(params.deps?.savedSecretOperationContext ? { savedSecretOperationContext: params.deps.savedSecretOperationContext } : {}),
     filesystemEffectAdmission,

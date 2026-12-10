@@ -1,0 +1,99 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { Socket } from 'socket.io';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { attestTeamControllerArmingKeyV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
+import { getMachineInstallationSocketRoom } from '@/app/api/socketRooms';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { db } from '@/storage/db';
+import { inReadSnapshot } from '@/storage/inTx';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { forwardManagedInstallationResponse } from './forwardManagedInstallationResponse';
+
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
+
+describe('Team Workflow controller arming key request', () => {
+    const homeId = 'srv_team_controller_arming';
+    let harness: LightSqliteHarness;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-team-controller-arm-key-', initAuth: true,
+            env: { HAPPIER_SERVER_IDENTITY_ID: homeId } });
+    }, 120_000);
+    afterAll(async () => { await harness?.close(); });
+
+    it('authenticates the exact Full installation for a current Team grant and refuses after revocation', async () => {
+        const owner = await createRotatedE2eeAccount({ seed: 68 });
+        const actor = await createRotatedE2eeAccount({ seed: 69 });
+        const recipients = await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.accountId, actor.accountId]));
+        const ownerRecipient = recipients.get(owner.accountId);
+        const actorRecipient = recipients.get(actor.accountId);
+        if (!ownerRecipient || !actorRecipient) throw new Error('Expected both enrolled recipients');
+        const installation = { accountId: owner.accountId, machineId: randomUUID(), installationId: randomUUID() };
+        const signer = tweetnacl.sign.keyPair();
+        const opener = await createXWingDraft11Recipient(randomBytes(32));
+        opener.secretKey.fill(0);
+        const binding = await signMachineInstallationBindingV1({ payload: { v: 1, homeId, ...installation,
+            installationEd25519Pk: encodeBase64(signer.publicKey, 'base64url'),
+            installationXWingPk: encodeBase64(opener.publicKey, 'base64url') },
+            recoverySecret: new Uint8Array(32).fill(80), accountMlDsa65Pk: ownerRecipient.signedXWingRecipient.binding.mlDsa65Pk, randomBytes });
+        if (!binding) throw new Error('Expected the signed installation binding');
+        const dataKey = randomBytes(32);
+        const [ownerSeal, actorSeal] = await Promise.all([ownerRecipient, actorRecipient].map(current =>
+            sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: current.recipient }, purpose: 'machine', dataKey, randomBytes })));
+        const ownerEnvelope = decodeBase64(ownerSeal.encryptedDataKey);
+        const machine = await db.machine.create({ data: { id: installation.machineId, accountId: owner.accountId,
+            kind: 'persistent', accessClass: 'full', installationId: installation.installationId,
+            installationPublicKey: signer.publicKey, installationXWingPublicKey: opener.publicKey, installationBinding: binding,
+            metadata: 'encrypted-metadata', dataEncryptionKey: ownerEnvelope } });
+        const team = await db.team.create({ data: { name: 'Arming controller' } });
+        await db.teamMembership.createMany({ data: [owner, actor].map(member => ({ teamId: team.id, accountId: member.accountId, role: 'member' })) });
+        await db.machineKeyEnvelope.create({ data: { machineId: machine.id, recipientAccountId: actor.accountId,
+            encryptedDataKey: decodeBase64(actorSeal.encryptedDataKey),
+            machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
+            recipientContentPublicKeyFingerprint: actorSeal.recipientContentPublicKeyFingerprint } });
+
+        const scope = { v: 1 as const, homeId, accountId: actor.accountId, automationId: randomUUID(), templateVersion: 1,
+            armingGrantId: randomUUID(), presetId: randomUUID(), resources: [], expiresAtMs: Date.now() + 60_000,
+            capability: 'restrictedEnrollmentAndFirstRun' as const, delegate: { kind: 'teamController' as const, ...installation } };
+        const issued = await attestTeamControllerArmingKeyV1({ scope, installationSecretKey: signer.secretKey });
+        const method = `${machine.id}:${RPC_METHODS.CAPABILITIES_INVOKE}`;
+        const receiver = vi.fn(async () => ({ ok: true, result: issued }));
+        const target = { id: 'target', data: { clientType: 'machine-scoped', userId: owner.accountId,
+            machineId: machine.id, verifiedMachineInstallationId: installation.installationId, rpcRegisteredMethods: [method] },
+            timeout: () => ({ emitWithAck: receiver }) };
+        const io = createSocketRoomDiscoveryHarness(async room =>
+            room === getMachineInstallationSocketRoom(owner.accountId, machine.id, installation.installationId) || room === target.id ? [target] : []);
+        const socket = createAuthenticatedFakeSocket({ id: 'arming-device', data: {
+            userId: actor.accountId, clientType: 'user-scoped', authTokenKind: 'account',
+        } }) as unknown as Socket;
+        const call = (params = scope) => forwardManagedInstallationResponse({ io, socket, actorAccountId: actor.accountId,
+            method, params: { id: 'tool.systemTasks', method: 'attestAutomationArmingKey', params },
+            inboundAuthorization: undefined, timeoutMs: 1_000 });
+
+        await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'team', teamId: team.id,
+            accessLevel: 'view', createdByAccountId: owner.accountId } });
+        const response = await call();
+        expect(response).toMatchObject({ ok: true, result: { ok: true, result: { installation: binding, ...issued } } });
+        expect(receiver).toHaveBeenCalledOnce();
+        const delegation = await signRestrictedArmingDelegationV1({ scope: issued.scope,
+            accountMlDsa65Pk: actorRecipient.signedXWingRecipient.binding.mlDsa65Pk, recoverySecret: new Uint8Array(32).fill(81),
+            randomBytes, teamControllerProof: { installation: binding, signature: issued.installationSignature } });
+        expect(delegation?.delegate).toEqual(issued.scope.delegate);
+
+        await expect(call({ ...scope, delegate: { ...scope.delegate, installationId: randomUUID() } }))
+            .resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        await db.machineGrant.deleteMany({ where: { machineId: machine.id } });
+        await expect(call()).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        expect(receiver).toHaveBeenCalledOnce();
+        signer.secretKey.fill(0);
+    });
+});

@@ -1,6 +1,7 @@
 import { readAccountCatalogChangePlan } from './client/accountCatalogChangePlan';
 import type { AccountChangesCheckpoint } from './client/accountChangesCheckpoint';
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { publishDaemonHostEvent } from '@/daemon/events/publishDaemonHostEvent';
 import type { HostEventAccountAudience } from '@/plugins/runtime/invocation/services/events';
 import { registerManagedRepositoryHookFromHome } from './machine/writeManagedRepositoryHookFromHome';
@@ -442,6 +443,7 @@ import { readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/session
 import { readMachineOwnerConflictFromSocketError, type MachineOwnerConflictDetails } from '@/api/machine/machineOwnerConflict';
 import { readAccountSettingsVersionFromHint } from '@/settings/accountSettings/accountSettingsVersion';
 import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
+import { attestTeamControllerArmingKeyV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import {
     emitSocketWithAck,
@@ -2813,6 +2815,21 @@ export class ApiMachineClient {
                 } : {}),
                 actionsSettingsProvider,
                 currentMachineId: this.machine.id,
+                attestTeamControllerArmingKey: async (scope, signal) => {
+                    const installation = readInstallationIdentityIfExistsSync();
+                    if (!installation || installation.installationId !== scope.delegate.installationId
+                        || this.projectionSchedulingClosed || readRestrictedMachineCredentialScope(this.token) !== undefined
+                        || signal.aborted || Date.now() >= scope.expiresAtMs) return null;
+                    const installationSecretKey = decodeBase64(installation.privateKey, 'base64url');
+                    try {
+                        const attestation = await attestTeamControllerArmingKeyV1({ scope, installationSecretKey });
+                        return signal.aborted || this.projectionSchedulingClosed
+                            || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId
+                            || Date.now() >= scope.expiresAtMs ? null : attestation;
+                    } finally {
+                        installationSecretKey.fill(0);
+                    }
+                },
                 readMachineMetadataSnapshot: () => this.getMachineMetadataSnapshot(),
                 ...(workSummaryInstallation ? { sessionCreationInstallation: workSummaryInstallation } : {}),
                 ...(this.lifecycleDependencies.requesterSessionRuntime ? { requesterSessionRuntime: this.lifecycleDependencies.requesterSessionRuntime } : {}),

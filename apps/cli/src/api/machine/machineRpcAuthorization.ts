@@ -145,6 +145,12 @@ import {
   readManagedInstallationPurposeV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
+import {
+  TEAM_CONTROLLER_ARMING_KEY_METHOD_V1,
+  TeamControllerArmingKeyCapabilityRequestV1Schema,
+  TeamControllerArmingKeyServerOriginV1Schema,
+} from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+
 export type TrustedMachineRpcStructKind =
   | 'machineAdmission'
   | 'workspaceSyncSourceRouting'
@@ -1575,6 +1581,29 @@ export async function authorizeMachineRpcRequest(
       )
         return forbidden('machine_custodian');
       if (request.signal?.aborted) return forbidden('request_cancelled');
+      return { ok: true };
+    } catch {
+      return forbidden('authorization_unavailable');
+    }
+  }
+  if (request.authorization?.kind === 'automation.controllerArmingKey.serverOrigin'
+    || (request.params && typeof request.params === 'object' && 'method' in request.params
+      && request.params.method === TEAM_CONTROLLER_ARMING_KEY_METHOD_V1)) {
+    const stamp = TeamControllerArmingKeyServerOriginV1Schema.safeParse(request.authorization);
+    const body = TeamControllerArmingKeyCapabilityRequestV1Schema.safeParse(request.params);
+    if (source !== 'authenticated_home_socket' || !stamp.success || !body.success
+      || !machine?.resolveHomeServerIdentityId || request.machineAdmission
+      || request.method !== `${machine.machineId}:${RPC_METHODS.CAPABILITIES_INVOKE}`
+      || !sameStrictJsonValue(body.data.params, stamp.data.scope)) return forbidden();
+    const { delegate, homeId, expiresAtMs } = stamp.data.scope;
+    if (delegate.machineId !== machine.machineId) return forbidden();
+    try {
+      const [custodian, home] = await Promise.all([
+        machine.resolveCustodianAccountId(request.signal),
+        machine.resolveHomeServerIdentityId(request.signal),
+      ]);
+      if (custodian !== delegate.accountId || home !== homeId || request.signal?.aborted
+        || machine.resolveInstallationId() !== delegate.installationId || Date.now() >= expiresAtMs) return forbidden();
       return { ok: true };
     } catch {
       return forbidden('authorization_unavailable');

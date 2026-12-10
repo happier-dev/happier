@@ -635,6 +635,7 @@ export type SocketRpcAuthorizationContext =
   | import('../scm/workEvidence.js').ScmWorkEvidenceAuthorizationSelector
   | import('../scm/workEvidence.js').ScmWorkEvidenceAdmission
   | import('../machines/managed/managedInstallationV1.js').ManagedInstallationServerOriginV1
+  | import('../deployments/machineSecretGrantV1.js').TeamControllerArmingKeyServerOriginV1
   | SocketRpcSessionAuthorizationContext
   | SessionFollowSourceKeyPrepareAuthorizationV1
   | SocketRpcAutomationReplyHandoffServerOriginAuthorizationContext

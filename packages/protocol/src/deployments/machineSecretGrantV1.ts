@@ -219,6 +219,10 @@ export const AutomationArmingResourceV1Schema = lazyZodSchema(() => z.discrimina
     }),
 ]));
 
+const teamControllerSelectorFields = () => ({
+    kind: z.literal('teamController'), accountId: id, machineId: id, installationId: id,
+});
+
 const restrictedDelegationFields = () => ({
     v: z.literal(1),
     homeId: z.string().check(z.regex(SERVER_IDENTITY_ID_PATTERN)),
@@ -232,8 +236,7 @@ const restrictedDelegationFields = () => ({
     capability: z.literal('restrictedEnrollmentAndFirstRun'),
     delegate: z.discriminatedUnion('kind', [
         z.strictObject({ kind: z.literal('home'), keyId: id, mlDsa65Pk: restrictedDelegatePublicKey }),
-        z.strictObject({ kind: z.literal('teamController'), accountId: id, machineId: id,
-            installationId: id, mlDsa65Pk: restrictedDelegatePublicKey }),
+        z.strictObject({ ...teamControllerSelectorFields(), mlDsa65Pk: restrictedDelegatePublicKey }),
     ]),
 });
 const restrictedDelegatePublicKey = z.string().check(z.refine(
@@ -273,10 +276,30 @@ function restrictedArmingDelegationSigningInput(scope: RestrictedArmingDelegatio
     return utf8.encode(createCanonicalJsonSigningInput({ domain: 'happier:restricted-arming-delegation:v1', scope }));
 }
 
-type TeamControllerSelector = Extract<DelegateSelector, { kind: 'teamController' }>;
-type TeamControllerArmingScope = Omit<RestrictedArmingDelegationScopeV1, 'delegate'> & {
-    delegate: TeamControllerSelector;
-};
+export const TeamControllerArmingScopeV1Schema = lazyZodSchema(() => z.strictObject({
+    ...RestrictedArmingDelegationScopeV1Schema.shape,
+    delegate: z.strictObject(teamControllerSelectorFields()),
+}));
+export type TeamControllerArmingScopeV1 = z.infer<typeof TeamControllerArmingScopeV1Schema>;
+
+export const TEAM_CONTROLLER_ARMING_KEY_METHOD_V1 = 'attestAutomationArmingKey';
+export const TeamControllerArmingKeyCapabilityRequestV1Schema = lazyZodSchema(() => z.strictObject({
+    id: z.literal('tool.systemTasks'),
+    method: z.literal(TEAM_CONTROLLER_ARMING_KEY_METHOD_V1),
+    params: TeamControllerArmingScopeV1Schema,
+}));
+export const TeamControllerArmingKeyServerOriginV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('automation.controllerArmingKey.serverOrigin'),
+    scope: TeamControllerArmingScopeV1Schema,
+}));
+export type TeamControllerArmingKeyServerOriginV1 = z.infer<typeof TeamControllerArmingKeyServerOriginV1Schema>;
+
+export const TeamControllerArmingKeyAttestationV1Schema = lazyZodSchema(() => z.strictObject({
+    scope: RestrictedArmingDelegationScopeV1Schema,
+    installationSignature: z.string().check(z.refine(value =>
+        decodeCanonicalBase64UrlFixedLength(value, ED25519_SIGNATURE_BYTES) !== null)),
+}));
+
 type TeamControllerArmingKeyProof = Readonly<{
     installation: Readonly<{
         homeId: string;
@@ -288,7 +311,7 @@ type TeamControllerArmingKeyProof = Readonly<{
     signature: string;
 }>;
 
-function deriveTeamControllerArmingSigningSeed(scope: TeamControllerArmingScope, installationSecretKey: Uint8Array): Uint8Array {
+function deriveTeamControllerArmingSigningSeed(scope: TeamControllerArmingScopeV1, installationSecretKey: Uint8Array): Uint8Array {
     if (installationSecretKey.length !== ED25519_SECRET_KEY_BYTES) throw new RangeError('Invalid controller installation key length');
     return deriveKey(installationSecretKey, 'Happier Team Controller Arming Delegate', [
         'v1', createCanonicalJsonSigningInput(scope),
@@ -301,7 +324,7 @@ function teamControllerArmingKeySigningInput(scope: RestrictedArmingDelegationSc
 
 /** The Full installation proves its exact per-arm public key. The seed remains on that installation. */
 export async function attestTeamControllerArmingKeyV1(input: Readonly<{
-    scope: TeamControllerArmingScope;
+    scope: TeamControllerArmingScopeV1;
     installationSecretKey: Uint8Array;
 }>): Promise<Readonly<{ scope: RestrictedArmingDelegationScopeV1; installationSignature: string }>> {
     const seed = deriveTeamControllerArmingSigningSeed(input.scope, input.installationSecretKey);

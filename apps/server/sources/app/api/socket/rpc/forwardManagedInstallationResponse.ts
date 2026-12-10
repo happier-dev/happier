@@ -1,22 +1,75 @@
 import type { Server, Socket } from 'socket.io';
+import { TEAM_CONTROLLER_ARMING_KEY_METHOD_V1, TeamControllerArmingKeyAttestationV1Schema,
+    TeamControllerArmingKeyCapabilityRequestV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { ManagedInstallationCapabilityRequestV1Schema, readManagedInstallationPurposeV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { admitManagedInstallationPurpose } from '@/app/machines/managed/managedInstallation';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import { inReadSnapshot } from '@/storage/inTx';
 import { readVerifiedMachineSocketInstallationIdFromSocketData } from '../machineSocketInstallationProof';
 import { forwardRpcCall, type RpcForwardResult } from './forwardRpcCall';
+import { readSocketRegisteredRpcMethods } from './rpcRegisteredMethods';
 
-/** A closed purpose on the incumbent capability transport; it grants no other Machine RPC. */
-export async function forwardManagedInstallationResponse(input: Readonly<{
+type InstallationCapabilityForward = Readonly<{
     io: Server; socket: Socket; actorAccountId: string; method: string; params: unknown; inboundAuthorization: unknown;
     timeoutMs: number | null | undefined; cancellation?: Parameters<typeof forwardRpcCall>[0]['cancellation'];
-}>): Promise<RpcForwardResult | null> {
+}>;
+const refused = { ok: false as const, error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN };
+
+async function forwardTeamControllerArmingKey(input: InstallationCapabilityForward): Promise<RpcForwardResult> {
+    const parsed = TeamControllerArmingKeyCapabilityRequestV1Schema.safeParse(input.params);
+    const credential = input.socket.data;
+    if (!parsed.success || credential?.userId !== input.actorAccountId || credential.authAuthority !== 'present_user'
+        || credential.authTokenKind !== 'account' || credential.clientType !== 'user-scoped'
+        || input.inboundAuthorization !== undefined) return refused;
+    const scope = parsed.data.params;
+    const { accountId: custodianAccountId, machineId, installationId } = scope.delegate;
+    if (scope.accountId !== input.actorAccountId || input.method !== `${machineId}:${RPC_METHODS.CAPABILITIES_INVOKE}`) return refused;
+
+    const { readTeamControllerArmingInstallationInTx } = await import('@/app/automations/automationArmingGrant');
+    const readInstallation = () => inReadSnapshot(tx => readTeamControllerArmingInstallationInTx(tx, scope));
+    const installation = await readInstallation();
+    if (!installation) return refused;
+    const matches = (target: Readonly<{ data?: Record<string, unknown> }>) => target.data?.clientType === 'machine-scoped'
+        && target.data.machineId === machineId && target.data.userId === custodianAccountId
+        && readVerifiedMachineSocketInstallationIdFromSocketData(target.data) === installationId
+        && readSocketRegisteredRpcMethods(target)?.includes(input.method) === true;
+    const forwarded = await forwardRpcCall({
+        io: input.io, targetUserId: custodianAccountId, method: input.method, callParams: parsed.data,
+        authorization: { kind: 'automation.controllerArmingKey.serverOrigin', scope }, callerAuthority: 'present_user',
+        admittedMachineTarget: { machineId, custodianAccountId, installationId, discoverByInstallationRoom: true },
+        timeoutMs: input.timeoutMs, callerSocketId: input.socket.id,
+        ...(input.cancellation ? { cancellation: input.cancellation } : {}),
+        targetGuard: {
+            filterTargets: async targets => targets.filter(matches),
+            async runOperation({ target, operation }) {
+                if (!matches(target)) return { status: 'refused', response: refused };
+                const current = await readInstallation();
+                return current && createCanonicalJsonSigningInput(current) === createCanonicalJsonSigningInput(installation)
+                    ? { status: 'current', value: await operation() } : { status: 'refused', response: refused };
+            },
+        },
+    });
+    if (!forwarded.ok) return forwarded;
+    const answer = forwarded.result;
+    if (!answer || typeof answer !== 'object' || !('ok' in answer) || answer.ok !== true || !('result' in answer)) return refused;
+    const attestation = TeamControllerArmingKeyAttestationV1Schema.safeParse(answer.result);
+    if (!attestation.success || attestation.data.scope.delegate.kind !== 'teamController') return refused;
+    const { mlDsa65Pk: _publicKey, ...selector } = attestation.data.scope.delegate;
+    if (createCanonicalJsonSigningInput({ ...attestation.data.scope, delegate: selector }) !== createCanonicalJsonSigningInput(scope)) return refused;
+    return { ...forwarded, result: { ok: true, result: { ...attestation.data, installation } } };
+}
+
+/** Closed installation purposes on the incumbent capability transport. */
+export async function forwardManagedInstallationResponse(input: InstallationCapabilityForward): Promise<RpcForwardResult | null> {
     const params = input.params;
+    if (params !== null && typeof params === 'object' && 'method' in params
+        && params.method === TEAM_CONTROLLER_ARMING_KEY_METHOD_V1) return forwardTeamControllerArmingKey(input);
     const candidate = params !== null && typeof params === 'object' && 'params' in params
         && params.params !== null && typeof params.params === 'object' && 'managedId' in params.params;
     if (!candidate) return null;
-    const refused = { ok: false as const, error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN };
     const parsed = ManagedInstallationCapabilityRequestV1Schema.safeParse(params);
     // The controller addresses the capability call; a controller-less response has no Machine to reach.
     if (!parsed.success || !parsed.data.params.controller || input.inboundAuthorization !== undefined

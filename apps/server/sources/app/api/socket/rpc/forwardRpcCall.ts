@@ -51,6 +51,7 @@ import {
 } from "@/app/machines/machineStateGuards";
 import { db } from "@/storage/db";
 import { log } from "@/utils/logging/log";
+import { getMachineInstallationSocketRoom } from '../../socketRooms';
 
 import { signSocketRpcContinuationReturn } from "./continuationReturnProof";
 import { waitForRpcTargetAvailability } from "./rpcAvailabilityWait";
@@ -227,7 +228,7 @@ async function executeRpcForwardCall(params: Readonly<{
     receivingMachineAdmission?: SocketRpcMachineAdmissionContextV1;
     /** Exact admitted receiver when placement owns routing independently of a source context. */
     admittedMachineTarget?: Pick<SocketRpcMachineAdmissionContextV1, 'machineId' | 'custodianAccountId' | 'installationId'>
-        & Readonly<{ encryptionMode?: SocketRpcMachineAdmissionContextV1['encryptionMode'] }>;
+        & Readonly<{ encryptionMode?: SocketRpcMachineAdmissionContextV1['encryptionMode']; discoverByInstallationRoom?: true }>;
     disconnectedMachineDiagnostic?: MachineAvailabilityDiagnosticV1;
     /** Home producer runs under the selected target guard; null leaves existing Machine routing unchanged. */
     createMachineAdmission?: (input: Readonly<{ target: RpcAckResponseEmitter }>) => Promise<SocketRpcMachineAdmissionContextV1 | null>;
@@ -298,13 +299,15 @@ async function executeRpcForwardCall(params: Readonly<{
     const excludedSocketId = params.allowCallerTarget || params.machineAdmission
         && params.method === `${params.machineAdmission.machineId}:${RPC_METHODS.CAPABILITIES_DESCRIBE}`
         ? undefined : params.callerSocketId;
+    const target = params.admittedMachineTarget;
+    const discoveryRoom = target?.discoverByInstallationRoom
+        ? getMachineInstallationSocketRoom(target.custodianAccountId, target.machineId, target.installationId)
+        : buildRpcMethodRoom({ userId: params.targetUserId, method: params.sessionDecisionTargetMethod ?? params.method });
     const selection = await waitForRpcTargetAvailability({
         graceMs: params.observationReconnectGraceMs !== undefined
             ? params.observationReconnectGraceMs : resolveRpcMethodAvailabilityGraceMs(params.method),
         pollMs: resolveRpcMethodAvailabilityPollMs(),
-        subscribeToAvailability: listener => subscribeToSocketRoomJoins(params.io, buildRpcMethodRoom({
-            userId: params.targetUserId, method: params.sessionDecisionTargetMethod ?? params.method,
-        }), listener),
+        subscribeToAvailability: listener => subscribeToSocketRoomJoins(params.io, discoveryRoom, listener),
         signal: params.cancellation?.signal ?? params.callerLifetime?.signal,
         excludedSocketId,
         answeringClient: params.answeringClient,
@@ -314,6 +317,7 @@ async function executeRpcForwardCall(params: Readonly<{
                 io: params.io,
                 userId: params.targetUserId,
                 method: params.sessionDecisionTargetMethod ?? params.method,
+                room: discoveryRoom,
                 fetchTimeoutMs: resolveRpcClusterFetchTimeoutMs(params.method),
                 excludedSocketId,
                 answeringClient: params.answeringClient,

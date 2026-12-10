@@ -275,6 +275,27 @@ describe('authorizeMachineRpcRequest', () => {
       expect(result).toMatchObject({ ok: scenario === 'native' });
     });
 
+  it('admits an arming attestation only from Home for the exact controller and scope', async () => {
+    const scope = {
+      v: 1 as const, homeId: 'srv_arming_home', accountId: 'requester', automationId: 'automation',
+      templateVersion: 1, armingGrantId: '62f4b790-e312-4b1c-88a5-f04bcb3cce54', presetId: 'preset',
+      resources: [], expiresAtMs: Date.now() + 60_000, capability: 'restrictedEnrollmentAndFirstRun' as const,
+      delegate: { kind: 'teamController' as const, accountId: 'owner', machineId: 'controller', installationId: 'installation' },
+    };
+    const request = { method: `controller:${RPC_METHODS.CAPABILITIES_INVOKE}`,
+      params: { id: 'tool.systemTasks', method: 'attestAutomationArmingKey', params: scope },
+      authorization: { kind: 'automation.controllerArmingKey.serverOrigin' as const, scope } };
+    const machine = { machineId: 'controller', resolveInstallationId: () => 'installation',
+      resolveCustodianAccountId: async () => 'owner', resolveHomeServerIdentityId: async () => scope.homeId,
+      verifyMachineAdmission: async () => true };
+    await expect(authorizeMachineRpcRequest(request, machine, 'authenticated_home_socket')).resolves.toMatchObject({ ok: true });
+    await expect(authorizeMachineRpcRequest(request, machine)).resolves.toMatchObject({ ok: false });
+    await expect(authorizeMachineRpcRequest({ ...request, params: { ...request.params, params: { ...scope, presetId: 'other' } } },
+      machine, 'authenticated_home_socket')).resolves.toMatchObject({ ok: false });
+    await expect(authorizeMachineRpcRequest(request, { ...machine, resolveInstallationId: () => 'displaced' },
+      'authenticated_home_socket')).resolves.toMatchObject({ ok: false });
+  });
+
   it('admits retained SOURCE Service Start to the installed payload finalizer before its child review', async () => {
     const keys = tweetnacl.sign.keyPair();
     const workspace = WorkspaceRefV1Schema.parse({ id: 'destination-workspace', serverId: 'home', machineId: 'worker',

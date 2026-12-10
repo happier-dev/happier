@@ -54,6 +54,12 @@ import { controlDaemonPluginDevelopment } from '@/daemon/controlClient';
 import { readCurrentDaemonPluginCatalog } from '@/plugins/daemon/currentCatalog';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
+import {
+    TEAM_CONTROLLER_ARMING_KEY_METHOD_V1,
+    TeamControllerArmingKeyServerOriginV1Schema,
+    type TeamControllerArmingScopeV1,
+    type attestTeamControllerArmingKeyV1,
+} from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { ManagedInstallationServerOriginV1Schema } from '@happier-dev/protocol/machines/managed/managedInstallationV1';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { createFilesystemEffectAdmission, type FilesystemEffectAdmission } from './fileSystem/accessPolicy/filesystemEffectAdmission';
@@ -590,6 +596,10 @@ export function registerCapabilitiesHandlers(
     rpcHandlerManager: RpcHandlerRegistrar,
     dependencies: Parameters<typeof createCliCapabilitiesService>[0] & Readonly<{
         filesystemEffectAdmission?: FilesystemEffectAdmission;
+        attestTeamControllerArmingKey?: (
+            scope: TeamControllerArmingScopeV1,
+            signal: AbortSignal,
+        ) => Promise<Awaited<ReturnType<typeof attestTeamControllerArmingKeyV1>> | null>;
         /**
          * Start building the service at registration. Only the Machine registrar asks: the daemon
          * builds it from its admitted registry lease. A Session host holds no lease, so a warm build
@@ -681,6 +691,14 @@ export function registerCapabilitiesHandlers(
     });
 
     async function invokeRpc(data: CapabilitiesInvokeRequest, context?: RpcHandlerContext): Promise<CapabilitiesInvokeResponse> {
+        if (data?.id === 'tool.systemTasks' && data.method === TEAM_CONTROLLER_ARMING_KEY_METHOD_V1) {
+            const origin = TeamControllerArmingKeyServerOriginV1Schema.safeParse(context?.authorization);
+            const attestation = context && origin.success && await context.verifyMachineAdmissionCurrent?.()
+                ? await dependencies.attestTeamControllerArmingKey?.(origin.data.scope, context.signal) : null;
+            return attestation ? { ok: true, result: attestation } : {
+                ok: false, error: { code: RPC_ERROR_CODES.FORBIDDEN, message: 'Controller arming key unavailable' },
+            };
+        }
         const service = await getService();
         const managed = ManagedInstallationServerOriginV1Schema.safeParse(context?.authorization);
         const response = await service.invoke(

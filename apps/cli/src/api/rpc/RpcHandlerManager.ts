@@ -82,6 +82,7 @@ import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObs
 import { timeWebLatencyPhase, withStorageReadTrace, withWebLatencyTrace } from '@/daemon/externalActions/webLatencyTrace';
 import { AgentModelsProbeObservationSchema, type AgentModelsProbeObservation } from '@happier-dev/protocol/capabilities';
 import { SpawnFailureV1Schema, type SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
+import { TeamControllerArmingKeyServerOriginV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { ManagedInstallationServerOriginV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { invokeReviewedServiceMoveChild } from './reviewedServiceMoveChild';
 import { readCapabilityRefusalDetails } from '@/capabilities/errors';
@@ -167,7 +168,8 @@ const SERVER_ORIGIN_RPC_FAMILIES: readonly Readonly<{
     { methods: [RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_ADMISSION], isAuthorization: isSocketRpcLocalServicesPreviewAdmissionServerOriginAuthorizationContext, serverOnly: true, requiresMachineAdmission: true },
     { methods: [RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE], isAuthorization: isHandoffFiniteExportServerOrigin, serverOnly: false, requiresMachineAdmission: true },
     { methods: SOCKET_RPC_SERVER_ORIGIN_MACHINE_READ_METHODS, isAuthorization: isSocketRpcMachineReadServerOriginAuthorizationContext, serverOnly: false, bindsMachineRead: true },
-    { methods: [RPC_METHODS.CAPABILITIES_INVOKE], isAuthorization: value => ManagedInstallationServerOriginV1Schema.safeParse(value).success,
+    { methods: [RPC_METHODS.CAPABILITIES_INVOKE], isAuthorization: value => ManagedInstallationServerOriginV1Schema.safeParse(value).success
+        || TeamControllerArmingKeyServerOriginV1Schema.safeParse(value).success,
         serverOnly: false, bindsManagedInstallation: true },
 ];
 
@@ -2194,8 +2196,11 @@ export class RpcHandlerManager {
         if (!family?.isAuthorization(request.authorization)) return false;
         if (family.bindsManagedInstallation) {
             const authorization = ManagedInstallationServerOriginV1Schema.safeParse(request.authorization);
-            return authorization.success && authorization.data.purpose.controller?.machineId === this.scopePrefix
-                && this.localMachineId === this.scopePrefix && this.authorizeRequest !== undefined;
+            const controllerMachineId = authorization.success
+                ? authorization.data.purpose.controller?.machineId
+                : TeamControllerArmingKeyServerOriginV1Schema.safeParse(request.authorization).data?.scope.delegate.machineId;
+            return controllerMachineId === this.scopePrefix && this.localMachineId === this.scopePrefix
+                && this.authorizeRequest !== undefined;
         }
         if (!family.bindsMachineRead) return true;
         return isSocketRpcMachineReadServerOriginAuthorizationContext(request.authorization)
