@@ -4866,6 +4866,9 @@ export type ActionDtoShape_13266e04b2ac5cd2 = [
         detailSettingsKey?: ActionDtoShape_eefcedaff7764856;
     }
 ][0];
+export type ActionDtoShape_132847254384711a = [
+    undefined | ActionDtoShape_56b16928ccd3b5ba[]
+][0];
 export type ActionDtoShape_132a124396d39700 = [
     {
         kind: 'team';
@@ -20192,6 +20195,13 @@ export type ActionDtoShape_56ab92a2cb4a8150 = [
         testId?: string | undefined;
         placeholder?: string | undefined;
         pattern?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_56b16928ccd3b5ba = [
+    {
+        automationId: string;
+        triggerId: string;
+        triggerRevision: number;
     }
 ][0];
 export type ActionDtoShape_56b3192654b0ab7b = [
