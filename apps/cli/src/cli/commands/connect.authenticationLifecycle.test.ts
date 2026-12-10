@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import type { ResolvedConnectedAccountDescriptorContribution } from '@/plugins/projection/registry/types';
+import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
 
 const boundary = vi.hoisted(() => ({ rpc: vi.fn(), prompt: vi.fn(), promptSecret: vi.fn(async () => 'github_pat_secret'), openBrowser: vi.fn(async () => true) }));
@@ -25,6 +26,10 @@ describe('connect authentication consumer lifetime', () => {
   let taskDirectory: string;
   let contribution: ResolvedConnectedAccountDescriptorContribution;
   let handleConnectCommand: typeof import('./connect')['handleConnectCommand'];
+  let transactions: ReturnType<typeof createConnectedAccountAttemptTransactionApiBoundary>;
+  beforeEach(() => {
+    transactions = createConnectedAccountAttemptTransactionApiBoundary();
+  });
   beforeAll(async () => {
     taskDirectory = await mkdtemp(join(tmpdir(), 'happier-connect-lifetime-'));
     vi.stubEnv('HAPPIER_HOME_DIR', taskDirectory);
@@ -37,10 +42,23 @@ describe('connect authentication consumer lifetime', () => {
     } } };
     const currentness = { mode: 'plain', version: 0, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 };
     vi.spyOn(axios, 'get').mockImplementation(async url => {
-      const path = new URL(String(url)).pathname;
+      const request = new URL(String(url));
+      const path = request.pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
       if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: accountSettings } } };
+      if (path === '/v4/connect/qualified/accounts') {
+        const { QualifiedConnectedAccountServiceRefSchema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+        const { parseQualifiedConnectedAccountV4StructuredQueryValue } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec');
+        const service = parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountServiceRefSchema, request.searchParams.get('service'));
+        return { status: 200, data: { service, accounts: [] } };
+      }
+      const attemptId = /^\/v2\/connect\/connected-account-attempt-transactions\/([^/]+)$/.exec(path)?.[1];
+      if (attemptId) {
+        const record = await transactions.read({ attemptId });
+        return record ? { status: 200, data: record }
+          : { status: 404, data: { error: 'connected_account_attempt_transaction_not_found' } };
+      }
       throw new Error(`Unexpected synthetic HTTP path: ${path}`);
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -75,7 +93,7 @@ describe('connect authentication consumer lifetime', () => {
     await rm(taskDirectory, { recursive: true, force: true });
   });
 
-  it('imports a declared native source through the real CLI and qualified daemon attempt without prompting', async () => {
+  it.each(['connected', 'machine unavailable'] as const)('reports native import as %s through the real CLI', async outcome => {
     const registry = await (await import('@/plugins/projection/registry/createResolvedContributionRegistry')).resolveMergedContributionRegistry({ happyHomeDir: taskDirectory });
     const codex = registry.connectedAccountDescriptors?.find(entry => entry.pluginId === 'happier.agent.codex');
     if (!codex) throw new Error('Canonical Codex contribution is unavailable');
@@ -88,20 +106,48 @@ describe('connect authentication consumer lifetime', () => {
     const commands: unknown[] = [];
     boundary.prompt.mockClear();
     boundary.promptSecret.mockClear();
-    boundary.rpc.mockImplementation(async ({ request }: { request: { command: { operation: string } } }) => {
+    boundary.rpc.mockImplementation(async ({ request }: { request: { machineId: string; command: { operation: string } } }) => {
       const command = request.command;
       commands.push(command);
       if (command.operation === 'describeService') return {
         status: 'described', service, descriptor, accounts: [], occurrenceId: 'occurrence-test',
         sourceCustody: { kind: 'managed', immutableGenerationId: 'artifact-test', installSource: 'archive' }, operationTransport: { kind: 'v4' },
       };
-      if (command.operation === 'beginConnect') return { status: 'awaitingManual', attemptId: 'native-attempt' };
+      if (command.operation === 'beginConnect') {
+        if (outcome === 'machine unavailable') {
+          const { createRpcCallError, RPC_ERROR_CODES } = await import('@happier-dev/protocol/rpc/errors');
+          throw createRpcCallError({ error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 } });
+        }
+        await transactions.create({ attemptId: 'native-attempt', kind: 'manual', content: { t: 'plain', v: {} },
+          scope: { machineId: request.machineId, service, modeId: 'native-import', intent: 'connect', phase: 'awaitingManual', createdAtMs: Date.now() } });
+        return { status: 'awaitingManual', attemptId: 'native-attempt' };
+      }
       if (command.operation === 'submitManual') return { status: 'connected', attemptId: 'native-attempt', account: { service, accountId: 'host-owned-account' } };
       if (command.operation === 'cancel') return { status: 'cancelled', attemptId: 'native-attempt' };
       throw new Error(`Unexpected native acquisition command ${command.operation}`);
     });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
+      if (outcome === 'machine unavailable') {
+        const { handleConnectCliCommand } = await import('./connect');
+        const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const stopped = new Error('test process exit');
+        const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw stopped; });
+        try {
+          await expect(handleConnectCliCommand({
+            args: ['connect', 'openai-codex', '--import', '--source', 'native'], rawArgv: [], terminalRuntime: null,
+          })).rejects.toBe(stopped);
+          expect(exit).toHaveBeenCalledWith(1);
+          expect(commands).toContainEqual({ operation: 'beginConnect', service, modeId: 'native-import' });
+          const output = stderr.mock.calls.flat().join('\n');
+          expect(output).toContain('machine_unavailable');
+          expect(output).toContain('rpc.admission.machine');
+          expect(output).toContain('No effect attempted');
+          expect(commands).not.toContainEqual(expect.objectContaining({ operation: 'submitManual' }));
+        } finally { exit.mockRestore(); stderr.mockRestore(); }
+        return;
+      }
       await handleConnectCommand(['openai-codex', '--import', '--source', 'native']);
       expect(commands).toContainEqual({ operation: 'beginConnect', service, modeId: 'native-import' });
       expect(commands).toContainEqual({ operation: 'submitManual', attemptId: 'native-attempt', fields: { source: 'native' } });

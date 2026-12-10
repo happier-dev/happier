@@ -138,9 +138,7 @@ async function createDaemonClient(signal?: AbortSignal, yes = false): Promise<Co
       // the configuration/save steps, while every Artifact decision still goes
       // through the canonical authority and explicit Ask policy.
       confirmed = approve;
-      const result = await decide(approve ? 'approve' : 'reject');
-      if (!result.ok) throw Object.assign(new Error(result.errorCode ?? result.error), { code: result.errorCode });
-      return result;
+      return decide(approve ? 'approve' : 'reject');
     },
   });
 }
@@ -879,9 +877,11 @@ export async function handleConnectCliCommand(
       const { tryHandleApprovalRequestCreated } = await import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated');
       if (await tryHandleApprovalRequestCreated({ envelopeKind: 'connect', json: false, result: error.details })) return;
     }
-    console.error(
-      errorFrame(error instanceof Error ? error.message : 'Unknown error'),
-    );
+    const { formatCliActionFailureText, normalizeCliActionThrownError } = await import('./session/shared/normalizeActionExecuteResult');
+    const { failure, unexpected } = normalizeCliActionThrownError(error);
+    const message = unexpected ? (error instanceof Error ? error.message : 'Unknown error')
+      : formatCliActionFailureText(undefined, failure);
+    console.error(errorFrame(message));
     if (process.env.DEBUG) console.error(error);
     process.exit(1);
   }
