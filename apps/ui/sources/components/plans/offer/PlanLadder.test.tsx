@@ -170,6 +170,7 @@ describe('PlanLadder', () => {
         team={{
           freeSeats: 3,
           seatPrice: { interval: 'month', amountMinor: 2400, currency: 'usd' },
+          full: false,
         }}
         compact={false}
         purchasable
@@ -206,12 +207,32 @@ describe('PlanLadder', () => {
     expect(screen.getTextContent()).toContain('Your plan and the next');
   });
 
+  it('says a full paid Team is Beta full and still lets people set up Team Free (U3)', async () => {
+    const { PlanLadder } = await import('./PlanLadder');
+    const screen = await renderScreen(
+      <PlanLadder
+        columns={ladder(null)}
+        team={{ freeSeats: 3, seatPrice: { interval: 'month', amountMinor: 2400, currency: 'usd' }, full: true }}
+        compact={false}
+        purchasable
+        busyPlanId={null}
+        onChoosePlan={() => {}}
+        onMovePlan={null}
+        onSetUpTeam={() => {}}
+      />,
+    );
+    expect(screen.findAllByTestId('plan-ladder-team-full').length).toBeGreaterThan(0);
+    expect(screen.getTextContent()).toContain(t('planSurface.planFull'));
+    expect(screen.findAllByTestId('plan-ladder-team').length).toBeGreaterThan(0);
+    await screen.unmount();
+  });
+
   it('bills every member of a paid Team and keeps Team Free as its own fact', async () => {
     const { PlanLadder } = await import('./PlanLadder');
     const render = (seatPrice: { interval: 'month'; amountMinor: number; currency: string } | null) => renderScreen(
       <PlanLadder
         columns={ladder(null)}
-        team={{ freeSeats: 3, seatPrice }}
+        team={{ freeSeats: 3, seatPrice, full: false }}
         compact={false}
         purchasable
         busyPlanId={null}

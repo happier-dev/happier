@@ -32,6 +32,8 @@ import {
 export type PlanLadderTeam = Readonly<{
   freeSeats: number;
   seatPrice: PlanPriceV1 | null;
+  /** The Home takes no new paid Teams ("Beta full"); Team Free and existing Teams are unaffected. */
+  full: boolean;
 }>;
 
 export type PlanLadderProps = Readonly<{
@@ -207,6 +209,9 @@ export const PlanLadder = React.memo(function PlanLadder(
                   ? t('planSurface.teamAllSeatsBilled')
                   : t('planSurface.teamFreeLine', { count: props.team.freeSeats })}
               </Text>
+              {props.team.seatPrice && props.team.full ? (
+                <Text style={styles.cellLine} testID="plan-ladder-team-full">{t('planSurface.planFull')}</Text>
+              ) : null}
             </View>
             {props.team.seatPrice && props.team.freeSeats > 0 ? (
               <HappierMetadata

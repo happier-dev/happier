@@ -434,7 +434,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 <ItemGroup surface="none" header="none" testID="plan-print-group">
                     <PlanLadder
                         columns={ladder}
-                        team={cloudPlans && offers?.teams ? { freeSeats: offers.teams.freeSeats, seatPrice: monthlyPrice({ prices: offers.teams.seatPrices }) } : null}
+                        team={cloudPlans && offers?.teams ? { freeSeats: offers.teams.freeSeats, seatPrice: monthlyPrice({ prices: offers.teams.seatPrices }), full: offers.teams.full === true } : null}
                         compact={compact}
                         purchasable={purchasable}
                         busyPlanId={busyPlanId}
