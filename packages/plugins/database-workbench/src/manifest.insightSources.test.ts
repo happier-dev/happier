@@ -86,10 +86,11 @@ it('admits selected source reads and briefs before invoking the provider and pre
     }) } as PluginServices['targetedContributions'];
     let policyReads = 0;
     const { storage } = createMemoryDaemonStorageFixture(() => { policyReads++; });
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), diagnostic: vi.fn() };
     let release: (() => void | Promise<void>) | undefined;
     try {
         kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin,
-            targetedContributionContributors: [contributor], services: { storage } });
+            targetedContributionContributors: [contributor], services: { storage, logger } });
         const launch = kit.registration('serviceLaunchEnvironments', 'database-discovery');
         if (!launch) throw new Error('Missing database discovery contribution');
         const retained = await launch.prepare({

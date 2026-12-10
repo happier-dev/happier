@@ -339,7 +339,8 @@ it('refuses a read-only SQLite file on another Machine, installation or Account 
 
 it('stores the worktree database agent level on this Machine: Read & write (asks first) by default, set by its owner', async () => {
     const { entries: values, storage: stateful } = createMemoryDaemonStorageFixture();
-    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { storage: stateful } });
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), diagnostic: vi.fn() };
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { storage: stateful, logger } });
     const agent = { ...identity, agentCaller: true };
     try {
         const observer = kit.registration('serviceLaunchEnvironments', 'database-discovery');
