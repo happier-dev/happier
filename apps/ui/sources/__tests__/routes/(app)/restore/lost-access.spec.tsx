@@ -1,10 +1,10 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createWelcomeFeaturesResponse } from '../index.testHelpers';
-import { initializeTerminalRouteRuntimeForTests } from '../terminal/terminalRouteTestHelpers';
 import { installRestoreRouteCommonModuleMocks } from './restoreRouteTestHelpers';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -16,13 +16,7 @@ const native = vi.hoisted(() => ({
     openURL: vi.fn(async () => true),
     replace: vi.fn(),
 }));
-const createNativeBoundary = async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
-    Platform: { OS: 'ios', select: <T,>(spec: { ios?: T; default?: T }) => spec.ios ?? spec.default },
-    Linking: { canOpenURL: native.canOpenURL, openURL: native.openURL },
-});
 installTokenStorageWebPlatformMocks({
-    // Both installers own a React Native mock; keep their platform boundary identical.
-    reactNative: createNativeBoundary,
     // Genuine native credential persistence adapter; TokenStorage parsing and custody stay real.
     secureStore: () => ({
         getItemAsync: async (key: string) => native.secureValues.get(key) ?? null,
@@ -31,16 +25,21 @@ installTokenStorageWebPlatformMocks({
     }),
 });
 installRestoreRouteCommonModuleMocks({
-    reactNative: createNativeBoundary,
     router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
         router: { back: vi.fn(), push: vi.fn(), replace: native.replace, canGoBack: () => false },
     }).module,
     modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module,
 });
+// Set the native port after the shared helpers register their default web port.
+vi.doMock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({
+    platformOS: 'ios',
+}, {
+    Linking: { canOpenURL: native.canOpenURL, openURL: native.openURL },
+}));
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { getActiveServerSnapshot, upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
-await initializeTerminalRouteRuntimeForTests();
+await initializeAuthRouteRuntimeForTests();
 const Screen = (await import('@/app/(app)/restore/lost-access')).default;
 
 let localStorage: ReturnType<typeof installLocalStorageMock>;
