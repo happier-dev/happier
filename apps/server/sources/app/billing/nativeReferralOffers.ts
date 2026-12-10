@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { NativeReferralOfferV1, PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { readPlanStoreProductId, type NativePlanStoreV1, type NativeReferralOfferV1, type PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { z } from 'zod/mini';
 
@@ -53,7 +53,7 @@ export function readNativeReferralOffers(env: NodeJS.ProcessEnv) {
 export async function resolveNativeReferralOffer(input: Readonly<{
     accountId: string;
     planId: string;
-    store: 'app_store' | 'play_store';
+    store: NativePlanStoreV1;
     plans: PlansConfigV1;
     catalog: z.infer<typeof nativeOffersConfig>;
     polar: Pick<PolarClient, 'listOrdersForRef'>;
@@ -61,15 +61,20 @@ export async function resolveNativeReferralOffer(input: Readonly<{
 }>): Promise<NativeReferralOfferV1> {
     const price = input.plans.plans.find(plan => plan.id === input.planId)?.prices.find(candidate =>
         candidate.interval === 'month' && candidate.currency.toLowerCase() === 'usd' && candidate.amountMinor > 1);
-    if (!price?.storeProductId || !await readCustomerReferral(input.accountId)) return { kind: 'none' };
-    const productId = price.storeProductId;
+    const productId = price && readPlanStoreProductId(price, input.store);
+    if (!productId || !await readCustomerReferral(input.accountId)) return { kind: 'none' };
     const [status, subscriber] = await Promise.all([
         readNewPayingCustomerStatus(input.polar, input.accountId, input.plans),
         input.revenueCat.readSubscriber(input.accountId),
     ]);
-    const configuredProducts = new Set(input.plans.plans.flatMap(plan => plan.prices.map(price => price.storeProductId)));
-    if (status !== 'new' || Object.entries(subscriber?.subscriptions ?? {}).some(([id, entry]) =>
-        !entry.is_sandbox && (configuredProducts.has(id) || configuredProducts.has(id.split(':')[0])))) return { kind: 'none' };
+    if (status !== 'new' || Object.entries(subscriber?.subscriptions ?? {}).some(([id, entry]) => {
+        const { store } = entry;
+        if (entry.is_sandbox || (store !== 'app_store' && store !== 'play_store')) return false;
+        return input.plans.plans.some(plan => plan.prices.some(price => {
+            const configuredId = readPlanStoreProductId(price, store);
+            return configuredId === id || (store === 'play_store' && configuredId === id.split(':')[0]);
+        }));
+    })) return { kind: 'none' };
     if (input.store === 'play_store') {
         const offer = input.catalog.play?.[productId];
         return offer ? { kind: 'play_offer', productId, ...offer } : { kind: 'none' };
@@ -137,9 +142,11 @@ export async function resolveAppleReferralReward(input: Readonly<{
     const scope = { referrerId: input.accountId, state: 'qualified', polarDiscountId: null, playDeferralEndsAt: null };
     if (!await db.customerReferralReward.findFirst({ where: scope, select: { firstOrderId: true } })) return { kind: 'none' };
     const subscriber = await input.revenueCat.readSubscriber(input.accountId);
-    const prices = new Map(input.plans.plans.flatMap(plan => plan.prices).flatMap(price =>
-        price.interval === 'month' && price.currency.toLowerCase() === 'usd' && price.storeProductId
-            ? [[price.storeProductId, price.amountMinor] as const] : []));
+    const prices = new Map(input.plans.plans.flatMap(plan => plan.prices).flatMap(price => {
+        const productId = readPlanStoreProductId(price, 'app_store');
+        return price.interval === 'month' && price.currency.toLowerCase() === 'usd' && productId
+            ? [[productId, price.amountMinor] as const] : [];
+    }));
     const subscriptions = Object.entries(subscriber?.subscriptions ?? {}).filter(([productId, entry]) =>
         prices.has(productId) && entry.store === 'app_store' && !entry.is_sandbox && !entry.refunded_at
         && entry.ownership_type !== 'FAMILY_SHARED');
@@ -189,9 +196,12 @@ export function getNativeReferralReceipt(event: RevenueCatWebhookEvent, env: Nod
         || (event.store !== 'APP_STORE' && event.store !== 'PLAY_STORE')
         || !event.product_id || !event.original_transaction_id || !event.transaction_id) return null;
 
-    const catalog = event.store === 'PLAY_STORE' ? readNativeReferralOffers(env)?.play : undefined;
-    const monthlyProducts = plans.plans.flatMap(plan => plan.prices.flatMap(price =>
-        price.interval === 'month' && price.storeProductId ? [price.storeProductId] : []));
+    const store = event.store === 'PLAY_STORE' ? 'play_store' : 'app_store';
+    const catalog = store === 'play_store' ? readNativeReferralOffers(env)?.play : undefined;
+    const monthlyProducts = plans.plans.flatMap(plan => plan.prices.flatMap(price => {
+        const productId = readPlanStoreProductId(price, store);
+        return price.interval === 'month' && productId ? [productId] : [];
+    }));
     const productId = monthlyProducts.find(id => id === event.product_id) ?? monthlyProducts.find(id =>
         catalog?.[id]?.basePlanId && event.product_id === `${id}:${catalog[id].basePlanId}`);
     if (!productId) return null;

@@ -5,7 +5,38 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+
+import { getNativeReferralReceipt } from './nativeReferralOffers';
 import { billingRoutes } from './registerBillingRoutes';
+
+const appleProductId = 'dev.happier.app.plus.monthly';
+const playProductId = 'plus:monthly';
+const storeProductIds = { appStore: appleProductId, playStore: playProductId };
+
+describe('native referral webhook product matching', () => {
+    it.each([
+        { store: 'APP_STORE', productId: appleProductId, otherProductId: playProductId, offerCode: 'apple-friend' },
+        { store: 'PLAY_STORE', productId: playProductId, otherProductId: appleProductId, offerCode: 'play-friend' },
+    ])('recognizes the $store receipt using its provider product id', ({ store, productId, otherProductId, offerCode }) => {
+        const config = HAPPIER_CLOUD_PLANS_CATALOG_V1.config;
+        const plans = { ...config, plans: config.plans.filter(plan => plan.id === 'plus').map(plan => ({
+            ...plan, prices: plan.prices.map(price => ({ ...price, storeProductIds })),
+        })) };
+        const env = { HAPPIER_BILLING__NATIVE_REFERRAL_OFFERS: JSON.stringify({
+            v: 1, play: { [playProductId]: { basePlanId: 'monthly', offerId: 'play-friend' } },
+        }) };
+        const event = {
+            store, product_id: productId, offer_code: offerCode, type: 'INITIAL_PURCHASE',
+            environment: 'PRODUCTION', is_family_share: false, original_transaction_id: 'first', transaction_id: 'first',
+        };
+        expect(getNativeReferralReceipt(event, env, plans)).toEqual({
+            productId, chain: `${store}:first`, playFriendOffer: store === 'PLAY_STORE',
+            appleOffer: store === 'APP_STORE' ? { productId, offerId: offerCode, transactionId: 'first' } : null,
+        });
+        expect(getNativeReferralReceipt({ ...event, product_id: otherProductId }, env, plans)).toBeNull();
+    });
+});
 
 describe('native customer referral offers', () => {
     let harness: LightSqliteHarness;
@@ -29,16 +60,16 @@ describe('native customer referral offers', () => {
                 plans: [{ id: 'plus', name: 'Plus', limits: { sessionRetentionDays: 90, subagentRetentionDays: 30,
                     toolOutputRetentionDays: 30, pinnedSessions: 100, artifactStorageBytes: 1_000_000_000 },
                 prices: [{ interval: 'month', amountMinor: 599, currency: 'usd',
-                    polarProductId: '11111111-1111-4111-8111-111111111101', storeProductId: 'fixture.plus.month' }] }],
+                    polarProductId: '11111111-1111-4111-8111-111111111101', storeProductIds }] }],
             }),
             HAPPIER_BILLING__NATIVE_REFERRAL_OFFERS: JSON.stringify({
                 v: 1,
                 apple: { appId: '0000000000', lowStock: 1, products: {
-                    'fixture.plus.month': { offerId: 'fixture-friend-apple', codes: ['FIXTUREFIRSTMONTH'] },
+                    [appleProductId]: { offerId: 'fixture-friend-apple', codes: ['FIXTUREFIRSTMONTH'] },
                 }, rewards: {
-                    'fixture.plus.month': { offerId: 'fixture-earned-apple', codes: ['FIXTUREEARNEDMONTH'] },
+                    [appleProductId]: { offerId: 'fixture-earned-apple', codes: ['FIXTUREEARNEDMONTH'] },
                 } },
-                play: { 'fixture.plus.month': { basePlanId: 'fixture-monthly', offerId: 'fixture-friend-play' } },
+                play: { [playProductId]: { basePlanId: 'monthly', offerId: 'fixture-friend-play' } },
             }),
         };
         const app = createAuthenticatedTestApp();
@@ -47,14 +78,14 @@ describe('native customer referral offers', () => {
             if (url.pathname === '/v1/orders/' || url.pathname === '/v1/subscriptions/') return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
             if (url.pathname === `/v1/subscribers/${paidInStore.id}`) return Response.json({ subscriber: {
                 entitlements: {}, non_subscriptions: {},
-                subscriptions: { 'fixture.plus.month': {
-                    store: 'play_store', is_sandbox: false, purchase_date: '2025-01-01T00:00:00Z',
+                subscriptions: { [appleProductId]: {
+                    store: 'app_store', is_sandbox: false, purchase_date: '2025-01-01T00:00:00Z',
                     expires_date: '2025-02-01T00:00:00Z', refunded_at: null,
                 } },
             } });
             if (url.pathname === `/v1/subscribers/${referrer.id}`) return Response.json({ subscriber: {
                 entitlements: {}, non_subscriptions: {},
-                subscriptions: { 'fixture.plus.month': {
+                subscriptions: { [appleProductId]: {
                     store: 'app_store', is_sandbox: false, purchase_date: '2025-01-01T00:00:00Z',
                     expires_date: '2025-02-01T00:00:00Z', refunded_at: null,
                 } },
@@ -97,12 +128,12 @@ describe('native customer referral offers', () => {
             await db.account.delete({ where: { id: appleFirst.id } });
             expect((await offer(appleSecond.id, 'app_store')).json()).toEqual({ kind: 'web_discount' });
             expect((await offer(play.id, 'play_store')).json()).toEqual({
-                kind: 'play_offer', productId: 'fixture.plus.month', basePlanId: 'fixture-monthly', offerId: 'fixture-friend-play',
+                kind: 'play_offer', productId: playProductId, basePlanId: 'monthly', offerId: 'fixture-friend-play',
             });
             const firstPaidAt = Date.now() + 1_000;
             const nativeReceipt = {
                 app_user_id: play.id, original_transaction_id: 'fixture-play-purchase-1',
-                product_id: 'fixture.plus.month', environment: 'PRODUCTION', store: 'PLAY_STORE',
+                product_id: playProductId, environment: 'PRODUCTION', store: 'PLAY_STORE',
                 is_family_share: false, currency: 'USD',
             };
             const firstReceipt = {
@@ -139,7 +170,7 @@ describe('native customer referral offers', () => {
             const freeMonth = {
                 id: 'fixture-apple-earned-payment', app_user_id: referrer.id, type: 'RENEWAL',
                 original_transaction_id: 'fixture-apple-original', transaction_id: 'fixture-apple-earned-payment',
-                product_id: 'fixture.plus.month', environment: 'PRODUCTION', store: 'APP_STORE', is_family_share: false,
+                product_id: appleProductId, environment: 'PRODUCTION', store: 'APP_STORE', is_family_share: false,
                 purchased_at_ms: Date.now() + 1_000, currency: 'USD', price_in_purchased_currency: 0,
             };
             await notify({ ...freeMonth, id: 'fixture-unrelated-apple', offer_code: 'fixture-friend-apple' });

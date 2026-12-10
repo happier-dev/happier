@@ -21,8 +21,11 @@ export const CUSTOMER_REFERRAL_LINK_PATH = '/v1/account/referral-link';
 export const CUSTOMER_REFERRAL_CLAIM_PATH = '/v1/account/referral-code';
 export const CUSTOMER_REFERRAL_LINK_PARAM = 'via';
 export const NATIVE_REFERRAL_OFFER_PATH = '/v1/billing/referral-offer';
+export const NATIVE_PLAN_STORES_V1 = ['app_store', 'play_store'] as const;
+export type NativePlanStoreV1 = (typeof NATIVE_PLAN_STORES_V1)[number];
+
 export const NativeReferralOfferInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ planId: z.string().check(z.minLength(1)), store: z.enum(['app_store', 'play_store']) }),
+  z.strictObject({ planId: z.string().check(z.minLength(1)), store: z.enum(NATIVE_PLAN_STORES_V1) }),
   z.strictObject({ purpose: z.literal('reward'), store: z.literal('app_store') }),
 ]));
 export type NativeReferralOfferInputV1 = z.infer<typeof NativeReferralOfferInputV1Schema>;
@@ -128,13 +131,21 @@ export type SpendBearingHostedLimitKeyV1 = (typeof SPEND_BEARING_HOSTED_LIMIT_KE
  * Shapes shared by the operator config (closed, so typos surface) and the read response (open, so
  * an older client drops fields it does not know).
  */
+const storeProductId = () => z.string().check(z.trim(), z.minLength(1));
+export const StorePlanProductIdsV1Schema = lazyZodSchema(() => z.strictObject({
+  appStore: storeProductId(),
+  playStore: storeProductId(),
+}));
+
 const planPriceShape = () => ({
   interval: z.enum(['month', 'year']),
   amountMinor: z.int().check(z.minimum(0)),
   currency: z.string().check(z.minLength(1)),
   /** Hosted checkout link (web, desktop). Public value. */
   checkoutUrl: z.optional(z.url()),
+  /** Legacy one-product configuration and older Home responses. */
   storeProductId: z.optional(z.string().check(z.minLength(1))),
+  storeProductIds: z.optional(StorePlanProductIdsV1Schema),
   storeOfferingId: z.optional(z.string().check(z.minLength(1))),
 });
 const supporterOfferShape = () => ({
@@ -160,6 +171,10 @@ const supporterPresetsShape = () => ({
 /** One price point. Provider fields are public values (plan 03 seam). */
 export const PlanPriceV1Schema = lazyZodSchema(() => z.object(planPriceShape()));
 export type PlanPriceV1 = z.infer<typeof PlanPriceV1Schema>;
+
+export function readPlanStoreProductId(price: PlanPriceV1, store: NativePlanStoreV1): string | undefined {
+  return price.storeProductIds?.[store === 'app_store' ? 'appStore' : 'playStore'] ?? price.storeProductId;
+}
 
 export const PlanDefinitionV1Schema = lazyZodSchema(() => z.object({
   id: z.string().check(z.minLength(1)),

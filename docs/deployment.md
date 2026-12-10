@@ -6269,9 +6269,16 @@ cannot edit this value.
   `{ planId, interval, productId }` per paid price. Supply the Polar UUIDs in
   `polar.teamSeat`, `polar.supporter.monthly`, `polar.supporter.once`,
   `polar.alwaysOn.managedServers`, and `polar.alwaysOn.serverMonitors`.
-- If `REVENUECAT_SECRET_KEY` is set, supply `store.planPrices` with one
-  `{ planId, interval, productId, offeringId }` per paid price. Supply the
-  store Supporter offering as `store.supporterOfferingId`.
+- If `REVENUECAT_SECRET_KEY` is set, supply one `store.planPrices` entry per
+  paid price with `{ planId, interval, offeringId, productIds: { appStore, playStore } }`.
+  Use the shared RevenueCat offering ID in `offeringId` and the exact IDs for
+  each store in `productIds`. Set `store.supporterOfferingId` to `supporter_once`.
+
+  | Monthly plan | Offering | App Store product | Play Store product |
+  | --- | --- | --- | --- |
+  | Lite | `lite` | `dev.happier.app.lite.monthly` | `lite:monthly` |
+  | Plus | `plus` | `dev.happier.app.plus.monthly` | `plus:monthly` |
+  | Pro | `pro` | `dev.happier.app.pro.monthly` | `pro:monthly` |
 - Omit the store section if RevenueCat is unconfigured. Voice Packs and Backup Vault
   still use their respective provider settings. Their configured Polar IDs,
   including legacy Vault IDs, must be distinct from the plan and add-on IDs.

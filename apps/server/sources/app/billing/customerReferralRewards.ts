@@ -1,4 +1,4 @@
-import type { PlansConfigV1 } from '@happier-dev/protocol';
+import { readPlanStoreProductId, type PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
@@ -486,7 +486,7 @@ export async function schedulePlayReferralCredits(
             const productId = subscriber?.entitlements[plan.planId]?.product_identifier;
             const subscription = productId === undefined ? undefined : subscriber?.subscriptions[productId];
             const price = config.plans.find(({ id }) => id === plan.planId)?.prices.find(price =>
-                price.storeProductId === productId && price.interval === 'month' && price.currency.toLowerCase() === 'usd');
+                readPlanStoreProductId(price, 'play_store') === productId && price.interval === 'month' && price.currency.toLowerCase() === 'usd');
             if (!productId || !subscription || subscription.ownership_type === 'FAMILY_SHARED' || !price || price.amountMinor <= 0) continue;
             const currentExpiry = plan.endsAt.getTime();
             const days = Math.floor(30 * customerReferralRewardValue(price.amountMinor, reward.friendAmountMinor) / price.amountMinor);

@@ -21,7 +21,8 @@ const env = {
         plans: [{ id: 'max', name: 'Max', limits: {
             sessionRetentionDays: 90, subagentRetentionDays: 30, toolOutputRetentionDays: 30,
             pinnedSessions: 100, artifactStorageBytes: 1_000_000_000,
-        }, prices: [{ interval: 'month', amountMinor: 4_900, currency: 'usd', polarProductId: productId, storeProductId: playProductId }] }, {
+        }, prices: [{ interval: 'month', amountMinor: 4_900, currency: 'usd', polarProductId: productId,
+            storeProductIds: { appStore: 'dev.happier.app.max.monthly', playStore: playProductId } }] }, {
             id: 'plus', name: 'Plus', limits: {
                 sessionRetentionDays: 90, subagentRetentionDays: 30, toolOutputRetentionDays: 30,
                 pinnedSessions: 100, artifactStorageBytes: 1_000_000_000,

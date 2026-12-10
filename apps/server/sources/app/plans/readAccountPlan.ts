@@ -21,7 +21,9 @@ import { readScheduledPlanLowering } from './planEditor';
 
 export type PlanDisplayBits = Readonly<{ plans: boolean; supporter: boolean }>;
 
-function withoutStorePrice({ storeProductId: _product, storeOfferingId: _offering, ...price }: PlanPriceV1): PlanPriceV1 {
+function withoutStorePrice({
+    storeProductId: _product, storeProductIds: _products, storeOfferingId: _offering, ...price
+}: PlanPriceV1): PlanPriceV1 {
     return price;
 }
 

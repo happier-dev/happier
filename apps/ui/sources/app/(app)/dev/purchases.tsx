@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readPlanStoreProductId } from '@happier-dev/protocol/plans/accountPlanV1';
 import { View, TextInput } from 'react-native';
 import { Stack } from 'expo-router';
 import { Item } from '@/components/ui/lists/Item';
@@ -6,6 +7,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { refreshAccountPlan, useAccountPlan } from '@/sync/domains/plans/accountPlanResource';
 import { openPlanCheckout, supportsStoreCheckout } from '@/sync/domains/purchases/purchaseFlow';
+import { readNativePurchaseStore } from '@/sync/engine/purchases/syncPurchases';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
@@ -20,6 +22,7 @@ export default function PurchasesDevScreen() {
     const [isPurchasing, setIsPurchasing] = React.useState(false);
     const [showOfferings, setShowOfferings] = React.useState(false);
     const offerings = accountPlan.data?.offers;
+    const store = readNativePurchaseStore();
 
     const handlePurchase = async () => {
         if (!productId.trim()) {
@@ -30,8 +33,10 @@ export default function PurchasesDevScreen() {
         setIsPurchasing(true);
         try {
             const scope = getActiveServerAccountScope();
-            const plan = offerings?.plans.find(candidate => candidate.prices.some(price => price.storeProductId === productId.trim()));
-            const price = plan?.prices.find(candidate => candidate.storeProductId === productId.trim());
+            const plan = store
+                ? offerings?.plans.find(candidate => candidate.prices.some(price => readPlanStoreProductId(price, store) === productId.trim()))
+                : undefined;
+            const price = store && plan?.prices.find(candidate => readPlanStoreProductId(candidate, store) === productId.trim());
             if (!scope || !plan || !price || !supportsStoreCheckout()) {
                 Modal.alert('Purchase Failed', 'This Home does not offer this store product');
                 return;
@@ -54,7 +59,7 @@ export default function PurchasesDevScreen() {
         setShowOfferings(true);
         console.log('Account plan offers', offerings?.plans.map(plan => ({
             id: plan.id,
-            prices: plan.prices.map(price => ({ interval: price.interval, productId: price.storeProductId, offeringId: price.storeOfferingId })),
+            prices: plan.prices.map(price => ({ interval: price.interval, productId: store ? readPlanStoreProductId(price, store) : undefined, offeringId: price.storeOfferingId })),
         })) ?? []);
     };
 

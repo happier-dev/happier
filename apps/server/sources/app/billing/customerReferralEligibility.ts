@@ -1,4 +1,6 @@
-import type { PlansConfigV1 } from '@happier-dev/protocol';
+import {
+    NATIVE_PLAN_STORES_V1, readPlanStoreProductId, type PlansConfigV1,
+} from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { db, isPrismaErrorCode } from '@/storage/db';
 
@@ -16,7 +18,10 @@ export async function readNewPayingCustomerStatus(
 ): Promise<'existing' | 'new'> {
     const planIds = new Set(config.plans.map(({ id }) => id));
     const planPrices = config.plans.flatMap(({ prices }) => prices);
-    const storeProducts = planPrices.flatMap(({ storeProductId }) => storeProductId ? [storeProductId] : []);
+    const storeProducts = [...new Set(planPrices.flatMap(price => NATIVE_PLAN_STORES_V1.flatMap(store => {
+        const productId = readPlanStoreProductId(price, store);
+        return productId ? [productId] : [];
+    })))];
     const [account, priorStorePurchase, teamDiscount, orders] = await Promise.all([
         db.account.findUnique({ where: { id: accountId }, select: { plan: true, planSource: true } }),
         storeProducts.length ? db.billingRevenueEntry.findFirst({

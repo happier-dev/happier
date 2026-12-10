@@ -1,6 +1,6 @@
 import { z } from "zod/mini";
 import { readServerConfig } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
-import { PlanPriceV1Schema, type PlansConfigV1 } from "@happier-dev/protocol/plans/accountPlanV1";
+import { PlanPriceV1Schema, StorePlanProductIdsV1Schema, type PlansConfigV1 } from "@happier-dev/protocol/plans/accountPlanV1";
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
 import { BILLING_SERVER_CONFIG } from "@/app/billing/billingServerConfig";
@@ -25,7 +25,7 @@ const ProductsSchema = z.strictObject({
         }),
     })),
     store: z.optional(z.strictObject({
-        planPrices: z.array(z.strictObject({ ...priceIdentity, productId: storeId, offeringId: storeId })),
+        planPrices: z.array(z.strictObject({ ...priceIdentity, productIds: StorePlanProductIdsV1Schema, offeringId: storeId })),
         supporterOfferingId: z.optional(storeId),
     })),
 });
@@ -105,8 +105,13 @@ function bindProducts(raw: string, hasPolar: boolean, hasStore: boolean): CloudP
     ] : [];
     const polarProductIds = new Set(polarIds);
     if (polarProductIds.size !== polarIds.length) return failure("cloud_provider_products_duplicate", "reuses a Polar product");
-    if (store && new Set(store.planPrices.map(({ productId }) => productId)).size !== store.planPrices.length) {
-        return failure("cloud_provider_products_duplicate", "reuses a store product");
+    if (store) {
+        for (const platform of Object.keys(StorePlanProductIdsV1Schema.shape)) {
+            const ids = store.planPrices.map(({ productIds }) => productIds[platform as keyof typeof productIds]);
+            if (new Set(ids).size !== ids.length) {
+                return failure("cloud_provider_products_duplicate", `reuses a ${platform} product`);
+            }
+        }
     }
     if (store?.planPrices.some(({ offeringId }) => offeringId === store.supporterOfferingId)) {
         return failure("cloud_provider_products_duplicate", "reuses a plan store offering for Supporter");
@@ -123,7 +128,7 @@ function bindProducts(raw: string, hasPolar: boolean, hasStore: boolean): CloudP
                 return {
                     ...price,
                     ...(polarPrice && { polarProductId: polarPrice.productId }),
-                    ...(storePrice && { storeProductId: storePrice.productId, storeOfferingId: storePrice.offeringId }),
+                    ...(storePrice && { storeProductIds: storePrice.productIds, storeOfferingId: storePrice.offeringId }),
                 };
             }),
         })),

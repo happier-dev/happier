@@ -23,8 +23,11 @@ const polar = {
     alwaysOn: { managedServers: productId(23), serverMonitors: productId(24) },
 };
 const store = {
-    planPrices: planPrices.map(price => ({ ...price, productId: `${price.planId}_${price.interval}`, offeringId: "plans" })),
-    supporterOfferingId: "supporter",
+    planPrices: planPrices.map(price => ({
+        ...price, offeringId: price.planId,
+        productIds: { appStore: `dev.happier.app.${price.planId}.monthly`, playStore: `${price.planId}:monthly` },
+    })),
+    supporterOfferingId: "supporter_once",
 };
 
 const validCloudEnv = {
@@ -51,7 +54,7 @@ describe("Cloud deployment product mappings", () => {
         expect(plans.flatMap(plan => plan.prices)).toEqual(catalog.config.plans.flatMap(plan => plan.prices)
             .map((price, index) => ({
                 ...price, polarProductId: polar.planPrices[index].productId,
-                storeProductId: store.planPrices[index].productId, storeOfferingId: store.planPrices[index].offeringId,
+                storeProductIds: store.planPrices[index].productIds, storeOfferingId: store.planPrices[index].offeringId,
             })));
         expect(plans.map(plan => plan.limits)).toEqual(catalog.config.plans.map(plan => plan.limits));
         expect(teams).toEqual({ ...catalog.config.teams, polarProductId: polar.teamSeat });
@@ -74,6 +77,22 @@ describe("Cloud deployment product mappings", () => {
         ["unexpected provider", { polar, store }, "cloud_provider_products_unknown"],
     ])("refuses %s", (_label, overlay, code) => {
         expect(read(overlay)).toMatchObject({ ok: false, code });
+    });
+
+    it("requires a product ID for both stores", () => {
+        const [first, ...others] = store.planPrices;
+        const productIds = { appStore: first.productIds.appStore };
+        expect(read({ store: { ...store, planPrices: [{ ...first, productIds }, ...others] } }, {
+            REVENUECAT_SECRET_KEY: "fixture-key",
+        })).toMatchObject({ ok: false, code: "cloud_provider_products_invalid" });
+    });
+
+    it.each(["appStore", "playStore"] as const)("refuses duplicate %s product IDs", platform => {
+        const [first, second, ...others] = store.planPrices;
+        const productIds = { ...second.productIds, [platform]: first.productIds[platform] };
+        expect(read({ store: { ...store, planPrices: [first, { ...second, productIds }, ...others] } }, {
+            REVENUECAT_SECRET_KEY: "fixture-key",
+        })).toMatchObject({ ok: false, code: "cloud_provider_products_duplicate" });
     });
 
     it("refuses a shared plan and Supporter store offering", () => {

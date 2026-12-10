@@ -1,4 +1,4 @@
-import { type NativeReferralOfferV1, type PlanDefinitionV1, type PlanPriceV1, type SupporterOfferV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { readPlanStoreProductId, type NativeReferralOfferV1, type PlanDefinitionV1, type PlanPriceV1, type SupporterOfferV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SupporterCodeV1Schema } from '@happier-dev/protocol/plans/supporterV1';
 import { HAPPIER_CLOUD_ORIGIN, isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { Platform } from 'react-native';
@@ -23,7 +23,7 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { HAPPIER_APP_LINK_ORIGIN } from '@/constants/downloadUrls';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { captureActiveServerAccountScopeCurrentness, captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { getManagementURL, hasNativeStoreOffers, purchaseProduct, readSupporterStorePackages, restorePurchases as restoreNativePurchases, supportsNativeStorePurchases } from '@/sync/engine/purchases/syncPurchases';
+import { getManagementURL, hasNativeStoreOffers, purchaseProduct, readNativePurchaseStore, readSupporterStorePackages, restorePurchases as restoreNativePurchases, supportsNativeStorePurchases } from '@/sync/engine/purchases/syncPurchases';
 import { serverFetch } from '@/sync/http/client';
 import * as z from 'zod/mini';
 
@@ -177,7 +177,8 @@ async function openCheckout(params: Readonly<{
 export function canPurchasePlanHere(plan: PlanDefinitionV1, interval: PlanPriceV1['interval']): boolean {
     if (supportsHostedCheckout()) return true;
     const price = plan.prices.find((candidate) => candidate.interval === interval);
-    return supportsStoreCheckout() && Boolean(price && (price.storeProductId || price.storeOfferingId));
+    const store = readNativePurchaseStore();
+    return store !== null && supportsStoreCheckout() && Boolean(price && (readPlanStoreProductId(price, store) || price.storeOfferingId));
 }
 
 export async function openPlanCheckout(params: Readonly<{
@@ -194,18 +195,19 @@ export async function openPlanCheckout(params: Readonly<{
             product: `plan:${params.plan.id}:${params.interval}`,
         });
     }
-    if (!price) return 'unavailable';
+    const store = readNativePurchaseStore();
+    if (!price || !store) return 'unavailable';
     const scope = storeScope(params.accountId);
     if (!scope) return 'unavailable';
-    const store = Platform.OS === 'ios' ? 'app_store' : Platform.OS === 'android' ? 'play_store' : null;
-    if (store && params.interval === 'month') {
+    const productId = readPlanStoreProductId(price, store);
+    if (params.interval === 'month') {
         try {
             const offer = await postNativeReferralOffer({ planId: params.plan.id, store });
             if (!scope.shouldContinue()) return 'unavailable';
             if (offer.kind === 'apple_offer_code' && store === 'app_store') {
                 return await openAppleReferralCode(offer);
             }
-            if (offer.kind === 'play_offer' && store === 'play_store' && offer.productId === price.storeProductId) {
+            if (offer.kind === 'play_offer' && store === 'play_store' && offer.productId === productId) {
                 return openStoreCheckout({ ...scope, productId: offer.productId,
                     playOffer: { basePlanId: offer.basePlanId, offerId: offer.offerId } });
             }
@@ -223,7 +225,7 @@ export async function openPlanCheckout(params: Readonly<{
             return 'failed';
         }
     }
-    return openStoreCheckout({ ...scope, productId: price.storeProductId, offeringId: price.storeOfferingId });
+    return openStoreCheckout({ ...scope, productId, offeringId: price.storeOfferingId });
 }
 
 export function openSupporterCheckout(params: Readonly<{

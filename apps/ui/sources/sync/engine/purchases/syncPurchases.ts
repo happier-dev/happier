@@ -1,5 +1,5 @@
 import { Platform } from 'react-native';
-import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { readPlanStoreProductId, type AccountPlanResponseV1, type NativePlanStoreV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { config } from '@/config';
 import type { RevenueCatInterface } from '@/sync/domains/purchases';
@@ -8,6 +8,12 @@ import type { PlayOfferSelection } from '@/sync/domains/purchases/types';
 type PurchaseScope = Readonly<{ appUserId: string; shouldContinue?: () => boolean }>;
 let configuredUser: string | null = null;
 let pendingStoreOperation: Promise<unknown> = Promise.resolve();
+
+export function readNativePurchaseStore(): NativePlanStoreV1 | null {
+    if (Platform.OS === 'ios') return 'app_store';
+    if (Platform.OS === 'android') return 'play_store';
+    return null;
+}
 
 function nativeKey(): string | undefined {
     if (Platform.OS === 'ios') return config.revenueCatAppleKey;
@@ -21,9 +27,10 @@ export function supportsNativeStorePurchases(): boolean {
 
 export function hasNativeStoreOffers(data: AccountPlanResponseV1 | null | undefined): boolean {
     const offers = data?.offers;
-    return offers?.billingReference === 'account' && Boolean(
+    const store = readNativePurchaseStore();
+    return store !== null && offers?.billingReference === 'account' && Boolean(
         offers.supporter?.storeOfferingId
-        || offers.plans.some((plan) => plan.prices.some((price) => price.storeProductId || price.storeOfferingId)),
+        || offers.plans.some((plan) => plan.prices.some((price) => readPlanStoreProductId(price, store) || price.storeOfferingId)),
     );
 }
 

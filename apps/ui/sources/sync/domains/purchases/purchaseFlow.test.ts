@@ -5,7 +5,7 @@ import { HAPPIER_CLOUD_ORIGIN as HAPPIER_CLOUD_SERVER_URL } from '@happier-dev/c
 import type { PlanDefinitionV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
-import { refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
+import { getAccountPlanEntry, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 
@@ -15,12 +15,15 @@ const browserOpen = vi.hoisted(() => vi.fn(async (_url: string) => true));
 const storeSdk = vi.hoisted(() => ({
     LOG_LEVEL: { DEBUG: 'DEBUG' }, setLogLevel: vi.fn(), configure: vi.fn(),
     getOfferings: vi.fn(async () => ({ current: null, all: {} })),
+    getProducts: vi.fn(),
+    purchaseSubscriptionOption: vi.fn(),
+    logIn: vi.fn(),
 }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-purchases', () => ({ default: storeSdk, LOG_LEVEL: storeSdk.LOG_LEVEL }));
 vi.mock('@/config', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/config')>();
-    return { ...actual, config: { ...actual.config, revenueCatAppleKey: 'apple-test-key' } };
+    return { ...actual, config: { ...actual.config, revenueCatAppleKey: 'apple-test-key', revenueCatGoogleKey: 'google-test-key' } };
 });
 vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: browserOpen }));
 
@@ -150,6 +153,36 @@ describe('purchaseFlow', () => {
             Platform.OS = originalPlatform;
             first.dispose();
             second?.dispose();
+        }
+    });
+
+    it('buys the configured Play referral option when the Apple product ID differs', async () => {
+        const originalPlatform = Platform.OS;
+        Platform.OS = 'android';
+        const scope = await activateStorageAccountScope({ serverId: 'billing-home', accountId: 'acct-1' });
+        const option = { id: 'monthly:friend', productId: 'plus', isBasePlan: false };
+        const plan = {
+            id: 'plus', name: 'Plus', limits: planBody.limits,
+            prices: [{ interval: 'month' as const, amountMinor: 599, currency: 'usd', storeOfferingId: 'plus',
+                storeProductIds: { appStore: 'dev.happier.app.plus.monthly', playStore: 'plus:monthly' } }],
+        };
+        plans = [plan];
+        billingReference = 'account';
+        referral = () => Response.json({ kind: 'play_offer', productId: 'plus:monthly', basePlanId: 'monthly', offerId: 'friend' });
+        storeSdk.getProducts.mockResolvedValue([{ subscriptionOptions: [option] }]);
+        storeSdk.purchaseSubscriptionOption.mockResolvedValue({ customerInfo: {
+            activeSubscriptions: ['plus:monthly'], managementURL: null, entitlements: { all: {} },
+            originalAppUserId: 'acct-1', requestDate: '2026-01-01T00:00:00Z',
+        } });
+        try {
+            await refreshAccountPlan();
+            const configuredPlan = getAccountPlanEntry().data?.offers?.plans[0];
+            if (!configuredPlan) throw new Error('Missing account plan offers');
+            await expect(openPlanCheckout({ plan: configuredPlan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('opened');
+            expect(storeSdk.purchaseSubscriptionOption).toHaveBeenCalledExactlyOnceWith(option);
+        } finally {
+            scope.dispose();
+            Platform.OS = originalPlatform;
         }
     });
 
