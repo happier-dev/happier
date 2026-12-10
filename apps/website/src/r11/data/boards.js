@@ -1114,7 +1114,7 @@ export default {
       id: 'board-studio',
       eyebrow: 'TRY IT',
       title: 'One live board for every agent, sorted by what needs you',
-      lede: 'Sessions, runs, workflows and machines land on the board by themselves and move between columns as they change. Open a card to read and answer it, or switch the same board to Canvas and arrange it by hand. In 0.3 development builds, start a Side Chat about the open board or set up a scheduled digest in Workflows.',
+      lede: 'Sessions, runs, workflows and machines land on the board by themselves and move between columns as they change. Open a card to read and answer it, or switch the same board to Canvas and arrange it by hand. Start a Side Chat about the open board or set up a scheduled digest in Workflows.',
       html: SHOWCASE_HTML,
       mount: mountShowcase,
     },

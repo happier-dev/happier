@@ -407,7 +407,7 @@ const paths = {
       label: 'Other hosts',
       icon: 'cloud',
       title: 'Another server, Vercel or Cloudflare Workers',
-      say: 'Give the collector a private or public HTTPS domain; each app sends with its own token, checked before a single byte is read. Cross-Machine private routes and hosted routes from Vercel or Cloudflare Workers are still being validated in the 0.3 alpha, so a saved setup doesn’t prove the route works: the tab says Waiting for first data until a sample arrives, then Receiving.',
+      say: 'Give the collector a private or public HTTPS domain; each app sends with its own token, checked before a single byte is read. A saved setup doesn’t prove the route works until traffic arrives: the tab says Waiting for first data until a sample arrives, then Receiving.',
       focus: ['edge', 'collector'],
       flows: [
         { link: 'lec', dir: 1, kind: 'job', at: 0.3, label: 'HTTPS' },
@@ -506,9 +506,9 @@ Captured SQL is kept with its values masked`,
 const PLATFORMS_CODE = {
   title: 'Where your apps can send from',
   html: `<span class="c-sun">Same server</span>      private Docker network to the collector (Linux)
-<span class="c-sun">Another server</span>   collector private or HTTPS domain <span class="c-dim">(validating in alpha)</span>
-<span class="c-sun">Vercel</span>           collector public HTTPS domain <span class="c-dim">(validating in alpha)</span>
-<span class="c-sun">Cloudflare</span>       HTTPS domain + Workers destinations <span class="c-dim">(validating)</span>
+<span class="c-sun">Another server</span>   collector private or HTTPS domain
+<span class="c-sun">Vercel</span>           collector public HTTPS domain
+<span class="c-sun">Cloudflare</span>       HTTPS domain + Workers destinations
 <span class="c-sun">Your laptop</span>      request capture for a worktree`,
 };
 
@@ -538,7 +538,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'See what your app does, in development and in production',
-    lede: 'Your apps send OpenTelemetry to a machine you own. Open their slow endpoints, traces, logs, database queries, model calls and errors from any device, find what got slower after a deploy, and let an agent add the wiring and fix what it finds.',
+    lede: 'Collect OpenTelemetry from apps on a configured Linux Docker Machine. Open slow endpoints, traces, logs, database queries, model calls and errors from any device, find what got slower after a deploy, and let an agent add the wiring and fix what it finds.',
     desk: {
       ...CAPTURE_N1,
       alt: 'Happier showing the requests a dev server ran: statements by route, a likely N+1 on GET /invoices/:id, the code that called it, and Ask an agent.',
@@ -646,7 +646,7 @@ export default {
           icon: 'cloud',
           href: '#paths',
           title: 'Own servers, Vercel &amp; Cloudflare',
-          text: 'Private Docker network on the same Linux server today; cross-Machine and hosted HTTPS routes for Vercel and Cloudflare are still being validated in the 0.3 alpha.',
+          text: 'Private Docker network on the same Linux server, cross-Machine private routes, and public HTTPS routes for Vercel and Cloudflare.',
         },
         {
           icon: 'lock',
@@ -664,7 +664,7 @@ export default {
           icon: 'chart',
           href: '/features/insights',
           title: 'Product analytics in Insights',
-          text: 'Cookieless pageviews, sources, one funnel per Environment and a before-and-after comparison of each deploy, kept by the same collector.',
+          text: 'Cookieless pageviews, sources, named funnels, and before-and-after deploy comparisons, kept by the same collector.',
         },
       ],
     },
@@ -973,12 +973,12 @@ export default {
         },
         {
           title: 'Where apps send from',
-          claim: 'Same-server private network live; cross-Machine and hosted routes validating in alpha',
-          body: 'Apps on the collector’s own Linux Docker host use a private Docker network and relay today, with Save, Rotate, Move (confirmed), Trace sampling and Off. Cross-Machine private routes and public HTTPS domains for Vercel and Cloudflare Workers are implemented and still being validated on real accounts.',
+          claim: 'Same-server private network, cross-Machine private routes, and HTTPS domains',
+          body: 'Apps on the collector’s own Linux Docker host use a private Docker network and relay, with Save, Rotate, Move (confirmed), Trace sampling and Off. Cross-Machine private routes and public HTTPS domains support apps on other servers, Vercel and Cloudflare Workers.',
           specs: [
-            ['Same server', 'Private Docker network and relay on Linux (live)'],
-            ['Elsewhere', 'Private or public HTTPS domain on the collector (validating in alpha)'],
-            ['Cloudflare', 'HTTPS domain + two destination names in Worker config (validating)'],
+            ['Same server', 'Private Docker network and relay on Linux'],
+            ['Elsewhere', 'Private or public HTTPS domain on the collector'],
+            ['Cloudflare', 'HTTPS domain + two destination names in Worker config'],
             ['Laptop', 'Request capture for a worktree'],
           ],
           code: PLATFORMS_CODE,
@@ -1029,7 +1029,7 @@ export default {
         ],
         [
           'Can apps on Vercel or Cloudflare send telemetry?',
-          'Yes, through the collector’s public HTTPS domain with a token per Environment. Cloudflare Workers also need two destination names in their observability config. This support is still being validated on real accounts in the 0.3 alpha.',
+          'Yes, through the collector’s public HTTPS domain with a token per Environment. Cloudflare Workers also need two destination names in their observability config.',
         ],
         [
           'How is this different from Monitoring?',
@@ -1037,7 +1037,7 @@ export default {
         ],
         [
           'Does local capture work with every database?',
-          'Captured queries come through a local PostgreSQL proxy today. Endpoints, traces and logs work for any dev server that sends OpenTelemetry.',
+          'Captured queries come through a local PostgreSQL proxy. Endpoints, traces and logs work for any dev server that sends OpenTelemetry.',
         ],
         [
           'Will agents see my secrets?',
@@ -1049,7 +1049,7 @@ export default {
         ],
         [
           'When is Telemetry available?',
-          'Telemetry is part of the Happier 0.3 alpha. Join the waitlist for early access and #0-3-alpha on Discord.',
+          'Telemetry is included in Happier 0.3. Join 0.3 Alpha for the waitlist and #0-3-alpha on Discord.',
         ],
       ],
     },

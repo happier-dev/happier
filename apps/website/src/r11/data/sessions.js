@@ -1681,7 +1681,7 @@ export default {
     {
       type: 'custom',
       id: 'side-questions',
-      eyebrow: 'SIDE QUESTIONS · /BTW',
+      eyebrow: 'SIDE QUESTION · QUICK ASIDE',
       title: 'Ask a quick question without stopping the&nbsp;agent.',
       lede: 'Type <code>/btw</code> and a question about the work. The answer rises above the composer while the agent keeps going, its turn, queue and plan untouched. Tuck it away, add the answer to your next message, or continue it as a side chat.',
       html: sideQuestionHTML(),
@@ -1713,8 +1713,8 @@ export default {
       type: 'custom',
       id: 'side-chat',
       eyebrow: 'SIDE CHAT & SCREEN CONTEXT',
-      title: 'Keep an agent beside any screen in Happier',
-      lede: 'Open a docked or floating Side Chat anywhere in the app, and the agent sees which page and item you are working on.',
+      title: 'Side Chat · keep a conversation beside your work',
+      lede: 'Open a docked or floating Side Chat anywhere in the app with scoped context, while each conversation stays tied to its intended work.',
       html: sideChatHTML(),
       mount: mountSideChat,
     },
@@ -1771,6 +1771,7 @@ export default {
           title: 'A long session list you can still read at a glance',
           text: 'Pin the sessions you keep coming back to, tag them across projects, give a project or a single session a color, and save filtered views as spaces. The arrangement you build on your laptop is the one you see on your phone.',
           points: [
+            '<b>Choose what each row shows.</b> Pick a preset or arrange row fields in View options.',
             '<b>Sections without moving work.</b> Filing a session changes your list, not where it runs.',
             '<b>Removing never loses sessions.</b> They move up to the parent; deleting a tag leaves sessions alone.',
             '<b>Select several.</b> Archive, move or mark read in one go; Shift-click for a range.',
@@ -1789,7 +1790,7 @@ export default {
       id: 'bigger-jobs',
       eyebrow: 'BEYOND ONE TURN',
       title: 'Hand any session a bigger&nbsp;job',
-      lede: 'Ask for a multi-stage job and watch every subagent run in your thread, or let the agent chain your tools in a single script. Either way, one clean answer lands back in the conversation.',
+      lede: 'Ask for a multi-stage job, start a Background Run · delegate a bounded task and inspect its result, or let the agent chain your tools in a single script. Either way, one clean answer lands back in the conversation.',
       html: biggerHTML(),
       mount: mountBigger,
     },
@@ -1821,6 +1822,10 @@ export default {
       title: 'Questions about sessions',
       items: [
         [
+          'Can I start a session in Codex Cloud?',
+          'Choose a saved Codex Cloud environment and a connected machine with a current Codex CLI and eligible ChatGPT sign-in. Codex hosts the workspace while Happier streams the conversation and sends your follow-ups to the same thread.',
+        ],
+        [
           'What happens if I send a message while the agent is busy?',
           'By default it steers: the agent reads it right away and keeps working. You can switch to Queue, which holds the message in Pending until the turn ends, or Interrupt, which stops the turn and sends. Change the default under Settings → Session → Composer and sending, or long-press Send for one message.',
         ],
@@ -1834,7 +1839,7 @@ export default {
         ],
         [
           'Does forking change the original session?',
-          'No. A fork is a new session titled with “(fork 1)”. It shows the earlier conversation as read-only context under a “Forked from…” divider. Native fork uses the agent’s own branching where supported; Replay fork starts fresh with the conversation as hidden context.',
+          'No. A fork is a new session titled with “(fork 1)”. It shows the earlier conversation as read-only context under a “Forked from…” divider. The backend determines native fork, replay, or available history, and recipients of a shared session cannot fork it.',
         ],
         [
           'What is /btw?',
@@ -1842,7 +1847,7 @@ export default {
         ],
         [
           'Can I move a running session to another machine?',
-          'Yes. Move a live session to another of your machines, a server or a cloud machine and it keeps its session and transcript. Claude Code and OpenCode sessions move with their transcript; Codex support is experimental. In the same sheet choose whether your files Keep updated, are copied once, or stay where they are.',
+          'Yes. Move a live session to another of your machines, a server or a cloud machine and it keeps its session and transcript. Claude Code, OpenCode, and supported Codex sessions move with their transcript. In the same sheet choose whether your files Keep updated, are copied once, or stay where they are.',
         ],
         [
           'Can another agent take over the same session?',

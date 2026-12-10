@@ -218,6 +218,7 @@ export const SECTION_NAMES = [
     'security-keys',
     'security-pairing',
     'security-storage',
+    'security-post-quantum',
     'security-notifications',
     'security-selfhost',
     'security-source',

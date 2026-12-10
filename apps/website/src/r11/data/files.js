@@ -188,8 +188,8 @@ export default {
         { icon: 'markdown', href: '#ai-review-tabs', title: 'Search, replace and blame', text: 'Search every file, replace match by match with Undo, and see which commit or agent turn changed a line.' },
         { icon: 'image', href: '#media-stage', title: 'Open any file', text: 'Code, Markdown with diagrams, SVG, HTML previews, PDFs, video, audio, and images you can mark up.' },
         { icon: 'branch', href: '#git-ship', title: 'Git without a terminal', text: 'Stage lines, manage worktrees, and open pull requests on GitHub, GitLab, Bitbucket or Azure DevOps.' },
-        { icon: 'cloud', href: '#remote-docs-tabs', title: 'Remote folders', text: 'Browse and edit folders on SSH servers and Coder workspaces without installing Happier there.' },
-        { icon: 'apps', href: '#remote-docs-tabs', title: 'Uploads and downloads', text: 'Drag files in, download whole folders as a zip, and move files privately between devices.' },
+        { icon: 'cloud', href: '#remote-docs-tabs', title: 'Remote folders', text: 'Open supported Linux SSH folders and Coder workspaces as Projects using a temporary helper, with no persistent daemon.' },
+        { icon: 'apps', href: '#remote-docs-tabs', title: 'Uploads and downloads', text: 'Drag files in, download whole folders as a zip, or send a file to another online device privately.' },
         { icon: 'bookmark', href: '#remote-docs-tabs', title: 'Docs your team can comment on', text: 'Save a file as a shared doc with versions, comments, suggested edits and a public link.' },
       ],
     },
@@ -354,7 +354,7 @@ export default {
           flip: true,
           eyebrow: 'Git and pull requests',
           title: 'Stage, commit, and open pull requests without a terminal',
-          text: 'See changes, status and history right away. Turn on source control (experimental) to stage whole files or single lines, write commit messages with AI, split messy work into a few clean commits, switch branches without losing what you were doing, work in parallel worktrees, and open pull requests on GitHub, GitLab, Bitbucket and Azure DevOps.',
+          text: 'See changes, status and history right away. Turn on Source control operations to stage whole files or single lines, write commit messages with AI, split messy work into a few clean commits, switch branches without losing what you were doing, work in parallel worktrees, and open pull requests on GitHub, GitLab, Bitbucket and Azure DevOps.',
           points: [
             '<b>Safe on a phone.</b> Nothing in the app rewrites history (no reset, rebase or cherry-pick), so a wrong tap never loses a commit.',
             '<b>Parallel worktrees.</b> Run one per task, each with its own dev server ports, and clear a stuck Git lock in one tap.',
@@ -382,7 +382,7 @@ export default {
           label: 'Remote folders',
           icon: 'cloud',
           title: 'Open a folder on any SSH server or Coder workspace',
-          text: 'Add an SSH folder or a Coder workspace without installing Happier there: browse, search, use Git, open a terminal, or work on a local copy and bring the changes back.',
+          text: 'Open a supported Linux SSH folder or Coder workspace as a Project. Happier uses a temporary helper on supported SSH hosts. No persistent Happier daemon is required. Browse, search, use Git, open a terminal, or work on a local copy and bring the changes back.',
           pic: {
             ...REMOTE_TREE,
             crop: [740, 120, 1400, 1260],
@@ -394,7 +394,7 @@ export default {
           label: 'Uploads and downloads',
           icon: 'apps',
           title: 'Drop files in, take folders out',
-          text: 'Drag files in (whole folders on the web) and choose Skip, Replace or Keep both when a name exists, download any folder as a .zip, or snap a photo from your phone straight into the project. Transfers go device to device, encrypted.',
+          text: 'Drag files in (whole folders on the web) and choose Skip, Replace or Keep both when a name exists, download any folder as a .zip, snap a photo from your phone straight into the project, or send a file to another online device. Transfers go device to device, encrypted.',
           pic: {
             ...FILES_TREE,
             alt: 'Workspace file tree supporting drag-and-drop uploads, folder .zip downloads, and encrypted peer-to-peer transfers.',
@@ -485,7 +485,7 @@ export default {
           body: 'Uploads and downloads go straight between your devices when possible, and stay end-to-end encrypted when they cannot. SSH and Coder folders use a small helper that only runs while you use it.',
           specs: [
             ['Transfers', 'Direct first, encrypted relay otherwise; up to 2 GB by default'],
-            ['Remote folders', 'Nothing to install permanently; nothing runs while idle'],
+            ['Remote folders', 'Temporary helper on supported SSH hosts; no persistent daemon'],
             ['Pull requests', 'GitHub, GitLab, Bitbucket and Azure DevOps'],
             ['HTML and PDF', 'HTML previews run offline in a sandbox; PDFs open in place'],
           ],
@@ -494,7 +494,7 @@ export default {
             crop: [740, 120, 1400, 1260],
             alt: 'Remote workspace tree attached through the on-demand helper.',
           },
-          cap: 'Pick a folder on a server without installing anything.',
+          cap: 'Pick a folder on a server using a temporary helper, with no persistent daemon.',
         },
         {
           title: 'Sensible approvals for every file action',
@@ -504,7 +504,7 @@ export default {
             ['Your edits', 'Save, rename, discard with Undo and replace run right away'],
             ['Agent changes', 'Changes that cannot be undone ask first'],
             ['Git changes', 'Off until you turn on source control actions'],
-            ['Status', 'Files and diffs are ready; the editor, code intelligence, AI and media viewer are in preview'],
+            ['Coverage', 'Files, diffs, Monaco/CodeMirror editors, on-demand code intelligence, and media viewers'],
           ],
           pic: {
             ...EDITOR_FIRST,

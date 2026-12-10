@@ -129,7 +129,7 @@ const WHY = [
     {
         icon: 'check',
         title: 'Your sign-in, your rules',
-        text: 'SSO and directory sync, approvals per action and machine, and desktops locked to your Home by your MDM.',
+        text: 'SSO and directory sync, approvals per action and machine, and managed computers configured with policy.json.',
         href: '#governance',
     },
     {
@@ -332,7 +332,7 @@ const CONTROLS = [
     {
         icon: 'check',
         title: 'Production asks first, staging moves on',
-        text: 'Every action works from the app, agents, automations, voice, the CLI and MCP. Set each to Off, Ask first or Allowed per machine, and approve from desktop, browser or phone.',
+        text: 'Every action works from the app, agents, automations, voice, the CLI and MCP. Set each to Off, Ask first or Allowed per machine, and optionally enable the separate opt-in Approval reviewer for routine tool prompts.',
         href: '/features/actions',
     },
     {
@@ -356,7 +356,7 @@ const CONTROLS = [
     {
         icon: 'file',
         title: 'See every admin change',
-        text: 'The Home records each policy, sign-in and account change with who made it, and never the secret values.',
+        text: 'Home Activity records administration and confirmed Machine events with actor, resource, action and outcome, and never logs secret values.',
         href: '/features/self-hosting',
     },
     {
@@ -473,7 +473,7 @@ const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         ],
     },
     {
-        q: 'How does end-to-end encryption work with retention and compliance policies?',
+        q: 'How does end-to-end encryption work with retention and storage policies?',
         a: [
             'Fresh Happier servers default to end-to-end encrypted storage only: transcripts and session payloads are encrypted on client devices before upload, and plaintext writes are rejected. The people and machines you give a session to can read it, because that is how they work on it.',
             'Retention policies run on session metadata timestamps and activity state, so your server can automatically purge inactive sessions on the schedule you set without ever needing to decrypt a transcript. A dry run counts what each rule would delete first, and changes apply from the next clean-up. Organisations that manage encryption at the infrastructure layer and require server-side indexing can explicitly select that storage policy; on a plaintext session the server can read the transcript.',
@@ -510,7 +510,7 @@ const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
     {
         q: 'Is there an audit log?',
         a: [
-            'Yes. The Home’s Activity view lists administration events (policy, settings, sign-in providers and account changes) with who made each one, and never includes secret values. Team credentials and saved secrets keep their own activity, showing who used a value and who revealed it, and Database Workbench records each write.',
+            'Yes. Home Activity lists admitted Team, administration and confirmed Machine events with actor, resource, action and outcome where available. Secret values never enter those events. Saved secret owners can also see when a hosted worker used a secret, including its service and purpose. Database Workbench records each write.',
             'Audit records follow the Home’s retention rules, which you can preview with a dry run before anything is deleted.',
         ],
     },
@@ -532,7 +532,7 @@ const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         q: 'Can we deploy on Kubernetes and manage desktop apps with MDM?',
         a: [
             'Yes. Start small with one MIT-licensed Docker container backed by SQLite, or use the Kubernetes recipe with external Postgres and S3-compatible storage behind your ingress. Add Redis when you run several API replicas.',
-            'For managed macOS, Windows and Linux workstations, your MDM places one policy file that sets and can lock the Account service and Home, preselects defaults for new sessions, lists the agents that may run, sets the highest permission mode they may use, and turns features off. It configures the installed desktop app, CLI and daemon on that machine.',
+            'Install policy.json on managed computers using your device management tools or your deployment process. Desktop, CLI and daemon read it at startup to set or lock the Account service and Home, preselect defaults, list allowed agents, set the highest permission mode, and turn features off.',
         ],
     },
     {

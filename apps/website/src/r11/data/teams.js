@@ -1132,7 +1132,7 @@ const LEDGER_E2EE_CODE = {
 
 const PUBLIC_LINK_SHEET = sheet('Share Fix checkout retries', 'Claude Code · northstar/web', `
   ${A.group({ title: 'Public link', desc: 'Anyone with this link can view anonymously. Delete or regenerate it to revoke access for everyone.', rows: [
-    A.row({ g: 'globe', title: 'Public link is active', sub: 'Read-only · created today', right: A.btn('Copy link') }),
+    A.row({ g: 'globe', title: 'Public link is active', sub: 'Read-only · active', right: A.btn('Copy link') }),
     A.row({ title: 'Expires in', right: A.seg(['7 days', '30 days', 'Never'], 0) }),
     A.row({ title: 'Maximum uses', right: A.seg(['10 uses', '50 uses', 'Unlimited'], 1) }),
     A.row({ title: 'Usage count', meta: '12/50 uses' }),
@@ -1407,7 +1407,7 @@ export default {
       vows: [
         {
           title: 'Prepare encrypted access',
-          text: 'When a teammate joins, any online keyholder’s device re-wraps encrypted keys cleanly, showing Ready, Needs preparing, or Setup required.',
+          text: 'An authorized online keyholder prepares encrypted Team access after the invite is accepted, showing Ready, Needs preparing, or Setup required.',
         },
         {
           title: 'Encrypted labels too',
@@ -1457,7 +1457,7 @@ export default {
           flip: true,
           eyebrow: 'Outside tools',
           title: 'Use your Team’s models from scripts, editors and CI',
-          text: 'Give a script, an editor or a CI job its own API key for a Team model account. It speaks the usual OpenAI and Anthropic formats, so most tools only need the address and the key. Each key is shown once, can expire after 30 days, 90 days or a year, and stops working the moment you revoke it. When your Team requires company sign-in, the person a key is assigned to authorizes it first.<span id="usage-activity"></span>',
+          text: 'Give a script, an editor or a CI job its own API key for a Team model account. External API traffic passes through your Home (not end-to-end encrypted) and enforces request-count limits only. Each key is shown once, can expire after 30 days, 90 days or a year, and changes apply at the next request or admission. When your Team requires company sign-in, the person a key is assigned to authorizes it first.<span id="usage-activity"></span>',
           points: [
             '<b>Works with what you use.</b> OpenAI Responses and Chat Completions, Anthropic Messages, token counting and the model list.',
             '<b>Clear about encryption.</b> Outside tools are not end-to-end encrypted: their requests pass through your Home, and limits count requests.',
@@ -1474,7 +1474,7 @@ export default {
       id: 'limits',
       eyebrow: 'Spend & request limits',
       title: 'Set limits per credential, per member, per Group, or per person',
-      lede: 'Checked on every brokered request. Changes apply to the next request while in-flight calls finish cleanly.',
+      lede: 'Checked on every brokered request. Changes apply at the next request or admission while in-flight calls finish.',
       status: 'Checked on every brokered request.',
       items: [
         { name: 'Whole credential · reported cost · monthly', pct: 72, state: 'active' },
@@ -1627,7 +1627,7 @@ export default {
           label: 'Organization policy',
           icon: 'file',
           title: 'Lock settings on every managed machine',
-          text: 'Your IT team deploys one policy file to managed Macs, Windows and Linux machines. It locks the company Home, turns features off and sets defaults; every locked setting says Managed by your organization and links to your support page. It covers the desktop app and the CLI, and applies after a restart.',
+          text: 'Install policy.json on managed computers using your device management tools or your deployment process. Desktop, CLI and daemon read it at startup. It locks the company Home, turns features off and sets defaults; every locked setting says Managed by your organization and links to your support page.',
           pic: { html: POLICY_SHEET, ar: 0.95, w: 500, alt: 'Desktop Settings on a managed Mac: the Happier Home and Sharing outside the Team locked with Managed by Northstar Studio, and the permission mode preset to Ask first but still changeable.' },
           cap: 'Locked settings say who manages them; defaults stay changeable.',
         },
@@ -1672,7 +1672,7 @@ export default {
         { icon: 'target', title: 'Assigned-to-me follows', text: 'Sessions where you are Responsible automatically follow at Important.' },
         { icon: 'chat', title: 'Encrypted Discussions', text: 'Bring teammates and agents into shared rooms with their own audience.', href: '/features/discussions' },
         { icon: 'bot', title: 'Shared Bot attribution', text: 'See asked by, answered by, and using, with requester confirmation on outward writes.', href: '/features/bots' },
-        { icon: 'review', title: 'Share Reviews, Tasks & Artifacts', text: 'Share Reviews, Artifacts (Can read / Can use / Can edit / Admin), Tasks, and collections.', href: '/features/reviews' },
+        { icon: 'review', title: 'Share Reviews, Tasks & Artifacts', text: 'Share Reviews, Artifacts (Can read / Can use / Can edit / Admin), Project Context documents (with separate document access), Tasks, and collections.', href: '/features/reviews' },
         { icon: 'homes', title: 'Teams across multiple Homes', text: 'Work across company and personal Homes; unreachable Homes show last known data.' },
         { icon: 'server', title: 'Per-worktree ports & services', text: 'Run parallel checkouts per project without port collisions across teammates.', href: '/features/servers' },
         { mark: 'muse', title: 'Muse is brokered-only', text: 'Share Muse accounts with your Team through the broker with zero key exposure.' },
@@ -1738,7 +1738,7 @@ export default {
           specs: [
             ['Precedence', 'Locked policy > choice > personal project > project > member > Group > Team > Home'],
             ['Directory Sync', 'WorkOS & GitHub org pull (5m / 30m / daily); additive Groups'],
-            ['Policy reach', 'Desktop and CLI/daemon only; restart to apply; no MDM/registry'],
+            ['Policy reach', 'Desktop, CLI and daemon read policy.json at startup'],
             ['Feature switches', 'Teams, credentials, external API, sharing, pools, and friends'],
           ],
           code: POLICY_JSON_CODE,
@@ -1775,11 +1775,11 @@ export default {
         ],
         [
           'What does a new Team member see from before they joined?',
-          'Your Team’s history policy decides whether new members see Sessions From joining or Earlier too. For encrypted Teams, an online keyholder prepares encrypted access for the newcomer.',
+          'Your Team’s history policy decides whether new members see Sessions From joining or Earlier too. An authorized online keyholder prepares encrypted Team access after the invite is accepted.',
         ],
         [
           'What happens when someone leaves our company or is suspended?',
-          'Suspending a member pauses access immediately while keeping their Group assignments intact if you reactivate them. Removing a member cascades Group memberships and membership-lifetime grants, blocks new Machine preset creations, and preserves prior authorship.',
+          'Suspending a member stops future access while keeping their Group assignments intact if you reactivate them. Changes apply at the next request or admission. Removing a member cascades Group memberships and membership-lifetime grants, blocks new Machine preset creations, and preserves prior authorship.',
         ],
         [
           'Does Directory Sync remove people if our IdP goes down?',

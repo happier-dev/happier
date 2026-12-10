@@ -73,7 +73,7 @@ describe('/plans reads the Happier Cloud catalog', () => {
         `[data-plan-col="${id}"] [data-fact="analytics"][data-extra]`,
       );
       expect(rows).toHaveLength(1);
-      expect(rows[0]!.querySelector('dt')?.textContent).toBe('Hosted analytics (Preview)');
+      expect(rows[0]!.querySelector('dt')?.textContent).toBe('Hosted product analytics');
       const value = rows[0]!.querySelector('dd')!;
       return [value.firstChild?.textContent, value.querySelector('small')?.textContent];
     };

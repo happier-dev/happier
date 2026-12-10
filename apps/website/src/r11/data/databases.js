@@ -647,7 +647,7 @@ export default {
           time: 'Step 4',
           station: 'SQL & EXPLAIN',
           title: 'SQL Console &amp; EXPLAIN ANALYZE',
-          text: 'Schema-aware autocomplete, query history, and read-only EXPLAIN / EXPLAIN ANALYZE plans. Parameters go in their own fields and are sent separately. Saved queries preserve exact revisions and parameter defaults. Query owners and editors can verify a revision when they also have editor access to its database.',
+          text: 'Schema-aware autocomplete, query history with Clear history for this target, and read-only EXPLAIN / EXPLAIN ANALYZE plans. Parameters go in their own fields and are sent separately. Saved queries preserve exact revisions and parameter defaults. Query owners and editors can verify a revision when they also have editor access to its database.',
           pic: { ...WB_CONSOLE, alt: 'Console for billing_dev: a query for open invoices with $1 as a separate text parameter, Read selected because editing is off for this database, then Run and Explain.' },
         },
         {
@@ -876,7 +876,7 @@ export default {
         { icon: 'pulse', href: '/features/telemetry', title: '“Add telemetry to this app” brief', text: 'Hand an editable Session brief to an agent to wire OpenTelemetry into your app.' },
         { icon: 'search', title: 'Read-only login setup &amp; recovery', text: 'Creates a reviewed read-only login for PostgreSQL or MySQL. If binding fails after role creation, Workbench keeps the role and Saved Secret so you can attach it with Use existing read-only login.' },
         { icon: 'team', title: 'Guest Link read with receipt history', text: 'Share a Deployment Link at View with a Team Guest group (alongside Project and Machine view access) so Guests can read that database and its receipt history while writes stay refused.' },
-        { icon: 'clock', title: 'Console history on your device', text: 'Your SQL history stays on the device you typed it on, and you can clear it any time.' },
+        { icon: 'clock', title: 'Console history on your device', text: 'Your SQL history stays on the device you typed it on, with Clear history for this target whenever you want.' },
         { icon: 'lock', title: 'Plain Railway connection notice', text: 'Workbench tells you up front that Railway’s TCP proxy encrypts the connection without verifying the server.' },
         { icon: 'key', title: 'Environment write login setup', text: 'An Environment manager sets up a least-privilege write login (exact SQL reviewed first) or binds a managed writer Saved Secret; non-editors get a typed refusal.' },
       ],
@@ -912,7 +912,7 @@ export default {
             ['Index testing', 'Direct PostgreSQL 16+ with hypopg (qualifying SELECT *)'],
           ],
           code: MATRIX_CODE,
-          cap: 'What each database supports today.',
+          cap: 'What each database engine supports.',
         },
         {
           title: 'Limited roles and private networking',
@@ -986,8 +986,8 @@ export default {
           'No. Instead of a built-in DDL migration runner, Workbench hands findings and index recommendations to your coding agent so it writes a reviewable migration using your repository’s own ORM or migration tool.',
         ],
         [
-          'When are Databases &amp; Database Workbench available?',
-          'Databases and Database Workbench are part of the Happier 0.3 alpha. Join the 0.3 alpha waitlist for early access and join #0-3-alpha on Discord.',
+          'How do I get started with Databases &amp; Database Workbench?',
+          'Connect a local worktree, deployed server, or managed database directly in Happier. Join the 0.3 Alpha for access and #0-3-alpha on Discord.',
         ],
       ],
     },

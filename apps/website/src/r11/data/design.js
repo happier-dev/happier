@@ -228,10 +228,10 @@ const tokRow = (name, value, sw) =>
   `<li><span>${sw ? `<i style="background:${sw}"></i>` : ''}<code>${esc(name)}</code></span><b class="tnum">${esc(value)}</b></li>`;
 const INSPECTOR = `<aside class="dz-rail dz-rail--insp" aria-hidden="true">
     <p class="dz-sel">${I.comp}<span><b>Regular card</b><small>Plans · linked in 2 viewports</small></span></p>
-    <p class="dz-seg3"><span>Tokens</span><span class="is-on">Style</span><span>Code</span></p>
+    <p class="dz-seg3"><span>Styles</span><span class="is-on">Style</span><span>Code</span></p>
     <p class="dz-cap">Style</p>
     <ul class="dz-props"><li><span>Fill</span><b><i style="background:#fbe9e2"></i>accent.soft</b></li><li><span>Border</span><b><i style="background:#C8553D"></i>accent</b></li><li><span>Radius</span><b class="tnum">radius.card · 18</b></li><li><span>Padding</span><b class="tnum">space.4 · 28</b></li></ul>
-    <p class="dz-cap">Project tokens</p>
+    <p class="dz-cap">Project styles</p>
     <ul class="dz-toks">${tokRow('accent', '#C8553D', '#C8553D')}${tokRow('ink', '#221C18', '#221C18')}${tokRow('paper', '#FBF7F1', '#FBF7F1')}${tokRow('font.display', 'Newsreader')}</ul>
   </aside>`;
 const HERO_STAGE = `<div class="dzh">
@@ -290,11 +290,11 @@ const PG_DRAFT = {
 const optLabel = (t, o) => o.l ?? String(o.v);
 /** Everything the note under the canvas can say. Each one is reserved under the live note, so the demo keeps its height. */
 const PG_MSG = {
-  select: 'Select a layer. Its values are your project’s tokens.',
+  select: 'Select a layer. Its values are your project’s shared styles.',
   comment: 'Comment tool: press any layer to pin a note to it.',
   dark: 'Dark mode: ink, paper and surface take their dark values. Every frame follows.',
-  light: 'Light mode: the tokens take their light values again.',
-  layer: (l) => `${l.name}: ${l.props.map((p) => PG_TOKENS[p[1]].name).join(', ')}. Change a value to change the token.`,
+  light: 'Light mode: the shared styles take their light values again.',
+  layer: (l) => `${l.name}: ${l.props.map((p) => PG_TOKENS[p[1]].name).join(', ')}. Change a value to change the shared style.`,
   pinned: (name) => `Pinned to ${name}. Everyone on the design sees it on the canvas and in Comments.`,
   token: (key, o, rev) => {
     const t = PG_TOKENS[key];
@@ -341,7 +341,7 @@ const PG_HTML = `<div class="dz-pg" data-dz-pg data-tool="select" data-mode="lig
     <div class="aui dz-win dz-pg__win">
       <div class="dz-bar">
         <span class="dz-bar__id">${I.hashf}<b>Spring pricing</b><small>northwind-web · revision <span class="tnum" data-dz-pg-rev>12</span></small></span>
-        <div class="ed-seg dz-pg__mode" role="radiogroup" aria-label="Token mode">
+        <div class="ed-seg dz-pg__mode" role="radiogroup" aria-label="Style mode">
           <button type="button" role="radio" aria-checked="true" data-dz-mode="light">${I.sun}<span>Light</span></button>
           <button type="button" role="radio" aria-checked="false" data-dz-mode="dark">${I.moon}<span>Dark</span></button>
         </div>
@@ -377,10 +377,10 @@ const PG_HTML = `<div class="dz-pg" data-dz-pg data-tool="select" data-mode="lig
           <div class="ed-seg dz-pg__chips" role="radiogroup" aria-label="Layer">
             ${['headline', 'button', 'card', 'plans'].map((id) => `<button type="button" role="radio" aria-checked="${id === 'card'}" data-dz-pick="${id}">${esc(PG_LAYERS.find((l) => l.id === id).name)}</button>`).join('')}
           </div>
-          <p class="dz-seg3" aria-hidden="true"><span>Tokens</span><span class="is-on">Style</span><span>Code</span></p>
+          <p class="dz-seg3" aria-hidden="true"><span>Styles</span><span class="is-on">Style</span><span>Code</span></p>
           ${PG_LAYERS.map(pgInsp).join('')}
           <div class="dz-pg__toks" aria-hidden="true">
-            <p class="dz-cap">Project tokens</p>
+            <p class="dz-cap">Project styles</p>
             <ul class="dz-toks">${PG_TOKROWS.map((k) => `<li data-dz-tokrow="${k}"><span>${k === 'acc' ? `<i data-dz-tokrow-sw style="background:${ACCENTS[0].hex}"></i>` : ''}<code>${esc(PG_TOKENS[k].name)}</code></span><b class="tnum" data-dz-tokrow-v>${esc(PG_TOKENS[k].v)}</b></li>`).join('')}</ul>
           </div>
         </aside>
@@ -552,7 +552,7 @@ const ONE_HTML = `<div class="dz-one" data-dz-one data-view="session" style="--a
       <button type="button" role="radio" aria-checked="true" data-dz-view="session">Beside a session</button>
       <button type="button" role="radio" aria-checked="false" data-dz-view="studio">In Studio</button>
     </div>
-    <div class="dz-swatches" role="radiogroup" aria-label="The accent token">
+    <div class="dz-swatches" role="radiogroup" aria-label="Accent color">
       <span class="dz-swatches__l"><code>accent</code></span>
       ${ACCENTS.map((a, i) => `<button type="button" role="radio" aria-checked="${i === 0}" aria-label="${esc(a.label)}" data-dz-acc="${a.hex}" style="--sw:${a.hex}"><i></i></button>`).join('')}
     </div>
@@ -562,7 +562,7 @@ const ONE_HTML = `<div class="dz-one" data-dz-one data-view="session" style="--a
       <div class="dz-one__session" aria-hidden="true">
         <p class="dz-one__sh">${mark('claude', 15)}<b>Pricing polish</b><small>northwind-web</small></p>
         <div class="dz-one__feed">
-          ${you('Make the Regular plan the obvious pick. Stay on our tokens.')}
+          ${you('Make the Regular plan the obvious pick. Follow our brand rules.')}
           ${say('I raised Regular with the <code>accent</code> border and a badge. The design is open beside us, so tweak anything you like.')}
         </div>
       </div>
@@ -668,7 +668,7 @@ const SYS_HTML = `<div class="dz-sys" data-dz-sys data-repo data-saved="false">
       <div class="dz-plan__row"><span>Rules</span><p><b data-from="shots">One accent per screen. Generous room around prices.</b></p></div>
     </div>
     <div class="dz-sys__foot">
-      <p class="dz-sys__ok"><span>${I.check}</span><span>Saved to northwind-web as <code>DESIGN.md</code> and <code>tokens.css</code>. Teammates and agents in the project use it.</span></p>
+      <p class="dz-sys__ok"><span>${I.check}</span><span>Saved to this Project as a versioned design-system Artifact. Associated coding sessions use it when access allows.</span></p>
       <button type="button" class="dz-btn dz-btn--solid dz-sys__save" data-dz-save>Save to project</button>
     </div>
   </div>
@@ -728,7 +728,7 @@ const VP_MSG = {
   start: 'Change it once. Every width updates together.',
   last: 'One viewport stays open.',
   space: (v) => `space.section is ${v}. Every open width moved with it.`,
-  opened: (v) => `${v.name} ${v.size.split(' ')[0]} opened beside the others. Same frame, same tokens.`,
+  opened: (v) => `${v.name} ${v.size.split(' ')[0]} opened beside the others. Same frame, same styles.`,
   closed: (v, rest) => `${v.name} closed. ${rest.map((x) => x.name).join(' and ')} still update together.`,
 };
 const VP_MSGS = [
@@ -744,7 +744,7 @@ const VP_MSGS = [
 const VP_HTML = `<div class="dz-vp" data-dz-vp style="--sp:56">
   <div class="dz-ctl">
     <div class="dz-ctl__tok"><code>space.section</code>
-      <div class="ed-seg" role="radiogroup" aria-label="Section spacing token">
+      <div class="ed-seg" role="radiogroup" aria-label="Section spacing">
         ${SPACES.map((s) => `<button type="button" role="radio" aria-checked="${s.v === 56}" data-dz-sp="${s.v}"><span class="tnum">${s.l}</span></button>`).join('')}
       </div>
     </div>
@@ -837,7 +837,7 @@ const MIX_HTML = `<div class="dz-mix" data-dz-mix data-done="false">
   <div class="ed-plate dz-stage" data-palette="sand" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
     <div class="aui dz-win dz-mix__win">
       <div class="dz-mix__feed">
-        ${you('The pricing page feels flat. Give me three directions that make Regular the obvious choice, on our tokens.')}
+        ${you('The pricing page feels flat. Give me three directions that make Regular the obvious choice, using our brand rules.')}
         ${tools(
           [
             {
@@ -855,7 +855,7 @@ const MIX_HTML = `<div class="dz-mix" data-dz-mix data-done="false">
         )}
       </div>
       <div class="dz-mix__card">
-        <p class="dz-mix__h">${I.layers}<b>Designed 3 variants</b><span>Pricing · northwind-web tokens</span><em>Pick a header and plans from any variant</em></p>
+        <p class="dz-mix__h">${I.layers}<b>Designed 3 variants</b><span>Pricing · Northwind design system</span><em>Pick a header and plans from any variant</em></p>
         <ol class="dz-vars">${VARIANTS.map(thumb).join('')}</ol>
         <div class="dz-mix__out">
           <div class="dz-mix__res">
@@ -864,13 +864,13 @@ const MIX_HTML = `<div class="dz-mix" data-dz-mix data-done="false">
           </div>
           <div class="dz-mix__go">
             <div class="dz-mix__ready">
-              <p>Send the exact tokens, structure and both viewports to your coding agent.</p>
+              <p>Send the design system, structure and both viewports to your coding agent.</p>
               <button type="button" class="dz-btn dz-btn--solid" data-dz-impl>${I.hammer}Implement</button>
             </div>
             <div class="dz-mix__sent" aria-live="polite">
               <p class="dz-mix__sentl">${mark('claude', 14)}<b>Claude Code</b><span>Implementing</span></p>
               <ul>
-                <li>${I.check}<span>Tokens from <code>tokens.css</code></span></li>
+                <li>${I.check}<span>CSS variables from <code>tokens.css</code></span></li>
                 <li>${I.check}<span>Layout for Desktop 1440 and Phone 390</span></li>
                 <li>${I.check}<span>Edits <code>PricingPage.tsx</code> and <code>PlanCard.tsx</code></span></li>
               </ul>
@@ -978,7 +978,7 @@ const EXPORTS = [
   }
   .button { background: var(--accent); }
 </style>` },
-  { id: 'css-tokens', group: 'Tokens', name: 'CSS variables', file: 'tokens.css', code: `:root {
+  { id: 'css-tokens', group: 'Design system', name: 'CSS variables', file: 'tokens.css', code: `:root {
   --accent: #C8553D;
   --ink: #221C18;
   --paper: #FBF7F1;
@@ -993,7 +993,7 @@ const EXPORTS = [
   --paper: #1B1714;
   --surface: #27211D;
 }` },
-  { id: 'design-md', group: 'Tokens', name: 'DESIGN.md', file: 'DESIGN.md', code: `# Northwind
+  { id: 'design-md', group: 'Design system', name: 'DESIGN.md', file: 'DESIGN.md', code: `# Northwind
 
 ## Color
 - accent #C8553D: the one main action per screen
@@ -1014,7 +1014,7 @@ const EXPORT_HTML = `<div class="aui dz-win dz-ex" data-dz-ex>
   </div>
   <div class="dz-ex__body">
     <div class="dz-ex__fmts" role="radiogroup" aria-label="Export format">
-      ${['Code', 'Tokens']
+      ${['Code', 'Design system']
         .map(
           (g) =>
             `<p class="dz-cap">${g}</p>${EXPORTS.filter((e) => e.group === g)
@@ -1389,8 +1389,8 @@ const CTA = (href, label) =>
 export default {
   hero: {
     layout: 'center',
-    title: 'Design interfaces with your agents, using your real tokens',
-    lede: 'Sketch, compare variants, preview every screen width, and hand the chosen layout straight to a coding agent without leaving your project.',
+    title: 'Design interfaces with your agents using your brand rules',
+    lede: 'Sketch, compare variants, preview every screen width, and hand the chosen layout and design system straight to a coding agent without leaving your project.',
     stage: HERO_STAGE,
     cap: 'Studio with a pricing page open at desktop and phone widths, while Claude edits the plan card.',
     disc: '0.5,0.12,1.15',
@@ -1400,8 +1400,8 @@ export default {
       type: 'custom',
       id: 'canvas',
       eyebrow: 'TRY THE CANVAS',
-      title: 'Select any layer and edit it through your tokens',
-      lede: 'Select a layer on the canvas or in Layers, and the inspector shows what it is made of: each color, size and spacing value is a token from your project. Change a token and every layer that uses it follows, in every frame and at every width. Switch the design between its light and dark modes, or pick the comment tool and pin a note to a layer.',
+      title: 'Edit a layer using shared styles',
+      lede: 'Select a layer on the canvas or in Layers, and the inspector shows what it is made of: each color, size and spacing value comes from your project’s design system. Change a shared style value and every layer that uses it follows, in every frame and at every width. Switch the design between its light and dark modes, or pick the comment tool and pin a note to a layer.',
       html: PG_HTML,
       mount: mountPlayground,
     },
@@ -1410,7 +1410,7 @@ export default {
       id: 'one-canvas',
       eyebrow: 'STUDIO AND SESSIONS',
       title: 'One canvas from first idea to finished screen',
-      lede: 'Open a design in the full Studio when you want room to work, or use the same editor in the Details pane beside a live session. Account Works have restorable revisions and can use end-to-end encryption. You can also keep independent copies in a Project checkout, link the checkout’s design tokens, and review changes in Git.',
+      lede: 'Open a design in the full Studio when you want room to work, or use the same editor in the Details pane beside a live session. Account Works have restorable revisions and can use end-to-end encryption. You can also keep independent copies in a supported Project checkout, link the checkout’s design system, and review changes in Git.',
       html: ONE_HTML,
       mount: mountOne,
     },
@@ -1425,7 +1425,7 @@ export default {
       type: 'custom',
       id: 'design-system',
       label: 'Your project’s real design system',
-      html: `<div class="ed-spot dz-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">DESIGN SYSTEMS</p><h3 id="design-system-h">Your project’s real design system, shared automatically</h3><p>Drop in existing code, a URL, screenshots, or a design-system registry entry, and Happier extracts colors, typography, spacing, and visual rules into a clear blend plan you can adjust before saving. Once saved to the project, every teammate and every coding agent inherits the same <code>DESIGN.md</code> and <code>tokens.css</code> automatically. Agents design inside your system instead of guessing from scratch.</p><ul class="ed-spot__pts"><li>Sources: your repo, a live site, a window of an app on your machine, screenshots, or a registry</li><li>Agents in the project read the same files at the start of every session</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage dz-stage" data-palette="sand" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${SYS_HTML}</div></figure></div>`,
+      html: `<div class="ed-spot dz-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">DESIGN SYSTEMS</p><h3 id="design-system-h">Your project’s design system, shared through Project Context</h3><p>Drop in existing code, a URL, screenshots, or a design-system registry entry, and Happier extracts colors, typography, spacing, and brand rules into a blend plan you can adjust before saving. Saved to this Project as a versioned design-system Artifact. Associated coding sessions use the design system when the Project and document access allow it. Export <code>DESIGN.md</code> or CSS variables when you need files, or save a reusable block to the design-system library.</p><ul class="ed-spot__pts"><li>Sources: your repo, a live site, a window of an app on your machine, screenshots, or a registry</li><li>Associated coding sessions start with the design system when <a href="/features/sessions">Project Context</a> and document access allow it</li><li>Build custom app themes from the <a href="/features/desktop">Desktop</a> theme editor</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage dz-stage" data-palette="sand" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${SYS_HTML}</div></figure></div>`,
       mount: mountSys,
     },
     {
@@ -1433,7 +1433,7 @@ export default {
       id: 'breakpoints',
       eyebrow: 'EVERY SCREEN WIDTH',
       title: 'Linked responsive previews at every breakpoint',
-      lede: 'Set default screen widths once for your account or project, and every frame opens across those viewports together. Change a spacing token or heading size and watch the desktop and phone views update at the same time. Coding agents can also read computed styles and capture screenshots of any viewport to check their own work.',
+      lede: 'Set default screen widths once for your account or project, and every frame opens across those viewports together. Change a spacing value or heading size and watch the desktop and phone views update at the same time. Coding agents can also read computed styles and capture screenshots of any viewport to check their own work.',
       html: VP_HTML,
       mount: mountVp,
     },
@@ -1442,7 +1442,7 @@ export default {
       id: 'variants',
       eyebrow: 'VARIANTS',
       title: 'Generate variants, mix the best parts, and hand off to code',
-      lede: 'Run a design panel to explore multiple directions side by side in your session transcript. Click directly on the header from variant one and the card layout from variant two to blend them into a single frame. When the layout looks right, press Implement to hand the exact tokens, structure, and visual target to your coding agent.',
+      lede: 'Run a design panel to explore multiple directions side by side in your session transcript. Click directly on the header from variant one and the card layout from variant two to blend them into a single frame. When the layout looks right, press Implement to hand the design system, structure, and visual target to your coding agent.',
       html: MIX_HTML,
       mount: mountMix,
     },
@@ -1450,7 +1450,7 @@ export default {
       type: 'custom',
       id: 'export',
       label: 'Export code and images',
-      html: `<div class="ed-spot dz-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">EXPORT</p><h3 id="export-h">Export code that keeps your tokens</h3><p>Export the selected layer or the whole frame at the mode and width you see. Keep your design tokens in the code, or download a frame from a social preset sized for a link preview, portrait, square slide, story or thumbnail.</p><ul class="ed-spot__pts"><li>Download PNG, JPEG, transparent PNG or a ZIP of viewport images from an open Studio.</li><li>Run Preflight to check the frame for contrast, clipping and missing image alt text. Save a PNG to your Home as an Artifact, or use a connected Machine with managed Chromium for PDF.</li><li>Send a frame to Social to open a draft with the saved image attached.</li><li>Copy React, HTML and CSS, Vue, Svelte or SVG code, or export the design tokens.</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage dz-stage" data-palette="sand" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${EXPORT_HTML}</div></figure></div>`,
+      html: `<div class="ed-spot dz-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">EXPORT</p><h3 id="export-h">Export code with your design system</h3><p>Export the selected layer or the whole frame at the mode and width you see. Keep your CSS variables in the code, or download a frame from a social preset sized for a link preview, portrait, square slide, story or thumbnail.</p><ul class="ed-spot__pts"><li>Download PNG, JPEG, transparent PNG or a ZIP of viewport images from an open Studio.</li><li>Run Preflight to check the frame for contrast, clipping and missing image alt text. Save a PNG to your Home as an Artifact, or use a connected Machine with managed Chromium for PDF.</li><li>Send a frame to Social to open a draft with the saved image attached.</li><li>Copy React, HTML and CSS, Vue, Svelte or SVG code, or export the design system values.</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage dz-stage" data-palette="sand" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${EXPORT_HTML}</div></figure></div>`,
       mount: mountExport,
     },
     {
@@ -1464,7 +1464,7 @@ export default {
       type: 'custom',
       id: 'reviews',
       label: 'Team reviews and proposals',
-      html: `<div class="ed-spot dz-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">REVIEWS</p><h3 id="reviews-h">Reviews with your team and your clients</h3><p>Teammates pin comments and decide on the change an agent proposes. Clients pin comments on a frozen public link, without an account.</p><ul class="ed-spot__pts"><li>Share with Teams, groups and friends at their own level</li><li>On a shared design, agents propose and people decide</li><li>Share a signed-in, read-only view people can duplicate into their own Works</li><li>Reply on the same link, or ask an agent to draft the fix</li><li>Update the published snapshot in place when the next version is ready; unfinished drafts stay private</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage dz-stage" data-palette="sand" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${REVIEWS_FIG}</div></figure></div>`,
+      html: `<div class="ed-spot dz-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">REVIEWS</p><h3 id="reviews-h">Reviews with your team and your clients</h3><p>Teammates pin comments and decide on the change an agent proposes. When link comments are enabled, clients pin comments and react on a frozen public link without an account.</p><ul class="ed-spot__pts"><li>Share with Teams, groups and friends at their own level</li><li>On a shared design, agents propose and people decide</li><li>Share a signed-in, read-only view people can duplicate into their own Works</li><li>Reply on the same link, or ask an agent to draft the fix</li><li>Update the published snapshot in place when the next version is ready while keeping the review thread; unfinished drafts stay private</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage dz-stage" data-palette="sand" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${REVIEWS_FIG}</div></figure></div>`,
       mount: mountReviews,
     },
     {
@@ -1514,7 +1514,7 @@ export default {
         ],
         [
           'How do public preview links protect unfinished drafts?',
-          'Public links publish a frozen snapshot of the design. Viewers see only that published snapshot, with no access to your private comments, revision history, or live team presence.',
+          'Viewers see the snapshot you choose to publish. When the latest draft is ready to share, update the existing preview and send people back to the same link. Drafts, private comments, revision history, and live team presence stay in Studio.',
         ],
         [
           'Does Happier Design cost extra?',
@@ -1525,6 +1525,6 @@ export default {
   ],
   close: {
     title: 'Design the screen, then build it with the same agents.',
-    text: 'Join the Happier 0.3 Alpha to design on your real tokens, compare variants and hand the chosen layout to a coding agent.',
+    text: 'Join the Happier 0.3 Alpha to design with your brand rules, compare variants and hand the chosen layout to a coding agent.',
   },
 };

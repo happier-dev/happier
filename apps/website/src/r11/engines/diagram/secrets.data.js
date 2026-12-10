@@ -127,7 +127,7 @@ export default {
         { t: 'Saved Secrets', d: 'In Settings → Secrets, hidden until you choose to show one, with where each is used.', icon: 'key', lights: ['store'] },
         { t: '1Password', d: 'Link a field or a whole vault; the value is read when it’s used, with the machine’s own 1Password access.', icon: 'lock', lights: ['store', 'mac'] },
         { t: 'Move it to the vault', d: 'Store a new secret in 1Password, or move one there and keep a reference.', icon: 'folder', lights: ['store'] },
-        { t: 'Profiles', d: 'Bind Saved Secrets as environment variables for the agent launches that need them.', icon: 'plan', lights: ['store', 'mac'] },
+        { t: 'Profiles', d: 'Bind the saved credential to the Project runtime, Environment, or launch profile that uses it.', icon: 'plan', lights: ['store', 'mac'] },
       ] },
       { title: 'Sharing', items: [
         { t: 'Team model keys', d: 'Used through the broker: members never receive the source key, and usage is recorded per credential. More on <a href="feature.html?f=teams">Teams</a>.', icon: 'team', lights: ['ari', 'mac'] },

@@ -172,7 +172,7 @@ const VARIANTS = [
 const DESIGN = `<div class="mk ed--design mk-dsg">
   <div class="aui dz-win mk-card" role="img" aria-label="A design panel with three directions for the winter launch page, Centered, Split and Bold band, each with its social card. Split is chosen, and Mika’s comment asks for the bag photo first on phones.">
     <div class="mk-card__h" aria-hidden="true">
-      <p>${I.layers}<b>3 directions</b><span>Launch page and social card · northwind-web tokens</span></p>
+      <p>${I.layers}<b>3 directions</b><span>Launch page and social card · Northwind design system</span></p>
       <span class="ed-seg mk-seg mk-hide-n"><span class="is-on">1440</span><span>390</span></span>
     </div>
     <p class="ed-seg mk-seg mk-tabs mk-only-n" aria-hidden="true">${VARIANTS.map((v, i) => `<span${v.on ? ' class="is-on"' : ''}>${i + 1} ${v.label}</span>`).join('')}</p>
@@ -197,7 +197,7 @@ const CANVAS_PROPS = [
   ['Padding', 'space.4 · 28'],
 ];
 const CANVAS = `<div class="mk ed--design mk-cvs">
-  <div class="aui dz-win mk-cvs__win" role="img" aria-label="The Split direction open in Studio at desktop and phone widths with the Regular card selected in both. The inspector shows its fill, border, radius and padding as Northwind tokens, and radius.card has just changed from 14 to 18 on all three cards in both frames.">
+  <div class="aui dz-win mk-cvs__win" role="img" aria-label="The Split direction open in Studio at desktop and phone widths with the Regular card selected in both. The inspector shows its fill, border, radius and padding as Northwind style values, and radius.card has just changed from 14 to 18 on all three cards in both frames.">
     <div class="dz-bar mk-bar" aria-hidden="true">
       <span class="dz-bar__id">${I.hashf}<b>Winter launch</b><small>northwind-web · revision 10</small></span>
       <span class="dz-faces mk-hide-n"><i style="--c:#7a7cf0">Y</i><i style="--c:#d9653b">M</i></span>
@@ -229,7 +229,7 @@ const SHIP = `<div class="mk ed--design mk-ship">
       <div class="mk-step__t">
         <p class="mk-k">Approved in Design</p>
         <p class="mk-step__h"><b>Launch · Split</b><small class="mk-hide-n">Desktop 1440 and Phone 390 · revision 9</small></p>
-        <p class="mk-sent">${mark('claude', 13)}<span>Sent to <b>Claude Code</b> with the tokens, layout and both widths</span></p>
+        <p class="mk-sent">${mark('claude', 13)}<span>Sent to <b>Claude Code</b> with the design system, layout and both widths</span></p>
       </div>
     </div>
     <span class="mk-join" aria-hidden="true">${I.arrowD}</span>

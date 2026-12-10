@@ -764,7 +764,7 @@ function whereHTML() {
     <div class="usg-wy__card">
       <p class="usg-wy__h">Usage <span>Acme · Anthropic team key</span></p>
       <div class="usg-wy__limit"><span><b>Daily limit</b><small>5M tokens · resets at midnight UTC</small></span><span class="usg-wy__bar" aria-hidden="true"><i style="width:74%"></i></span><span class="tnum usg-wy__pct">74% used</span></div>
-      <p class="usg-wy__sub">By person · today</p>
+      <p class="usg-wy__sub">By person · 24h</p>
       <ul class="usg-wy__team">${team}</ul>
       <p class="usg-wy__foot"><span>Also by model, session and API key</span><span class="usg-wy__btn">Export CSV</span></p>
     </div>
@@ -890,7 +890,7 @@ export default {
       id: 'where-you-see-it',
       eyebrow: 'WHERE YOU WORK',
       title: 'See what is left, and what it cost, without leaving your work.',
-      lede: 'Tap the ring in the composer to see the limits of the account this session uses and what happens when it runs low. Open Usage on a session for its tokens, cache hits and cost. In 0.3 development, the session’s Plans also show remaining quota when a brokered Team share makes it visible. Team managers see shared-credential usage by person, model and session, with daily, weekly or monthly limits.',
+      lede: 'Tap the ring in the composer to see the limits of the account this session uses and what happens when it runs low. Open Usage on a session for its tokens, cache hits and cost, and see remaining quota when a brokered Team share makes it visible. Team managers see shared-credential usage by person, model and session, with daily, weekly or monthly limits.',
       html: whereHTML(),
       mount(sec) {
         paintMarks(sec, theme());
@@ -1006,7 +1006,7 @@ export default {
           label: 'How you work & 7-style recaps',
           icon: 'palette',
           title: 'Visual rhythm charts and private shareable recap cards',
-          text: 'Explore Sky of days, Steering tide, A day in agents, Run length, Orbit, Constellation, and Agent river, all backed by the same exact-value query model. The Recap view reads a month or a year as one report: a sentence of what you measured, your best day and fastest merge, the period\'s figures and the period by agent. Compose private recaps across 7 styles (Daybreak, Sigil, Editorial, Glass, Holo, Skyline, Terminal) with dollars and project names off by default.',
+          text: 'Explore Sky of days, Steering tide, A day in agents, Run length, Orbit, Constellation, and Agent river, all backed by the same exact-value query model. The Recap view reads a month or a year as one report: a sentence of what you measured, your best day and fastest merge, the period’s figures and the period by agent. Compose private recaps across 7 styles (Daybreak, Sigil, Editorial, Glass, Holo, Skyline, Terminal) with dollars and project names off by default.',
           pic: {
             ...S2_CARD_C,
             alt: 'Private recap card composer with seven visual styles, format selector, and per-field privacy switches.',
@@ -1028,8 +1028,8 @@ export default {
           id: 'team-usage',
           label: 'Team shared-credential usage & limits',
           icon: 'team',
-          title: 'Chargeback receipts and hard caps on shared keys, never private accounts',
-          text: 'Managers see Team-wide and Home-wide rollups across 8 dimensions (person, external API key, model, session, source account, worker, broker, delivery mode) with formula-safe CSV export and daily/weekly/monthly limits on brokered and external-API traffic. Members see their own use; private accounts stay completely private. <a class="usg-inline-link" href="/features/teams">Explore Teams →</a>',
+          title: 'Chargeback and spend limits for shared Team credentials',
+          text: 'Managers see rollups for admitted brokered traffic and supported external-key request metrics across 8 dimensions (person, external API key, model, session, source account, worker, broker, delivery mode) with formula-safe CSV export and daily, weekly, or monthly limits. Already-running requests can finish; separately supplied accounts and private sessions stay private. <a class="usg-inline-link" href="/features/teams">Explore Teams →</a>',
           pic: {
             ...TEAM_CRED,
             alt: 'Shared Team credential usage rollup showing requests, tokens, reported cost, and daily usage bars.',
@@ -1196,7 +1196,7 @@ export default {
           'No. Discovery checks metadata only and shows inline found-source cards. Happier reads outside-Happier logs for Claude Code, Codex, Pi, OpenCode, or Qwen Code only after your explicit per-machine consent, and you can stop or delete that source\'s history anytime.',
         ],
         [
-          'How does Happier price brand-new models or custom internal endpoints?',
+          'How does Happier price custom or newly listed models and internal endpoints?',
           'The server tracks the LiteLLM model price catalog (~2,769 models) with an offline bundled fallback and visible prices-as-of provenance. You can set custom input/output/cache rates or map any model via <code>Price as…</code> to re-price historical API-equivalent charts immediately without altering vendor-reported invoices.',
         ],
         [
@@ -1213,7 +1213,7 @@ export default {
         ],
         [
           'How do Team spending limits work?',
-          'Managers can set daily, weekly, or monthly limits by request count, tokens, or cost across a credential, Group, or member. Limits enforce on brokered and external-API traffic (already-running requests may finish); direct and cloud-provider delivery bypass broker enforcement.',
+          'Managers can set daily, weekly, or monthly limits by request count, tokens, or cost across a credential, Group, or member. Limits enforce on admitted brokered traffic and supported external-key request counts (already-running requests can finish); separately supplied accounts and direct delivery bypass broker enforcement.',
         ],
         [
           'What about Claude and Codex reset credits?',

@@ -542,7 +542,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Which account does it use?',
-                a: 'Use the ChatGPT subscription or API key already signed in on your computer. In 0.3 development, you can also select a connected Codex workspace access token from an eligible ChatGPT Enterprise workspace when starting a local Session.',
+                a: 'Use the ChatGPT subscription or API key already signed in on your computer. You can also select a connected Codex workspace access token from an eligible ChatGPT Enterprise workspace when starting a local Session.',
             },
             {
                 q: 'Can I run Codex and another agent at the same time?',
@@ -636,7 +636,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         whatItDoes: [
             'Cursor’s command-line agent is a separate binary from the editor: `cursor-agent`, which drives a repository from a terminal and therefore runs perfectly well on a box with no GUI. `happier cursor` starts it under your own Cursor account.',
             'If the reason you are here is "I pay for Cursor and I am not at my desk", that is the whole feature. The agent runs where your repository is; you read it, approve it and steer it from whichever device you are holding.',
-            'In 0.3 development, open External Sessions and select a Cursor API-key Connected Account to find and read the cloud conversations that account can access.',
+            'Open External Sessions and select a Cursor API-key Connected Account to find and read the cloud conversations that account can access.',
         ],
         faq: [
             {
@@ -683,9 +683,9 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         standfirst:
             'The Copilot command-line agent, running on your own computer or your own build box, with the session in your pocket.',
         lead: [
-            'Copilot can use the GitHub login on its machine or a GitHub Connected Account you select in Happier. In 0.3 development, you can also select your own model Provider and keep that GitHub account for features such as code search and the GitHub MCP server.',
+            'Copilot can use the GitHub login on its machine or a GitHub Connected Account you select in Happier. You can also select your own model Provider and keep that GitHub account for features such as code search and the GitHub MCP server.',
             'Machine-local sign-in follows the CLI on the computer running the Session. The CLI checks `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` before falling back to a stored login or the GitHub CLI. Check the chosen machine when you use its local login.',
-            'In 0.3 development, enable account status for your selected GitHub account to see its Copilot allowance during a running Session.',
+            'Enable account status for your selected GitHub account to see its Copilot allowance during a running Session.',
             'The thing that is easy to miss, and the thing worth having on a phone: your skills come with it. SKILL.md bundles under `.github/skills` in the repository and `~/.copilot/skills` on that computer are discovered as prompt assets, so the instructions you wrote for Copilot at your desk are in force in a session you started from a train. Tools go the other way — Copilot does not take MCP servers directly, so the ones you defined in Happier reach it through the `happier tools` shell bridge, as commands rather than as inventory, and the app shows you which surface a session got before it starts.',
         ],
         whatItDoes: [
@@ -916,14 +916,14 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         lead: [
             'Kiro is the one agent on this list Happier has no install path for at all. There is no managed package, no release binary and no vendor recipe it can offer to run — you install `kiro-cli` the way AWS documents and Happier picks it up from your PATH afterwards.',
             'It is also a built-in Agent Client Protocol provider, launched as `kiro-cli acp` on a transport profile written for it. That distinction matters more than it sounds: Happier has a generic door for any CLI that speaks the protocol, and Kiro does not go through it. The built-in entry declares up front that this CLI can load an existing session, that it advertises real modes and models, and that it will take images in a prompt — so the app renders those controls because the integration says they exist, not because it hopes. Kiro turns up in the ACP backends screen for the same reason, and you can safely leave it alone there; the provider page is the one to use.',
-            'Happier launches Kiro CLI on your Machine with its native sign-in. In 0.3 development you can also import the current sign-in from a Linux Machine in Connected Accounts and select that account when starting a Kiro Session. Kiro CLI keeps the refresh grant. MCP servers you define in Happier reach Kiro as native tools, and Session resume is experimental.',
+            'Happier launches Kiro CLI on your Machine with its native sign-in. You can also import the current sign-in from a Linux Machine in Connected Accounts and select that account when starting a Kiro Session. Kiro CLI keeps the refresh grant. MCP servers you define in Happier reach Kiro as native tools, and you can resume its Sessions.',
         ],
         whatItDoes: [
             'Kiro is AWS’s agentic development CLI, and its documentation is explicitly about the Agent Client Protocol — convenient, because that is the protocol Happier speaks to it over. `happier kiro` runs the `kiro-cli` binary in the repository you point it at.',
             'Everything about your AWS identity stays where it already was. Happier starts the process on your own computer, carries the conversation to your other devices encrypted, and gets out of the way. There is no gateway between the CLI and AWS, and nothing about your account is copied anywhere.',
             'The computer running it does not have to be the one in front of you. A development box, an EC2 instance or a machine in a cupboard is fine — install the Happier CLI there, start the session, and read it from a phone.',
             'Use device-code sign-in from Kiro settings when the machine running Kiro has no browser.',
-            'In 0.3 development, open External Sessions to browse and import saved Kiro CLI conversations from the Machine that ran them.',
+            'Open External Sessions to browse and import saved Kiro CLI conversations from the Machine that ran them.',
         ],
         faq: [
             {

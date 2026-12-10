@@ -193,8 +193,8 @@ export default {
 
   hero: {
     layout: 'center',
-    title: 'Configure MCP, skills, and plugins once. Reach every agent.',
-    lede: `Add MCP servers, <code>$</code> skills, <code>/</code> prompts and plugins from one Store, and every machine and coding agent you use gets them. Or build your own on the same SDK behind Happier's ${BUNDLED_PLUGIN_COUNT} built-in plugins.`,
+    title: 'Set up MCP tools, skills, and plugins once.',
+    lede: `Add MCP servers, <code>$</code> skills, <code>/</code> prompts and plugins from one Store, and choose where they run, which compatible sessions get them, and what each tool may do. Or build your own on the same SDK behind Happier's ${BUNDLED_PLUGIN_COUNT} built-in plugins.`,
     desk: {
       ...S_HOME,
       alt: 'Unified Happier Store Discover view listing Apps, Software, MCP servers, Skills, Agents, Providers, and Plugins in one calm directory.',
@@ -251,7 +251,7 @@ export default {
       type: 'gets',
       id: 'gets',
       eyebrow: 'One platform',
-      title: 'Everything you add lives in one Store, and works in every agent',
+      title: 'Everything you add lives in one Store, with rules you control',
       items: [
         {
           icon: 'apps',
@@ -297,8 +297,8 @@ export default {
       type: 'custom',
       id: 'configure-once',
       eyebrow: 'Sync everywhere',
-      title: 'Set up a tool once, choose which agents get it',
-      lede: 'Add an MCP server or skill once, or adopt one already on your machines, and choose which agents, machines and projects get it. Keys come from your saved secrets, and every session shows what it gets, and why. No more editing six config files.',
+      title: 'Set up MCP tools once. Choose which sessions get them.',
+      lede: 'Set up MCP tools once. Choose where they run, which compatible sessions get them, and what each tool may do. Adopt servers already on your machines, pull keys from your saved secrets, and see what each session gets and why.',
       html: toolsHubHTML(),
       mount: mountToolsHub,
     },
@@ -388,7 +388,7 @@ export default {
           label: 'Prompts, / shortcuts & Memory',
           icon: 'bookmark',
           title: 'Saved prompts, / shortcuts, project context and memory',
-          text: 'Press <kbd>Ctrl+R</kbd> or <kbd>/</kbd> to pick from favourites, your library or what you sent recently. Save any message as a prompt with its own shortcut, layer account, profile and project context, and keep memory facts you can read and remove.',
+          text: 'Press <kbd>Ctrl+R</kbd> or <kbd>/</kbd> to pick from favourites, your library or what you sent recently. Save any message as a prompt with its own shortcut, layer account, profile and project context, and keep memory facts you can read and remove. <a class="ed-inline-link" href="/features/sessions#side-chat">Project Context in Sessions →</a>',
           pic: { html: PROMPT_PICKER, ar: 1.05, w: 540, alt: 'The prompt picker over the composer: a search field, two favourite prompts and two messages sent before.' },
           cap: 'Ctrl+R or / opens your prompts and what you sent before, right above the composer.',
         },
@@ -594,9 +594,9 @@ export default {
           cap: 'MCP servers, skills and registries, all scriptable from the CLI.',
         },
         {
-          title: 'What is still in preview',
-          claim: 'Curated Store listings are not live yet. Every other install source works.',
-          body: 'Community npm packages, GitHub links, vendor catalogs, and private registries work independently; curated Store listings are not live yet. Per-member Linux isolation for local MCP servers on shared machines is still in progress.',
+          title: 'Install sources and trust model',
+          claim: 'Install from community packages, GitHub, vendor catalogs, and private registries.',
+          body: 'Community npm packages (with integrity checks), GitHub links, skills and MCP registries, vendor catalogs, and private registries work independently. Local MCP servers run on the selected machine under your configured tool rules.',
           specs: [
             ['Syntax', 'Skills: <code>$skill</code> · Templates: <code>/template</code> · Files: <code>@</code>'],
             ['Trust model', 'Plugins run as trusted code, not in a sandbox'],
@@ -643,12 +643,12 @@ export default {
           `Yes. Run <code>happier mcp serve</code> to expose Happier's ${SURFACE_COUNTS.mcp.toLocaleString('en-US')} host Actions to any external MCP host using on-demand discovery (search, describe, resolve options, and run), governed by your per-Action Approval settings and Inbox approvals.`,
         ],
         [
-          'Are curated marketplace listings live yet?',
-          'Not yet. Curated marketplace listings are not live yet. Community npm packages (with integrity checks), GitHub links, skills registries, MCP and ACP registries, Claude, Codex and Cursor vendor catalogs, and private registries all work independently.',
+          'Which install sources work in Store?',
+          'Community npm packages (with integrity checks), GitHub links, skills registries, MCP and ACP registries, Claude, Codex and Cursor vendor catalogs, and private registries all work independently.',
         ],
         [
-          'Can I build and test my own plugin today?',
-          'Yes. You can author, test, and package custom plugins locally with the Happier CLI, then share them with your team or publish them to the Store once the public plugin SDK packages are released.',
+          'Can I build and test my own plugin?',
+          'Yes. You can author, test, and package custom plugins locally with the Happier CLI, then share them with your team or distribute them through a registry.',
         ],
         [
           "Can I disable built-in plugins I don't use?",

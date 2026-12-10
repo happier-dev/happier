@@ -177,7 +177,7 @@ const pfRow = (ic, name, msg, when) => `<li class="aui-row"><span class="aui-row
 const projectFirstHTML = () => `<div class="rw-pf">
   <div class="rw-pf__flow ed-glass">
     <ol class="ed-steps">${PF_STEPS.map(([t, d]) => `<li><b>${esc(t)}</b><span>${esc(d)}</span></li>`).join('')}</ol>
-    <p class="rw-pf__more">More on <a href="/features/files">Files</a> and <a href="/features/terminal">Terminal</a>.</p>
+    <p class="rw-pf__more">More on <a href="/features/files">Files &amp; transfers</a>, <a href="/features/terminal">Terminal</a>, and <a href="/features/browser#local-services">Project Services</a>.</p>
   </div>
   <figure class="aui rw-pf__app" aria-label="The api Project on api-dev, reached through studio-mac, open on Code with no session running">
     <div class="rw-pf__bar">
@@ -208,7 +208,7 @@ const NEEDS_NODES = [
   ['api-dev, the remote folder', 'Your files, plus a small helper only while you use them'],
 ];
 const NEEDS_CASES = [
-  { chip: 'live', label: 'Works with nothing installed', title: 'Linux servers and Coder workspaces', text: 'The first time, Happier copies a 1.4 MB helper into ~/.happier on the server. It runs only while a panel, Terminal or session uses the folder. No Happier app, daemon or sign-in lives there.' },
+  { chip: 'live', label: 'Temporary helper only', title: 'Linux servers and Coder workspaces', text: 'The first time, Happier copies a 1.4 MB helper into ~/.happier on the server. It runs only while a panel, Terminal or session uses the folder. No persistent Happier daemon or sign-in lives there.' },
   { chip: 'needs', label: 'Set up as machine', title: 'Windows and other servers', text: 'There is no helper for them yet, so the folder chooser offers Set up as machine instead. The server then joins as a full Happier machine with sessions, Files and Terminal.' },
   { chip: '', label: 'Reached through studio-mac, which is offline', title: 'When your controller goes offline', text: 'The Project keeps what was already loaded on screen and names the machine to bring back. Bring it online and the folder works again; nothing on the server is touched.' },
 ];
@@ -223,7 +223,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'Open the folder right where it already lives.',
-    lede: 'Attach an existing Coder workspace or any Linux SSH host as a Happier Project, with nothing to install. Browse files, search with ripgrep, diff Git, open a Terminal, and run agents in place or on a reviewed copy, or keep folders linked across your machines.',
+    lede: 'Open a supported Linux SSH folder or Coder workspace as a Project. Happier uses a temporary helper on supported SSH hosts. No persistent Happier daemon is required. Browse files, search with ripgrep, diff Git, open a Terminal, and run agents in place or on a reviewed copy.',
     desk: {
       ...PROJECT_OK,
       alt: 'Remote Project api-dev on branch main with Files, Git, and Terminal open in Happier.',
@@ -278,8 +278,8 @@ export default {
         {
           icon: 'cloud',
           href: '#attach',
-          title: 'Nothing to install on the server',
-          text: 'Open existing Coder workspaces or saved Linux SSH folders. A small helper runs only while you use it, and nothing keeps running after.',
+          title: 'No persistent daemon required',
+          text: 'Open a supported Linux SSH folder or Coder workspace as a Project. Happier uses a temporary helper on supported SSH hosts; nothing keeps running after.',
         },
         {
           icon: 'folder',
@@ -429,7 +429,7 @@ export default {
           label: 'Linked workspaces',
           icon: 'devices',
           title: 'Keep one repo synced across your laptop, desktop, and VPS',
-          text: "From a folder's Available on list, add a machine and pick how it follows: Keep updated, Mirror exactly (always asks first) or Keep both in sync. Your .gitignore and your own patterns decide what moves, everything travels over Happier's encrypted connection, and when a file changed on both sides you see both versions and choose.",
+          text: "From a folder's Available on list, add a matching target machine and pick Replica (Keep updated), Exact replica (Mirror exactly—confirms destination replacement first), or Editable copy (Keep both in sync). Pause or Stop sync any time; your .gitignore and patterns decide what moves over Happier's encrypted connection, and when a file changed on both sides you see both versions and choose.",
           pic: {
             ...BACK_CONFLICT,
             alt: 'Conflict review diff comparing local and remote versions side by side with one-press resolution.',
@@ -453,7 +453,7 @@ export default {
           label: 'Saved SSH hosts',
           icon: 'server',
           title: 'Save a server once, then choose what Happier does with it',
-          text: 'Save a host once in Settings, under Remote hosts, and choose what to do with it: use its folders without installing Happier, set it up as a full machine, connect to it, or run a relay there. Test the connection, install or update Happier and its background service from the same page. Linux servers attach with nothing installed; Windows servers are offered Set up as machine instead.',
+          text: 'Save a host once in Settings, under Remote hosts, and choose what to do with it: use its folders with a temporary helper, set it up as a full machine, connect to it, or run a relay there. Test the connection, install or update Happier and its background service from the same page. Supported Linux servers need no persistent daemon; Windows servers are offered Set up as machine instead.',
           pic: {
             ...HOSTS_HOST,
             alt: 'A saved SSH host, gpu-box: Use this host with Set up as machine, Use folders here without installing Happier, Connect, and relay actions, then Happier on this host with install and service actions.',
@@ -479,7 +479,7 @@ export default {
       type: 'custom',
       id: 'needs',
       eyebrow: 'WHAT THE SERVER NEEDS',
-      title: 'Nothing to install on Linux servers, and a clear path for everything else',
+      title: 'A temporary helper on Linux servers, and a clear path for everything else',
       lede: 'Happier and the agent’s runner stay on one of your own online machines. The server only holds your files and, while you use them, a tiny helper. Here is what that means for each kind of server, and when your machine goes offline.',
       html: needsHTML(),
     },
@@ -589,7 +589,7 @@ export default {
         {
           title: 'CLI, Actions & current limits',
           claim: 'Every workspace, sync, conflict, and remote-host flow is available from the app, the CLI, and to agents.',
-          body: 'Every workspace, sync, conflict, and remote-host flow is available from the app, the CLI, and to agents through MCP. Project Scripts and background AI helpers are not yet available on remote Projects, and the app says so plainly.',
+          body: 'Every workspace, sync, conflict, and remote-host flow is available from the app, the CLI, and to agents through MCP. Where a remote Project does not support Project Scripts or background helpers, the app says so plainly.',
           specs: [
             ['Projects CLI', '<code>happier projects open|workspace</code>'],
             ['Sync CLI', '<code>happier workspace sync …</code>'],
@@ -616,8 +616,8 @@ export default {
           'No. Happier copies a small static helper into your home directory that runs only while a Project panel, Terminal, or Session is open and exits immediately when you close it, leaving zero idle remote processes.',
         ],
         [
-          'Which remote workspaces work without installing Happier?',
-          'Existing Coder workspaces and Linux SSH servers (x64 and arm64, including Alpine) work today. Windows servers are offered Set up as machine instead, macOS servers are coming, and cloud sandboxes like Daytona or E2B run as machines Happier creates for you.',
+          'Which remote workspaces work without a persistent daemon?',
+          'Supported Linux SSH servers (x64 and arm64, including Alpine) and existing Coder workspaces use a temporary helper with no persistent Happier daemon. Windows servers are offered Set up as machine instead, and cloud sandboxes like Daytona or E2B run as machines Happier creates for you.',
         ],
         [
           'What happens if I click Forget on an attached workspace?',
@@ -641,7 +641,7 @@ export default {
         ],
         [
           'Can I move a live agent session from my laptop to a remote box?',
-          "Yes. Session Handoff moves a running Claude or OpenCode session (GA) or Codex session (experimental) while keeping the exact Session ID and transcript, and lets you pick Keep updated, Copy once, Mirror exactly, Keep both in sync, or Don't move files in the same sheet.",
+          "Yes. Session Handoff moves a running Claude, OpenCode, or supported Codex session while keeping the exact Session ID and transcript, and lets you pick Keep updated, Copy once, Mirror exactly, Keep both in sync, or Don't move files in the same sheet.",
         ],
       ],
     },

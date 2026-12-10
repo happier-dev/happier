@@ -596,7 +596,7 @@ export default {
             ['Access', 'Only the person at the keyboard'],
             ['Clipboard', 'Terminal programs cannot write to it'],
             ['Paste', 'Large pastes ask first; pasted text cannot run on its own'],
-            ['Teams', 'Admins can turn terminals off for an organization'],
+            ['Per-Machine access', 'Restricted terminal grants and org disablement (<a href="/features/secrets">Secrets &amp; access</a>)'],
           ],
           code: POLICY_CODE,
           cap: 'Clear rules for what an agent may touch.',
@@ -641,7 +641,7 @@ export default {
         ],
         [
           'How does the terminal work on iPhone and Android?',
-          'Both phones draw the terminal natively (in preview) and switch to the web terminal on their own if needed. On Android the shell always runs on one of your machines, never on the phone itself. iPhone uses the web terminal when VoiceOver is on, and search in output (⌘F) works in the web terminal.',
+          'Both phones draw the terminal natively and switch to the web terminal on their own if needed. On Android the shell always runs on one of your machines, never on the phone itself. iPhone uses the web terminal when VoiceOver is on, and search in output (⌘F) works in the web terminal.',
         ],
         [
           "Is the agent's terminal in Happier the real one?",
