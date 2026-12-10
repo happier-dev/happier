@@ -19,12 +19,12 @@ export type ClientFilesActionInputById = {
             reference: {
                 kind: 'build';
                 serverId: string;
-                environmentId: string;
                 deploymentId: string;
+                environmentId: string;
                 ref?: string | undefined;
                 machineId?: string | undefined;
-                installationId?: string | undefined;
                 targetLinkId?: string | undefined;
+                installationId?: string | undefined;
             };
         } | {
             kind: 'text';

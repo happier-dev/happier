@@ -36,8 +36,8 @@ export type ProvidersActionInputById = {
             revision: number;
             endpointOverrides?: ActionDtoShape_62ef66ea8ab71b8d;
         };
-        roleModels?: Record<string, string> | null | undefined;
         deployment?: ActionDtoShape_8a38464082810d9b;
+        roleModels?: Record<string, string> | null | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
     };
     readonly "providers.connections.create_custom": {
@@ -67,9 +67,9 @@ export type ProvidersActionInputById = {
         expectedRevision: number;
         displayName?: string | undefined;
         action: 'update';
+        deployment?: ActionDtoShape_8a38464082810d9b;
         connectionId: string;
         roleModels?: Record<string, string> | null | undefined;
-        deployment?: ActionDtoShape_8a38464082810d9b;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         displayNameMode?: 'automatic' | 'custom' | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
@@ -80,8 +80,8 @@ export type ProvidersActionInputById = {
         scope: 'account' | 'machine';
         expectedRevision: number;
         action: 'setEndpointOverride';
-        endpointTemplateId: string;
         baseUrl?: null | string | undefined;
+        endpointTemplateId: string;
         connectionId: string;
         publicHeaders?: Record<string, string> | null | undefined;
         machineId?: string | undefined;
@@ -122,8 +122,8 @@ export type ProvidersActionInputById = {
         mode?: 'management' | 'picker' | undefined;
         application?: ActionDtoShape_fedb09e60fd0dcff;
         agentTargetKey: string;
-        nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
+        nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;
         currentSelection?: ActionDtoShape_56c0264516797c5f;
@@ -208,12 +208,12 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.models.experimental.confirm": {
         action: 'confirmExperimental';
-        agentTargetKey: string;
         modelId: null | string;
+        agentTargetKey: string;
         connectionId: string;
-        compatibilityFingerprint: string;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         catalogSourceKey?: string | undefined;
+        compatibilityFingerprint: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };

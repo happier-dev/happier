@@ -4089,12 +4089,14 @@
 | `./sessions/external` | `HAPPIER_BASE_SYSTEM_PROMPT_LINKED_WORKSPACE_FILES_V1` | value | daemon |
 | `./sessions/external` | `HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1` | value | daemon |
 | `./sessions/external` | `HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1` | value | daemon |
+| `./sessions/external` | `NON_TRANSCRIPT_RECORD_SKIPPED_DIAGNOSTIC_CODE` | value | any |
 | `./sessions/external` | `compareExternalSessionActivityPositions` | value | daemon |
 | `./sessions/external` | `compareExternalSessionCandidatePrecedence` | value | daemon |
 | `./sessions/external` | `createAgentExternalSessionsProducerOverflowFailure` | value | daemon |
 | `./sessions/external` | `createExternalSessionCandidateArrayByteCounter` | value | daemon |
 | `./sessions/external` | `createExternalSessionCandidateMetadataMatcher` | value | any |
 | `./sessions/external` | `createExternalSessionContentMatchSnippet` | value | daemon |
+| `./sessions/external` | `createExternalSessionNonTranscriptDiagnostic` | value | any |
 | `./sessions/external` | `deriveExternalSessionActivity` | value | daemon |
 | `./sessions/external` | `findExternalSessionContentMatchRange` | value | daemon |
 | `./sessions/external` | `fitAgentExternalSessionsTranscriptPage` | value | daemon |

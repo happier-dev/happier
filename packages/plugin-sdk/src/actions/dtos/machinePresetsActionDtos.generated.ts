@@ -19,17 +19,17 @@ export type MachinePresetsActionInputById = {
     };
     readonly "machines.presets.create": {
         id: string;
+        owner: ActionDtoShape_563e03b00554c37e;
         homeId: string;
         content: ActionDtoShape_52807e1ada1eaa02;
-        owner: ActionDtoShape_563e03b00554c37e;
         recipients: ActionDtoShape_9203a25ffdb788d4[];
         contentEncryptionMode: 'e2ee' | 'plain';
         retention?: ActionDtoShape_356f021077171815;
         wakeOnAcceptedMessage?: boolean | undefined;
         configurationRevision?: number | undefined;
+        controller?: ActionDtoShape_b1514a53343d4182;
         lastUsedAt?: number | undefined;
         setupRevision?: number | undefined;
-        controller?: ActionDtoShape_b1514a53343d4182;
         controllerPoolId?: string | undefined;
         stopWhenQuiet?: boolean | undefined;
         teamAcquireDelegated?: boolean | undefined;

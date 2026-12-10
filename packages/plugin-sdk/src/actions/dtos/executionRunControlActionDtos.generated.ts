@@ -374,8 +374,8 @@ export type ExecutionRunControlActionResultById = {
             runtimeIssueV1?: ActionDtoShape_f31e35ff8b396997;
             usageLimitRecovery?: undefined | {
                 authSelectionKind: 'group' | 'native' | 'profile';
-                v: 1;
                 status: 'armed' | 'cancelled' | 'checking' | 'exhausted' | 'paused' | 'waiting';
+                v: 1;
                 resetAtMs: null | number;
                 attemptCount: number;
                 maxAttempts: number;

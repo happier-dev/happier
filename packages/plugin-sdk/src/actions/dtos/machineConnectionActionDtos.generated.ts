@@ -321,8 +321,8 @@ export type MachineConnectionActionResultById = {
                 actionId: 'deployments.domains.remove';
                 target: {
                     expectedRevision: number;
-                    environmentId: string;
                     domainId: string;
+                    environmentId: string;
                     expectedDomainRevision: number;
                     machineId: string;
                 };
