@@ -770,6 +770,7 @@ describe('HappierStructuredInputV1 envelope carries mentions additively', () => 
             kind: 'localImage',
             path: '.happier/uploads/messages/message-1/image.png',
             mimeType: 'image/png',
+            provenance: { kind: 'sessionAttachmentUpload' },
           },
         ],
       },

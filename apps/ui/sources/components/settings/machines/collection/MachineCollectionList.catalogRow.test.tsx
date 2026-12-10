@@ -90,6 +90,9 @@ it.each([false, true])('gives the machine its identity glyph and whole name row 
     const { Icon } = await import('@/components/ui/icons/Icon');
     expect(row.findAll(node => node.type === Icon).some(node => node.props.name === (isThisComputer ? 'laptop' : 'hard-drives'))).toBe(true);
     expect(row.props.rightElement).toBeUndefined();
+    // The row offers the page its press opens to the workspace (open in tab/split, drag).
+    expect(screen.tree.findAllByType(WorkspaceDestinationRow).map(node => node.props.href))
+        .toContain(machineCollectionHref({ kind: 'machine', machineId: 'studio-machine', serverId: profileId } as never));
     // An offline machine has no live summary: its one word stands at the row's end; the glyph says what kind it is.
     expect(screen.findByTestId(`settings.machines.row.${profileId}.studio-machine.summary`)).toBeNull();
     expect(row.props.detail).toBe('machineDetailPage.offline');
@@ -130,9 +133,6 @@ it('heads the machines with their own group alone', async () => {
         expect(screen.getTextContent()).toContain('machines.destinations.yours');
     });
     expect(screen.findByTestId('settings.machines.rail.machinesLabel')).toBeNull();
-    // Each machine row offers the page its press opens to the workspace (open in tab/split, drag).
-    expect(screen.tree.findAllByType(WorkspaceDestinationRow).map(node => node.props.href))
-        .toContain(machineCollectionHref({ kind: 'machine', machineId: 'build-0', serverId: profileId } as never));
 });
 
 // Owner 2026-11-15 (B2, ade8e626) and owner bar 11-16: rows follow their content and draw no unlabelled sparklines.
