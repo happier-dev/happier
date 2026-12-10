@@ -138,10 +138,12 @@ function field(value: unknown, key: string): unknown {
 
 /** Lists profiles from each installed vendor's `Local State`; never opens cookies or keys. */
 export async function chromiumProfiles(input: ChromiumSourceEnvironment) {
+  const vendorRoots = VENDORS.map((vendor) => ({ vendor, root: vendorRoot(vendor, input) }));
+  const states = await Promise.all(vendorRoots.map(({ root }) => (root ? readLocalState(root) : Promise.resolve(null))));
   const profiles = [];
-  for (const vendor of VENDORS) {
-    const root = vendorRoot(vendor, input);
-    const state = root ? await readLocalState(root) : null;
+  for (let index = 0; index < vendorRoots.length; index += 1) {
+    const { vendor, root } = vendorRoots[index]!;
+    const state = states[index];
     const cache = field(field(state, 'profile'), 'info_cache');
     if (!root || !cache || typeof cache !== 'object') continue;
     for (const [name, info] of Object.entries(cache)) {

@@ -386,30 +386,47 @@ export function createSshTunnelSupervisor(deps: SshTunnelSupervisorDeps = {}): S
     },
     stopTunnel,
     async stopAllTunnels(): Promise<void> {
-      const keys = Array.from(active.keys());
-      for (const key of keys) {
-        await stopTunnel(key);
+      const tunnels = Array.from(active.values());
+      if (tunnels.length === 0) return;
+      for (const tunnel of tunnels) {
+        if (tunnel.idleTimer) {
+          unschedule(tunnel.idleTimer);
+          tunnel.idleTimer = null;
+        }
+        active.delete(tunnel.tunnelKey);
+        for (const leaseId of tunnel.leases.keys()) {
+          leaseToTunnelKey.delete(leaseId);
+        }
       }
+      await Promise.all(tunnels.map((tunnel) => closeTunnel(tunnel, deps)));
+      await persist();
     },
     async adoptPersistedTunnels(): Promise<void> {
       const entries = await registry.read();
-      const retained: SshTunnelRegistryEntry[] = [];
-      const adopted: SshTunnelRegistryEntry[] = [];
-      for (const entry of entries) {
-        const ownerPid = deps.ownerPid ?? process.pid;
+      const ownerPid = deps.ownerPid ?? process.pid;
+      const probeUrl = deps.probeUrl ?? probeSshTunnelUrl;
+      const outcomes = await Promise.all(entries.map(async (entry) => {
         if (entry.ownerPid !== ownerPid && deps.isProcessAlive?.(entry.ownerPid)) {
-          retained.push(entry);
-          continue;
+          return { kind: 'retained' as const, entry };
         }
         const hasControlPath = deps.controlPathExists
           ? await deps.controlPathExists(entry.controlPath)
           : existsSync(entry.controlPath);
-        if (!hasControlPath) continue;
-        const health = await (deps.probeUrl ?? probeSshTunnelUrl)(entry.httpBaseUrl);
-        if (!isReusableTunnelHealth(health)) continue;
-        const tunnel = createActiveFromRegistryEntry({ ...entry, lastProbeAt: health.checkedAt });
-        active.set(entry.tunnelKey, tunnel);
-        adopted.push(entryFromActive(tunnel));
+        if (!hasControlPath) return { kind: 'dropped' as const };
+        const health = await probeUrl(entry.httpBaseUrl);
+        if (!isReusableTunnelHealth(health)) return { kind: 'dropped' as const };
+        return { kind: 'adopted' as const, entry, checkedAt: health.checkedAt };
+      }));
+      const retained: SshTunnelRegistryEntry[] = [];
+      const adopted: SshTunnelRegistryEntry[] = [];
+      for (const outcome of outcomes) {
+        if (outcome.kind === 'retained') {
+          retained.push(outcome.entry);
+        } else if (outcome.kind === 'adopted') {
+          const tunnel = createActiveFromRegistryEntry({ ...outcome.entry, lastProbeAt: outcome.checkedAt });
+          active.set(outcome.entry.tunnelKey, tunnel);
+          adopted.push(entryFromActive(tunnel));
+        }
       }
       await registry.write([...retained, ...adopted]);
     },

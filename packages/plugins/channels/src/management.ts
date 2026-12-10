@@ -3713,6 +3713,11 @@ export async function finalizeConversationConnectionDeletesForInvocation(
     }
     if (connectionPage === undefined) break;
     {
+      const authorizedConnections: Array<Readonly<{
+        connectionId: string;
+        row: StateRow;
+        current: ConversationConnectionUpdateRow;
+      }>> = [];
       for (const stored of connectionPage.rows) {
         if (context.signal.aborted) return false;
         const row = asChannelStateRow(stored);
@@ -3724,24 +3729,71 @@ export async function finalizeConversationConnectionDeletesForInvocation(
         try {
           const current = readConversationConnectionUpdateRow({ row, connectionId });
           if (!finalizingDeleteIsAuthorized(current)) continue;
-          const wakeRouting = await getWakeRouting();
-          const placed = await hasCurrentConversationExecutionPlacement(context, current.transportOrigin, wakeRouting);
-          placementByConnectionId.set(connectionId, placed);
-          connectionRowById.set(connectionId, row);
-          if (!placed) continue;
-          const connectionIdentityKey = await getWakeIdentityKey();
-          if (await finalizeConversationConnectionDelete({
-            connectionId,
-            context,
-            observePendingIngress,
-            admittedConnectionRow: row,
-            currentRouting: wakeRouting,
-            connectionIdentityKey,
-          })) continueFinalization = true;
+          authorizedConnections.push({ connectionId, row, current });
         } catch (error) {
           // Retain the canonical rows untouched; the next existing wake re-reads
           // them rather than treating an unavailable or malformed row as deleted.
           recordFinalizationFailure(error);
+        }
+      }
+      if (authorizedConnections.length > 0) {
+        let wakeRouting: PluginMachineExecutionRoutingV1 | null | undefined;
+        let routingAvailable = true;
+        try {
+          wakeRouting = await getWakeRouting();
+        } catch (error) {
+          routingAvailable = false;
+          recordFinalizationFailure(error);
+        }
+        if (context.signal.aborted) return false;
+        if (routingAvailable) {
+          const placedConnections: Array<Readonly<{ connectionId: string; row: StateRow }>> = [];
+          for (const entry of authorizedConnections) {
+            if (context.signal.aborted) return false;
+            try {
+              const placed = await hasCurrentConversationExecutionPlacement(context, entry.current.transportOrigin, wakeRouting);
+              placementByConnectionId.set(entry.connectionId, placed);
+              connectionRowById.set(entry.connectionId, entry.row);
+              if (placed) placedConnections.push({ connectionId: entry.connectionId, row: entry.row });
+            } catch (error) {
+              recordFinalizationFailure(error);
+            }
+          }
+          if (placedConnections.length > 0) {
+            let connectionIdentityKey: string | null | undefined;
+            let identityKeyAvailable = true;
+            try {
+              connectionIdentityKey = await getWakeIdentityKey();
+            } catch (error) {
+              identityKeyAvailable = false;
+              recordFinalizationFailure(error);
+            }
+            if (context.signal.aborted) return false;
+            if (identityKeyAvailable) {
+              const outcomes = await Promise.all(placedConnections.map(async (entry) => {
+                try {
+                  const more = await finalizeConversationConnectionDelete({
+                    connectionId: entry.connectionId,
+                    context,
+                    observePendingIngress,
+                    admittedConnectionRow: entry.row,
+                    currentRouting: wakeRouting,
+                    connectionIdentityKey,
+                  });
+                  return { ok: true as const, more: more === true };
+                } catch (error) {
+                  return { ok: false as const, error };
+                }
+              }));
+              for (const outcome of outcomes) {
+                if (outcome.ok) {
+                  if (outcome.more) continueFinalization = true;
+                } else {
+                  recordFinalizationFailure(outcome.error);
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -3819,23 +3871,31 @@ export async function finalizeConversationConnectionDeletesForInvocation(
       const candidates = [...missingConnectionIds];
       let loadFailed = false;
       const wakeRouting = await getWakeRouting();
+      const batches: string[][] = [];
       for (let start = 0; start < candidates.length; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
-        if (context.signal.aborted) return false;
-        const batch = candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
-        let batchPage: Awaited<ReturnType<ChannelStateCollection['query']>> | undefined;
+        batches.push(candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1));
+      }
+      const batchOutcomes = await Promise.all(batches.map(async (batch) => {
         try {
-          batchPage = await collection.query({
+          const page = await collection.query({
             index: CHANNEL_STATE_INDEX_ID.byKind,
             prefixes: batch.map(connId => [CHANNEL_STATE_RECORD_KIND.connection, connId]),
             order: 'asc',
             limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
           }, { signal: context.signal });
+          return { ok: true as const, page };
         } catch (error) {
-          recordFinalizationFailure(error);
+          return { ok: false as const, error };
+        }
+      }));
+      for (const batchOutcome of batchOutcomes) {
+        if (context.signal.aborted) return false;
+        if (!batchOutcome.ok) {
+          recordFinalizationFailure(batchOutcome.error);
           loadFailed = true;
           break;
         }
-        for (const stored of batchPage.rows) {
+        for (const stored of batchOutcome.page.rows) {
           if (context.signal.aborted) return false;
           const row = asChannelStateRow(stored);
           if (row === undefined || row.value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.connection) {
@@ -3863,22 +3923,32 @@ export async function finalizeConversationConnectionDeletesForInvocation(
       }
     }
     const wakeRouting = authorizedBindings.length > 0 ? await getWakeRouting() : undefined;
-    for (const entry of authorizedBindings) {
+    const placedBindings = authorizedBindings.filter((entry) => placementByConnectionId.get(entry.connectionId) === true);
+    if (placedBindings.length > 0) {
       if (context.signal.aborted) return false;
-      if (placementByConnectionId.get(entry.connectionId) !== true) continue;
-      try {
-        if (await finalizeConversationBindingDelete({
-          bindingId: entry.bindingId,
-          context,
-          observePendingIngress,
-          admittedBindingRow: entry.bindingRow,
-          admittedConnectionRow: connectionRowById.get(entry.connectionId),
-          currentRouting: wakeRouting,
-        }) === true) continueFinalization = true;
-      } catch (error) {
-        // Retain the canonical rows untouched; the next existing wake re-reads
-        // them rather than treating an unavailable or malformed row as deleted.
-        recordFinalizationFailure(error);
+      const bindingOutcomes = await Promise.all(placedBindings.map(async (entry) => {
+        try {
+          const more = await finalizeConversationBindingDelete({
+            bindingId: entry.bindingId,
+            context,
+            observePendingIngress,
+            admittedBindingRow: entry.bindingRow,
+            admittedConnectionRow: connectionRowById.get(entry.connectionId),
+            currentRouting: wakeRouting,
+          });
+          return { ok: true as const, more: more === true };
+        } catch (error) {
+          return { ok: false as const, error };
+        }
+      }));
+      for (const outcome of bindingOutcomes) {
+        if (outcome.ok) {
+          if (outcome.more) continueFinalization = true;
+        } else {
+          // Retain the canonical rows untouched; the next existing wake re-reads
+          // them rather than treating an unavailable or malformed row as deleted.
+          recordFinalizationFailure(outcome.error);
+        }
       }
     }
     bindingCursor = bindingPage.nextCursor;

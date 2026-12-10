@@ -164,17 +164,19 @@ const geminiConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
               ),
             };
           }
-          await context.attemptCredentials.set(
-            SERVICE_ACCOUNT_CREDENTIAL_KEY,
-            JSON.stringify(serviceAccount),
-          );
           // The private key as a Session prints it, parsed or as it appears in the JSON file,
           // under keys the descriptor declares secret.
-          await context.attemptCredentials.set(SERVICE_ACCOUNT_PRIVATE_KEY_CREDENTIAL_KEY, serviceAccount.private_key);
-          await context.attemptCredentials.set(
-            SERVICE_ACCOUNT_ESCAPED_PRIVATE_KEY_CREDENTIAL_KEY,
-            JSON.stringify(serviceAccount.private_key).slice(1, -1),
-          );
+          await Promise.all([
+            context.attemptCredentials.set(
+              SERVICE_ACCOUNT_CREDENTIAL_KEY,
+              JSON.stringify(serviceAccount),
+            ),
+            context.attemptCredentials.set(SERVICE_ACCOUNT_PRIVATE_KEY_CREDENTIAL_KEY, serviceAccount.private_key),
+            context.attemptCredentials.set(
+              SERVICE_ACCOUNT_ESCAPED_PRIVATE_KEY_CREDENTIAL_KEY,
+              JSON.stringify(serviceAccount.private_key).slice(1, -1),
+            ),
+          ]);
           return {
             status: 'connected',
             accountId: serviceAccount.client_id,

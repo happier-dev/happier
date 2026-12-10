@@ -67,10 +67,11 @@ async function readStoredCredentials(
   credentials: ConnectedAccountCredentialReader,
   options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<BitbucketBasicAuthCredentials | null> {
-  return readBitbucketBasicAuthCredentials(
-    await credentials.get(IDENTITY_CREDENTIAL_KEY, options),
-    await credentials.get(TOKEN_CREDENTIAL_KEY, options),
-  );
+  const [identity, token] = await Promise.all([
+    credentials.get(IDENTITY_CREDENTIAL_KEY, options),
+    credentials.get(TOKEN_CREDENTIAL_KEY, options),
+  ]);
+  return readBitbucketBasicAuthCredentials(identity, token);
 }
 
 type BitbucketAccountConfirmation =
@@ -218,8 +219,10 @@ async function completeManualConnection(
   const confirmation = await confirmBitbucketAccount(attempted, context, options);
   if (confirmation.status !== 'confirmed') return confirmation;
 
-  await context.attemptCredentials.set(IDENTITY_CREDENTIAL_KEY, attempted.username, options);
-  await context.attemptCredentials.set(TOKEN_CREDENTIAL_KEY, attempted.password, options);
+  await Promise.all([
+    context.attemptCredentials.set(IDENTITY_CREDENTIAL_KEY, attempted.username, options),
+    context.attemptCredentials.set(TOKEN_CREDENTIAL_KEY, attempted.password, options),
+  ]);
   return {
     status: 'connected' as const,
     ...(context.attempt.kind === 'reconnect'

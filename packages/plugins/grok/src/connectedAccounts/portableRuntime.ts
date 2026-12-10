@@ -53,13 +53,15 @@ type XaiCredentialStore = ConnectedAccountAuthenticationContext['attemptCredenti
  * transcript collector registers those, and cannot see a token inside the JSON value.
  */
 async function writeXaiCredential(store: XaiCredentialStore, credential: XaiCredential, options?: Readonly<{ signal?: AbortSignal }>) {
-  await store.set(XAI_CREDENTIAL_KEY, JSON.stringify(credential), options);
   const secrets = credential.mode === 'api-key' ? { apiKey: credential.accessToken }
     : { accessToken: credential.accessToken, ...(credential.refreshToken ? { refreshToken: credential.refreshToken } : {}) };
-  for (const key of ['apiKey', 'accessToken', 'refreshToken'] as const) {
-    const value = secrets[key as keyof typeof secrets];
-    if (value) await store.set(key, value, options); else await store.delete(key, options);
-  }
+  await Promise.all([
+    store.set(XAI_CREDENTIAL_KEY, JSON.stringify(credential), options),
+    ...(['apiKey', 'accessToken', 'refreshToken'] as const).map((key) => {
+      const value = secrets[key as keyof typeof secrets];
+      return value ? store.set(key, value, options) : store.delete(key, options);
+    }),
+  ]);
 }
 export async function saveCredential(credential: XaiCredential, context: ConnectedAccountAuthenticationContext): Promise<ConnectedAccountAuthCompletionResult> {
   await writeXaiCredential(context.attemptCredentials, credential);

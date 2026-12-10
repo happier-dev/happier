@@ -7,6 +7,11 @@ export const crawlerPurposes = {
 } as const;
 export type CrawlerPurpose = keyof typeof crawlerPurposes;
 
+const CRAWLER_MATRIX_ENTRIES: readonly Readonly<{ agent: string; agentLower: string; purpose: CrawlerPurpose }>[] =
+    (Object.keys(crawlerPurposes) as CrawlerPurpose[]).flatMap(purpose =>
+        crawlerPurposes[purpose].map(agent => ({ agent, agentLower: agent.toLowerCase(), purpose })),
+    );
+
 type Rule = { matches(path: string): boolean; length: number; allow: boolean };
 type Group = { agents: string[]; rules: Rule[] };
 
@@ -68,19 +73,37 @@ export function parseRobots(body: string) {
             if (rule) group.rules.push(rule);
         }
     }
-    function allows(agent: string, url: URL) {
-        const exact = groups.filter(candidate => candidate.agents.includes(agent.toLowerCase()));
-        const candidates = exact.length ? exact : groups.filter(candidate => candidate.agents.includes('*'));
-        const path = matchOctets(url.pathname + url.search);
-        let best: Rule | undefined;
-        for (const { rules } of candidates) for (const rule of rules) {
-            if (rule.matches(path) && (!best || rule.length > best.length || (rule.length === best.length && rule.allow))) best = rule;
+    const rulesByAgent = new Map<string, Rule[]>();
+    for (const candidate of groups) {
+        for (const agentName of new Set(candidate.agents)) {
+            let list = rulesByAgent.get(agentName);
+            if (!list) {
+                list = [];
+                rulesByAgent.set(agentName, list);
+            }
+            for (const rule of candidate.rules) list.push(rule);
         }
-        return best?.allow ?? true;
+    }
+    for (const rules of rulesByAgent.values()) {
+        rules.sort((a, b) => (b.length - a.length) || (Number(b.allow) - Number(a.allow)));
+    }
+    const wildcardRules = rulesByAgent.get('*') ?? [];
+    function allowsPath(agentLower: string, path: string): boolean {
+        const rules = rulesByAgent.get(agentLower) ?? wildcardRules;
+        for (let i = 0; i < rules.length; i += 1) {
+            const rule = rules[i]!;
+            if (rule.matches(path)) return rule.allow;
+        }
+        return true;
+    }
+    function allows(agent: string, url: URL) {
+        return allowsPath(agent.toLowerCase(), matchOctets(url.pathname + url.search));
     }
     return { sitemaps, allows, matrix(url: URL) {
-        return (Object.keys(crawlerPurposes) as CrawlerPurpose[]).flatMap(purpose =>
-            crawlerPurposes[purpose].map(agent => ({ agent, purpose, allowed: allows(agent, url) })));
+        const path = matchOctets(url.pathname + url.search);
+        return CRAWLER_MATRIX_ENTRIES.map(({ agent, agentLower, purpose }) => ({
+            agent, purpose, allowed: allowsPath(agentLower, path),
+        }));
     } };
 }
 

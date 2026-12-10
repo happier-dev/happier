@@ -78,11 +78,15 @@ export async function prepareCodeBuddyConnectedAccount(
   context: Readonly<{ services: { connectedAccounts: Pick<ConnectedAccountsService, 'getBinding' | 'materialize'> }; signal?: AbortSignal }>,
 ): Promise<ReturnType<typeof createCodeBuddySubscriptionLaunch> | null> {
   const accounts = context.services.connectedAccounts;
-  const selectedKeys = [];
-  for (const row of CODEBUDDY_KEY_ACCOUNTS) {
-    const selected = await accounts.getBinding(row.purpose, { signal: context.signal });
-    if (selected) selectedKeys.push({ row, binding: selected });
-  }
+  const bindings = await Promise.all(
+    CODEBUDDY_KEY_ACCOUNTS.map(async (row) => ({
+      row,
+      binding: await accounts.getBinding(row.purpose, { signal: context.signal }),
+    })),
+  );
+  const selectedKeys = bindings.filter(
+    (entry): entry is { row: (typeof CODEBUDDY_KEY_ACCOUNTS)[number]; binding: NonNullable<typeof entry.binding> } => entry.binding !== null,
+  );
   const selectedKey = selectedKeys[0];
   if (!selectedKey) return null;
   assertAgentLaunchModelSourceSelection({

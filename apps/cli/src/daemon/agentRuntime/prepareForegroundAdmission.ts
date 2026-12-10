@@ -1460,8 +1460,11 @@ export async function prepareForegroundAgentRuntimeAdmission(
               sessionPurposeBindingLease
               && sessionPurposeBindingSnapshot?.authorizedPurposes?.length
             ) {
-              for (const authorized of sessionPurposeBindingSnapshot.authorizedPurposes) {
-                if (!sessionPurposeBindingLease.resolvePurposeBinding(authorized.purpose)) continue;
+              const purposeBindingLease = sessionPurposeBindingLease;
+              const activeAuthorizedPurposes = sessionPurposeBindingSnapshot.authorizedPurposes.filter(
+                (authorized) => Boolean(purposeBindingLease.resolvePurposeBinding(authorized.purpose)),
+              );
+              if (activeAuthorizedPurposes.length > 0) {
                 if (!connectedAccountsOwner) {
                   throw new Error(
                     'Foreground Connected Account invalidation authority is unavailable',
@@ -1469,25 +1472,31 @@ export async function prepareForegroundAgentRuntimeAdmission(
                 }
                 // Admission owns this start's selection; the saved default only
                 // chooses future starts and may be absent or select another account.
-                const exactBinding = await connectedAccountsOwner.getBinding({
-                  purpose: authorized.purpose,
-                  serviceRefs: authorized.serviceRefs,
-                  exactPurposeBindingSubjectId: sessionPurposeBindingLease.subjectId,
-                  sessionId: canonicalSessionId,
-                  signal: registration.retirementSignal,
-                });
-                if (!exactBinding) {
-                  throw new Error(
-                    'Foreground Connected Account binding is unavailable before materialization',
+                const exactBindings = await Promise.all(activeAuthorizedPurposes.map((authorized) =>
+                  connectedAccountsOwner.getBinding({
+                    purpose: authorized.purpose,
+                    serviceRefs: authorized.serviceRefs,
+                    exactPurposeBindingSubjectId: purposeBindingLease.subjectId,
+                    sessionId: canonicalSessionId,
+                    signal: registration.retirementSignal,
+                  }),
+                ));
+                for (let index = 0; index < activeAuthorizedPurposes.length; index += 1) {
+                  const authorized = activeAuthorizedPurposes[index]!;
+                  const exactBinding = exactBindings[index];
+                  if (!exactBinding) {
+                    throw new Error(
+                      'Foreground Connected Account binding is unavailable before materialization',
+                    );
+                  }
+                  expectedConnectedAccountByPurposeKey.set(
+                    qualifiedPurposeKey(authorized.purpose),
+                    Object.freeze({
+                      service: Object.freeze({ ...exactBinding.account.service }),
+                      accountId: exactBinding.account.accountId,
+                    }),
                   );
                 }
-                expectedConnectedAccountByPurposeKey.set(
-                  qualifiedPurposeKey(authorized.purpose),
-                  Object.freeze({
-                    service: Object.freeze({ ...exactBinding.account.service }),
-                    accountId: exactBinding.account.accountId,
-                  }),
-                );
               }
             }
             if (

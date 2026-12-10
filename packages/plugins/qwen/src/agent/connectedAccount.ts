@@ -38,11 +38,15 @@ export async function prepareQwenConnectedAccount(
   context: Readonly<{ services: { connectedAccounts: Pick<ConnectedAccountsService, 'getBinding' | 'materialize'> }; signal?: AbortSignal }>,
 ) {
   const accounts = context.services.connectedAccounts;
-  const selections = [];
-  for (const source of QWEN_ACCOUNT_SOURCES) {
-    const binding = await accounts.getBinding(source.purpose, { signal: context.signal });
-    if (binding) selections.push({ source, binding });
-  }
+  const bindings = await Promise.all(
+    QWEN_ACCOUNT_SOURCES.map(async (source) => ({
+      source,
+      binding: await accounts.getBinding(source.purpose, { signal: context.signal }),
+    })),
+  );
+  const selections = bindings.filter(
+    (entry): entry is { source: (typeof QWEN_ACCOUNT_SOURCES)[number]; binding: NonNullable<typeof entry.binding> } => entry.binding !== null,
+  );
   if (selections.length === 0) return null;
   assertAgentLaunchModelSourceSelection({ modelAccountCount: selections.length, hasOtherModelSource: Boolean(request.providerBinding),
     conflict: { code: 'qwen_connected_account_conflict', message: 'Select one connected model account or Provider for Qwen Code.' } });

@@ -126,8 +126,16 @@ export async function runTriageConfiguredHandoffV1(
         ? triageFailureSubjectEntryV1(input.context.subject) : input.context.kind === 'healthAlert'
             ? triageHealthAlertEntryV1(input.context) : undefined;
     const selected = input.context.kind === 'entry' ? input.context.entry : undefined;
-    const primary = selected === undefined ? undefined : options.entries.find((entry) =>
-        sameTriageEntryReference(entry.entryRef, selected.entryRef) && entry.sourceInstance.sourceInstanceId === selected.sourceInstanceId);
+    const needsEntryIndex = selected !== undefined || input.evidence.some((evidence) => evidence.kind === 'entry' || evidence.kind === 'alertEntry');
+    const entriesByKey = needsEntryIndex ? new Map<string, HandoffEntries[number]>() : undefined;
+    if (entriesByKey !== undefined) {
+        for (const entry of options.entries) {
+            const key = `${entry.sourceInstance.sourceInstanceId}\u0000${triageEntryRowKey(entry.entryRef)}`;
+            if (!entriesByKey.has(key)) entriesByKey.set(key, entry);
+        }
+    }
+    const primary = selected === undefined ? undefined
+        : entriesByKey?.get(`${selected.sourceInstanceId}\u0000${triageEntryRowKey(selected.entryRef)}`);
     const linkEntry = primary ?? nativeSubject;
     if (selected !== undefined && primary === undefined) return unavailable('evidenceInvalid');
     const reviewWorkspacePreparation = primary?.reviewWorkspace?.preparation ?? primary?.reviewWorkspacePreparation;
@@ -163,12 +171,41 @@ export async function runTriageConfiguredHandoffV1(
         repository = project.forge;
     }
     if (suppliedWorkspace !== undefined && !await matchesRepository(suppliedWorkspace)) return unavailable('repositoryMismatch');
-    for (const evidence of input.evidence) {
+    const localTerminalIndices: number[] = [];
+    for (let index = 0; index < input.evidence.length; index += 1) {
+        const evidence = input.evidence[index]!;
+        if (evidence.kind === 'entry' || evidence.kind === 'alertEntry') {
+            if (selected !== undefined && (!sameTriageEntryReference(selected.entryRef, evidence.entry.entryRef)
+                || selected.sourceInstanceId !== evidence.entry.sourceInstanceId)) break;
+            const facts = entriesByKey?.get(`${evidence.entry.sourceInstanceId}\u0000${triageEntryRowKey(evidence.entry.entryRef)}`);
+            if (facts === undefined) break;
+            if (selected === undefined && (repository === undefined || facts.repository === undefined
+                || !sameScmHostingRepositoryIdentity(repository, facts.repository))) break;
+        } else if (evidence.kind === 'hostedCi' || evidence.kind === 'releaseNotes') {
+            const evidenceRepository = evidence.kind === 'hostedCi' ? evidence.summary.repository : evidence.repository;
+            if (repository === undefined || !sameScmHostingRepositoryIdentity(repository, evidenceRepository)) break;
+        } else if (evidence.kind === 'alert' || evidence.kind === 'failure') {
+            if (!healthRead) break;
+        } else if (evidence.kind === 'localTerminal') {
+            localTerminalIndices.push(index);
+        }
+    }
+    const prefetchedOperations = new Map<number, unknown>();
+    if (localTerminalIndices.length >= 2) {
+        const reads = await Promise.all(localTerminalIndices.map((index) => {
+            const evidence = input.evidence[index] as Extract<(typeof input.evidence)[number], { kind: 'localTerminal' }>;
+            return host.executeAction('action.operations.get', evidence.operationRef, cancellation).catch(() => null);
+        }));
+        for (let i = 0; i < localTerminalIndices.length; i += 1) {
+            prefetchedOperations.set(localTerminalIndices[i]!, reads[i]);
+        }
+    }
+    for (let index = 0; index < input.evidence.length; index += 1) {
+        const evidence = input.evidence[index]!;
         if (evidence.kind === 'entry' || evidence.kind === 'alertEntry') {
             if (selected !== undefined && (!sameTriageEntryReference(selected.entryRef, evidence.entry.entryRef)
                 || selected.sourceInstanceId !== evidence.entry.sourceInstanceId)) return unavailable('scopeMismatch');
-            const facts = options.entries.find((entry) => sameTriageEntryReference(entry.entryRef, evidence.entry.entryRef)
-                && entry.sourceInstance.sourceInstanceId === evidence.entry.sourceInstanceId);
+            const facts = entriesByKey?.get(`${evidence.entry.sourceInstanceId}\u0000${triageEntryRowKey(evidence.entry.entryRef)}`);
             if (facts === undefined) return unavailable('evidenceInvalid');
             if (selected === undefined && (repository === undefined || facts.repository === undefined
                 || !sameScmHostingRepositoryIdentity(repository, facts.repository))) return unavailable('repositoryMismatch');
@@ -180,8 +217,10 @@ export async function runTriageConfiguredHandoffV1(
         } else if (evidence.kind === 'localTerminal') {
             // The operation address names observation custody, not the worker
             // or original checkout. Read only the existing authorized metadata.
-            const read = ActionOperationGetV1ResponseProtocolSchema.safeParse(await host.executeAction(
-                'action.operations.get', evidence.operationRef, cancellation).catch(() => null));
+            const rawOperation = prefetchedOperations.has(index)
+                ? prefetchedOperations.get(index)
+                : await host.executeAction('action.operations.get', evidence.operationRef, cancellation).catch(() => null);
+            const read = ActionOperationGetV1ResponseProtocolSchema.safeParse(rawOperation);
             if (!read.success || read.data.kind !== 'found' || read.data.operation.operationId !== evidence.operationRef.operationId
                 || read.data.operation.domainRef?.kind !== 'projectCommand') return unavailable('evidenceInvalid');
             const workspace = read.data.operation.domainRef.sourceWorkspace;

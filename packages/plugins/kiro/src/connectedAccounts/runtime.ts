@@ -31,9 +31,7 @@ export const kiroConnectedAccountRuntime: ConnectedAccountRuntime = {
         status: 'unavailable', diagnostic: { code: 'kiro_native_import_unavailable', severity: 'error',
           message: 'The selected Machine did not provide a supported, current Kiro CLI sign-in.' },
       };
-      for (const key of KIRO_CREDENTIAL_FIELDS) {
-        await context.attemptCredentials.set(key, credential[key], { signal });
-      }
+      await Promise.all(KIRO_CREDENTIAL_FIELDS.map(key => context.attemptCredentials.set(key, credential[key], { signal })));
       return { status: 'connected', credentialKind: 'oauth', displayName: 'Kiro', scopes: [] };
     } },
   } },

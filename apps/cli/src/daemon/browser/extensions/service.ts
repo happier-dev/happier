@@ -34,10 +34,18 @@ export function createBrowserExtensionService(input: Readonly<{
   const unavailable = (code: Extract<BrowserExtensionActionResultV1, { status: 'unavailable' }>['code']) =>
     ({ status: 'unavailable' as const, code });
   const runtimeFor = (profileId: string) => input.runtime?.getProfileRuntime?.(profileId);
+  const entryForWithActiveDirs = (
+    profileId: string,
+    extension: BrowserExtensionRecordV1,
+    activeDirectories: ReadonlySet<string> | null,
+  ): BrowserProfileExtensionV1 => ({
+    profileId,
+    extension,
+    restartRequired: Boolean(activeDirectories !== null && activeDirectories.has(extension.directory) !== extension.enabled),
+  });
   const entryFor = (profileId: string, extension: BrowserExtensionRecordV1): BrowserProfileExtensionV1 => {
     const running = runtimeFor(profileId);
-    return { profileId, extension, restartRequired: Boolean(running?.active
-      && running.extensionDirectories.includes(extension.directory) !== extension.enabled) };
+    return entryForWithActiveDirs(profileId, extension, running?.active ? new Set(running.extensionDirectories) : null);
   };
   return {
     async execute(actionId, request, context) {
@@ -49,11 +57,17 @@ export function createBrowserExtensionService(input: Readonly<{
           const profile = request.profileId ? store.getProfile(request.profileId) ?? await store.loadPersistentProfile(request.profileId) : null;
           if (request.profileId && !profile) return unavailable('profile_not_found');
           const profiles = profile ? [profile] : await store.listPersistentProfiles();
+          const listedByProfile = await Promise.all(profiles.map(selected => store.listExtensions(selected.profileId)));
           const entries: BrowserProfileExtensionV1[] = [];
-          for (const selected of profiles) {
-            const result = await store.listExtensions(selected.profileId);
+          for (let index = 0; index < profiles.length; index += 1) {
+            const selected = profiles[index]!;
+            const result = listedByProfile[index]!;
             if (!result.ok) return unavailable(result.reason);
-            entries.push(...result.extensions.map(extension => entryFor(selected.profileId, extension)));
+            const running = runtimeFor(selected.profileId);
+            const activeDirectories = running?.active ? new Set(running.extensionDirectories) : null;
+            for (const extension of result.extensions) {
+              entries.push(entryForWithActiveDirs(selected.profileId, extension, activeDirectories));
+            }
           }
           return { status: 'ready', entries, profiles: profiles.map(({ profileId, displayName }) => ({
             profileId, ...(displayName === undefined ? {} : { displayName }),

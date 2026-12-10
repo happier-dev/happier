@@ -1,7 +1,6 @@
 import type { RecordingStorageOwner } from '../recording/service';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { COMPUTER_RECORDING_ACTION_IDS_V1, isComputerRecordingActionIdV1, isComputerRecoveryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
-import { COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/computer';
+import { COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS, COMPUTER_RUNTIME_ACTION_SPEC_FAMILY } from '@happier-dev/protocol/actions/specs/computer';
 import { createComputerRecording, type ComputerRecordingOptions, type ComputerRecordingActionInput } from './recording';
 import { ComputerInputRequestV1Schema, ComputerTargetRequestV1Schema, ComputerTargetsListRequestV1Schema, ComputerTargetSelectRequestV1Schema, ComputerOpenSettingsRequestV1Schema, computerSourceIdentityKeyV1, resolveComputerAccess } from '@happier-dev/protocol/computer/v1';
 import type { ComputerTargetV1, RuntimeActionExecute, RuntimeActionIdV1 } from '@happier-dev/protocol';
@@ -150,7 +149,8 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       if (!context.authority || (!sessionId && context.authority !== 'present_user' && actionId !== 'computer.permissions.openSettings')) return failure('computer_session_required');
       const clipboard = actionId === 'computer.clipboard.read' || actionId === 'computer.clipboard.write';
       const list = actionId === 'computer.targets.list';
-      const requiresConsent = getActionSpec(actionId).approvalPolicy?.computerConsent === true || clipboard;
+      const computerApprovalPolicy = (COMPUTER_RUNTIME_ACTION_SPEC_FAMILY.approvalPolicies as Partial<Record<string, Readonly<{ computerConsent?: boolean }>>>)[actionId];
+      const requiresConsent = computerApprovalPolicy?.computerConsent === true || clipboard;
       const parsed = COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId as keyof typeof COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS].safeParse(rawInput);
       if (!parsed.success) return failure('invalid_parameters');
       if (parsed.data.machineId !== input.machineId) return failure('computer_machine_mismatch');

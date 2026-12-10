@@ -40,11 +40,11 @@ async function confirm(
 }
 
 const readHealth: ConnectedAccountRuntime['status'] = async (context, options) => {
-    const result = await confirm(
-        await context.credentials.get(loginField.id, options),
-        await context.credentials.get(passwordField.id, options),
-        context, options?.signal,
-    );
+    const [login, password] = await Promise.all([
+        context.credentials.get(loginField.id, options),
+        context.credentials.get(passwordField.id, options),
+    ]);
+    const result = await confirm(login, password, context, options?.signal);
     return result.status === 'rejected'
         ? { ...result, status: 'reconnectRequired' }
         : result;
@@ -59,8 +59,10 @@ export const dataForSeoAccountRuntime: ConnectedAccountRuntime = {
             if (!login || !password) return rejected;
             const result = await confirm(login, password, context, options?.signal);
             if (result.status !== 'connected') return result;
-            await context.attemptCredentials.set(loginField.id, login, options);
-            await context.attemptCredentials.set(passwordField.id, password, options);
+            await Promise.all([
+                context.attemptCredentials.set(loginField.id, login, options),
+                context.attemptCredentials.set(passwordField.id, password, options),
+            ]);
             return { ...result, scopes: [] };
         },
     } } },
@@ -74,8 +76,10 @@ export const dataForSeoAccountRuntime: ConnectedAccountRuntime = {
         if (!request.headerNames.some(name => name.toLowerCase() === 'authorization')) {
             return { kind: 'httpHeaders', headers: {} };
         }
-        const login = await context.credentials.get(loginField.id, options);
-        const password = await context.credentials.get(passwordField.id, options);
+        const [login, password] = await Promise.all([
+            context.credentials.get(loginField.id, options),
+            context.credentials.get(passwordField.id, options),
+        ]);
         if (!login || !password) throw new PluginError({ code: 'reconnect_required' });
         return { kind: 'httpHeaders', headers: { authorization: basicAuthorization(login, password) } };
     },

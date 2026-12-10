@@ -154,13 +154,15 @@ async function completeNativeLogin(
     if (status.kind !== 'authenticated') return unavailableForMode();
     const auth = await readNativeAuth(directory.path, signal);
     if (!auth) return unavailableForMode();
-    await stageCodeRabbitNativeAuth(context.attemptCredentials, auth, { signal });
-    if (credential.kind === 'token') {
-      // Register the exact input for the host's transcript redaction even if a future
-      // vendor login file uses a different property name or stores an exchanged token.
-      await context.attemptCredentials.set('apiKey', credential.apiKey, { signal });
-      await context.attemptCredentials.set('credentialKind', credential.kind, { signal });
-    }
+    await Promise.all([
+      stageCodeRabbitNativeAuth(context.attemptCredentials, auth, { signal }),
+      ...(credential.kind === 'token' ? [
+        // Register the exact input for the host's transcript redaction even if a future
+        // vendor login file uses a different property name or stores an exchanged token.
+        context.attemptCredentials.set('apiKey', credential.apiKey, { signal }),
+        context.attemptCredentials.set('credentialKind', credential.kind, { signal }),
+      ] : []),
+    ]);
     return { status: 'connected' as const, credentialKind: credential.kind, displayName: 'CodeRabbit', scopes: [] };
   } catch (error) {
     signal.throwIfAborted();
@@ -186,8 +188,11 @@ export const CODERABBIT_ACCOUNT_RUNTIME: ConnectedAccountRuntime = {
     } },
   } },
   async status(context, options) {
-    if (!await context.credentials.get('nativeAuth', options)) return unavailable();
-    const kind = await context.credentials.get('credentialKind', options);
+    const [nativeAuth, kind] = await Promise.all([
+      context.credentials.get('nativeAuth', options),
+      context.credentials.get('credentialKind', options),
+    ]);
+    if (!nativeAuth) return unavailable();
     return { status: 'connected', displayName: 'CodeRabbit', credentialKind: kind === 'token' ? 'token' : 'oauth' };
   },
   async refresh() { return { status: 'reconnectRequired' }; },

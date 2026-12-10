@@ -288,39 +288,57 @@ export function createHostedWebStaticAssetLifecycle(
         const diagnostics: HostedWebStaticAssetLifecycleDiagnostic[] = [...resolved.diagnostics];
         const desiredByKey = new Map(resolved.desired.map((desired) => [desired.key, desired]));
 
+        const toStop: ActiveServer[] = [];
         for (const [key, active] of activeByKey) {
             const desired = desiredByKey.get(key);
             if (!desired || desired.fingerprint !== active.fingerprint) {
                 activeByKey.delete(key);
-                await stopActive(active, diagnostics);
+                toStop.push(active);
             }
         }
+        if (toStop.length > 0) {
+            const stopDiagnostics = await Promise.all(toStop.map(async (active) => {
+                const entryDiagnostics: HostedWebStaticAssetLifecycleDiagnostic[] = [];
+                await stopActive(active, entryDiagnostics);
+                return entryDiagnostics;
+            }));
+            for (const entryDiagnostics of stopDiagnostics) diagnostics.push(...entryDiagnostics);
+        }
 
-        for (const desired of resolved.desired) {
+        const toStart = resolved.desired.filter((desired) => {
             const active = activeByKey.get(desired.key);
-            if (active && active.fingerprint === desired.fingerprint) {
-                continue;
-            }
-            try {
-                const handle = await startServer({
-                    ...desired.serverInput,
-                    verifyArtifact: input.verifyArtifact,
-                    registerPreview: input.registerPreview,
-                    unregisterPreview: input.unregisterPreview,
-                });
-                activeByKey.set(desired.key, Object.freeze({
-                    key: desired.key,
-                    fingerprint: desired.fingerprint,
-                    contribution: desired.contribution,
-                    digest: desired.digest,
-                    handle,
-                }));
-            } catch (error) {
-                logger.warnLocalFile('[Local service] Static asset server Start failed', projectActionFailureCauseV1(error, 'static_assets.start', { allowUnknownErrorCode: false }));
-                diagnostics.push(diagnostic({
-                    contribution: desired.contribution,
-                    code: 'static_asset_server_start_failed',
-                }));
+            return !(active && active.fingerprint === desired.fingerprint);
+        });
+        if (toStart.length > 0) {
+            const startOutcomes = await Promise.all(toStart.map(async (desired) => {
+                try {
+                    const handle = await startServer({
+                        ...desired.serverInput,
+                        verifyArtifact: input.verifyArtifact,
+                        registerPreview: input.registerPreview,
+                        unregisterPreview: input.unregisterPreview,
+                    });
+                    return { ok: true as const, desired, handle };
+                } catch (error) {
+                    return { ok: false as const, desired, error };
+                }
+            }));
+            for (const outcome of startOutcomes) {
+                if (outcome.ok) {
+                    activeByKey.set(outcome.desired.key, Object.freeze({
+                        key: outcome.desired.key,
+                        fingerprint: outcome.desired.fingerprint,
+                        contribution: outcome.desired.contribution,
+                        digest: outcome.desired.digest,
+                        handle: outcome.handle,
+                    }));
+                } else {
+                    logger.warnLocalFile('[Local service] Static asset server Start failed', projectActionFailureCauseV1(outcome.error, 'static_assets.start', { allowUnknownErrorCode: false }));
+                    diagnostics.push(diagnostic({
+                        contribution: outcome.desired.contribution,
+                        code: 'static_asset_server_start_failed',
+                    }));
+                }
             }
         }
 
@@ -332,8 +350,13 @@ export function createHostedWebStaticAssetLifecycle(
         const diagnostics: HostedWebStaticAssetLifecycleDiagnostic[] = [];
         const active = [...activeByKey.values()];
         activeByKey.clear();
-        for (const server of active) {
-            await stopActive(server, diagnostics);
+        if (active.length > 0) {
+            const stopDiagnostics = await Promise.all(active.map(async (server) => {
+                const entryDiagnostics: HostedWebStaticAssetLifecycleDiagnostic[] = [];
+                await stopActive(server, entryDiagnostics);
+                return entryDiagnostics;
+            }));
+            for (const entryDiagnostics of stopDiagnostics) diagnostics.push(...entryDiagnostics);
         }
         lastDiagnostics = Object.freeze(diagnostics);
     };
