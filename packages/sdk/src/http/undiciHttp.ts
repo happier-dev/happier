@@ -4,13 +4,14 @@
 // eagerly parse ~95 undici modules before a client sends a request.
 import type { HttpExchange } from './httpExchange.js';
 
-type UndiciRuntime = Pick<typeof import('undici/index.js'), 'Agent' | 'request'>;
+type UndiciRuntime = Pick<typeof import('undici/index.js').default, 'Agent' | 'request'>;
 
 let undiciModulePromise: Promise<UndiciRuntime> | undefined;
 
 function loadUndiciModule(): Promise<UndiciRuntime> {
   if (!undiciModulePromise) {
-    undiciModulePromise = import('undici/index.js').then(({ Agent, request }) => ({ Agent, request }));
+    // The CommonJS default is also preserved by the split ESM source runtime.
+    undiciModulePromise = import('undici/index.js').then(({ default: undici }) => undici);
   }
   return undiciModulePromise;
 }
