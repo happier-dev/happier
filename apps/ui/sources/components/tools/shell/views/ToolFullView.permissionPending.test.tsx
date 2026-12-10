@@ -235,9 +235,7 @@ describe('ToolFullView (permission pending)', () => {
         }));
     });
 
-    it('renders an error (not an approval prompt) when the session is inactive and a permission was pending', async () => {
-        const { ToolError } = await import('@/components/tools/shell/presentation/ToolError');
-
+    it('renders a canceled permission decision when the stopped Session had a pending request', async () => {
         const tool = makeToolCall({
             name: 'edit',
             state: 'running',
@@ -260,6 +258,7 @@ describe('ToolFullView (permission pending)', () => {
         );
 
         expect(screen.findAllByType('PermissionFooter' as any)).toHaveLength(0);
-        expect(screen.findAllByType(ToolError as any)).toHaveLength(1);
+        expect(screen.findHostByTestId('tool-details-permission-decision')?.props.accessibilityLabel)
+            .toBe('approvals.status.canceled');
     });
 });
