@@ -736,12 +736,10 @@ html.light .ed--teams {
   .ed--teams .tsu__khead { margin-bottom: 5px; }
   .ed--teams .tsu__status { min-height: 2lh; }
   /* Tab sheets keep the part their caption names: Governance keeps the locked Home and the changeable default; GitHub
-     keeps who can sign in and the Apps; Project setups keeps the update you review. The Sharing row, the locked-choice note (the
-     caption says it), Contact support, Directory Sync and the worktrees group return on wider screens. */
+     keeps who can sign in and the Apps. The Sharing row, the locked-choice note (the caption says it), Contact support and
+     Directory Sync return on wider screens. */
   .ed--teams #governance-p-policy-file .aui-body > .aui-group:nth-child(3), .ed--teams #governance-p-policy-file :is(.aui-note, .aui-acts),
-  .ed--teams #company-sign-in-p-github-org .aui-body > .aui-group:nth-child(4),
-  .ed--teams #reusable-p-project-sources .aui-body > .aui-group:nth-child(3), .ed--teams #reusable-p-project-sources .aui-group__d,
-  .ed--teams #reusable-p-project-sources figcaption { display: none; }
+  .ed--teams #company-sign-in-p-github-org .aui-body > .aui-group:nth-child(4) { display: none; }
 }
 
 /* R19 X3 · spotlights on phones keep their one idea beside the words. #public-links keeps the active link, expiry,

@@ -2,7 +2,7 @@
 import { mountNav, mountFooter, armReveals, armCopy, isDark, reduced, onTheme } from '../engines/lab-shim.js';
 import { createStoreData } from '../storeData.js';
 import { selectPromotedRelease } from '../releasePromotion.mjs';
-import { armPage, paintNear, EX_ICON_ATTRS } from '../engines/chapters.js'; // renders the page first, so everything below finds its elements
+import { armPage, paintNear } from '../engines/chapters.js'; // renders the page first, so everything below finds its elements
 import { createField } from '../engines/field.js';
 import { CALM, calmLevel, fieldOptions, skyOptions } from '../engines/calm.js';
 import { createStage, STYLES } from '../engines/stage.js';
@@ -735,28 +735,6 @@ function paintReals() {
   });
 }
 paintReals();
-
-// ── Everything else: a ruled grid, one dot icon per cell ────────────────────────────────────────────────────────────
-const EXTRAS = [
-  ['apps', 'Boards & custom widgets.', 'Arrange sessions, machines and live widgets on Kanban or freeform boards, customize Home and Project pages, and let agents drop custom HTML widgets.', 'boards'],
-  ['team', 'Code together.', 'Share a session with teammates, manage who can see and act, and collaborate in real time.', 'teams'],
-  ['target', 'Track goals and tasks.', 'First-class support for Codex goals and Claude’s task lists: see objectives, progress and budget at a glance.', 'sessions'],
-  ['folder', 'Folders for your sessions.', 'Group sessions into folders and subfolders with drag-and-drop, and focus on one folder at a time.', 'sessions'],
-  ['bookmark', 'Prompts, skills & templates.', 'Reusable prompts, skills, templates and registries. Define them once and use them everywhere.', 'plugins'],
-  ['search', 'Search everything.', 'Semantic memory search across your sessions: your agents search context, and you search your whole history.', 'search'],
-  ['agent', 'Agents do what you do.', 'Agents can create and manage sessions and move around your workspace, with approvals when it matters.', 'actions'],
-  ['check', 'Bulk session actions.', 'Multi-select sessions and act in bulk: archive, move to folders or mark read in one tap.', 'sessions'],
-  ['markdown', 'Clean, streamed Markdown.', 'Rich, incrementally streamed markdown in the transcript (tables, code fences, formatting that never jumps), with an optional Notion-style editor for markdown files.', 'sessions'],
-  ['palette', 'Custom color themes.', 'Build, import and share custom color themes. Clone a preset and preview live as you edit.'],
-  ['image', 'Images, inline.', 'Agents that generate images render them right in the conversation, wherever you’re reading.'],
-  ['clock', 'Scheduled sessions.', 'Run sessions on a cadence to watch pull requests, track issues or repeat any task automatically.', 'workflows'],
-  ['bell', 'Actionable notifications.', 'Smart notifications route taps to the exact session and server. Approve or answer right from the alert.', 'mobile'],
-  ['gauge', 'A public profile, if you want one.', 'Show your streaks, agent mix and merged pull requests on a public page or a README badge, each behind its own switch. Prompts, code and private repositories are never part of it.', 'profiles'],
-  ['keyboard', 'Keyboard first.', 'Switch tabs and sessions, open search or approve a request without the mouse. Every shortcut is remappable.', 'actions'],
-  ['capture', 'Show it, don’t describe it.', 'Capture a window with secrets blurred, or record the bug, and send it straight to your agent.', 'desktop'],
-];
-// A cell with a feature page links its title there; the link's hit area covers the whole cell (r6.css `.ex__go`).
-if ($('#extras')) $('#extras').innerHTML = EXTRAS.map(([ic, t, d, slug], i) => `<div class="ex" data-reveal style="--i:${i % 4}"><canvas data-dot-icon="${ic}" ${EX_ICON_ATTRS} aria-hidden="true"></canvas><div><h3>${slug && FEATURE_PAGES[slug] ? `<a class="ex__go" href="${featureHref(slug)}">${t}</a>` : t}</h3><p>${d}</p></div></div>`).join('');
 
 // ── Get the apps: every URL from apps/website/src/data/downloads.ts ─────────────────────────────────────────────────
 const DL = [

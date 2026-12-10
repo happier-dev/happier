@@ -11,5 +11,3 @@ armJourneyFigs(document.getElementById('modular'));
 export const armPage = () => mode.armPage();
 export const paintNear = () => mode.paintNear();
 export { setTrailActive, setDepth, setTool } from './home-long.js';
-// The size of a machine or tool's dot icon in a row; home.js's "Everything else" grid reads it.
-export const EX_ICON_ATTRS = 'data-size="56" data-pitch="2.3"';

@@ -323,12 +323,6 @@ canvas { display: block; }
 /* ── Chapter 5: where sessions run (the shared compute topology), then the toolbox ──────────────────────────────────── */
 .runany .ctp { margin-top: 4px; }
 
-/* "Everything else": a cell with a feature page is one link; the title carries it, the hit area is the cell. */
-.ex:has(.ex__go) { position: relative; }
-.ex__go { color: inherit; text-decoration: none; }
-.ex__go::after { content: ''; position: absolute; inset: 0; }
-.ex:has(.ex__go:hover) h3, .ex__go:focus-visible { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
-
 /* ── Chapter 5: the toolbox ─────────────────────────────────────────────────────────────────────────────────────────── */
 .shelfbox { margin-top: clamp(56px, 6vw, 96px); }
 .shelfbox .shelf { margin-inline: calc(var(--gut) * -1); }
@@ -345,21 +339,12 @@ canvas { display: block; }
 .cipher b { font-weight: 400; color: var(--fg-2); }
 .yours__step { margin-top: clamp(48px, 5vw, 80px); padding-top: clamp(32px, 3.4vw, 52px); border-top: 1px solid var(--line); scroll-margin-top: 88px; }
 .yours__step .head { margin-bottom: clamp(28px, 3vw, 44px); }
-.seal { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: hidden; background: var(--sheet); border: 1px solid var(--sheet-edge); border-radius: var(--sheet-r); }
-.seal__col { min-width: 0; padding: clamp(20px, 2.6vw, 36px); }
-.seal__col + .seal__col { border-left: 1px solid var(--line); }
-.seal__head { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
-.seal__head h3 { font-size: var(--fs-card); font-weight: 400; line-height: 1.15; letter-spacing: -0.028em; }
-.seal dl { margin: 0; }
-.seal dl div { padding: 14px 0; border-top: 1px solid var(--line); }
-.seal dt { font-size: 16px; font-weight: 500; letter-spacing: -0.012em; }
-.seal dd { margin: 3px 0 0; font-size: 14.5px; line-height: 1.45; color: var(--fg-2); text-wrap: pretty; }
 .funding { display: grid; grid-template-columns: minmax(0, 7fr) auto; gap: 24px clamp(32px, 5vw, 72px); align-items: end; margin-top: clamp(64px, 7vw, 104px); padding-top: clamp(32px, 3.4vw, 48px); border-top: 1px solid var(--line); }
 .funding__links { display: flex; flex-wrap: wrap; gap: 8px; }
 .funding .lede { margin-top: 14px; }
 
 /* ── Depth: the same page at three lengths ──────────────────────────────────────────────────────────────────────────── */
-[data-depth="skim"] .lg, [data-depth="skim"] .cds, [data-depth="skim"] .shelfbox, [data-depth="skim"] #features, [data-depth="skim"] .stop__note, [data-depth="skim"] .want, [data-depth="skim"] .stop__p, [data-depth="skim"] .stop:not(.stop--keep) .pl, [data-depth="skim"] .yours__step:not(#seal), [data-depth="skim"] .floor { display: none; }
+[data-depth="skim"] .lg, [data-depth="skim"] .cds, [data-depth="skim"] .shelfbox, [data-depth="skim"] .stop__note, [data-depth="skim"] .want, [data-depth="skim"] .stop__p, [data-depth="skim"] .stop:not(.stop--keep) .pl, [data-depth="skim"] .yours__step:not(#how), [data-depth="skim"] .floor { display: none; }
 [data-depth="skim"] .runlist { display: block; }
 [data-depth="skim"] .stop { padding-top: clamp(32px, 3vw, 44px); }
 [data-depth="skim"] .duo { display: block; }
@@ -400,8 +385,6 @@ canvas { display: block; }
   .only-wide { display: none !important; }
   .only-narrow { display: block !important; }
   .notes div { grid-template-columns: 96px minmax(0, 1fr); }
-  .seal { grid-template-columns: minmax(0, 1fr); }
-  .seal__col + .seal__col { border-left: 0; border-top: 1px solid var(--line); }
   .pl__in--side, .pl__in--pair, .pl__in--pair:not([data-has-phone]) { padding: 24px 16px; justify-content: center; }
   .dev--flow { width: min(72%, 290px); }
   .pl__in--pair[data-has-phone] #pairNarrowWin { display: none !important; }
