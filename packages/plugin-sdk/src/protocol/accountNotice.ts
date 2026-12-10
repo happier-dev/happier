@@ -7,11 +7,27 @@ import type { PluginActionResultById } from '../actions/actionTypeMap.generated.
 import type { ProtocolComposableSchema } from './protocolFacade.js';
 export type { ServiceHealthNoticeSourceV1, ServiceHealthNoticePageV1, ServiceHealthNoticeMachineV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
+type DeploymentEnvironmentGetActionResultV1 = PluginActionResultById['deployments.environments.get'];
+type DeploymentMachineOutsideWindowDiagnosticV1 = {
+    reason: 'outside_window';
+    requiredFact: 'machine_maintenance_window';
+    remedy: 'wait_for_maintenance_window';
+    timeZone: string;
+    localDate: string;
+    localTime: string;
+};
+type DeploymentMachineUnavailableResultV1 = Extract<DeploymentEnvironmentGetActionResultV1, { error: 'machine_unavailable' }>;
+type DeploymentEnvironmentGetResultV1 =
+    | Exclude<DeploymentEnvironmentGetActionResultV1, { error: 'machine_unavailable' }>
+    | (Omit<DeploymentMachineUnavailableResultV1, 'diagnostic'> & {
+        diagnostic?: DeploymentMachineUnavailableResultV1['diagnostic'] | DeploymentMachineOutsideWindowDiagnosticV1;
+    });
+
 /** The host source/page parsers remain the only identity and routing admission. */
 export const ProtocolServiceHealthNoticeSourceV1Schema: ProtocolComposableSchema<ServiceHealthNoticeSourceV1> = ServiceHealthNoticeSourceV1ProtocolSchema;
 export const ProtocolServiceHealthNoticePageV1Schema: ProtocolComposableSchema<ServiceHealthNoticePageV1> = ServiceHealthNoticePageV1ProtocolSchema;
 export const ProtocolServiceHealthNoticeMachineV1Schema: ProtocolComposableSchema<ServiceHealthNoticeMachineV1> = ServiceHealthNoticeMachineV1ProtocolSchema;
-export const ProtocolDeploymentEnvironmentGetResultV1Schema: ProtocolComposableSchema<PluginActionResultById['deployments.environments.get']> = DeploymentEnvironmentGetResultV1ProtocolSchema;
+export const ProtocolDeploymentEnvironmentGetResultV1Schema: ProtocolComposableSchema<DeploymentEnvironmentGetResultV1> = DeploymentEnvironmentGetResultV1ProtocolSchema;
 
 /** Authenticated Artifact transport facts, not notice-supplied identity. */
 export type ProtocolNoticeArtifactV1 = Readonly<{

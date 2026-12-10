@@ -123,4 +123,42 @@ describe.each([
             ok: true, environment, targetLinks: [targetLink], unexpected: true,
         }).success).toBe(false);
     });
+
+    it('projects the canonical maintenance outside_window diagnostic on machine_unavailable environment reads', () => {
+        const parsed = protocol.ProtocolDeploymentEnvironmentGetResultV1Schema.safeParse({
+            ok: false,
+            error: 'machine_unavailable',
+            role: 'target',
+            machineIds: ['machine'],
+            nextActions: ['chooseAnother'],
+            diagnostic: {
+                reason: 'outside_window',
+                requiredFact: 'machine_maintenance_window',
+                remedy: 'wait_for_maintenance_window',
+                timeZone: 'UTC',
+                localDate: '2026-12-09',
+                localTime: '23:55',
+            },
+        });
+        expect(parsed.success).toBe(true);
+        if (parsed.success && !parsed.data.ok && parsed.data.error === 'machine_unavailable') {
+            expect(parsed.data.diagnostic?.reason).toBe('outside_window');
+        }
+        expect(protocol.ProtocolDeploymentEnvironmentGetResultV1Schema.safeParse({
+            ok: false,
+            error: 'machine_unavailable',
+            role: 'target',
+            machineIds: ['machine'],
+            nextActions: ['chooseAnother'],
+            diagnostic: {
+                reason: 'outside_window',
+                requiredFact: 'machine_maintenance_window',
+                remedy: 'wait_for_maintenance_window',
+                timeZone: 'UTC',
+                localDate: '2026-12-09',
+                localTime: '23:55',
+                unexpected: true,
+            },
+        }).success).toBe(false);
+    });
 });
