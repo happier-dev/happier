@@ -52,7 +52,6 @@ describe('Hosted Workflow arming through managed preset custody', () => {
             accountId, serverIdentityId: homeId, currentAccount: true, accountEncryptionMode: 'e2ee', credentials,
         });
         const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: currentness });
         const encryption = await createEncryptionFromAuthCredentials(credentials);
         const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
         const requesterXWingPublicKey = await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(recoverySecret));
@@ -68,6 +67,9 @@ describe('Hosted Workflow arming through managed preset custody', () => {
         const requesterBinding = { binding, possessionSignature: encodeBase64(await signAccountMlDsa65(
             createAccountRecoveryRotationPossessionSigningInputV1(binding), signingSeed, getRandomBytes,
         ), 'base64url') };
+        harness.answer(serverId, '/v1/account/encryption/currentness', {
+            body: { ...currentness, signedXWingRecipient: requesterBinding, recipientEd25519Pk: binding.ed25519Pk },
+        });
         const verified = await resolveVerifiedResourceRecipientV1({
             homeId, accountId, recipientEd25519Pk: binding.ed25519Pk, signedXWingRecipient: requesterBinding,
         });
@@ -150,7 +152,7 @@ describe('Hosted Workflow arming through managed preset custody', () => {
                     },
                 },
                 authoring: {
-                    requesterBinding, requesterXWingPublicKey, nowMs: 1000, expiresAtMs: 2000, resources: [],
+                    nowMs: 1000, expiresAtMs: 2000, resources: [],
                 },
             };
             await expect(custody.prepareHostedWorkflowAutomationArmV1({ ...input,

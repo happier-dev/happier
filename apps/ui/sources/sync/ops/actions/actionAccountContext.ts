@@ -60,6 +60,7 @@ import { publishArtifactDeletion } from './artifactDeletionPublication';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { ScheduledMediaWorkerRecipientSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { recoverBrowserApprovalClaim, retainBrowserApprovalClaim, type BrowserApprovalClaim } from './browserApprovalClaim';
+import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { prepareScopedAutomationArmingGrant, type ScopedAutomationArmingGrantInput } from './actionAccountAutomationArming';
 
 function artifactContentUnavailable(): Error & Readonly<{ code: 'content_unavailable' }> {
@@ -1017,7 +1018,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     prepareScopedAutomationArmingGrant({
                         homeId: serverIdentityId, accountId, credentials,
                         isCurrent: () => accountLifetime.isCurrent() && ownedSignal?.aborted !== true,
-                    }, input)),
+                    }, input, () => readAccountResourceSealRecipient({
+                        request, homeId: serverIdentityId, accountId, signal: ownedSignal, assertCurrent,
+                        readLocalXWingPublicKey: async () => (await resolveAccountEncryption(ownedSignal)).encryption?.readOwnAccountXWingPublicKey(),
+                    }))),
             readLaunchProfileSnapshot,
             readLaunchProfiles: async (rawProfiles: unknown) => {
                 return (await readLaunchProfileSnapshot(rawProfiles)).entries

@@ -1,24 +1,41 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import {
     attestTeamControllerArmingKeyV1, verifyRestrictedArmingDelegationV1,
     type TeamControllerArmingScopeV1,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 
-import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { signScopedAutomationArmingDelegation } from './actionAccountAutomationArming';
 
 const entropy = vi.hoisted(() => vi.fn((length: number) => new Uint8Array(length).fill(91)));
 vi.mock('@/platform/cryptoRandom', () => ({ getRandomBytes: entropy }));
+
+const harness = createHomeGovernanceHarness();
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+installHomeGovernanceBoundaries(harness);
+
+const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+
+afterEach(async () => {
+    standardCleanup();
+    await harness.reset();
+});
 
 const homeId = 'srv_arm-test';
 const accountId = 'author';
 const recoverySecret = new Uint8Array(32).fill(23);
 const randomBytes = (length: number) => new Uint8Array(length).fill(41);
 
-async function fixture() {
+async function enrolledBinding(accountId: string, recoverySecret: Uint8Array) {
     const ed25519Pk = encodeBase64(deriveEd25519KeyPair(recoverySecret).publicKey, 'base64url');
     const facts = { homeId, accountId, ed25519Pk, predecessorInstallations: [] };
     let requesterBinding: AccountPqEnrollmentV1 | undefined;
@@ -32,6 +49,11 @@ async function fixture() {
         },
     });
     if (!requesterBinding) throw new Error('Expected the Account enrollment fixture to produce a signed binding');
+    return requesterBinding;
+}
+
+async function fixture() {
+    const requesterBinding = await enrolledBinding(accountId, recoverySecret);
     const authority = { homeId, accountId, isCurrent: () => true,
         credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(recoverySecret, 'base64url') } };
     const expectedScope = {
@@ -75,5 +97,57 @@ describe('scoped Account Automation arming signer', () => {
         expect(delegation).toMatchObject(admitted.scope);
         await expect(verifyRestrictedArmingDelegationV1({ delegation,
             accountMlDsa65Pk: expected.requesterBinding.binding.mlDsa65Pk })).resolves.toBe(true);
+    });
+});
+
+async function capturedArm() {
+    const { authority, expected } = await fixture();
+    const { requesterBinding } = expected;
+    const verified = projectVerifiedOtherResourceRecipientV1(requesterBinding.binding);
+    const serverUrl = 'https://scoped-arm.example';
+    const credentials = authority.credentials;
+    const serverId = await harness.addHome({ name: 'Arming Home', serverUrl, accountId, serverIdentityId: homeId,
+        currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+    const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
+    if (!currentness.contentKeyFingerprint) throw new Error('Expected the Account content fingerprint');
+    let proof: AccountPqEnrollmentV1 | undefined = requesterBinding;
+    harness.answer(serverId, '/v1/account/encryption/currentness', { select: () => ({ body: { ...currentness,
+        signedXWingRecipient: proof, recipientEd25519Pk: proof?.binding.ed25519Pk } }) });
+    const account = await captureLazyActionAccountContext(serverId);
+    const authoring = {
+        nowMs: expected.nowMs, expiresAtMs: expected.expiresAtMs, resources: [],
+        material: {
+            v: 1 as const, scope: expected.scope,
+            definition: { workspace: { directory: '/test' }, executionTarget: { kind: 'session' as const },
+                inlineDefinition: { version: 1 as const, blocks: [{ kind: 'wait' as const, id: 'wait',
+                    document: { text: 'Wait', references: [], attachments: [] } }] } },
+            launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+            runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: { mode: 'e2ee' as const,
+                version: currentness.version, contentKeyFingerprint: currentness.contentKeyFingerprint },
+                ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(verified.publicKey),
+                    bindingFingerprint: verified.bindingFingerprint } },
+        },
+    };
+    return { account, authoring, credentials, requesterBinding, serverUrl,
+        publishProof: (binding: AccountPqEnrollmentV1 | undefined) => { proof = binding; } };
+}
+
+describe('scoped Account Automation arm preparation', () => {
+    it('uses the captured Account proof and refuses a Home-selected key in its place', async () => {
+        const { account, authoring, requesterBinding, publishProof } = await capturedArm();
+        const input = {
+            ...authoring, kind: 'hosted-workflow' as const,
+            material: { ...authoring.material, scopedPreset: { homeId, id: authoring.material.scope.presetId,
+                revision: 3, setupRevision: 1, copyDataKey: encodeBase64(randomBytes(32)),
+                content: { v: 1 as const, name: 'Hosted job preset', setup: { scripts: [] } } } },
+        };
+        try {
+            const grant = await account.prepareAutomationArmingGrant(input);
+            expect(grant?.armingDelegation?.delegate).toMatchObject({ kind: 'home' });
+            await expect(verifyRestrictedArmingDelegationV1({ delegation: grant?.armingDelegation,
+                accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk })).resolves.toBe(true);
+            publishProof(await enrolledBinding(accountId, new Uint8Array(32).fill(54)));
+            await expect(account.prepareAutomationArmingGrant(input)).resolves.toBeNull();
+        } finally { account.dispose(); }
     });
 });

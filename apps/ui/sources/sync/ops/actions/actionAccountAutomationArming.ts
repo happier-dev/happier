@@ -20,15 +20,18 @@ import {
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+
+import type { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import { isLegacyAuthCredentials, readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 
-type PrivateSigner = 'randomBytes' | 'signDelegation';
+type AccountCustodyFacts = 'randomBytes' | 'signDelegation' | 'requesterBinding' | 'requesterXWingPublicKey';
 
 export type ScopedAutomationArmingGrantInput =
-    | Omit<Extract<PrepareAutomationArmingGrantV1Input, { kind: 'personal-device' | 'team-device' }>, PrivateSigner>
-    | Omit<Extract<PrepareAutomationArmingGrantV1Input, { kind: 'hosted-workflow' }>, PrivateSigner>;
+    | Omit<Extract<PrepareAutomationArmingGrantV1Input, { kind: 'personal-device' | 'team-device' }>, AccountCustodyFacts>
+    | Omit<Extract<PrepareAutomationArmingGrantV1Input, { kind: 'hosted-workflow' }>, AccountCustodyFacts>;
 
 type AccountArmingAuthority = Readonly<{
     homeId: string | undefined;
@@ -36,6 +39,13 @@ type AccountArmingAuthority = Readonly<{
     credentials: AuthCredentials;
     isCurrent: () => boolean;
 }>;
+
+function readArmingAuthority(authority: AccountArmingAuthority) {
+    const { credentials, homeId, accountId } = authority;
+    if (!homeId || !authority.isCurrent() || readCredentialAuthorityKind(credentials.token) !== 'account'
+        || !isLegacyAuthCredentials(credentials) || readAccountE2eeCustody(credentials) !== 'active') return null;
+    return { credentials, homeId, accountId };
+}
 
 type ExpectedArmingScope = Readonly<{
     scope: ArmedWorkflowRunMaterialScopeV1;
@@ -53,9 +63,9 @@ export async function signScopedAutomationArmingDelegation(
     requested: RestrictedArmingDelegationScopeV1,
     proof?: TeamControllerArmingKeyProof,
 ): Promise<RestrictedArmingDelegationV1 | null> {
-    const { credentials, homeId, accountId } = authority;
-    if (!homeId || !authority.isCurrent() || readCredentialAuthorityKind(credentials.token) !== 'account'
-        || !isLegacyAuthCredentials(credentials) || readAccountE2eeCustody(credentials) !== 'active') return null;
+    const admitted = readArmingAuthority(authority);
+    if (!admitted) return null;
+    const { credentials, homeId, accountId } = admitted;
 
     const parsed = RestrictedArmingDelegationScopeV1Schema.safeParse(requested);
     if (!parsed.success) return null;
@@ -98,23 +108,33 @@ export async function signScopedAutomationArmingDelegation(
 export async function prepareScopedAutomationArmingGrant(
     authority: AccountArmingAuthority,
     input: ScopedAutomationArmingGrantInput,
+    readOwnRecipient: () => ReturnType<typeof readAccountResourceSealRecipient>,
 ): Promise<AutomationArmingGrantV1 | null> {
+    const admitted = readArmingAuthority(authority);
     const material = ArmedWorkflowRunMaterialV1Schema.safeParse(input.material);
-    if (!authority.isCurrent() || !material.success || material.data.scope.homeId !== authority.homeId
-        || material.data.scope.accountId !== authority.accountId) return null;
+    if (!admitted || !material.success || material.data.scope.homeId !== admitted.homeId
+        || material.data.scope.accountId !== admitted.accountId) return null;
     const resources: RestrictedArmingDelegationScopeV1['resources'] = [];
     for (const resource of input.resources) {
         const parsed = AutomationArmingResourceV1Schema.safeParse(resource);
         if (!parsed.success) return null;
         resources.push(parsed.data);
     }
+    const own = await readOwnRecipient().catch(error => {
+        if (error instanceof AccountRecipientKeyUnavailableError) return null;
+        throw error;
+    });
+    if (!own || !authority.isCurrent()) return null;
+
+    const requesterBinding = own.signedXWingRecipient;
     const installation = input.kind === 'hosted-workflow' ? undefined : { ...input.installation };
     const expected = { scope: material.data.scope, resources, installation, expiresAtMs: input.expiresAtMs,
-        nowMs: input.nowMs, requesterBinding: input.requesterBinding };
+        nowMs: input.nowMs, requesterBinding };
     const signDelegation = (scope: RestrictedArmingDelegationScopeV1, proof?: TeamControllerArmingKeyProof) =>
         signScopedAutomationArmingDelegation(authority, expected, scope, proof);
     const prepared = await prepareAutomationArmingGrantV1({
-        ...input, material: material.data, resources, randomBytes: getRandomBytes, signDelegation,
+        ...input, material: material.data, resources, requesterBinding, requesterXWingPublicKey: own.recipient.publicKey,
+        randomBytes: getRandomBytes, signDelegation,
     });
     return authority.isCurrent() ? prepared : null;
 }
