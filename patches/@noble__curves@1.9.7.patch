@@ -1,0 +1,24 @@
+diff --git a/abstract/curve.d.ts b/abstract/curve.d.ts
+--- a/abstract/curve.d.ts
++++ b/abstract/curve.d.ts
+@@ -58,7 +58,7 @@
+     fromHex(hex: Uint8Array | string): P;
+ }
+ /** Returns Fp type from Point (P_F<P> == P.F) */
+-export type P_F<P extends CurvePoint<any, P>> = P extends CurvePoint<infer F, P> ? F : never;
++export type P_F<P extends CurvePoint<any, P>> = P extends CurvePoint<infer F, infer _Point> ? F : never;
+ /** Returns Fp type from PointCons (PC_F<PC> == PC.P.F) */
+ export type PC_F<PC extends CurvePointCons<CurvePoint<any, any>>> = PC['Fp']['ZERO'];
+ /** Returns Point type from PointCons (PC_P<PC> == PC.P) */
+diff --git a/esm/abstract/curve.d.ts b/esm/abstract/curve.d.ts
+--- a/esm/abstract/curve.d.ts
++++ b/esm/abstract/curve.d.ts
+@@ -58,7 +58,7 @@
+     fromHex(hex: Uint8Array | string): P;
+ }
+ /** Returns Fp type from Point (P_F<P> == P.F) */
+-export type P_F<P extends CurvePoint<any, P>> = P extends CurvePoint<infer F, P> ? F : never;
++export type P_F<P extends CurvePoint<any, P>> = P extends CurvePoint<infer F, infer _Point> ? F : never;
+ /** Returns Fp type from PointCons (PC_F<PC> == PC.P.F) */
+ export type PC_F<PC extends CurvePointCons<CurvePoint<any, any>>> = PC['Fp']['ZERO'];
+ /** Returns Point type from PointCons (PC_P<PC> == PC.P) */

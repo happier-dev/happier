@@ -253,6 +253,7 @@ patchedDependencies:
   '@expo/metro-config@58.0.26': 1630a934eba6cdb5abc845cf67039b23d2557d262e1d29446daa661f61e40365
   '@legendapp/list@3.3.3': b716d8741711299b4e659ee34899a274161e9ed5aff69a2f373e02525ef60eae
   '@more-tech/react-native-libsodium@1.5.6': 3049d2f313754b32665ca438e2a020d3e5ce8590edf7455f28315e8dee0841f1
+  '@noble/curves@1.9.7': 3e9678fdca0a3dae2e9dbeb569fd5543390ade094c719a85a56736acedd70c63
   '@pierre/diffs@1.5.2': 80a5a670f2167aa6c7c8e8545ea2e1709f12b7d02eac31f62b1829ac1847b4e2
   '@prisma/client@7.10.1': 3a0a9cc3102350e166008c5c3f5650142da7e31f4c42e787c3dfbb9673918157
   '@react-navigation/core@7.25.1': 71a4729e813c532f803d10de2ce44b97574c6bc1b94e85ce03aebb877c1ab70c
@@ -5035,7 +5036,7 @@ importers:
     dependencies:
       '@noble/curves':
         specifier: ^1.9.0
-        version: 1.9.7
+        version: 1.9.7(patch_hash=3e9678fdca0a3dae2e9dbeb569fd5543390ade094c719a85a56736acedd70c63)
       '@stablelib/base64':
         specifier: ^2.0.1
         version: 2.0.1
@@ -5063,7 +5064,7 @@ importers:
     dependencies:
       '@noble/curves':
         specifier: ^1.9.0
-        version: 1.9.7
+        version: 1.9.7(patch_hash=3e9678fdca0a3dae2e9dbeb569fd5543390ade094c719a85a56736acedd70c63)
       '@noble/hashes':
         specifier: 2.5.0
         version: 2.5.0
@@ -5145,7 +5146,7 @@ importers:
     dependencies:
       '@noble/curves':
         specifier: ^1.9.0
-        version: 1.9.7
+        version: 1.9.7(patch_hash=3e9678fdca0a3dae2e9dbeb569fd5543390ade094c719a85a56736acedd70c63)
       '@noble/hashes':
         specifier: 2.5.0
         version: 2.5.0
@@ -22749,7 +22750,7 @@ snapshots:
 
   '@noble/ciphers@2.4.0': {}
 
-  '@noble/curves@1.9.7':
+  '@noble/curves@1.9.7(patch_hash=3e9678fdca0a3dae2e9dbeb569fd5543390ade094c719a85a56736acedd70c63)':
     dependencies:
       '@noble/hashes': 1.8.0
 
