@@ -42,35 +42,21 @@ const machineContributionRegistryProjectionDescribeMock = vi.fn<MachineContribut
   async () => ({ supported: false, reason: 'not-supported' }),
 );
 
-const state: any = {
-  settings: {
-    backendEnabledByTargetKey: {
-      [buildBackendTargetKeyV2({ kind: 'backend', backendId: 'gemini' })]: false,
-      [buildBackendTargetKeyV2({ kind: 'backend', backendId: 'team-review', configuredBackendId: 'team-review' })]: false,
-    },
-    acpCatalogSettingsV1: {
-      v: 2,
-      backends: [{
-        id: 'team-review',
-        name: 'team-review',
-        title: 'Team review',
-        description: 'Custom team review backend',
-        launch: { kind: 'command' as const, command: 'kiro-cli', args: ['acp'] },
-        env: {},
-        transportProfile: 'kiro',
-        capabilities: {
-          supportsLoadSession: false,
-          supportsModes: 'unknown',
-          supportsModels: 'unknown',
-          supportsConfigOptions: 'unknown',
-          promptImageSupport: 'unknown',
-        },
-        createdAt: 1,
-        updatedAt: 1,
-      }],
-    },
-  },
+const defaultBackendEnablement = {
+  [buildBackendTargetKeyV2({ kind: 'backend', backendId: 'gemini' })]: false,
+  [buildBackendTargetKeyV2({ kind: 'backend', backendId: 'team-review', configuredBackendId: 'team-review' })]: false,
 };
+
+let catalogAccountSequence = 0;
+let catalogAccountId: string;
+const catalogSettingsScope = () => ({ serverId: catalogHomeId, accountId: catalogAccountId });
+
+async function serveBackendEnablement(backendEnabledByTargetKey: Readonly<Record<string, boolean>>) {
+  const { sync } = await import('@/sync/sync');
+  const version = 2;
+  accountHomes.replaceAccountSettings('catalog', { settings: { backendEnabledByTargetKey }, version });
+  await sync.refreshAccountSettingsFromServer(version, catalogSettingsScope());
+}
 
 type ProvidersFeatureSnapshotMode = 'enabled' | 'disabled' | 'missing' | 'malformed' | 'unknown';
 
@@ -180,8 +166,9 @@ const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/back
 
 describe('agent catalog voice tools', () => {
   beforeEach(async () => {
+    catalogAccountId = `voice-catalog-account-${++catalogAccountSequence}`;
     featureResponse = null;
-    accountHomes = await serveAccountHomes({ homes: [{ key: 'catalog', serverUrl: 'https://voice-test.invalid', accountId: 'account-a', currentAccount: true, settings: state.settings }],
+    accountHomes = await serveAccountHomes({ homes: [{ key: 'catalog', serverUrl: 'https://voice-test.invalid', accountId: catalogAccountId, currentAccount: true, settings: { backendEnabledByTargetKey: defaultBackendEnablement } }],
       route: request => {
         if (request.path.startsWith('/v1/features') && featureResponse) return featureResponse();
         if (request.path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return Response.json(ProviderConnectionsRowReadResponseV1Schema.parse({
@@ -189,20 +176,19 @@ describe('agent catalog voice tools', () => {
             catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 }),
         }));
         if (request.path === '/v1/machines/read-batch' && request.method === 'POST') return createMachineReadBatchResponseFixture(request.body,
-          id => createPlainMachineRowFixture({ id, accountId: 'account-a' }));
+          id => createPlainMachineRowFixture({ id, accountId: catalogAccountId }));
         const machine = /^\/v1\/machines\/([^/]+)$/.exec(request.path);
-        if (machine) return Response.json({ machine: createPlainMachineRowFixture({ id: decodeURIComponent(machine[1]), accountId: 'account-a' }) });
+        if (machine) return Response.json({ machine: createPlainMachineRowFixture({ id: decodeURIComponent(machine[1]), accountId: catalogAccountId }) });
         return undefined;
       } });
     catalogHomeId = accountHomes.homes.catalog.id;
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-    const { storage } = await import('@/sync/domains/state/storage');
-    state.settings = storage.getState().settings;
+    const { sync } = await import('@/sync/sync');
+    await sync.refreshAccountSettingsFromServer(1, catalogSettingsScope());
     resetAcpCatalogSnapshotsForTests();
-    state.settingsScope = { serverId: catalogHomeId, accountId: 'account-a' };
     resetProviderCatalogSnapshotsForTests();
-    applyAcpCatalogSnapshot(state.settingsScope, { status: 'ready', revision: 1, record: { v: 1, definitions: [AcpBackendDefinitionV1Schema.parse({
+    applyAcpCatalogSnapshot(catalogSettingsScope(), { status: 'ready', revision: 1, record: { v: 1, definitions: [AcpBackendDefinitionV1Schema.parse({
       id: 'team-review', name: 'team-review', title: 'Team review', description: 'Custom team review backend', launch: { kind: 'command' as const, command: 'kiro-cli', args: ['acp'] },
        createdAt: 1, updatedAt: 1,
     })] } }, true);
@@ -215,31 +201,6 @@ describe('agent catalog voice tools', () => {
     }));
     machineContributionRegistryProjectionDescribeMock.mockReset();
     machineContributionRegistryProjectionDescribeMock.mockResolvedValue({ supported: false, reason: 'not-supported' });
-    state.settings.backendEnabledByTargetKey = {
-      [buildBackendTargetKeyV2({ kind: 'backend', backendId: 'gemini' })]: false,
-      [buildBackendTargetKeyV2({ kind: 'backend', backendId: 'team-review', configuredBackendId: 'team-review' })]: false,
-    };
-    state.settings.acpCatalogSettingsV1 = {
-      v: 2,
-      backends: [{
-        id: 'team-review',
-        name: 'team-review',
-        title: 'Team review',
-        description: 'Custom team review backend',
-        launch: { kind: 'command' as const, command: 'kiro-cli', args: ['acp'] },
-        env: {},
-        transportProfile: 'kiro',
-        capabilities: {
-          supportsLoadSession: false,
-          supportsModes: 'unknown',
-          supportsModels: 'unknown',
-          supportsConfigOptions: 'unknown',
-          promptImageSupport: 'unknown',
-        },
-        createdAt: 1,
-        updatedAt: 1,
-      }],
-    };
     resetDynamicModelProbeCacheForTests();
   });
 
@@ -255,7 +216,7 @@ describe('agent catalog voice tools', () => {
       id: `team-${i}`, name: `team-${i}`, title: `Team ${i}`,
       launch: { kind: 'command', command: 'kiro-cli', args: ['acp'] }, createdAt: 1, updatedAt: 1,
     }));
-    applyAcpCatalogSnapshot(state.settingsScope, { status: 'ready', revision: 2, record: { v: 1, definitions } }, true);
+    applyAcpCatalogSnapshot(catalogSettingsScope(), { status: 'ready', revision: 2, record: { v: 1, definitions } }, true);
     const { listAgentBackendsForVoiceTool, listAgentModelsForVoiceTool } = await import('./agentCatalogList');
     const backends = await listAgentBackendsForVoiceTool({ includeDisabled: true });
     expect(backends.items.length).toBeGreaterThanOrEqual(202);
@@ -271,18 +232,17 @@ describe('agent catalog voice tools', () => {
 
   it('uses opened ACP destination rows for Agent Actions and refuses unavailable facts instead of listing an empty catalog', async () => {
     const { listAgentBackendsForVoiceTool } = await import('./agentCatalogList');
-    delete state.settings.acpCatalogSettingsV1;
     expect(await listAgentBackendsForVoiceTool({ includeDisabled: true })).toMatchObject({ items: expect.arrayContaining([
       expect.objectContaining({ backendId: 'team-review', label: 'Team review' }),
     ]) });
-    applyAcpCatalogSnapshot(state.settingsScope, { status: 'unavailable', reason: 'invalid-stored-content' }, true);
+    applyAcpCatalogSnapshot(catalogSettingsScope(), { status: 'unavailable', reason: 'invalid-stored-content' }, true);
     await expect(listAgentBackendsForVoiceTool({ includeDisabled: true })).rejects.toMatchObject({ code: 'acp_catalog_unavailable' });
   });
 
   it('does not publish a remembered Agent as an automatic Machine default without ready inventory', async () => {
     const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
     const target = { kind: 'agent', identity: { pluginId: 'happier.agent.grok', localId: 'grok' } } as const;
-    rememberLastUsedBackendSelection(state.settingsScope, { lastUsedBackendTarget: target, lastUsedAgent: 'grok' });
+    rememberLastUsedBackendSelection(catalogSettingsScope(), { lastUsedBackendTarget: target, lastUsedAgent: 'grok' });
     const { listAgentBackendsForVoiceTool } = await import('./agentCatalogList');
     const result = await listAgentBackendsForVoiceTool({ machineId: 'm1', serverId: catalogHomeId });
     expect(result).not.toHaveProperty('defaultTargetKey');
@@ -291,7 +251,7 @@ describe('agent catalog voice tools', () => {
   it('publishes remembered native preference without asserting Machine readiness', async () => {
     const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
     const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
-    rememberLastUsedBackendSelection(state.settingsScope, { lastUsedBackendTarget: target, lastUsedAgent: 'codex' });
+    rememberLastUsedBackendSelection(catalogSettingsScope(), { lastUsedBackendTarget: target, lastUsedAgent: 'codex' });
     const { listAgentBackendsForVoiceTool } = await import('./agentCatalogList');
     const result = await listAgentBackendsForVoiceTool({});
     expect(result.defaultTargetKey).toBe(buildBackendTargetKeyV2(target));
@@ -424,10 +384,10 @@ describe('agent catalog voice tools', () => {
   });
 
   it('uses daemon merged projection titles for discovered/plugin backend labels when machineId is provided', async () => {
-    state.settings.backendEnabledByTargetKey = {
-      ...state.settings.backendEnabledByTargetKey,
+    await serveBackendEnablement({
+      ...defaultBackendEnablement,
       'agent:acme.review/review-bot': true,
-    };
+    });
 
     machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
       supported: true,
@@ -458,10 +418,10 @@ describe('agent catalog voice tools', () => {
   });
 
   it('returns a coherent plugin backend item and model-list roundtrip when a runtime carrier is projected', async () => {
-    state.settings.backendEnabledByTargetKey = {
-      ...state.settings.backendEnabledByTargetKey,
+    await serveBackendEnablement({
+      ...defaultBackendEnablement,
       'agent:acme.review/review-bot': true,
-    };
+    });
 
     machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
       supported: true,
@@ -537,10 +497,10 @@ describe('agent catalog voice tools', () => {
   });
 
   it('lists models for an externally installed Agent that has no bundled carrier', async () => {
-    state.settings.backendEnabledByTargetKey = {
-      ...state.settings.backendEnabledByTargetKey,
+    await serveBackendEnablement({
+      ...defaultBackendEnablement,
       'agent:acme.review/agents/reviewer': true,
-    };
+    });
 
     machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
       supported: true,
@@ -730,13 +690,13 @@ describe('agent catalog voice tools', () => {
 
   it('prioritizes enabled plugin backends ahead of disabled built-ins when limiting discovery results', async () => {
     const { listExecutableAgentUniverseIds } = await import('@/agents/catalog/agentUniverse');
-    state.settings.backendEnabledByTargetKey = {
+    await serveBackendEnablement({
       ...Object.fromEntries(listExecutableAgentUniverseIds().map(agentId => [
         resolveBackendTargetKeyV2({ kind: 'backend', backendId: agentId }), false,
       ])),
       [resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'team-review', configuredBackendId: 'team-review' })]: false,
       'agent:acme.review/review-bot': true,
-    };
+    });
 
     machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
       supported: true,
@@ -944,9 +904,9 @@ describe('agent catalog voice tools', () => {
       },
     };
     // Malformed wire data is deliberately supplied at the external Socket ACK boundary.
-    const malformed = { supported: true, response: { ok: false,
-      errorCode: 'agent_unavailable', errorMessage: 'agent_unavailable',
-    } } as unknown as Awaited<ReturnType<typeof machineCapabilitiesInvokeFn>>;
+    const malformed = {
+      supported: true, response: { ok: false, error: null },
+    } as unknown as Awaited<ReturnType<typeof machineCapabilitiesInvokeFn>>;
     machineCapabilitiesInvoke.mockResolvedValue(shape === 'non-ok' ? refusal : malformed);
 
     const { listAgentModelsForVoiceTool } = await import('./agentCatalogList');
