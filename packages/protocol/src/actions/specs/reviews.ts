@@ -303,8 +303,8 @@ function createReviewActionSpecs(): readonly [
       return machine.success ? { target: { kind: 'machine', machineId: machine.data.machineId }, serverId: machine.data.serverId } : null;
     },
     projectObservationInput: redactObservationInputPaths('document'),
-    title: 'Import saved review', description: 'Add a saved native review result to Review history.',
-    safety: 'safe', sideEffectClass: 'external', placements: [],
+    title: 'Import saved review', description: 'Add a saved review result to your review history.',
+    safety: 'safe', sideEffectClass: 'external', placements: ['command_palette'],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: false },
     bindings: { mcpToolName: 'review_import' },
     cli: { acceptsServerId: true, commands: [{ path: ['review', 'import'], visibility: 'canonical' }] },

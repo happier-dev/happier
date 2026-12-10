@@ -268,7 +268,8 @@ function ReviewsCollectionPage({ view, failure, homeNotice, children, startRevie
     // Wide, Start a review is the named primary and the rarer import waits in the page's ⋯.
     const importSaved = add?.importSaved;
     const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] | null => importSaved ? [{ id: 'import',
-        title: t('reviewWalkthrough.collection.importSavedReview'), testID: 'reviews:import', onSelect: importSaved }] : null,
+        title: t('reviewWalkthrough.collection.importSavedReview'), testID: 'reviews:import',
+        subtitle: t('reviewWalkthrough.collection.importSavedReviewPurpose'), onSelect: importSaved }] : null,
     [importSaved]);
     return <ItemList pageColumn="wide"><CoreCollectionScope renderPageScroller={passThrough}>
         <PageContentColumn>

@@ -128,6 +128,23 @@ describe('ActionInputFields', () => {
         expect(findTestInstanceByTypeContainingText(screen.tree, 'Text', 'workflows.start.choicesFailed')).toBeFalsy();
     });
 
+    it('does not also flag a field that is waiting on another as missing', async () => {
+        const machine = effectiveField({ path: 'machineId', title: 'Machine', widget: 'select', required: true,
+            optionsSourceId: 'sessions.spawn.machines.available' });
+        const profile = effectiveField({ path: 'profileId', title: 'Browser profile', widget: 'select', required: true,
+            optionsSourceId: 'browser.profiles.available' });
+        const resolveFieldOptions = Object.assign(() => [], {
+            state: (field: { optionsSourceId?: string }) => field.optionsSourceId === 'browser.profiles.available'
+                ? { status: 'failed' as const, options: [], errorCode: 'missing_option_dependency', requiredDraftPath: 'machineId' }
+                : { status: 'ready' as const, options: [] },
+            retry: vi.fn(),
+        });
+        const screen = await renderScreen(<ActionInputFields fields={[machine, profile]} input={{}} editable
+            resolveFieldOptions={resolveFieldOptions} resolveFieldIssue={() => 'Fill this in to continue.'} onPatch={vi.fn()} />);
+        // Only the Machine, which has something to fill in, says so; the profile already says what to choose first.
+        expect(screen.getTextContent().split('Fill this in to continue.')).toHaveLength(2);
+    });
+
     // A machine flow's form before its account is connected (lab machine-pick-1204 o-2none): every field, text or number,
     // is the same closed box saying when it opens, with nothing to type into yet.
     it('holds text and number fields closed with the host\'s waiting reading', async () => {

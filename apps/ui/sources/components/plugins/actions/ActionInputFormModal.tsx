@@ -100,6 +100,10 @@ export type ReadSubmittedActionOption = (fieldPath: string) => Readonly<{ value:
 
 export type ValidateActionInput = (input: Readonly<Record<string, unknown>>) => ActionInputIssue | undefined;
 
+function isMachineField(field: Readonly<{ inputType?: object }>): boolean {
+    return field.inputType !== undefined && 'hostType' in field.inputType && field.inputType.hostType === 'machine';
+}
+
 /** A field the Action's schema refuses is said in the form's own words: missing or not acceptable. */
 function resolveSchemaIssueCopy(path: string, input: Readonly<Record<string, unknown>>): string {
     const value = path === '' ? undefined : readInputPath(input, path);
@@ -148,7 +152,7 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     const fields = props.form.getFields();
     // A required account choice with no account cannot succeed: connect one before filling the form.
     const missingAccountField = fields.find((field) => field.resolvedEmptyConnectedAccountOptions === true && field.required === true);
-    const shownFields = missingAccountField ? NO_FIELDS : fields;
+    const requestedFields = missingAccountField ? NO_FIELDS : fields;
     const issue = missingAccountField ? undefined : props.validateInput?.(input);
     // Authored copy is said as it comes; a schema refusal waits until the person asks to send.
     const validationMessage = issue?.message
@@ -157,9 +161,13 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     const holdsPrimary = issue !== undefined && (issue.message !== undefined || issue.path === undefined);
     const fieldOptions = useInputFieldOptions({
         ...props.pickerContext,
-        requests: shownFields.map((field) => ({ field, actionId: props.actionId, draftInput: input })),
-        enabled: shownFields.some((field) => field.inputType !== undefined || field.optionsSourceId !== undefined),
+        requests: requestedFields.map((field) => ({ field, actionId: props.actionId, draftInput: input })),
+        enabled: requestedFields.some((field) => field.inputType !== undefined || field.optionsSourceId !== undefined),
     });
+    // A required Machine choice with no Machine to choose cannot succeed either: add one before filling the form.
+    const missingMachineField = requestedFields.find(field => field.required === true && isMachineField(field)
+        && fieldOptions.resolveOptions.state?.(field)?.status === 'ready' && fieldOptions.resolveOptions(field).length === 0);
+    const shownFields = missingMachineField ? NO_FIELDS : requestedFields;
     const isSubmitting = props.form.isSubmitting();
     const pending = resolveHappierFormPending({ busy: isSubmitting });
     const title = props.heading?.title ?? props.form.presentation.inputHints.title ?? props.form.presentation.title;
@@ -188,14 +196,9 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
         props.onClose();
     }, [props.form, props.onClose]);
 
-    // A Machine choice with nothing to choose leads to adding one, through the entry every Machine list uses.
+    // The entry every Machine list uses; the form closes first so the person lands on it, not under the sheet.
     const addMachine = useAddMachineAction(useRouter());
-    const resolveMachineEmptyAction = React.useCallback((field: Readonly<{ inputType?: object }>) => (
-        field.inputType && 'hostType' in field.inputType && field.inputType.hostType === 'machine'
-            ? { label: addMachine.label, testID: 'plugin-contributed-action-form-add-machine',
-                onPress: () => { close(); addMachine.onPress(); } }
-            : undefined
-    ), [addMachine, close]);
+    const addMachineAndClose = React.useCallback(() => { close(); addMachine.onPress(); }, [addMachine, close]);
 
     const pickerFields = {
         fields: shownFields,
@@ -206,7 +209,7 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
         resolveFieldIssue: (field: (typeof fields)[number]) => field.path === fieldIssuePath ? validationMessage
             : submitAsked && isMissingRequiredValue(field, input) ? t('pluginRuntime.requiredFieldMissing') : undefined,
         resolveChoiceAction: createFolderChoice,
-        resolveOptionsEmptyAction: resolveMachineEmptyAction,
+        reserveFieldIssue: true,
         onPatch,
     };
 
@@ -290,7 +293,15 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                     onPress={repairConnectedAccounts}
                 />
             ) : null}
-            {!missingAccountField && offersConnectedAccounts ? (
+            {missingMachineField ? (
+                <RoundButton
+                    testID="plugin-contributed-action-form-add-machine"
+                    accessibilityLabel={addMachine.label}
+                    title={addMachine.label}
+                    onPress={addMachineAndClose}
+                />
+            ) : null}
+            {!missingAccountField && !missingMachineField && offersConnectedAccounts ? (
                 <RoundButton
                     testID="plugin-contributed-action-form-repair-connected-accounts"
                     accessibilityLabel={t('connectedServices.title')}
@@ -299,7 +310,7 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                     onPress={repairConnectedAccounts}
                 />
             ) : null}
-            {missingAccountField ? null : (
+            {missingAccountField || missingMachineField ? null : (
                 <RoundButton
                     testID="plugin-contributed-action-form-submit"
                     accessibilityLabel={submitLabel}
@@ -310,7 +321,7 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                 />
             )}
         </ModalCardFooterActions>
-    ), [close, holdsPrimary, missingAccountField, offersConnectedAccounts, pending, repairConnectedAccounts, submit, submitLabel]);
+    ), [addMachine.label, addMachineAndClose, close, holdsPrimary, missingAccountField, missingMachineField, offersConnectedAccounts, pending, repairConnectedAccounts, submit, submitLabel]);
 
     const chrome = React.useMemo(() => ({
         ...createAnchoredSheetChrome({ title, subtitle: description ?? undefined, anchor: props.anchor }),
@@ -325,6 +336,16 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                     <HappierValidationMessage
                         testID="plugin-contributed-action-form-connected-accounts-empty"
                         message={t('connectedServicesSetup.accountNeededFirst', { account: missingAccountField.title })}
+                        theme={pluginUiTheme}
+                        accessibilityLiveRegion="polite"
+                    />
+                </View>
+            ) : null}
+            {missingMachineField ? (
+                <View style={styles.notice}>
+                    <HappierValidationMessage
+                        testID="plugin-contributed-action-form-machines-empty"
+                        message={t('pluginRuntime.machineNeededFirst')}
                         theme={pluginUiTheme}
                         accessibilityLiveRegion="polite"
                     />

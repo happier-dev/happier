@@ -159,6 +159,8 @@ export function ActionInputFields(props: Readonly<{
     resolveFieldTestID?: (field: EffectiveActionInputField) => string | undefined;
     /** The form owner's validation for one field, said under that field. */
     resolveFieldIssue?: (field: EffectiveActionInputField) => string | undefined;
+    /** Every required field keeps the line its issue will take, so the form does not grow when one is said. */
+    reserveFieldIssue?: boolean;
     /**
      * The choice above that this field waits on, by its drawn label, when the form owner holds the field back until it
      * is made (Setup's Project before an account is chosen): the field stays closed and says what to choose first.
@@ -186,7 +188,7 @@ export function ActionInputFields(props: Readonly<{
             requiresPluginTypes={props.fields.some(field => field.inputType !== undefined && 'pluginId' in field.inputType)}
             {...props.resolveFieldOptions.pickerContext}>
         <CoreCollectionScope>
-        <HappierForm busy={props.busy} marksOptionalFields={happierFormMarksOptionalFields(props.fields)}>
+        <HappierForm busy={props.busy} marksOptionalFields={happierFormMarksOptionalFields(props.fields)} stacked={props.frame !== 'none'}>
             {props.fields.map((field, index) => {
                 const path = typeof field?.path === 'string' ? field.path : '';
                 const widget = typeof field?.widget === 'string' ? field.widget : '';
@@ -282,7 +284,9 @@ export function ActionInputFields(props: Readonly<{
                                 accessibilityLabel={hostEmptyAction.label} onPress={hostEmptyAction.onPress} testID={hostEmptyAction.testID} />
                             : undefined}
                         disabled={!props.editable || waitingReading !== undefined}
-                        issue={props.resolveFieldIssue?.(field)}
+                        // A field waiting on another already says what to choose first; it is not also "missing".
+                        issue={waitingReading === undefined ? props.resolveFieldIssue?.(field) : undefined}
+                        {...(props.reserveFieldIssue ? { reserveIssue: true } : {})}
                         isEqual={isSameActionInputOptionValue}
                         keyForOption={(option) => actionInputOptionValueKey(option.value)}
                         {...(toggleLabel === undefined ? {} : { toggleLabel })}

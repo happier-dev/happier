@@ -58,6 +58,8 @@ export type HappierInputFieldProps<Value> = Readonly<{
   disabled?: boolean;
   /** The owner's validation for this field. */
   issue?: string;
+  /** The field keeps the line its issue will take (see `HappierField`). */
+  reserveIssue?: boolean;
   isEqual?: (left: Value, right: Value) => boolean;
   keyForOption?: (option: HappierSelectOption<Value>, index: number) => string;
   /** `field` draws the label, description and issue; `none` leaves them to an enclosing row. */
@@ -298,6 +300,7 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
       required={field.required}
       disabled={disabled}
       issue={props.issue || picker.error || undefined}
+      reserveIssue={props.reserveIssue}
       theme={theme}
       testID={props.testID}
       style={props.style}

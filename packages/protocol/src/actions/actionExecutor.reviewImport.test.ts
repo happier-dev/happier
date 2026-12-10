@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
 import { REVIEW_IMPORT_ACTION_ID_V1 } from './actionIds.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
-import { getActionSpec } from './actionSpecs.js';
+import { getActionSpec, listUiActionSpecsForPlacement } from './actionSpecs.js';
 import { ReviewRoundBindingV1Schema } from '../reviews/reviewArtifactV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { readActionSecretInputPaths } from './actionInputHintsRuntime.js';
@@ -174,4 +174,9 @@ it('offers the Reviewer choice from the selected Machine, only for engines that 
     standaloneContext)).toMatchObject({ ok: false, errorCode: 'missing_option_dependency',
     details: { requiredDraftPath: 'machine' } });
   expect(inventory).not.toHaveBeenCalled();
+});
+
+it('is a command a person finds in the command palette, beside starting a review', () => {
+  const ids = listUiActionSpecsForPlacement('command_palette').map(spec => spec.id);
+  expect(ids).toContain(REVIEW_IMPORT_ACTION_ID_V1);
 });

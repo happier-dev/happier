@@ -784,6 +784,8 @@ describe('/reviews live host', () => {
                 await screen.pressByTestIdAsync(trigger);
             }
             await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:import')).not.toBeNull());
+            // Both menus say what Import does; the page's ⋯ is no bare name beside the "+" menu's purpose line.
+            expect(screen.getTextContent()).toContain(t('reviewWalkthrough.collection.importSavedReviewPurpose'));
             await screen.pressByTestIdAsync('reviews:import');
             await waitForHomeGovernance(() => expect(modalShow).toHaveBeenCalledTimes(1));
             const props = modalShow.mock.calls[0]![0].props as { form: ActionInputForm; actionId: string; pickerContext: { serverId?: string } };

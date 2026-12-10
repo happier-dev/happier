@@ -501,27 +501,53 @@ describe('ActionInputFormModal', () => {
         },
     );
 
-    it('leads a Machine choice with nothing to choose to adding one, through the Machines add entry', async () => {
+    it('replaces a form whose required Machine has none to choose with one step: add a machine', async () => {
         const { MACHINES_ADD_ROUTE } = await import('@/components/settings/machines/collection/machineCollectionModel');
         routerPush.mockClear();
         const onClose = vi.fn();
+        const setChrome = vi.fn();
+        const submit = vi.fn(async () => ({ ok: true }));
         const form = createActionInputForm({
             presentation: { title: 'Import', description: null, inputHints: { fields: [
                 { path: 'machine', title: 'Machine', widget: 'select', options: [], required: true, inputType: { hostType: 'machine' } },
                 { path: 'cwd', title: 'Directory', widget: 'text' },
             ] } },
-            submit: async () => ({ ok: true }),
+            submit,
         });
         try {
-            const screen = await renderScreen(<ActionInputFormModal form={form} onClose={onClose} setChrome={vi.fn()} />);
-            const add = screen.findAllByTestId('plugin-contributed-action-form-add-machine')
-                .filter(node => typeof node.props.onPress === 'function');
-            expect(add.length).toBeGreaterThan(0);
-            await act(async () => { add[0]!.props.onPress(); });
+            const screen = await renderScreen(<ActionInputFormModal form={form} onClose={onClose} setChrome={setChrome} />);
+            // No field of the form can be filled yet, and nothing offers to send it.
+            expect(screen.findAllByTestId('plugin-contributed-action-form-machines-empty')).not.toHaveLength(0);
+            expect(screen.findAllByType('TextInput')).toHaveLength(0);
+            const footer = (setChrome.mock.calls.at(-1)?.[0] as ChromeWithFooter).footer;
+            const buttons = React.Children.toArray(footer.props.children)
+                .filter((child): child is React.ReactElement<RoundButtonProps> => React.isValidElement(child));
+            expect(buttons.map(button => button.props.testID)).not.toContain('plugin-contributed-action-form-submit');
+            const add = buttons.find(button => button.props.testID === 'plugin-contributed-action-form-add-machine');
+            expect(add).toBeDefined();
+            await act(async () => { add!.props.onPress?.(); });
             expect(routerPush).toHaveBeenCalledOnce();
             expect(routerPush).toHaveBeenCalledWith(MACHINES_ADD_ROUTE);
             expect(form.isRetired()).toBe(true);
             expect(onClose).toHaveBeenCalledOnce();
+            expect(submit).not.toHaveBeenCalled();
+        } finally { await act(async () => { form.retire(); }); }
+    });
+
+    it('keeps the whole form when the Machine choice has Machines to choose', async () => {
+        const setChrome = vi.fn();
+        const form = createActionInputForm({
+            presentation: { title: 'Import', description: null, inputHints: { fields: [
+                { path: 'machine', title: 'Machine', widget: 'select', required: true, inputType: { hostType: 'machine' },
+                    options: [{ value: { machineId: 'm1', serverId: 's1' }, label: 'Build box' }] },
+                { path: 'cwd', title: 'Directory', widget: 'text' },
+            ] } },
+            submit: async () => ({ ok: true }),
+        });
+        try {
+            const screen = await renderScreen(<ActionInputFormModal form={form} onClose={vi.fn()} setChrome={setChrome} />);
+            expect(screen.findAllByTestId('plugin-contributed-action-form-machines-empty')).toHaveLength(0);
+            expect(findSubmitButton(setChrome.mock.calls.at(-1)?.[0] as ChromeWithFooter)).toBeDefined();
         } finally { await act(async () => { form.retire(); }); }
     });
 });

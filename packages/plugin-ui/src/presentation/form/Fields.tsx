@@ -150,6 +150,8 @@ export type HappierFormProps = Readonly<{
   accessibilityLabel?: string;
   /** The form lifecycle owner has pending work; this does not create one. */
   busy?: boolean;
+  /** Every field stands under its label across the form's width, selects included (a sheet's form, not a page row). */
+  stacked?: boolean;
   testID?: string;
   style?: HappierStyleProp;
 }>;
@@ -163,9 +165,11 @@ export function happierFormMarksOptionalFields(fields: readonly Readonly<{ requi
 const HappierFormOptionalMarksContext = createContext(false);
 
 /** The structural owner for a bounded action form, without draft or submit authority. */
-export function HappierForm({ children, accessibilityLabel, busy, testID, style, marksOptionalFields = false }: HappierFormProps) {
+export function HappierForm({ children, accessibilityLabel, busy, testID, style, marksOptionalFields = false, stacked = false }: HappierFormProps) {
+  const outerLayout = useContext(HappierPageRowFieldLayoutContext);
   return (
     <HappierFormOptionalMarksContext.Provider value={marksOptionalFields}>
+    <HappierPageRowFieldLayoutContext.Provider value={stacked ? HAPPIER_STACKED_FIELD_LAYOUT : outerLayout}>
     <View
       role="form"
       accessibilityLabel={accessibilityLabel}
@@ -176,6 +180,7 @@ export function HappierForm({ children, accessibilityLabel, busy, testID, style,
     >
       {children}
     </View>
+    </HappierPageRowFieldLayoutContext.Provider>
     </HappierFormOptionalMarksContext.Provider>
   );
 }
@@ -270,6 +275,16 @@ export function HappierValidationMessage({
   );
 }
 
+/** The empty line an issue will take: the validation message's own type role, drawn blank and hidden from readers. */
+function HappierIssueSlot({ theme }: Readonly<{ theme: HappierUiTheme }>) {
+  const captionStyle = useHappierTypeRoleStyle('micro', theme);
+  return (
+    <View testID="happier-field-issue-slot" aria-hidden>
+      <HappierText style={captionStyle}>{'\u00A0'}</HappierText>
+    </View>
+  );
+}
+
 export type HappierFieldProps = Readonly<{
   label: string;
   /**
@@ -292,6 +307,11 @@ export type HappierFieldProps = Readonly<{
   required?: boolean;
   disabled?: boolean;
   issue?: string;
+  /**
+   * A required field keeps the one line its issue will take, so a form that says what is missing on a press does
+   * not grow under the person's hands (a step keeps its size).
+   */
+  reserveIssue?: boolean;
   children?: ReactNode;
   theme: HappierUiTheme;
   testID?: string;
@@ -432,7 +452,7 @@ export function HappierField(props: HappierFieldProps) {
             theme={props.theme}
             accessibilityLiveRegion="polite"
           />
-        ) : null}
+        ) : props.reserveIssue && props.required ? <HappierIssueSlot theme={props.theme} /> : null}
       </View>
       </HappierFieldScopeContext.Provider>
     </HappierFieldIssueContext.Provider>
