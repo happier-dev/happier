@@ -3,6 +3,7 @@ import { NavigationContainer, NavigationIndependentTree } from '@react-navigatio
 import { useGlassNavigationTheme } from '@/components/ui/glass/GlassNavigationThemeProvider';
 
 const DISABLED_NAVIGATION_LINKING = { enabled: false, prefixes: [] };
+const DISABLED_DOCUMENT_TITLE = { enabled: false };
 
 /**
  * The cockpit owns a self-contained tab history beneath an Expo route. SDK58
@@ -14,7 +15,12 @@ export function SessionCockpitNavigationTree(props: React.PropsWithChildren<Read
 }>>) {
     const theme = useGlassNavigationTheme();
     return <NavigationIndependentTree>
-        <NavigationContainer theme={theme} linking={DISABLED_NAVIGATION_LINKING} onStateChange={props.onStateChange}>
+        <NavigationContainer
+            theme={theme}
+            linking={DISABLED_NAVIGATION_LINKING}
+            documentTitle={DISABLED_DOCUMENT_TITLE}
+            onStateChange={props.onStateChange}
+        >
             {props.children}
         </NavigationContainer>
     </NavigationIndependentTree>;

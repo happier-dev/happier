@@ -15,7 +15,7 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage, useStorage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useWorkflowRunRows } from '@/sync/domains/state/storage';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { allSignals, useLayoutPresentationSignal, type LayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useOptionalSessionSurfacePresenceSignal } from '@/components/sessions/shell/sessionSurfacePresence';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
@@ -92,7 +92,7 @@ const EMPTY_RUNS: readonly WorkflowRunSummaryV1[] = Object.freeze([]);
 const EMPTY_METADATA: Readonly<Record<string, WorkflowRunPrivateMetadataV1>> = Object.freeze({});
 const EMPTY_CONTINUATION: Readonly<Record<string, boolean>> = Object.freeze({});
 const EMPTY_ACCESS: Readonly<Record<string, WorkflowRunGetResultV1['callerAccess']>> = Object.freeze({});
-const subscribeNoop = () => () => {};
+const ALWAYS_PRESENTED_SIGNAL: LayoutPresentationSignal = Object.freeze({ get: () => true, subscribe: () => () => {} });
 
 export function useSessionManagedWorkflowRuns(params: Readonly<{
     sessionId: string | null;
@@ -121,16 +121,20 @@ export function useContextManagedWorkflowRuns(params: Readonly<{
     const relation = params.relation ?? 'origin';
     const workflows = useWorkflowsAvailability(params.accountLifetime
         ? { scopeKind: 'spawn', serverId: params.accountLifetime.scope.serverId } : undefined);
-    const layoutPresented = useLayoutPresentationActive();
+    const layoutPresentationSignal = useLayoutPresentationSignal();
     const sessionPresenceSignal = useOptionalSessionSurfacePresenceSignal();
-    const sessionPresented = React.useSyncExternalStore(
-        sessionPresenceSignal?.subscribe ?? subscribeNoop,
-        () => sessionPresenceSignal ? sessionPresenceSignal.get().presented : true,
-        () => sessionPresenceSignal ? sessionPresenceSignal.get().presented : true,
-    );
-    const presented = (layoutPresented || params.companionPresented === true) && sessionPresented;
-    const enabled = (params.enabled ?? true) && presented && workflows.available;
-    const retainWhileResolving = (params.enabled ?? true) && presented && workflows.resolving;
+    const demandSignal = React.useMemo<LayoutPresentationSignal>(() => {
+        const layoutSignal = params.companionPresented === true
+            ? ALWAYS_PRESENTED_SIGNAL
+            : layoutPresentationSignal;
+        if (!sessionPresenceSignal) return layoutSignal;
+        return allSignals(layoutSignal, {
+            get: () => sessionPresenceSignal.get().presented,
+            subscribe: sessionPresenceSignal.subscribe,
+        });
+    }, [layoutPresentationSignal, params.companionPresented, sessionPresenceSignal]);
+    const enabled = (params.enabled ?? true) && workflows.available;
+    const retainWhileResolving = (params.enabled ?? true) && workflows.resolving;
     const activeScope = useActiveServerAccountScope(params.serverId);
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const lifetime = params.accountLifetime ?? activeLifetime;
@@ -142,6 +146,7 @@ export function useContextManagedWorkflowRuns(params: Readonly<{
         accountLifetime: accountScope === null ? null : lifetime,
         enabled: selected && (enabled || retainWhileResolving),
         demanded: selected && enabled,
+        demandSignal,
         ...(resourceKind === 'discussion' ? { readMode: 'complete' as const } : {}),
     });
     // Capability resolution releases demand without withdrawing already-proven rows.
