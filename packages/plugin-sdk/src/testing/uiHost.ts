@@ -622,7 +622,8 @@ export type PluginUiTestkitHostHandlers = Readonly<{
      */
     watchResource?: (
         input: PluginUiTestkitWatchResourceInput,
-    ) => Readonly<{ digest?: string }> | Promise<Readonly<{ digest?: string }>>;
+    ) => Readonly<{ digest?: string; initialActionResult?: JsonValue }>
+        | Promise<Readonly<{ digest?: string; initialActionResult?: JsonValue }>>;
     /** Presence truthfully advertises a focused Composer lookup for this fixture mount. */
     activeComposer?: (input: PluginUiTestkitActiveComposerInput) => ComposerRefV1 | null | Promise<ComposerRefV1 | null>;
     readComposer?: (input: PluginUiTestkitReadComposerInput) => ComposerReadResultV1 | Promise<ComposerReadResultV1>;
@@ -1984,6 +1985,7 @@ async function createPluginUiTestkitInternal<TSurface>(
                         subscriptionId: message.subscriptionId,
                         ...(typeof resource !== 'string' && 'readAuthority' in resource ? {}
                             : { digest: PluginUiArtifactDigestV1Schema.parse(watch.digest) }),
+                        ...(watch.initialActionResult === undefined ? {} : { initialActionResult: watch.initialActionResult }),
                     };
                     break;
                 }

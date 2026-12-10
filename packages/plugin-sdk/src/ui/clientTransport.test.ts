@@ -1738,8 +1738,11 @@ describe('plugin UI domain client transport adapter', () => {
         });
         if (sourceWatch?.kind !== 'subscribe') throw new Error('expected source watch');
         receive?.({ wireVersion: 1, kind: 'result', identity, requestId: sourceWatch.requestId,
-            method: sourceWatch.method, result: { subscriptionId: sourceWatch.subscriptionId } });
+            method: sourceWatch.method, result: { subscriptionId: sourceWatch.subscriptionId,
+                digest: `sha256:${'a'.repeat(64)}`, initialActionResult: { findings: [] },
+            } });
         const sourceSubscription = await sourceWatchPending;
+        expect(sourceSubscription.initialActionResult).toEqual({ findings: [] });
         sourceSubscription.dispose();
         await api.executeAction(outerAction, outerInput, {
             selectedActionInput: { operation, result: deepEqualSecond },

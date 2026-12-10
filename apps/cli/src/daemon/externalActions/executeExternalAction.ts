@@ -1386,17 +1386,6 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         && input.sendHostResourceWatchFrame !== undefined;
       if ((!selectedSourceWatch && (context.surface !== 'ui' || context.actionCaller?.kind !== 'host')) || !context.signal
         || !originalRootCurrentness || !admittedAuthorization) return { ok: false, errorCode: 'service_admission_unavailable', error: 'service_admission_unavailable' };
-      if (selectedSourceWatch) {
-        // The original read owns database admission; the watch consumes that result once at open.
-        effectMayHaveStarted = true;
-        const admitted = await executor.execute(actionId.data, decodedInput, context);
-        if (!admitted.ok) return admitted;
-        const native = readRecord(admitted.result);
-        if (native.ok === false) {
-          const code = typeof native.code === 'string' ? native.code : 'invalid_action_output';
-          return projectContributedActionFailure({ errorCode: code, error: code, details: admitted.result });
-        }
-      }
       const sendResourceFrame = input.sendHostResourceWatchFrame;
       const send = async (value: unknown) => {
         const response = prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
@@ -1404,20 +1393,72 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         if (response.kind !== 'response') throw new Error('Host Resource delivery could not be prepared');
         await sendResourceFrame!(response.prepared.response);
       };
+      const signal = context.signal;
+      const invokeResource = async (
+        resourceSignal: AbortSignal,
+        onOpen: NonNullable<RpcHandlerContext['followHostResource']>['onOpen'] = opened => send({ ok: true, ...opened }),
+      ): Promise<ActionExecuteResult> => {
+        const result = await input.invokeResource!(continuation.method, continuation.params, {
+          signal: resourceSignal, callerInputAuthorization: admittedAuthorization,
+          ...(input.machineAdmission ? { machineAdmission: input.machineAdmission } : {}),
+          verifyMachineAdmissionCurrent: originalRootCurrentness, originalActionEnvelope: envelope.data,
+          localActionContext: context,
+          ...(sendResourceFrame ? { followHostResource: {
+            onOpen,
+            onEvent: event => send({ ok: true, status: 'event', event }),
+          } } : {}),
+        });
+        const response = parseMachineServiceLogsResourceResponse(continuation.method, result);
+        return response.success ? { ok: true, result: response.data }
+          : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+      };
       effectMayHaveStarted = true;
-      const result = await input.invokeResource!(continuation.method, continuation.params, {
-        signal: context.signal, callerInputAuthorization: admittedAuthorization,
-        ...(input.machineAdmission ? { machineAdmission: input.machineAdmission } : {}),
-        verifyMachineAdmissionCurrent: originalRootCurrentness, originalActionEnvelope: envelope.data,
-        localActionContext: context,
-        ...(sendResourceFrame ? { followHostResource: {
-          onOpen: opened => send({ ok: true, ...opened }),
-          onEvent: event => send({ ok: true, status: 'event', event }),
-        } } : {}),
-      });
-      const response = parseMachineServiceLogsResourceResponse(continuation.method, result);
-      return response.success ? { ok: true, result: response.data }
-        : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+      if (!selectedSourceWatch || !context.mountedSelectedActionInput) return invokeResource(signal);
+
+      // Workbench admission and selected-input validation run before any Resource work.
+      // Establish observation before the author reads, and deliver both at the same opening boundary.
+      const controller = new AbortController();
+      const watchSignal = AbortSignal.any([signal, controller.signal]);
+      const bound = Promise.withResolvers<boolean>();
+      const baseline = Promise.withResolvers<{ result: unknown } | null>();
+      let observation: Promise<ActionExecuteResult> | undefined;
+      const actionContext = { ...context, mountedSelectedActionInput: {
+        ...context.mountedSelectedActionInput,
+        prepareResourceWatch: async () => {
+          observation ??= invokeResource(watchSignal, async opened => {
+            bound.resolve(true);
+            const initial = await baseline.promise;
+            if (initial) {
+              watchSignal.throwIfAborted();
+              await send({ ok: true, ...opened, initialActionResult: initial.result });
+            }
+          }).finally(() => bound.resolve(false));
+          void observation.catch(() => {});
+          if (!await bound.promise) throw new Error('Selected Resource did not open');
+        },
+      } };
+      try {
+        const outcome = await executor.execute(actionId.data, decodedInput, actionContext).then(
+          result => ({ kind: 'settled', result }) as const,
+          error => ({ kind: 'threw', error }) as const,
+        );
+        if (observation && !await bound.promise) return await observation;
+        if (outcome.kind === 'threw') throw outcome.error;
+        const admitted = outcome.result;
+        if (!admitted.ok) return admitted;
+        const native = readRecord(admitted.result);
+        if (native.ok === false) {
+          const code = typeof native.code === 'string' ? native.code : 'invalid_action_output';
+          return projectContributedActionFailure({ errorCode: code, error: code, details: admitted.result });
+        }
+        if (!observation) return { ok: false, errorCode: 'service_admission_unavailable', error: 'service_admission_unavailable' };
+        baseline.resolve({ result: admitted.result });
+        return await observation;
+      } finally {
+        baseline.resolve(null);
+        controller.abort();
+        await observation?.catch(() => {});
+      }
     }));
     trace('action_execution.end');
   } catch (error) {

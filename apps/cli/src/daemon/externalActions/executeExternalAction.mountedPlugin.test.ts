@@ -296,7 +296,9 @@ describe('external Action mounted plugin admission', () => {
           seed, assertCurrent: () => signal.throwIfAborted(), input: carrier.result.input,
           binding: requireAdmittedTargetedOperationExecutionBinding(current.contribution.operations?.detail, seed),
           expectedSelectedConnectedAccountRef: null, selectedActionInputClaimed: { current: false }, signal,
+          onSelectedInputClaimed: mountedSelection.prepareResourceWatch,
         });
+        if (mountedSelection.prepareResourceWatch) expect(producerInvalidate).toBeTypeOf('function');
         return { ok: true, result };
       } catch (error) {
         if (!isPluginError(error)) throw error;
@@ -414,7 +416,7 @@ describe('external Action mounted plugin admission', () => {
     try {
       const ended = stream.then(value => { throw new Error(`Selected watch ended before push: ${JSON.stringify(value)}`); });
       expect(await Promise.race([opened.promise, ended])).toMatchObject({ execution: { ok: true,
-        result: { ok: true, subscriptionId: 'selected-source' } } });
+        result: { ok: true, subscriptionId: 'selected-source', initialActionResult: { recordKey: 'retained-record' } } } });
       expect(frameCount).toBe(1);
       expect(executor.execute.mock.calls.length).toBe(admittedReads + 1);
       const baselineReads = producerReads;

@@ -51,6 +51,7 @@ export async function resolveAdmittedTargetedOperationInput(params: Readonly<{
     expectedSelectedConnectedAccountRef: ConnectedAccountActionFormSelectionV1 | null | undefined;
     /** One outer UI invocation may reconstruct its selected settlement once. */
     selectedActionInputClaimed: { current: boolean };
+    onSelectedInputClaimed?(): Promise<void>;
     signal: AbortSignal;
 }>): Promise<JsonValue> {
     if (params.seed.selectedActionInputCarrier === undefined) {
@@ -176,5 +177,9 @@ export async function resolveAdmittedTargetedOperationInput(params: Readonly<{
     // may return reconstructed input to the provider Action.
     if (params.selectedActionInputClaimed.current) throw selectedActionInputInvalid();
     params.selectedActionInputClaimed.current = true;
+    if (params.onSelectedInputClaimed) {
+        await params.onSelectedInputClaimed();
+        params.assertCurrent();
+    }
     return parsedInput.data;
 }

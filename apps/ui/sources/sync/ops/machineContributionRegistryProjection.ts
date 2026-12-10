@@ -9,7 +9,7 @@ import { resolvePluginUiHostReadActionIdV1 } from '@happier-dev/protocol/plugins
 import { confirmOwnUiRefusal } from './actions/executeMachineActionAtDaemon';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { bindPresentUserActionConfirmation } from '@/sync/ops/actions/presentUserConfirmation';
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsSetResponseSchema, DaemonPluginSecretStatusRequestSchema, DaemonPluginSecretStatusResponseSchema, DaemonPluginSecretSetRequestSchema, DaemonPluginSecretSetResponseSchema, DaemonPluginSecretDeleteRequestSchema, DaemonPluginSecretDeleteResponseSchema, DaemonPluginStructuredMessageActionExecuteResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveRequestSchema, DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema, DaemonPluginActionSchemasReadRequestSchema, DaemonPluginActionSchemasReadResponseSchema, DaemonPluginUiResourceReadRequestSchema, DaemonPluginUiResourceReadResponseSchema, DaemonPluginUiResourceWatchOpenRequestSchema, DaemonPluginUiResourceWatchOpenResponseSchema, DaemonPluginUiResourceWatchNextRequestSchema, DaemonPluginUiResourceWatchNextResponseSchema, DaemonPluginUiResourceWatchCloseRequestSchema, DaemonPluginUiResourceWatchCloseResponseSchema, type DaemonPluginSettingsSnapshot, type DaemonPluginSettingsMutation, type DaemonPluginSettingsSetResponse, type DaemonPluginSecretStatusResponse, type DaemonPluginSecretSetResponse, type DaemonPluginSecretDeleteResponse, type DaemonPluginStructuredMessageActionExecuteResponse, type DaemonPluginActionFormConnectedAccountOptionsResolveRequest, type DaemonPluginActionFormConnectedAccountOptionsResolveResponse, type DaemonPluginActionSchemasReadRequest, type DaemonPluginActionSchemasReadResponse, type DaemonPluginUiResourceReadRequest, type DaemonPluginUiResourceReadResponse, type DaemonPluginUiResourceWatchOpenRequest, type DaemonPluginUiResourceWatchOpenResponse, type DaemonPluginUiResourceWatchNextRequest, type DaemonPluginUiResourceWatchNextResponse, type DaemonPluginUiResourceWatchCloseRequest, type DaemonContributionRegistryProjectionAutomationEligibleEventsV1, type DaemonPluginUiComposerSurfaceCatalogEntryV1, type DaemonPluginUiTargetedSurfaceMountV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -1709,7 +1709,7 @@ export async function machinePluginUiHostResourceFollow(
         serverId?: string | null; accountId?: string | null; signal: AbortSignal;
         subscriptionId: string;
         resource: Extract<DaemonPluginUiResourceWatchOpenRequest, { resource: { hostRead: string } }>['resource'];
-        onOpen: (digest: string | undefined) => void;
+        onOpen: (digest: string | undefined, initialActionResult?: JsonValue) => void;
         onEvent: (event: Extract<DaemonPluginUiResourceWatchNextResponse, { ok: true; status: 'event' }>['event']) => void;
     }> & Partial<MachinePluginUiSelectedResourceInvocation>,
 ): Promise<MachinePluginUiResourceWatchOpenResult> {
@@ -1720,7 +1720,8 @@ export async function machinePluginUiHostResourceFollow(
         }, { ...opts, onHostResourceFrame(value) {
             const open = DaemonPluginUiResourceWatchOpenResponseSchema.safeParse(value);
             if (open.success && open.data.ok && open.data.subscriptionId === subscriptionId) {
-                opts.onOpen(open.data.digest);
+                opts.onOpen(open.data.digest, resource.hostRead === 'database.insightSource'
+                    ? open.data.initialActionResult : undefined);
                 return;
             }
             const next = DaemonPluginUiResourceWatchNextResponseSchema.safeParse(value);

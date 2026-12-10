@@ -1132,6 +1132,7 @@ export const DaemonPluginUiResourceWatchOpenResponseSchema = lazyZodSchema(() =>
     ok: z.literal(true),
     subscriptionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     digest: z.optional(PluginUiArtifactDigestV1Schema),
+    initialActionResult: z.optional(PluginJsonValueV2Schema),
   }),
   DaemonPluginUiResourceWatchFailureSchema,
 ]));

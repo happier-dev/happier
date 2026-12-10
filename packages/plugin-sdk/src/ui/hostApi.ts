@@ -780,6 +780,8 @@ export interface PluginUiHostApi {
         admittedDigest?: string;
         /** Complete bytes admitted by this watch, when included by the host. */
         initialSnapshot?: ResourceContent;
+        /** Result of the selected Action executed to establish this watch. */
+        initialActionResult?: JsonValue;
     }>>;
     /**
      * A Composer surface resolves its host-bound opener while that mounted

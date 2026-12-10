@@ -64,7 +64,8 @@ type ActiveWatch = {
 };
 
 type WatchOpenResult =
-    | Readonly<{ ok: true; digest?: PluginSurfaceResourceDigest; initialContent?: PluginUiResourceContentV1 }>
+    | Readonly<{ ok: true; digest?: PluginSurfaceResourceDigest; initialContent?: PluginUiResourceContentV1;
+        initialActionResult?: PluginUiJsonValueV1 }>
     | Readonly<{ ok: false; terminal: boolean; reason: string;
         metadata?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase'> }>;
 
@@ -414,7 +415,7 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                             outcome = await follower(requireMachineId(), {
                                 serverId: daemon.serverId, ...accountTarget, resource, subscriptionId: watch.subscriptionId, signal,
                                 ...watch.selectedInvocation,
-                                onOpen(digest) {
+                                onOpen(digest, initialActionResult) {
                                     if (signal.aborted || !isCurrent()) return;
                                     const current = PluginUiArtifactDigestV1Schema.safeParse(digest);
                                     if (!current.success) throw new Error('Invalid host Resource watch digest');
@@ -428,6 +429,7 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                         stopOpening();
                                         resolve({ ok: true, digest: current.data,
                                             ...(initialContent && initialContent.digest === current.data ? { initialContent } : {}),
+                                            ...(watch.selectedInvocation && initialActionResult !== undefined ? { initialActionResult } : {}),
                                         });
                                     }
                                 },

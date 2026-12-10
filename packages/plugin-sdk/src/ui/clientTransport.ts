@@ -1086,6 +1086,7 @@ export async function createPluginUiHostApiClientFromTransport(
                 subscription.establishment,
                 subscription.subscriptionId,
                 decodeBase64,
+                selected?.success === true,
             );
             return Object.freeze({
                 dispose: subscription.dispose,

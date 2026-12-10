@@ -369,6 +369,7 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                     subscriptionId,
                     ...(opened.digest === undefined ? {} : { digest: opened.digest }),
                     ...(opened.initialContent === undefined ? {} : { initialContent: opened.initialContent }),
+                    ...(opened.initialActionResult === undefined ? {} : { initialActionResult: opened.initialActionResult }),
                 };
             } finally {
                 // The established watch pumps on its own controller, so this

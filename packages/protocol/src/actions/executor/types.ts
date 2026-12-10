@@ -798,6 +798,8 @@ export type ActionExecutorContext = Readonly<{
   mountedSelectedActionInput?: Readonly<{
     carrier: import('../../plugins/ui/selectedActionInput.js').PluginUiSelectedActionInputCarrierV1;
     isMountedCallerCurrent(): boolean | Promise<boolean>;
+    /** Open the selected change observer once the read's own admission has succeeded. */
+    prepareResourceWatch?(): Promise<void>;
   }>;
   /** Host-only observation/preconditions for the SDK's ordinary ref invocation; never Action input or authority. */
   contributedActionExecutionOrigin?: Readonly<{

@@ -2177,6 +2177,13 @@ The scoped predecessor inspection at `../0.2` frontier
 log/SDK Resource source paths. No persisted format, wire epoch or predecessor
 adapter is introduced.
 
+Selected Workbench Insight List watches also carry the admitted Action's
+initial result on the opening acknowledgement. The mounted reader retains the
+finite Action read when the acknowledgement has no initial result. The daemon
+binds observation before running the provider Action, so changes during that
+read remain visible after opening. The optional acknowledgement field shares
+the unpublished 0.3 direct cut described above.
+
 ## Action daemon transport refusals (unreleased 0.3)
 
 The closed Action HTTP error vocabulary consumes the existing RPC failure-code

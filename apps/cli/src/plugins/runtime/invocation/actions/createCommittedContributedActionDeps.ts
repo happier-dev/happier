@@ -133,6 +133,8 @@ function projectExternalActionContext(
     externalActionExecutionAuthorization: authorization,
     externalActionTarget: target,
     ...(signer ? { signExternalActionApprovalInput: signer } : {}),
+    ...(context.mountedSelectedActionInput?.prepareResourceWatch
+      ? { prepareSelectedResourceWatch: context.mountedSelectedActionInput.prepareResourceWatch } : {}),
   });
 }
 

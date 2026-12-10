@@ -641,6 +641,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             input,
             expectedSelectedConnectedAccountRef: options?.expectedSelectedConnectedAccountRef,
             selectedActionInputClaimed,
+            onSelectedInputClaimed: params.seed.externalActionContext?.prepareSelectedResourceWatch,
             signal,
         });
         const result = await invokeContributedActionWithCaller(

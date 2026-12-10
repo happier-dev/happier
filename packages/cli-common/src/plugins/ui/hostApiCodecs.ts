@@ -50,18 +50,21 @@ export function decodePluginUiResourceWatchAdmission(
     value: JsonValue | undefined,
     subscriptionId: string,
     decodeBytes: (bytesBase64: string) => Uint8Array,
-): Readonly<{ admittedDigest?: string; initialSnapshot?: ResourceContent }> {
+    selectedAction: boolean,
+): Readonly<{ admittedDigest?: string; initialSnapshot?: ResourceContent; initialActionResult?: JsonValue }> {
     if (!isJsonRecord(value) || value.subscriptionId !== subscriptionId) return {};
     const digest = PluginUiArtifactDigestV1Schema.safeParse(value.digest);
     if (!digest.success) return {};
-    const admittedDigest = digest.data;
-    if (value.initialContent === undefined) return { admittedDigest };
+    const admitted = { admittedDigest: digest.data,
+        ...(selectedAction && value.initialActionResult !== undefined ? { initialActionResult: value.initialActionResult } : {}),
+    };
+    if (value.initialContent === undefined) return admitted;
     const content = decodePluginUiResourceContent(value.initialContent, decodeBytes);
-    if (!content.ok || content.value.digest !== admittedDigest
-        || `sha256:${computeSha256HexDigest(content.value.bytes)}` !== admittedDigest) {
-        return { admittedDigest };
+    if (!content.ok || content.value.digest !== admitted.admittedDigest
+        || `sha256:${computeSha256HexDigest(content.value.bytes)}` !== admitted.admittedDigest) {
+        return admitted;
     }
-    return { admittedDigest, initialSnapshot: content.value };
+    return { ...admitted, initialSnapshot: content.value };
 }
 
 /** Canonical current Host API clipboard result; no undeployed bare-string arm. */

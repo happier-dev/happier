@@ -125,6 +125,7 @@ function useSourceRead<TResult>(source: Source, operation: PluginUiTargetedContr
           void read();
           if (operation === source.list) invalidateDetail.current?.();
         };
+        let invalidatedWhileOpening = false;
         if (operation === source.list) {
           try {
             // One source-level watch covers its list and selected finding.
@@ -132,6 +133,7 @@ function useSourceRead<TResult>(source: Source, operation: PluginUiTargetedContr
               if (signal.aborted) return;
               if (event.kind === 'invalidated') {
                 if (subscription) refreshRead();
+                else invalidatedWhileOpening = true;
               } else if (event.kind === 'error') {
                 retire(new PluginError({
                   code: event.code,
@@ -146,7 +148,12 @@ function useSourceRead<TResult>(source: Source, operation: PluginUiTargetedContr
           }
         }
         readCurrent.current = refreshRead;
-        await read();
+        if (subscription?.initialActionResult !== undefined) {
+          setState({ kind: 'result', result: parse(subscription.initialActionResult), selection: selected.selection });
+          if (invalidatedWhileOpening) refreshRead();
+        } else {
+          await read();
+        }
       } catch (error) {
         if (!signal.aborted) setState({ kind: 'failed', error });
       }

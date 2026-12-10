@@ -1034,7 +1034,14 @@ describe('Database Insights surfaces', () => {
       if (typeof resource === 'object' && 'pluginId' in resource && resource.pluginId === contributorPluginId && (watchKind === 'unsupported' || watchKind === 'transient')) {
         throw new PluginError({ code: watchKind === 'unsupported' ? 'unsupported_method' : 'plugin_resource_transport_unavailable' });
       }
-      return { digest: `sha256:${'a'.repeat(64)}` };
+      const digest = `sha256:${'a'.repeat(64)}`;
+      if (watchKind === 'live' && typeof resource === 'object'
+        && 'pluginId' in resource && resource.pluginId === contributorPluginId) {
+        return { digest, initialActionResult: {
+          ok: true, findings: [{ recordKey: 'n-plus-one-17', title: findingTitle, summary: { records: 17 } }],
+        } };
+      }
+      return { digest };
     });
     const renderMarkdown = vi.fn<NonNullable<PluginUiPresentationHost['renderMarkdown']>>(() => null);
     const presentationHost: PluginUiPresentationHost = { ...findingActionPresentation, renderMarkdown };
@@ -1087,27 +1094,30 @@ describe('Database Insights surfaces', () => {
         await settle();
         expect(await page.queryByRole('button', { name: findingTitle })).toBeTruthy();
       }
-      expect(sourceRead).toHaveBeenCalledTimes(1);
-      expect(sourceRead.mock.calls[0]?.[0].input).toEqual({
-        target: descriptor.target, role: 'list', sourceSelection: (await selectedList)?.selection,
-      });
       if (watchKind === 'live') {
+        expect(sourceRead).not.toHaveBeenCalled();
+        expect(await page.queryByRole('button', { name: findingTitle })).toBeTruthy();
         let failRead!: (error: PluginError) => void;
         const heldRead = new Promise<JsonValue>((_resolve, reject) => { failRead = reject; });
         sourceRead.mockImplementationOnce(() => heldRead);
         await page.press(await page.getByRole('button', { name: 'Refresh' }));
-        expect(sourceRead).toHaveBeenCalledTimes(2);
+        expect(sourceRead).toHaveBeenCalledTimes(1);
         await act(async () => { page.invalidateResource({ pluginId: contributorPluginId, localId: 'changes' }, `sha256:${'d'.repeat(64)}`); });
-        expect(sourceRead).toHaveBeenCalledTimes(2);
+        expect(sourceRead).toHaveBeenCalledTimes(1);
         findingTitle = 'Finding from the newer source update';
         failRead(new PluginError({ code: 'plugin_resource_transport_unavailable' }));
         await settle();
         expect(await page.queryByRole('button', { name: findingTitle })).toBeTruthy();
-        expect(sourceRead).toHaveBeenCalledTimes(3);
+        expect(sourceRead).toHaveBeenCalledTimes(2);
+      } else {
+        expect(sourceRead).toHaveBeenCalledTimes(1);
+        expect(sourceRead.mock.calls[0]?.[0].input).toEqual({
+          target: descriptor.target, role: 'list', sourceSelection: (await selectedList)?.selection,
+        });
       }
       await page.press(await page.getByRole('button', { name: findingTitle }));
       await settle();
-      const selectedReads = watchKind === 'live' ? 4 : 2;
+      const selectedReads = watchKind === 'live' ? 3 : 2;
       expect(sourceRead).toHaveBeenCalledTimes(selectedReads);
       expect(sourceWatches.mock.calls.filter(([call]) => typeof call.resource === 'object'
         && 'pluginId' in call.resource && call.resource.pluginId === contributorPluginId)).toHaveLength(1);
@@ -1172,7 +1182,12 @@ describe('Database Insights surfaces', () => {
       await page.press(await page.getByRole('tab', { name: 'Insight sources' }));
       await page.press(await page.getByRole('button', { name: 'Database observations' }));
       await settle();
-      expect(sourceRead.mock.calls.at(-1)?.[0].selectedActionInput?.operation.contributor.occurrenceId).toBe('source-b');
+      if (watchKind === 'live') {
+        expect(sourceRead).toHaveBeenCalledTimes(reads);
+        expect(sourceWatches.mock.calls.at(-1)?.[0].selectedActionInput?.operation.contributor.occurrenceId).toBe('source-b');
+      } else {
+        expect(sourceRead.mock.calls.at(-1)?.[0].selectedActionInput?.operation.contributor.occurrenceId).toBe('source-b');
+      }
     } finally {
       await page.dispose();
     }
