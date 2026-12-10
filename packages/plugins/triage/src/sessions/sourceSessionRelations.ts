@@ -392,7 +392,7 @@ export function createTriageSourceSessionRelations(
             }));
 
             const [scopeResults, corpusPrefetch] = await Promise.all([scopeReadsPromise, corpusPrefetchPromise]);
-            context.signal.throwIfAborted();
+            context.signal?.throwIfAborted();
 
             for (const entryResult of scopeResults) {
                 if (entryResult.kind === 'diagnostic') {
@@ -535,7 +535,7 @@ export function createTriageSourceSessionRelations(
                         }
                     }
                 } catch (error) {
-                    context.signal.throwIfAborted();
+                    context.signal?.throwIfAborted();
                     unknownCorpusCoverage = true;
                     const health = failedRelationRead(error);
                     for (let i = 0; i < corpusLanes.length; i += 1) {
