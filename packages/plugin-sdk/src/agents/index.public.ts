@@ -20,6 +20,7 @@ export type { AuthoredAgentCapabilitiesV2 } from '../agents.js';
 export type { AuthoredAgentCapabilitySurfaceV2 } from '../agents.js';
 export type { AuthoredAgentSessionCapabilitiesV2 } from '../agents.js';
 export type { AuthoredAgentSessionOpenRouteV2 } from '../agents.js';
+export type { ClaudeUnifiedTerminalResponseLocation } from '../agents.js';
 export type { EnvironmentVariable } from '../agents.js';
 export { PluginAgentCapabilitiesV1Schema } from '../agents.js';
 export type { PluginAgentCapabilitiesV2 } from '../agents.js';

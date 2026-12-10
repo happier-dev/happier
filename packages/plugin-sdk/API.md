@@ -1044,6 +1044,7 @@
 | `./agents` | `AuthoredAgentCapabilitySurfaceV2` | type | any |
 | `./agents` | `AuthoredAgentSessionCapabilitiesV2` | type | any |
 | `./agents` | `AuthoredAgentSessionOpenRouteV2` | type | any |
+| `./agents` | `ClaudeUnifiedTerminalResponseLocation` | type | any |
 | `./agents` | `EnvironmentVariable` | type | any |
 | `./agents` | `PluginAgentCapabilitiesV1Schema` | value | any |
 | `./agents` | `PluginAgentCapabilitiesV2` | type | any |
@@ -1407,6 +1408,8 @@
 | `./agents/runtime` | `CheckpointRestoreScopeV1` | type | daemon |
 | `./agents/runtime` | `CheckpointSurface` | type | daemon |
 | `./agents/runtime` | `CheckpointTimingV1` | type | daemon |
+| `./agents/runtime` | `ClaudeHandoffExportDiagnosticV1` | type | daemon |
+| `./agents/runtime` | `ClaudeHandoffTargetImportDiagnosticV1` | type | daemon |
 | `./agents/runtime` | `ConnectedServicesProviderStateSharingPolicyV1` | type | daemon |
 | `./agents/runtime` | `CreateCheckpointRequestV1` | type | daemon |
 | `./agents/runtime` | `DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS` | value | any |
@@ -1534,6 +1537,7 @@
 | `./agents/runtime` | `createAcpToolNameInferencePreset` | value | daemon |
 | `./agents/runtime` | `createAgentSessionPreAdmissionBuffer` | value | daemon |
 | `./agents/runtime` | `createAgentSessionPreAdmissionOutput` | value | daemon |
+| `./agents/runtime` | `createCloudTurnRuntime` | value | any |
 | `./agents/runtime` | `createExecutionRunHostBackendFromConversationRuntime` | value | daemon |
 | `./agents/runtime` | `createFiniteExecutionRunHostRuntime` | value | daemon |
 | `./agents/runtime` | `estimateUsageModelCost` | value | daemon |
@@ -1556,7 +1560,9 @@
 | `./agents/runtime` | `readAgentInputImageReferences` | value | any |
 | `./agents/runtime` | `readAgentSessionRuntimeRetryAttempt` | value | daemon |
 | `./agents/runtime` | `readAgentStartupFailureCode` | value | daemon |
+| `./agents/runtime` | `readCodexAppServerTransport` | value | daemon |
 | `./agents/runtime` | `readDistinctNativeForkChildSessionId` | value | daemon |
+| `./agents/runtime` | `readLegacyCodexRuntimeHandle` | value | daemon |
 | `./agents/runtime` | `readNonBlankOpaqueIdentifier` | value | daemon |
 | `./agents/runtime` | `requireAcpExecutionRunConversation` | value | any |
 | `./agents/runtime` | `requireAgentLaunchModelId` | value | any |
@@ -1694,6 +1700,7 @@
 | `./collections` | `PluginSharedCollectionRow` | type | daemon |
 | `./collections` | `createInMemoryAccountCollection` | value | any |
 | `./collections` | `defineAccountCollection` | value | daemon |
+| `./collections` | `projectPluginAccountCollectionContractRef` | value | any |
 | `./collections` | `projectPluginAccountCollectionDeclaration` | value | any |
 | `./connected-accounts` | `ANTHROPIC_API_KEY_ENV` | value | any |
 | `./connected-accounts` | `ANTHROPIC_CONNECTED_ACCOUNT_SERVICE` | value | any |
@@ -1724,6 +1731,7 @@
 | `./connected-accounts` | `CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV` | value | any |
 | `./connected-accounts` | `CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT` | value | any |
 | `./connected-accounts` | `CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES` | value | any |
+| `./connected-accounts` | `ClaudeOauthCredentialMetadata` | type | any |
 | `./connected-accounts` | `ConnectedAccountAccessTokenFingerprint` | type | any |
 | `./connected-accounts` | `ConnectedAccountActionFormSelectionV1` | type | any |
 | `./connected-accounts` | `ConnectedAccountActionFormSelectionV1Schema` | value | any |
@@ -1793,6 +1801,7 @@
 | `./connected-accounts` | `GROK_CONNECTED_ACCOUNT_SERVICE` | value | any |
 | `./connected-accounts` | `HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV` | value | daemon |
 | `./connected-accounts` | `HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV` | value | daemon |
+| `./connected-accounts` | `HAPPIER_PROFILE_IMPORT_FIELD` | value | any |
 | `./connected-accounts` | `KIMI_CODE_ANTHROPIC_BASE_ENV` | value | any |
 | `./connected-accounts` | `KIMI_CODE_API_BASE_ENV` | value | any |
 | `./connected-accounts` | `KIMI_CODE_API_KEY_ENV` | value | any |
@@ -2443,6 +2452,7 @@
 | `./fs` | `canonicalizePath` | value | daemon |
 | `./fs` | `canonicalizePathSync` | value | daemon |
 | `./fs` | `createAbsolutePathSymlink` | value | daemon |
+| `./fs` | `createConnectedServiceProfileImport` | value | daemon |
 | `./fs` | `createHappierTempDir` | value | daemon |
 | `./fs` | `createSecureTempDirectorySync` | value | daemon |
 | `./fs` | `expandHomePath` | value | daemon |
@@ -2989,6 +2999,7 @@
 | `./protocol` | `MAX_TRIAGE_COLLISION_SCOPE_UTF8_BYTES_V1` | value | any |
 | `./protocol` | `MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1` | value | any |
 | `./protocol` | `OpenedDeploymentArtifactV1` | type | any |
+| `./protocol` | `PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1` | value | any |
 | `./protocol` | `PluginJsonSchema` | type | any |
 | `./protocol` | `PluginUiActionOperationHostReadResultV1` | type | any |
 | `./protocol` | `PluginUiActionOperationHostReadResultV1ProtocolSchema` | value | any |

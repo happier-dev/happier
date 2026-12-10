@@ -69,7 +69,7 @@ import {
   TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1,
 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
-import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingActionIdsV1';
+import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 } from '@happier-dev/plugin-sdk/protocol';
 
 import {
   exceptionDetailDataSchema,

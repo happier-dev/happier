@@ -4,11 +4,11 @@ import { join, relative, resolve, sep } from 'node:path';
 
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
-import type { HandoffExportSessionMetadata } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
     ClaudeHandoffExportDiagnosticV1,
     ClaudeHandoffTargetImportDiagnosticV1,
-} from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+    HandoffExportSessionMetadata,
+} from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { resolveClaudeConfigDir, resolveClaudeConfigDirEnvOverlay } from '../../../environment.js';
 import { hasClaudeProviderIdentityValue } from '../../../../protocol/providerIdentity.js';

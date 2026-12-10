@@ -3,10 +3,9 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import {
   PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
   PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1,
-  projectPluginAccountCollectionDeclaration,
+  projectPluginAccountCollectionContractRef,
 } from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sdk/storage';
-import { preparePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import {
   projectTriageDisplayTextV1,
   TriageSourceDescriptorV1Schema,
@@ -221,12 +220,10 @@ function detailData(record: Item['value'], shared: boolean, revision: number): E
 }
 
 function grantCollectionRef() {
-  const declaration = TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1;
-  const { normalized: { pluginId, collectionId, schemaVersion, contractDigest } } = preparePluginAccountCollectionContractV1({
-    pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
-    contribution: projectPluginAccountCollectionDeclaration(declaration.id, declaration),
-  });
-  return { pluginId, collectionId, schemaVersion, contractDigest };
+  return projectPluginAccountCollectionContractRef(
+    TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
+    TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
+  );
 }
 
 function exactReadProjection(record: Item['value'], shared: boolean, revision: number) {

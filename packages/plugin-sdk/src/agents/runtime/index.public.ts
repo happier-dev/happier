@@ -398,7 +398,12 @@ export type { HandoffAvailabilityRequestV1 } from '../../agentRuntime/projection
 export type { HandoffExportRequestV1 } from '../../agentRuntime/projections.js';
 export type { HandoffExistingStateRequestV1 } from '../../agentRuntime/projections.js';
 export type { HandoffExportResultV1 } from '../../agentRuntime/projections.js';
-export type { HandoffExportSessionMetadata } from '../../agentRuntime/projections.js';
+export type {
+  ClaudeHandoffExportDiagnosticV1,
+  ClaudeHandoffTargetImportDiagnosticV1,
+  HandoffExportSessionMetadata,
+} from '../../agentRuntime/projections.js';
+export { readCodexAppServerTransport, readLegacyCodexRuntimeHandle } from '../../agentRuntime/projections.js';
 export type { HandoffFailureCodeV1 } from '../../agentRuntime/projections.js';
 export type { HandoffImportRequestV1 } from '../../agentRuntime/projections.js';
 export type { HandoffImportResultV1 } from '../../agentRuntime/projections.js';

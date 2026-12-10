@@ -1,3 +1,5 @@
+export type { ClaudeOauthCredentialMetadata } from '@happier-dev/protocol/providers/claude/oauth-profile';
+
 export { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/protocol/agents/antigravity/oauth-profile';
 /**
  * Connected Account authoring, binding, materialization, usage, and runtime

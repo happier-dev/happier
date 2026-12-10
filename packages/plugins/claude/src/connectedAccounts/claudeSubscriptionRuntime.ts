@@ -1,7 +1,8 @@
 import { reconcileClaudeNativeAccountConfig } from '../agent/auth/services/native/accountIdentity.js';
 import type { ClaudeCodeNativeCredentialPayload } from '../agent/auth/services/native/credentials.js';
 import { buildClaudeCodeNativeAuthProvenance, CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME } from '../agent/auth/services/native/provenance.js';
-import { normalizeClaudeOauthProfileEntitlement, type ClaudeOauthCredentialMetadata } from '@happier-dev/protocol/providers/claude/oauth-profile';
+import type { ClaudeOauthCredentialMetadata } from '@happier-dev/plugin-sdk/connected-accounts';
+import { normalizeClaudeOauthProfileEntitlement } from '@happier-dev/protocol/providers/claude/oauth-profile';
 import { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   parseConnectedAccountTokenEndpointFailure,

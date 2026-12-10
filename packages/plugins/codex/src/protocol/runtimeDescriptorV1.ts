@@ -1,4 +1,4 @@
-import { readCodexAppServerTransport, readLegacyCodexRuntimeHandle } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { readCodexAppServerTransport, readLegacyCodexRuntimeHandle } from '@happier-dev/plugin-sdk/agents/runtime';
 
 export const CODEX_BACKEND_MODES = ['acp', 'appServer'] as const;
 

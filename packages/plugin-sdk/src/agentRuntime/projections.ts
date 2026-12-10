@@ -592,6 +592,14 @@ export type ForkSessionMetadata = ForkSessionMetadataV1;
  * @realm any
  */
 export type HandoffExportSessionMetadata = HandoffExportSessionMetadataV1;
+export type {
+  ClaudeHandoffExportDiagnosticV1,
+  ClaudeHandoffTargetImportDiagnosticV1,
+} from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+export {
+  readCodexAppServerTransport,
+  readLegacyCodexRuntimeHandle,
+} from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 
 export type AgentTerminalSessionIdentityFieldId =
   | 'identity.runtimeDescriptor'

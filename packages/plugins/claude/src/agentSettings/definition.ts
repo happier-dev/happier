@@ -11,16 +11,13 @@ import {
   CLAUDE_UNIFIED_TERMINAL_HOSTS,
   CLAUDE_UNIFIED_TERMINAL_RESPONSE_LOCATIONS,
   CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICES,
-  CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICIES,
   DEFAULT_CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICE,
-  DEFAULT_CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICY,
   MAX_CLAUDE_REMOTE_ADVANCED_OPTIONS_JSON_CHARS,
   type ClaudeSettingSourceV2,
   type ClaudeRemoteDebugCategory,
   type ClaudeUnifiedTerminalHost,
   type ClaudeUnifiedTerminalResponseLocation,
   type ClaudeUnifiedTerminalResumeChoice,
-  type ClaudeUnifiedTerminalWorkspaceTrustPolicy,
 } from '@happier-dev/protocol/agents/claude/settings-policy';
 export {
   CLAUDE_SETTING_SOURCES_V2,
@@ -28,17 +25,28 @@ export {
   CLAUDE_UNIFIED_TERMINAL_HOSTS,
   CLAUDE_UNIFIED_TERMINAL_RESPONSE_LOCATIONS,
   CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICES,
-  CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICIES,
   DEFAULT_CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICE,
-  DEFAULT_CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICY,
   MAX_CLAUDE_REMOTE_ADVANCED_OPTIONS_JSON_CHARS,
   type ClaudeSettingSourceV2,
   type ClaudeRemoteDebugCategory,
   type ClaudeUnifiedTerminalHost,
   type ClaudeUnifiedTerminalResponseLocation,
   type ClaudeUnifiedTerminalResumeChoice,
-  type ClaudeUnifiedTerminalWorkspaceTrustPolicy,
 } from '@happier-dev/protocol/agents/claude/settings-policy';
+
+export const CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICIES = [
+  'ask_every_time',
+  'always_trust_happier_workspaces',
+  'always_reject_happier_workspaces',
+] as const;
+export type ClaudeUnifiedTerminalWorkspaceTrustPolicy =
+  (typeof CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICIES)[number];
+export const DEFAULT_CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICY:
+  ClaudeUnifiedTerminalWorkspaceTrustPolicy = 'ask_every_time';
+
+export function normalizeClaudeUnifiedTerminalWorkspaceTrustPolicy(raw: unknown): ClaudeUnifiedTerminalWorkspaceTrustPolicy | null {
+  return CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICIES.find(policy => policy === raw) ?? null;
+}
 
 const BOOLEAN_ANALYTICS = {
   trackCurrentState: true,

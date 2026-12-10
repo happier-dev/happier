@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { compareExternalSessionCandidatePrecedence } from '@happier-dev/plugin-sdk/sessions/external';
-import type { ClaudeHandoffExportDiagnosticV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import type { ClaudeHandoffExportDiagnosticV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { readClaudeProviderIdentityValue } from '../../../../protocol/providerIdentity.js';
 import { resolveClaudeConfigDir, type ClaudeExternalSessionSource } from './source.js';

@@ -105,6 +105,7 @@ export { MAX_CONVERSATION_PROVIDER_MESSAGE_ID_UTF8_BYTES } from './conversationD
 export { MAX_TRIAGE_COLLISION_SCOPE_UTF8_BYTES_V1 } from './triageEntryRef.js';
 export { MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1 } from './triageEntryRef.js';
 export type { OpenedDeploymentArtifactV1 } from './deployment.js';
+export { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 } from './collectionContractRef.js';
 export type { PluginJsonSchema } from './protocolFacade.js';
 export type { PluginUiActionOperationHostReadResultV1 } from './projectExecution.js';
 export { PluginUiActionOperationHostReadResultV1ProtocolSchema } from './projectExecution.js';

@@ -17,16 +17,6 @@ export type ClaudeUnifiedTerminalResumeChoice =
 export const DEFAULT_CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICE:
   ClaudeUnifiedTerminalResumeChoice = 'ask_every_time';
 
-export const CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICIES = [
-  'ask_every_time',
-  'always_trust_happier_workspaces',
-  'always_reject_happier_workspaces',
-] as const;
-export type ClaudeUnifiedTerminalWorkspaceTrustPolicy =
-  (typeof CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICIES)[number];
-export const DEFAULT_CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICY:
-  ClaudeUnifiedTerminalWorkspaceTrustPolicy = 'ask_every_time';
-
 export const MAX_CLAUDE_REMOTE_ADVANCED_OPTIONS_JSON_CHARS = 16_384;
 
 export function normalizeClaudeUnifiedTerminalHost(raw: unknown): ClaudeUnifiedTerminalHost | null {
@@ -47,12 +37,6 @@ export function normalizeClaudeUnifiedTerminalResumeChoice(
   raw: unknown,
 ): ClaudeUnifiedTerminalResumeChoice | null {
   return normalizeEnum(raw, CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICES);
-}
-
-export function normalizeClaudeUnifiedTerminalWorkspaceTrustPolicy(
-  raw: unknown,
-): ClaudeUnifiedTerminalWorkspaceTrustPolicy | null {
-  return normalizeEnum(raw, CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICIES);
 }
 
 export function isValidClaudeRemoteAdvancedOptionsJson(raw: string): boolean {

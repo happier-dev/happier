@@ -1,3 +1,5 @@
+import { preparePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import type { ProtocolCollectionContractRefV1 } from './protocol/collectionContractRef.js';
 import { declaresCloudRuntimeBesideAcp } from '@happier-dev/protocol/plugins/contributions/catalog';
 import type { PluginDatabaseEngineDefinitionV1 } from './databaseEngines.js';
 import type { PluginEventAutomationDeclarationV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
@@ -2511,6 +2513,19 @@ export function projectPluginAccountCollectionDeclaration(
                 : schema,
         }),
     });
+}
+
+/** Resolve the exact reader contract for an authored Account Collection. */
+export function projectPluginAccountCollectionContractRef(
+    pluginId: string,
+    definition: Readonly<{ id: string }>,
+): ProtocolCollectionContractRefV1 {
+    const { normalized } = preparePluginAccountCollectionContractV1({
+        pluginId,
+        contribution: projectPluginAccountCollectionDeclaration(definition.id, definition),
+    });
+    const { pluginId: ownerId, collectionId, schemaVersion, contractDigest } = normalized;
+    return { pluginId: ownerId, collectionId, schemaVersion, contractDigest };
 }
 
 function projectPluginAccountCollectionDeclarations(

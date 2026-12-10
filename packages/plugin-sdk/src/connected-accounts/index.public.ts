@@ -28,7 +28,7 @@ export {
     XAI_SELECTED_API_KEY_ENV,
 } from './serviceDeclarations.js';
 export { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../connectedAccounts.js';
-export type { AuthCallbackCreateInput } from '../connectedAccounts.js';
+export type { AuthCallbackCreateInput, ClaudeOauthCredentialMetadata } from '../connectedAccounts.js';
 export { requestDeviceGrantStep, type DeviceGrantStepInput } from './deviceGrantStep.js';
 export { createManualTokenConnectedAccount } from './manualTokenAccount.js';
 export {

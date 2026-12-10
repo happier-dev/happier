@@ -10,8 +10,8 @@ import {
   defineProtocolString,
   defineProtocolUnion,
   PluginUiResourceIntentV1Schema,
+  ProtocolCollectionContractRefV1Schema,
 } from '@happier-dev/plugin-sdk/protocol';
-import { PluginCollectionContractRefV1ProtocolSchema } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import { TriageAssigneeIdsV1Schema } from '@happier-dev/triage-protocol/v1';
 
 /** Proven ingress provenance; absence does not identify a browser. */
@@ -204,7 +204,7 @@ export const exceptionDetailDataSchema = defineProtocolObject(
     teamGrantFailure: defineProtocolObject({
       ...teamGrantFailure,
       revision: time,
-      collectionRef: PluginCollectionContractRefV1ProtocolSchema,
+      collectionRef: ProtocolCollectionContractRefV1Schema,
     }, { policy: 'closed' }).optional(),
     applicationOrigin: exceptionApplicationOriginSchema.optional(),
     status: issueStatus,

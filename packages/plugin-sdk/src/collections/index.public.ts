@@ -34,7 +34,7 @@ export type { PluginCollectionWatchQuery } from '../collections.js';
 export { PluginMachineExecutionOriginV1JsonSchema } from '../collections.js';
 export { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '../collections.js';
 export { defineAccountCollection } from '../collections.js';
-export { projectPluginAccountCollectionDeclaration } from '../definePlugin.js';
+export { projectPluginAccountCollectionContractRef, projectPluginAccountCollectionDeclaration } from '../definePlugin.js';
 export {
     PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1,
     PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
