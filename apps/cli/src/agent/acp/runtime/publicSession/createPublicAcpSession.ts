@@ -1720,7 +1720,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     await emitBackendMessage(message, turn);
     pendingHolderMessageProjections.get(message)?.onCommitted();
   };
-  const dispatchBackendMessage = (message: ProjectedBackendMessage): void => {
+  const dispatchBackendMessage = (message: ProjectedBackendMessage, liveRetrySource: boolean): void => {
     const replay = getHolderReplayRecord(message);
     const durable = message.type === 'model-output' || message.type === 'native-subagent-chunk' || message.type === 'tool-call'
       || message.type === 'tool-result' || message.type === 'fs-edit'
@@ -1728,6 +1728,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     if (durable && replay) pendingHolderMessageProjections.set(message, replay.beginEffect());
     if (disposed || runtimeEnded) return;
     const turn = activeTurn;
+    if (turn && liveRetrySource && message.sessionUpdateProjection?.retry) backend.submitPromptRetryEvidence();
     const launchId = message.type === 'native-subagent-chunk' ? message.launchToolCallId
       : message.type === 'tool-call' && message.nativeSubagent?.kind === 'childTool' ? message.nativeSubagent.launchToolCallId : null;
     const childTurnId = nativeChildActivity && launchId ? subagentLaunches.get(launchId)?.turnId : undefined;
@@ -2157,7 +2158,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
               if (!isCurrentTurn(evidence.providerSessionId)) return false;
               const retry = readAcpSessionRetryEvidence(evidence.retry);
               if (retry === undefined) return false;
-              dispatchBackendMessage({ type: 'event', name: method, payload: null, sessionUpdateProjection: { retry } });
+              dispatchBackendMessage({ type: 'event', name: method, payload: null, sessionUpdateProjection: { retry } }, true);
               return true;
             },
           }
@@ -2240,7 +2241,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
       const projection = projectAcpSessionUpdate(options.definition?.sessionUpdates, message.payload);
       sessionUpdateProjection = projection;
-      if (liveSessionInfo && projection?.retry) backend.submitPromptRetryEvidence();
       if (projection?.diagnostic) {
         backendMessageProjectionTail = backendMessageProjectionTail.then(async () => {
           if (!disposed && !runtimeEnded && !dependencies.signal.aborted && dependencies.isCurrent()) {
@@ -2251,7 +2251,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
     const projectedMessage: ProjectedBackendMessage = sessionUpdateProjection
       ? carryHolderReplayRange(message, { ...message, sessionUpdateProjection }) : message;
-    dispatchBackendMessage(projectedMessage);
+    dispatchBackendMessage(projectedMessage, liveSessionInfo !== undefined);
   });
 
   const disposeOnAbort = (): void => {

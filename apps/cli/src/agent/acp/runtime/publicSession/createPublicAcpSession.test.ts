@@ -1491,14 +1491,18 @@ function writePublicComposerAgent(dir: string): string {
                 update: { sessionUpdate: 'tool_call_update', toolCallId: 'opaque-call', name: 'lookup',
                   _meta: { example: { toolCall: { internal: false, mcp: { server: 'docs', tool: 'lookup' } } } } } } });
               ok(request.id, { stopReason: 'end_turn' });
-            } else if (scenario === 'ohmypi-retry-notifications') {
+            } else if (scenario === 'ohmypi-retry-notifications' || scenario === 'ohmypi-retry-before-ack') {
               for (const [method, params] of [
                 ['_omp/retry/start', { sessionId: 'foreign-session', attempt: 10, delayMs: 2000, maxAttempts: 10 }],
                 ['_omp/retry/start', { sessionId, attempt: 0, delayMs: 2000, maxAttempts: 3 }],
                 ['_omp/retry/start', { sessionId, attempt: 2, delayMs: 2000, maxAttempts: 3,
                   errorMessage: 'synthetic native diagnostic' }],
-                ['_omp/retry/end', { sessionId, attempt: 2, success: true }],
               ]) send({ jsonrpc: '2.0', method, params });
+              if (scenario === 'ohmypi-retry-before-ack') {
+                delayedPrompt = request.id;
+                continue;
+              }
+              send({ jsonrpc: '2.0', method: '_omp/retry/end', params: { sessionId, attempt: 2, success: true } });
               update(sessionId, 'OK');
               ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'tool-hooks') {
@@ -1985,9 +1989,10 @@ describe('createPublicAcpSession', () => {
     });
   });
 
-  it('projects Oh My Pi retry notices for the active ACP Session without exposing native diagnostics', async () => {
+  it.each(['ohmypi-retry-notifications', 'ohmypi-retry-before-ack'] as const)(
+    'projects Oh My Pi retry notices for the active ACP Session without exposing native diagnostics (%s)', async scenario => {
     await withTempDir('happier-public-acp-ohmypi-retry-', async dir => {
-      const fixture = createFixture(dir, 'ohmypi-retry-notifications');
+      const fixture = createFixture(dir, scenario);
       const { signal } = fixture.dependencies;
       const pluginId = OH_MY_PI_PLUGIN_MANIFEST.id;
       const sessionId = 'ohmypi-retry';
@@ -2016,6 +2021,20 @@ describe('createPublicAcpSession', () => {
         try {
           await session.send({ inputIds: ['retry-input'], input: { text: 'probe' },
             delivery: { kind: 'newTurn', turnId: 'retry-turn' } });
+          if (scenario === 'ohmypi-retry-before-ack') {
+            await collectUntil(events, 'turn-progress');
+            expect(events.filter(event => event.kind === 'input-accepted' || event.kind.startsWith('turn-'))).toEqual([
+              expect.objectContaining({ kind: 'input-accepted', inputIds: ['retry-input'] }),
+              expect.objectContaining({ kind: 'turn-start', turnId: 'retry-turn' }),
+              expect.objectContaining({ kind: 'turn-progress', turnId: 'retry-turn', retry: { attempt: 2, reason: 'unknown' } }),
+            ]);
+            await expect(session.cancel?.({ turnId: 'retry-turn', reason: 'user' }))
+              .resolves.toEqual({ status: 'requested', turnId: 'retry-turn' });
+            await collectUntil(events, 'turn-cancelled');
+            expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-cancelled', turnId: 'retry-turn', cause: 'user' }));
+            expect(JSON.stringify(events)).not.toContain('synthetic native diagnostic');
+            return;
+          }
           await collectUntil(events, 'turn-complete');
           expect(events.filter(event => event.kind === 'message-delta')).toMatchObject([{ text: 'OK' }]);
           expect(events.filter(event => event.kind === 'turn-progress')

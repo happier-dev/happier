@@ -102,4 +102,29 @@ describe('fx ACP session update codec', () => {
       type: 'text', text: '[context] skill catalog shortened…',
     } })).toBeNull();
   });
+
+  // fx v0.0.17+ (observed: v0.0.18 src/core/shared/types.zig Report.writeJson and the test
+  // "recovery reports write the shape fx ask and ACP share"; research-closed-source-agent-limits.md Agent 10 §2).
+  it('projects the v0.0.17+ waiting and retrying states as retry progress with the failure cause', () => {
+    expect(FX_SESSION_UPDATES.project(info({ state: 'waiting', attempt: 4, cause: 'rate_limited',
+      message: 'Rate limited · next try in 5s · attempt 4' }))).toMatchObject({
+      retry: { attempt: 4, reason: 'rate_limited' },
+      diagnostic: { code: 'provider_retry', severity: 'info', message: 'Rate limited · next try in 5s · attempt 4',
+        details: { state: 'waiting', cause: 'rate_limited', attempt: 4 } },
+    });
+    expect(FX_SESSION_UPDATES.project(info({ state: 'retrying', attempt: 2, cause: 'server' })))
+      .toHaveProperty('retry', { attempt: 2, reason: 'unknown' });
+    expect(FX_SESSION_UPDATES.project(info({ state: 'waiting', attempt: 2, cause: ['rate_limited'] })))
+      .toHaveProperty('retry', { attempt: 2, reason: 'unknown' });
+  });
+
+  it('keeps what fx needs from the user and its terminal states as diagnostics', () => {
+    expect(FX_SESSION_UPDATES.project(info({ state: 'need_user', attempt: 2, need: 'quota', cause: 'quota',
+      message: 'Out of credits' }))).toMatchObject({ diagnostic: { code: 'provider_recovery_need_user', severity: 'warning',
+      message: 'Out of credits', details: { state: 'need_user', need: 'quota', cause: 'quota' } } });
+    expect(FX_SESSION_UPDATES.project(info({ state: 'recovered', attempt: 3, cause: 'rate_limited' })))
+      .toMatchObject({ retry: null, diagnostic: { details: { cause: 'rate_limited' } } });
+    expect(FX_SESSION_UPDATES.project(info({ state: 'interrupted', attempt: 4, message: 'Interrupted turn' })))
+      .toMatchObject({ diagnostic: { code: 'provider_recovery_interrupted', message: 'Interrupted turn' } });
+  });
 });
