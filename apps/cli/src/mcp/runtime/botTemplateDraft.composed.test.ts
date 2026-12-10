@@ -209,7 +209,7 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
         serverHttpBaseUrl: origin, installationId: installation.installationId, privateKey: installation.privateKey,
         sessionActionOrigin, isCurrent: isCallerCurrent,
       });
-      if (!minted) throw new Error('Real Session Home mint refused');
+      if (!('authorization' in minted)) throw new Error(`Real Session Home mint refused: ${minted.phase}:${minted.code ?? minted.requiredFact}`);
       const authorization = await prepared?.admitted.projectExternalActionAuthorization(
         minted.authorization, 'srv_template_home');
       if (!authorization) throw new Error('Admitted requester Account projection unavailable');

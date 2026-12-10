@@ -2866,19 +2866,14 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
   return authorization ? { authorization, envelope } : refused('binding', 'signed_requester_projection');
 }
 
-/** Existing nullable consumers project the same issuer decision without re-evaluating it. */
-export async function prepareExternalActionRequesterAccountAuthorizationWithEnvelope(
-  input: Parameters<typeof prepareExternalActionRequesterAccountAuthorizationResult>[0],
-): Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelope: ExternalActionRequestEnvelope }> | null> {
-  const result = await prepareExternalActionRequesterAccountAuthorizationResult(input);
-  return 'authorization' in result ? result : null;
-}
+export { prepareExternalActionRequesterAccountAuthorizationResult as prepareExternalActionRequesterAccountAuthorizationWithEnvelope };
 
 /** Authorization-only consumers delegate to the same original-root producer. */
 export async function prepareExternalActionRequesterAccountAuthorization(
-  input: Parameters<typeof prepareExternalActionRequesterAccountAuthorizationWithEnvelope>[0],
+  input: Parameters<typeof prepareExternalActionRequesterAccountAuthorizationResult>[0],
 ): Promise<ExternalActionExecutionAuthorizationV1 | null> {
-  return (await prepareExternalActionRequesterAccountAuthorizationWithEnvelope(input))?.authorization ?? null;
+  const result = await prepareExternalActionRequesterAccountAuthorizationResult(input);
+  return 'authorization' in result ? result.authorization : null;
 }
 
 /** Build the request proof consumed by credentialAxios, which frames it and projects Home's refusal. */

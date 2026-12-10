@@ -190,7 +190,7 @@ it('lets the owning Account pause and remove triggers after Environment deletion
             accountEncryptionMode: 'plain', tokenEpochHint: home.tokenEpoch, token: home.token,
             serverId: home.homeId, serverIdentityId: home.homeId, serverHttpBaseUrl: home.baseUrl,
             installationId: machine.installationId, privateKey: machine.keys.secretKey });
-        if (!minted) throw new Error('remove_home_admission_unavailable');
+        if (!('authorization' in minted)) throw new Error(`remove_home_admission_unavailable:${minted.phase}:${minted.code ?? minted.requiredFact}`);
         const lifetime = new AbortController();
         const prepareRequester = (authorization: typeof minted.authorization) => prepareRequesterAccountActionContext({ authorization,
             purpose: { kind: 'external_action' }, ownCredentials: credentials, machineId: machine.id,

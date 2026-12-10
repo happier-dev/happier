@@ -113,10 +113,9 @@ it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent or
       ...(resource.mode === 'e2ee' ? { actionCrypto: { material: { type: 'dataKey' as const, machineKey }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) } } : {}),
       serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: endpoint, installationId,
       privateKey: keys.secretKey, sessionActionOrigin, signal: lifetime.signal });
-    const authorization = prepared?.authorization;
-    const envelope = prepared?.envelope;
-    expect(authorization?.requesterAccountProjection).toBeUndefined();
-    if (!authorization || !envelope) throw new Error('requester_authorization_unavailable');
+    if (!('authorization' in prepared)) throw new Error(`requester_authorization_unavailable:${prepared.phase}:${prepared.code ?? prepared.requiredFact}`);
+    const { authorization, envelope } = prepared;
+    expect(authorization.requesterAccountProjection).toBeUndefined();
     const policy = { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {
       'template.updates.apply': { approvalRequiredSurfaces: ['agent'] } } }), getAccountSettings: () => ({}) };
     const { executor } = createCliActionExecutorHarness({ token, credentials, sessionId,

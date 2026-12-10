@@ -451,7 +451,7 @@ async function createNativeSetupApp(server: ServerBoundary, machine: Machine, ca
         ...(credentials.encryption?.type === 'dataKey' ? { material: credentials.encryption } : {}),
         serverId: server.homeId, serverIdentityId: server.homeId, serverHttpBaseUrl: server.baseUrl,
         installationId: machine.installationId, privateKey: machine.keys.secretKey });
-    if (!minted) throw new Error('native_candidate_home_admission_unavailable');
+    if (!('authorization' in minted)) throw new Error(`native_candidate_home_admission_unavailable:${minted.phase}:${minted.code ?? minted.requiredFact}`);
     const isCurrent = () => verifyExternalActionExecutionAuthorizationCurrent({ authorization: minted.authorization,
         effectActionId: 'deployments.deploy', target, privateKey: machine.keys.secretKey,
         installationId: machine.installationId, serverHttpBaseUrl: server.baseUrl });
@@ -1288,8 +1288,12 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         ...(credentials.encryption?.type === 'dataKey' ? { material: credentials.encryption } : {}),
         serverId: profileId, serverIdentityId: server.homeId, serverHttpBaseUrl: server.baseUrl,
         installationId: host.installationId, privateKey: host.keys.secretKey });
+    if (minted && !('authorization' in minted)) {
+        const cause = minted.failureCause;
+        throw new Error(`parent_account_admission_unavailable:${minted.phase}:${minted.code ?? minted.requiredFact}${cause ? `:${cause.phase}:${cause.errorClass}:${cause.httpStatus ?? ''}` : ''}`);
+    }
     const parentAuthorization = minted ? await projectParentAuthorization(minted.authorization) : null;
-    if (!installedParent && (!minted || !parentAuthorization)) throw new Error(`parent_account_admission_unavailable_${minted ? 'requester_projection' : 'mint'}`);
+    if (!installedParent && !parentAuthorization) throw new Error('parent_account_admission_unavailable_requester_projection');
     const originCurrentness = createDaemonApprovalExecutionOriginCurrentness({ accountId: server.accountId,
         machineId: host.id, serverId: profileId,
         resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: host.id, serverIdentityId: server.homeId }),
@@ -2381,8 +2385,11 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
             ...(credentials.encryption?.type === 'dataKey' ? { material: credentials.encryption } : {}),
             serverId: profileId, serverIdentityId: server.homeId, serverHttpBaseUrl: server.baseUrl,
             installationId: host.installationId, privateKey: host.keys.secretKey });
+        if (fresh && !('authorization' in fresh)) {
+            throw new Error(`fresh_setup_account_admission_unavailable:${fresh.phase}:${fresh.code ?? fresh.requiredFact}`);
+        }
         const authorization = fresh ? await projectParentAuthorization(fresh.authorization) : null;
-        if (!installedParent && (!fresh || !authorization)) throw new Error('fresh_setup_account_admission_unavailable');
+        if (!installedParent && !authorization) throw new Error('fresh_setup_account_admission_unavailable_requester_projection');
         const context: ActionExecutorContext = { ...parentContext, actionRequestId: requestId,
             ...(authorization ? { externalActionExecutionAuthorization: authorization } : {}),
             ...(fresh ? { originalActionEnvelope: fresh.envelope } : {}) };

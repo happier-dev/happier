@@ -166,7 +166,7 @@ it('enrolls generic failure and success observers after a real Home-admitted Clo
         requestId, target, machineId: machine.id, accountId: server.accountId, accountEncryptionMode: 'plain',
         tokenEpochHint: server.tokenEpoch, token: server.token, serverId, serverIdentityId: server.homeId,
         serverHttpBaseUrl: server.baseUrl, installationId: machine.installationId, privateKey: machine.keys.secretKey });
-    if (!minted) throw new Error('link_home_admission_unavailable');
+    if (!('authorization' in minted)) throw new Error(`link_home_admission_unavailable:${minted.phase}:${minted.code ?? minted.requiredFact}`);
     const lifetime = new AbortController();
     cleanups.push(async () => { lifetime.abort(); });
     let executor: ReturnType<typeof createActionExecutor>;

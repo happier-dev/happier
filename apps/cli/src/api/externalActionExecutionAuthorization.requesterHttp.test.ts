@@ -550,17 +550,24 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       directory: { kind: 'managed' }, machineSetupPlanInput: { homeId: 'srv_bob_home', machineId: target.machineId,
         sources: [{ kind: 'direct', setup: { scripts: [{ body: 'private setup' }] } }] } };
+    const homeRefusal = projectExternalActionHttpError('credential_scope_denied', sessionActionOrigin.requestId);
     let received: unknown;
     vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
-      received = body; return { status: 403, data: { error: 'permission_denied' } };
+      received = body;
+      return { status: homeRefusal.statusCode, data: homeRefusal.payload };
     });
-    await executionAuthorizationOwner.prepareExternalActionRequesterAccountAuthorizationWithEnvelope({
+    const refused = await executionAuthorizationOwner.prepareExternalActionRequesterAccountAuthorizationWithEnvelope({
       actionId: 'session.spawn_new', input, requestId: sessionActionOrigin.requestId,
       sessionActionOrigin, sourceMachineId: target.machineId, target, machineId: target.machineId,
       accountId: 'bob', accountEncryptionMode: 'e2ee', tokenEpochHint: 7, token: accountToken,
       serverId: 'bob-profile', serverIdentityId: 'srv_bob_home', serverHttpBaseUrl: 'https://bob-home.test',
       installationId: 'alice-installation', privateKey: keys.secretKey,
       actionCrypto: { material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) }, writePolicy: predecessorPolicy },
+    });
+    expect(refused).toEqual({
+      ok: false, phase: 'mint', requiredFact: 'home_minted_authorization', code: 'credential_scope_denied',
+      requestId: sessionActionOrigin.requestId,
+      failureCause: { phase: 'session.authorization.mint', errorClass: 'HttpStatusError', errorCode: 'credential_scope_denied', httpStatus: 403 },
     });
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(received);
     expect(request.envelope).toMatchObject({ v: 2, sessionSpawnAdmission: { machineSetupRequested: true } });
@@ -674,7 +681,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       installationId: 'alice-installation', privateKey: keys.secretKey,
     });
     expect(requests).toHaveLength(1);
-    expect(prepared?.authorization.binding.actionId).toBe('template.updates.apply');
+    expect(prepared).toMatchObject({ authorization: { binding: { actionId: 'template.updates.apply' } } });
   });
 
   it.each(['template.updates.apply', 'action.invoke'] as const)('keeps a restricted %s PAT root signed without private Account custody', async actionId => {
