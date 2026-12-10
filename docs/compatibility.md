@@ -70,6 +70,10 @@ workers read queued classical handoffs using the previous worker public and
 secret configuration until those occurrences settle. Home accepts classical
 handoffs for new writes before activation and X-Wing handoffs after activation.
 There is no released 0.2 reader of scheduled Cloud Social media handoffs.
+Plain Accounts use a distinct `custody: 'plain'` handoff with the same pinned
+Artifact binding and no worker recipient or key envelope. Matching 0.3 CLI,
+Protocol, Home, and Growth worker code must be loaded before creating these
+handoffs; E2EE handoffs retain their existing envelope shape.
 
 ## Scheduled Social approved drafts (unreleased 0.3)
 

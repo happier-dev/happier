@@ -328,7 +328,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     if (handoff) {
                         const resource = await account.readArtifactPublicLinkResource(args.artifactId, signal, { prepareRecipientKeys: false });
                         if (!resource) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
-                        const recipient = await account.readScheduledMediaRecipient(signal);
+                        const recipient = resource.encryptionMode === 'e2ee'
+                            ? await account.readScheduledMediaRecipient(signal) : undefined;
                         const prepared = await prepareScheduledMediaKeyHandoff({ handoff, accountId: account.accountId,
                             artifact: { ...resource, body: document.body }, recipient, randomBytes: getRandomBytes });
                         signal?.throwIfAborted();

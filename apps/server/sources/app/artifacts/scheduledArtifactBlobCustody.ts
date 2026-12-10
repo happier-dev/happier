@@ -2,9 +2,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { ScheduledArtifactKeyHandoffSchema, scheduledMediaWorkerRecipientTag, verifyScheduledArtifactBindingTag,
-    type ScheduledArtifactBinding, type ScheduledArtifactKeyHandoff, type ScheduledMediaWorkerRecipientTag } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
+import { ScheduledArtifactKeyHandoffSchema, ScheduledArtifactMediaHandoffSchema, scheduledMediaWorkerRecipientTag, verifyScheduledArtifactBindingTag,
+    type ScheduledArtifactBinding, type ScheduledArtifactKeyHandoff, type ScheduledArtifactMediaHandoff,
+    type ScheduledMediaWorkerRecipientTag } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { SESSION_DATA_KEY_NONCE_BYTES, SESSION_DATA_KEY_TAG_BYTES } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import type { Tx } from '@/storage/inTx';
@@ -12,28 +15,32 @@ import { resolveResourceGrantAccessInTx } from '@/app/teams/resourceGrantAccess'
 import { openArtifactBlobBytes } from './artifactBlobService';
 import { artifactVisibleWhere } from './artifactClassification';
 import { artifactGrantStorageAdapter } from './artifactGrantStorageAdapter';
+import { openArtifactStoredContentBytes } from './artifactStoredContent';
 import { readConfiguredGrowthWorkerRecipientPublic, type GrowthWorkerRecipientSecret } from '@/app/growth/growthWorkerRecipient';
 
-export { ScheduledArtifactKeyHandoffSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
+export { ScheduledArtifactKeyHandoffSchema, ScheduledArtifactMediaHandoffSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 export type { ScheduledArtifactBinding, ScheduledArtifactKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 
 type CustodyFailure = Readonly<{ ok: false; error: 'artifact_not_found' | 'artifact_content_unavailable'
     | 'growth_worker_recipient_unavailable' | 'artifact_recipient_mismatch' | 'artifact_media_too_large' }>;
 
-/** Select encrypted media once through the existing Artifact grant and Account-mode owner. */
-export async function admitScheduledArtifactBlobInTx(tx: Tx, handoff: ScheduledArtifactKeyHandoff,
+/** Select media once through the existing Artifact grant and Account-mode owner. */
+export async function admitScheduledArtifactBlobInTx(tx: Tx, handoff: ScheduledArtifactMediaHandoff,
     limits: Readonly<{ maxStoredBytes: number; maxPlaintextBytes: number }>): Promise<
     Readonly<{ ok: true; ownerAccountId: string; storedSizeBytes: number }> | CustodyFailure
 > {
-    const parsed = ScheduledArtifactKeyHandoffSchema.safeParse(handoff);
+    const parsed = ScheduledArtifactMediaHandoffSchema.safeParse(handoff);
     if (!parsed.success) return { ok: false, error: 'artifact_content_unavailable' };
-    const { binding, keyEnvelope } = parsed.data;
-    if (readEncryptedDataKeyEnvelopeV1Base64Tag(keyEnvelope) !== scheduledMediaWorkerRecipientTag) {
-        return { ok: false, error: 'artifact_content_unavailable' };
+    const { binding } = parsed.data;
+    const plain = 'custody' in parsed.data;
+    if (!plain) {
+        if (readEncryptedDataKeyEnvelopeV1Base64Tag(parsed.data.keyEnvelope) !== scheduledMediaWorkerRecipientTag) {
+            return { ok: false, error: 'artifact_content_unavailable' };
+        }
+        const recipient = readConfiguredGrowthWorkerRecipientPublic();
+        if (!recipient) return { ok: false, error: 'growth_worker_recipient_unavailable' };
+        if (binding.recipientKeyId !== recipient.recipientKeyId) return { ok: false, error: 'artifact_recipient_mismatch' };
     }
-    const recipient = readConfiguredGrowthWorkerRecipientPublic();
-    if (!recipient) return { ok: false, error: 'growth_worker_recipient_unavailable' };
-    if (binding.recipientKeyId !== recipient.recipientKeyId) return { ok: false, error: 'artifact_recipient_mismatch' };
     const access = await resolveResourceGrantAccessInTx(tx, artifactGrantStorageAdapter, {
         actorAccountId: binding.requesterAccountId, resourceId: binding.artifactId,
     });
@@ -46,23 +53,31 @@ export async function admitScheduledArtifactBlobInTx(tx: Tx, handoff: ScheduledA
             grant.kind === 'group' && grant.teamGroupId ? [grant.teamGroupId] : []) }, teamId: binding.teamId },
             select: { id: true } }) !== null);
     if (binding.teamId === null ? !personal : !team) return { ok: false, error: 'artifact_not_found' };
-    if (access.encryptionMode !== 'e2ee') return { ok: false, error: 'artifact_content_unavailable' };
+    if (access.encryptionMode !== (plain ? 'plain' : 'e2ee')) return { ok: false, error: 'artifact_content_unavailable' };
     const row = await tx.artifact.findFirst({ where: { id: binding.artifactId, ...artifactVisibleWhere },
-        select: { accountId: true, currentBlobId: true, bodyVersion: true } });
+        select: { accountId: true, currentBlobId: true, bodyVersion: true, body: true, dataEncryptionKey: true } });
     if (!row || row.currentBlobId !== binding.blobId || row.bodyVersion !== binding.revision) {
         return { ok: false, error: 'artifact_content_unavailable' };
     }
     const blob = await tx.artifactBlob.findFirst({ where: { id: binding.blobId, artifactId: binding.artifactId,
-        encryptionMode: 'e2ee' }, select: { storedSizeBytes: true } });
+        encryptionMode: plain ? 'plain' : 'e2ee' }, select: { storedSizeBytes: true } });
     if (!blob || blob.storedSizeBytes > BigInt(Number.MAX_SAFE_INTEGER)) {
         return { ok: false, error: 'artifact_content_unavailable' };
     }
-    // Both binary writers persist the v0 AES-GCM frame unchanged: version + nonce + payload + tag.
-    // The frame is authenticated when the worker opens it; an invalid frame cannot yield larger plaintext.
+    const openedBody = plain ? openArtifactStoredContentBytes({ accountId: row.accountId,
+        artifactId: binding.artifactId, mode: 'plain', field: 'body', dataEncryptionKey: row.dataEncryptionKey,
+        content: row.body }) : null;
+    const plainBody = openedBody ? decodePlainArtifactStoredContent(Buffer.from(openedBody).toString('base64')) : null;
+    const plainReference = plainBody && typeof plainBody === 'object' && 'body' in plainBody
+        ? ArtifactBlobReferenceV1Schema.safeParse(plainBody.body) : null;
+    if (plain && (!plainReference?.success || plainReference.data.blobId !== binding.blobId)) {
+        return { ok: false, error: 'artifact_content_unavailable' };
+    }
+    // E2EE binary writes retain the v0 AES-GCM frame. The worker authenticates it before publication.
     const frameOverhead = 1 + SESSION_DATA_KEY_NONCE_BYTES + SESSION_DATA_KEY_TAG_BYTES;
-    if (blob.storedSizeBytes < BigInt(frameOverhead)) return { ok: false, error: 'artifact_content_unavailable' };
+    if (!plain && blob.storedSizeBytes < BigInt(frameOverhead)) return { ok: false, error: 'artifact_content_unavailable' };
     if (blob.storedSizeBytes > BigInt(limits.maxStoredBytes)
-        || blob.storedSizeBytes - BigInt(frameOverhead) > BigInt(limits.maxPlaintextBytes)) {
+        || (plain ? BigInt(plainReference!.data.sizeBytes) : blob.storedSizeBytes - BigInt(frameOverhead)) > BigInt(limits.maxPlaintextBytes)) {
         return { ok: false, error: 'artifact_media_too_large' };
     }
     return { ok: true, ownerAccountId: row.accountId, storedSizeBytes: Number(blob.storedSizeBytes) };
@@ -94,7 +109,8 @@ export async function readAdmittedScheduledArtifactBlob(input: Readonly<{
     artifactId: string;
     blobId: string;
     revision: number;
-}>): Promise<Readonly<{ ok: true; ciphertext: Uint8Array }> | CustodyFailure> {
+    encryptionMode?: 'plain' | 'e2ee';
+}>): Promise<Readonly<{ ok: true; ciphertext: Uint8Array }> | Readonly<{ ok: true; plaintext: Uint8Array }> | CustodyFailure> {
     return captureReadSnapshot({
         capture: async tx => {
             const artifact = await tx.artifact.findFirst({ where: { id: input.artifactId,
@@ -107,11 +123,15 @@ export async function readAdmittedScheduledArtifactBlob(input: Readonly<{
                 return { ok: false as const, error: 'artifact_content_unavailable' as const };
             }
             const blob = await tx.artifactBlob.findFirst({ where: { id: input.blobId,
-                artifactId: input.artifactId, encryptionMode: 'e2ee' } });
+                artifactId: input.artifactId, encryptionMode: input.encryptionMode ?? 'e2ee' } });
             return blob ? { ok: true as const, blob } : { ok: false as const, error: 'artifact_content_unavailable' as const };
         },
-        materialize: async captured => captured.ok
-            ? { ok: true as const, ciphertext: await openArtifactBlobBytes(input.ownerAccountId, captured.blob) }
-            : captured,
+        materialize: async captured => {
+            if (!captured.ok) return captured;
+            const bytes = await openArtifactBlobBytes(input.ownerAccountId, captured.blob);
+            return input.encryptionMode === 'plain'
+                ? { ok: true as const, plaintext: bytes }
+                : { ok: true as const, ciphertext: bytes };
+        },
     });
 }

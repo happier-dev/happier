@@ -8,6 +8,7 @@ import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/prot
 import { computeScheduledArtifactBindingTag, type ScheduledMediaWorkerRecipientTag } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { encodeBase64 } from 'privacy-kit';
 
 import { db } from '@/storage/db';
@@ -23,6 +24,39 @@ beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix
     initEncrypt: true, initFiles: true }); }, 180_000);
 afterAll(async () => { await harness?.close(); });
 afterEach(() => vi.unstubAllEnvs());
+
+it('admits a Plain Account Artifact without a worker key and refuses mode mismatches', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain', ...createSignedAccountContentBinding() } });
+    const artifactId = randomUUID();
+    const blobId = randomUUID();
+    const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+    const artifact = await db.artifact.create({ data: { id: artifactId, accountId: owner.id,
+        header: Buffer.from(encodePlainArtifactStoredContent({ title: 'Plain image' }), 'base64'),
+        body: Buffer.from(encodePlainArtifactStoredContent({ body: { blobId, mime: 'image/png',
+            sizeBytes: bytes.length, sha256: 'a'.repeat(64) } }), 'base64'),
+        bodyVersion: 3, currentBlobId: blobId,
+        dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') } });
+    const prepared = await prepareArtifactBlobWrite({ accountId: owner.id, artifactId,
+        blob: { blobId, content: { t: 'plain', v: encodeBase64(bytes) } } });
+    await inTx(async tx => {
+        await tx.artifactBlob.create({ data: prepared!.row });
+        await completeArtifactBlobCandidateCustodyInTx(tx, prepared!);
+    });
+    const handoff = { custody: 'plain' as const, binding: { requesterAccountId: owner.id,
+        teamId: null, scheduledPostId: randomUUID(), scheduledAt: 123456,
+        artifactId, revision: artifact.bodyVersion, blobId, recipientKeyId: null, provider: 'instagram' } };
+    const storedSizeBytes = Number(prepared!.row.storedSizeBytes);
+    const limits = { maxStoredBytes: storedSizeBytes, maxPlaintextBytes: bytes.length };
+    expect(await inTx(tx => admitScheduledArtifactBlobInTx(tx, handoff, limits)))
+        .toEqual({ ok: true, ownerAccountId: owner.id, storedSizeBytes });
+    expect(await readAdmittedScheduledArtifactBlob({ ownerAccountId: owner.id, artifactId, blobId,
+        revision: 3, encryptionMode: 'plain' })).toEqual({ ok: true, plaintext: bytes });
+    expect(await readAdmittedScheduledArtifactBlob({ ownerAccountId: owner.id, artifactId, blobId,
+        revision: 3 })).toEqual({ ok: false, error: 'artifact_content_unavailable' });
+    expect(await inTx(tx => admitScheduledArtifactBlobInTx(tx, handoff,
+        { maxStoredBytes: storedSizeBytes, maxPlaintextBytes: bytes.length - 1 })))
+        .toEqual({ ok: false, error: 'artifact_media_too_large' });
+});
 
 it('admits only an exact encrypted Artifact and opens its key for the bound worker occurrence', async () => {
     const ownerKeys = tweetnacl.box.keyPair();

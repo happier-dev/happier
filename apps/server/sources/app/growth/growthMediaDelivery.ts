@@ -49,7 +49,7 @@ const growthMediaBindingSchema = z.object({
     artifactId: z.string(),
     revision: z.int(),
     blobId: z.string(),
-    recipientKeyId: z.string(),
+    recipientKeyId: z.string().nullable(),
     provider: z.enum(['instagram', 'facebook', 'threads']),
 }).readonly();
 
@@ -99,19 +99,25 @@ interface GrowthMediaDeliveryOptions<Media extends AdmittedGrowthMedia> {
     /** One active-job lookup and atomic request debit. The occurrence owner checks expiry and attempt here. */
     consume(digest: string, now: number): Promise<GrantRead<Media>>;
     /** Return the admitted worker key and the immutable ciphertext for the tuple. */
-    open(media: Media): Promise<Readonly<{ key: Uint8Array; ciphertext: Uint8Array }> | null>;
+    open(media: Media): Promise<Readonly<{ key: Uint8Array; ciphertext: Uint8Array }> | Readonly<{ plaintext: Uint8Array }> | null>;
 }
 
 /** One authenticated Artifact frame decoder for vendor ingress and direct provider uploads. */
 export async function openAdmittedGrowthMediaBytes(
     media: Pick<AdmittedGrowthMedia, 'sizeBytes' | 'storedSizeBytes' | 'sha256'>,
-    opened: Readonly<{ key: Uint8Array; ciphertext: Uint8Array }> | null,
+    opened: Readonly<{ key: Uint8Array; ciphertext: Uint8Array }> | Readonly<{ plaintext: Uint8Array }> | null,
 ): Promise<Buffer | null> {
-    if (!opened || opened.key.byteLength !== SESSION_DATA_KEY_BYTES
-        || opened.ciphertext.byteLength !== media.storedSizeBytes) return null;
-    const bundle = readSessionDataKeyBundleV0(opened.ciphertext);
-    if (bundle.status !== 'ready') return null;
-    const bytes = await openAesGcmPayloadWebCrypto(bundle.payload, opened.key);
+    if (!opened) return null;
+    let bytes: Uint8Array;
+    if ('plaintext' in opened) {
+        bytes = opened.plaintext;
+    } else {
+        if (opened.key.byteLength !== SESSION_DATA_KEY_BYTES
+            || opened.ciphertext.byteLength !== media.storedSizeBytes) return null;
+        const bundle = readSessionDataKeyBundleV0(opened.ciphertext);
+        if (bundle.status !== 'ready') return null;
+        bytes = await openAesGcmPayloadWebCrypto(bundle.payload, opened.key);
+    }
     if (bytes.byteLength !== media.sizeBytes || createHash('sha256').update(bytes).digest('hex') !== media.sha256) return null;
     return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }

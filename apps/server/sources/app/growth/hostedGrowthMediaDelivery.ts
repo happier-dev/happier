@@ -20,17 +20,17 @@ import {
 
 export type AdmittedJobMedia = Readonly<{
     media: AdmittedGrowthMedia;
-    key: Uint8Array;
+    key: Uint8Array | null;
     /** Settled or revoked when this admitted attempt can no longer serve media. */
     signal: AbortSignal;
     /** The occurrence owner shares this scope across attempts. */
     occurrenceSignal: AbortSignal;
 }>;
-type HostedMedia = AdmittedGrowthMedia & { key: Uint8Array };
+type HostedMedia = AdmittedGrowthMedia & { key: Uint8Array | null };
 
 const grantKeyPath = (key: string) => ['storage', 'growth-media-grants', key];
 const storedGrantSchema = z.object({ sealed: z.string(), requests: z.int().positive() });
-const sealedMediaSchema = admittedGrowthMediaSchema.unwrap().extend({ key: z.string() });
+const sealedMediaSchema = admittedGrowthMediaSchema.unwrap().extend({ key: z.string().nullable() });
 
 async function revokeGrant(key: string): Promise<void> {
     await db.repeatKey.updateMany({ where: { key, value: { not: '' } }, data: { value: '' } });
@@ -49,7 +49,7 @@ function createHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv) {
         async storeGrant({ digest, media, expiresAt, requests }) {
             const key = growthMediaGrantKey(digest);
             const sealed = encodeBase64(encryptString(grantKeyPath(key), JSON.stringify({
-                ...media, key: encodeBase64(media.key),
+                ...media, key: media.key ? encodeBase64(media.key) : null,
             })));
             await db.repeatKey.create({
                 data: { key, expiresAt: new Date(expiresAt), value: JSON.stringify({ sealed, requests }) },
@@ -79,7 +79,7 @@ function createHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv) {
                     select: { id: true },
                 });
                 if (!active) return { status: 404 };
-                return { status: 200, media: { ...media, key: decodeBase64(media.key) } };
+                return { status: 200, media: { ...media, key: media.key ? decodeBase64(media.key) : null } };
             }
         },
         async open({ binding, key }) {
@@ -88,8 +88,11 @@ function createHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv) {
                 artifactId: binding.artifactId,
                 blobId: binding.blobId,
                 revision: binding.revision,
+                encryptionMode: binding.recipientKeyId === null ? 'plain' : 'e2ee',
             });
-            return result.ok ? { key, ciphertext: result.ciphertext } : null;
+            if (!result.ok) return null;
+            return key === null && 'plaintext' in result ? { plaintext: result.plaintext }
+                : key !== null && 'ciphertext' in result ? { key, ciphertext: result.ciphertext } : null;
         },
     });
 
@@ -97,7 +100,8 @@ function createHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv) {
         delivery,
         async issueGrowthMediaDeliveryGrant({ media, key, signal, occurrenceSignal }: AdmittedJobMedia) {
             const lifetime = AbortSignal.any([signal, occurrenceSignal]);
-            if (key.byteLength !== SESSION_DATA_KEY_BYTES || lifetime.aborted) return null;
+            if ((key === null ? media.binding.recipientKeyId !== null
+                : key.byteLength !== SESSION_DATA_KEY_BYTES || media.binding.recipientKeyId === null) || lifetime.aborted) return null;
             const active = await db.automationRun.findFirst({
                 where: activeScheduledAutomationOccurrenceWhere(media.binding, new Date()),
                 select: { id: true },

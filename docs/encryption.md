@@ -6977,10 +6977,12 @@ E2EE Collection row. A person who explicitly opts in to Cloud scheduling for a
 Cloud-placed site allows Home to read a server-sealed copy of the approved post
 and its publication receipt. The scheduled Run carries a wrapped Artifact key
 bound to its media revision, requester, Team, post, time, provider and worker
-recipient. The Growth worker (`growth_worker`) opens that key for the admitted
-attempt. For Meta posts, the public API checks the delivery grant against the
-active Run on each fetch, decrypts the pinned revision and serves it in memory.
-The stored Artifact blob remains encrypted. A settled Run or revoked grant
+recipient for E2EE Accounts. The Growth worker (`growth_worker`) opens that key
+for the admitted attempt. Plain Accounts instead bind the same Artifact revision
+without an Account key or worker recipient; Home opens its server-managed at-rest
+blob only for the admitted Run. For Meta posts, the public API checks the delivery
+grant against the active Run on each fetch and serves the pinned revision in memory.
+The stored Artifact blob retains its Account-mode storage policy. A settled Run or revoked grant
 returns 404. Home acquires only the explicitly selected, consented Cloud
 credential for that requester; it cannot open an Account-key E2EE credential.
 
@@ -6988,7 +6990,7 @@ After post-quantum writer activation, Home publishes the configured Growth
 worker X-Wing draft-11 public key to authenticated clients. The CLI and UI use
 the shared OTHER envelope with the Artifact purpose, and Home admits the
 current worker's key ID. The worker's seed stays on the worker. When the current
-worker public key is unavailable, new media handoff preparation fails with
+worker public key is unavailable, new E2EE media handoff preparation fails with
 `growth_worker_recipient_unavailable`. The worker dispatches stored envelopes
 by their parsed suite so occurrences queued before activation can still open
 with the configured classical recipient.

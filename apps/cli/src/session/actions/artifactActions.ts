@@ -126,8 +126,10 @@ export function createCliArtifactActions(params: Readonly<{
               const resource = await params.store.readKeyholdingContent(input.artifactId, { signal,
                 ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
               if (!resource) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
-              const recipient = await params.store.readScheduledMediaRecipient({ signal,
-                ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
+              const recipient = resource.encryptionMode === 'e2ee'
+                ? await params.store.readScheduledMediaRecipient({ signal,
+                  ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) })
+                : undefined;
               const prepared = await prepareScheduledMediaKeyHandoff({ handoff,
                 accountId: args.context.externalActionExecutionAuthorization?.binding.accountId ?? args.context.runtimeAccountId ?? '',
                 artifact: { ...resource, body: artifact.body }, recipient, randomBytes: getRandomBytes });

@@ -1,8 +1,8 @@
 import { z } from 'zod';
-import { ScheduledArtifactKeyHandoffSchema } from '@/app/artifacts/scheduledArtifactBlobCustody';
+import { ScheduledArtifactMediaHandoffSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 
 export const StoredCloudMediaHandoffSchema = z.strictObject({
-    handoff: ScheduledArtifactKeyHandoffSchema,
+    handoff: ScheduledArtifactMediaHandoffSchema,
     ownerAccountId: z.string().min(1),
     storedSizeBytes: z.number().int().nonnegative(),
 });

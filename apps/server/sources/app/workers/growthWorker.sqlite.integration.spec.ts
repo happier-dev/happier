@@ -16,6 +16,7 @@ import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessio
 import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -844,23 +845,25 @@ describe('Growth worker SQLite execution', () => {
         expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 0 });
     });
 
-    it('publishes admitted encrypted Artifact media through one Cloud occurrence and revokes its delivery URL', async () => {
+    it.each(['e2ee', 'plain'] as const)('publishes admitted %s Artifact media through one Cloud occurrence and revokes its delivery URL', async encryptionMode => {
         await worker.stop();
         const ownerKeys = tweetnacl.box.keyPair();
         const workerKeys = tweetnacl.box.keyPair();
         const seed = tweetnacl.randomBytes(32);
         const xWingWorker = pqcWriterActivationEnabled ? await createXWingDraft11Recipient(seed) : null;
-        const workerEnv = xWingWorker ? {
+        const workerEnv = encryptionMode === 'plain' ? {} : xWingWorker ? {
             HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY: encodeBase64(xWingWorker.publicKey),
             HAPPIER_GROWTH_WORKER_XWING_SEED: encodeBase64(seed),
         } : {
             HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY: encodeBase64(workerKeys.publicKey),
             HAPPIER_GROWTH_WORKER_RECIPIENT_SECRET_KEY: encodeBase64(workerKeys.secretKey),
         };
-        if (xWingWorker) vi.stubEnv('HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY', encodeBase64(xWingWorker.publicKey));
-        else vi.stubEnv('HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY', encodeBase64(workerKeys.publicKey));
-        const recipient = readConfiguredGrowthWorkerRecipientPublic()!;
-        const owner = await db.account.create({ data: { plan: 'pro', encryptionMode: 'e2ee',
+        if (encryptionMode === 'e2ee') {
+            if (xWingWorker) vi.stubEnv('HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY', encodeBase64(xWingWorker.publicKey));
+            else vi.stubEnv('HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY', encodeBase64(workerKeys.publicKey));
+        }
+        const recipient = encryptionMode === 'e2ee' ? readConfiguredGrowthWorkerRecipientPublic()! : undefined;
+        const owner = await db.account.create({ data: { plan: 'pro', encryptionMode,
             ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
         const { store, siteId } = await cloudSite(owner.id);
         const scheduledPostId = randomUUID();
@@ -872,10 +875,17 @@ describe('Growth worker SQLite execution', () => {
         const key = tweetnacl.randomBytes(32);
         const encrypted = frameSessionDataKeyBundleV0(await sealAesGcmPayloadWebCrypto(image, key));
         expect(await createArtifact({ actorUserId: owner.id, artifactId,
-            header: Uint8Array.of(2, 0, 3), body: Uint8Array.of(2, 0, 4),
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
-                recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }),
-            blob: { blobId, content: { t: 'encrypted', c: encodeBase64(encrypted) } },
+            header: encryptionMode === 'plain'
+                ? Buffer.from(encodePlainArtifactStoredContent({ title: 'Image from Home' }), 'base64') : Uint8Array.of(2, 0, 3),
+            body: encryptionMode === 'plain'
+                ? Buffer.from(encodePlainArtifactStoredContent({ body: { blobId, mime: 'image/jpeg',
+                    sizeBytes: image.length, sha256 } }), 'base64') : Uint8Array.of(2, 0, 4),
+            dataEncryptionKey: encryptionMode === 'plain'
+                ? Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')
+                : sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
+                    recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }),
+            blob: { blobId, content: encryptionMode === 'plain'
+                ? { t: 'plain', v: encodeBase64(image) } : { t: 'encrypted', c: encodeBase64(encrypted) } },
         })).toMatchObject({ ok: true });
         const due = new Date(Date.now() - 1_000);
         const revision = { headerVersion: 1, bodyVersion: 1 };
@@ -883,12 +893,12 @@ describe('Growth worker SQLite execution', () => {
             handoff: { request: { requesterAccountId: owner.id, teamId: null, scheduledPostId,
                 scheduledAt: due.getTime(), artifactId, revision, provider: 'instagram' }, prepared: () => {} },
             accountId: owner.id, recipient, randomBytes: tweetnacl.randomBytes,
-            artifact: { artifactId, revision, encryptionMode: 'e2ee', dataKey: key,
+            artifact: { artifactId, revision, encryptionMode, dataKey: encryptionMode === 'plain' ? null : key,
                 body: { blobId, mime: 'image/jpeg', sizeBytes: image.length, sha256 } },
         });
         const admitted = await inTx(tx => admitScheduledArtifactBlobInTx(tx, handoff,
             { maxStoredBytes: 4096, maxPlaintextBytes: 4096 }));
-        expect(admitted).toMatchObject({ ok: true, ownerAccountId: owner.id });
+        expect(admitted).toEqual({ ok: true, ownerAccountId: owner.id, storedSizeBytes: expect.any(Number) });
         if (!admitted.ok) throw new Error('Artifact admission failed');
         const grant = JSON.stringify({ token: 'test-token', identity: { id: 'ig-1', handle: 'pub',
             displayName: 'Pub', profileUrl: 'https://instagram.com/pub' }, scopes: [] });
@@ -901,7 +911,7 @@ describe('Growth worker SQLite execution', () => {
         await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
             displayName: 'Instagram', kind: 'token', encryptionMode: 'plain', revision: 1, storedContent } });
         const automation = await db.automation.create({ data: {
-            accountId: owner.id, name: 'Encrypted Social', templateCiphertext: 'opaque-social-definition',
+            accountId: owner.id, name: 'Artifact Social', templateCiphertext: 'opaque-social-definition',
             templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
             cloudMediaHandoffs: [{ handoff, ownerAccountId: admitted.ownerAccountId,
                 storedSizeBytes: admitted.storedSizeBytes }],

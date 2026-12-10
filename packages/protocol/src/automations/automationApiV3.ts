@@ -204,8 +204,7 @@ const automationDefinitionDispatchFields = () => ({
 });
 
 /** Server-visible Growth placement and deployed job entry for a hosted occurrence. */
-export const AutomationCloudGrowthMediaHandoffSchema = lazyZodSchema(() => z.strictObject({
-  binding: z.strictObject({
+const cloudGrowthMediaBindingFields = () => ({
     requesterAccountId: z.string().check(z.minLength(1)),
     teamId: z.nullable(z.string().check(z.minLength(1))),
     scheduledPostId: z.string().check(z.minLength(1)),
@@ -213,12 +212,18 @@ export const AutomationCloudGrowthMediaHandoffSchema = lazyZodSchema(() => z.str
     artifactId: z.string().check(z.minLength(1)),
     revision: z.number().check(z.int(), z.nonnegative()),
     blobId: z.string().check(z.minLength(1)),
-    recipientKeyId: z.string().check(z.minLength(1)),
     provider: z.string().check(z.minLength(1)),
-  }),
+});
+export const AutomationCloudGrowthMediaKeyHandoffSchema = lazyZodSchema(() => z.strictObject({
+  binding: z.strictObject({ ...cloudGrowthMediaBindingFields(), recipientKeyId: z.string().check(z.minLength(1)) }),
   keyEnvelope: z.string().check(z.minLength(1)),
   bindingTag: z.string().check(z.minLength(1)),
 }));
+export const AutomationCloudGrowthMediaHandoffSchema = lazyZodSchema(() => z.union([
+  AutomationCloudGrowthMediaKeyHandoffSchema,
+  z.strictObject({ custody: z.literal('plain'),
+    binding: z.strictObject({ ...cloudGrowthMediaBindingFields(), recipientKeyId: z.null() }) }),
+]));
 export type AutomationCloudGrowthMediaHandoff = z.infer<typeof AutomationCloudGrowthMediaHandoffSchema>;
 const AutomationCloudSocialTargetSchema = z.strictObject({
   siteId: z.string().check(z.minLength(1)),

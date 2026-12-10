@@ -6,7 +6,7 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelo
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import { loadXWingDraft11, readXWingDraft11PublicKeyBase64 } from '../crypto/xWingDraft11.js';
-import { AutomationCloudGrowthMediaHandoffSchema } from '../automations/automationApiV3.js';
+import { AutomationCloudGrowthMediaHandoffSchema, AutomationCloudGrowthMediaKeyHandoffSchema } from '../automations/automationApiV3.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -16,8 +16,10 @@ export const ScheduledMediaWorkerRecipientSchema = z.strictObject({
   publicKey: z.string().check(z.minLength(1)),
 });
 
-export const ScheduledArtifactKeyHandoffSchema = AutomationCloudGrowthMediaHandoffSchema;
-export type ScheduledArtifactKeyHandoff = import('../automations/automationApiV3.js').AutomationCloudGrowthMediaHandoff;
+export const ScheduledArtifactKeyHandoffSchema = AutomationCloudGrowthMediaKeyHandoffSchema;
+export const ScheduledArtifactMediaHandoffSchema = AutomationCloudGrowthMediaHandoffSchema;
+export type ScheduledArtifactKeyHandoff = z.infer<typeof ScheduledArtifactKeyHandoffSchema>;
+export type ScheduledArtifactMediaHandoff = z.infer<typeof ScheduledArtifactMediaHandoffSchema>;
 export type ScheduledArtifactBinding = ScheduledArtifactKeyHandoff['binding'];
 export type ScheduledMediaWorkerRecipientTag = typeof ENCRYPTED_DATA_KEY_LEGACY_TAG | typeof ENCRYPTED_DATA_KEY_OTHER_TAG;
 export const scheduledMediaWorkerRecipientTag: ScheduledMediaWorkerRecipientTag =
@@ -52,36 +54,48 @@ export async function prepareScheduledMediaKeyHandoff(input: Readonly<{
   accountId: string;
   artifact: Readonly<{ artifactId: string; body: unknown; revision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
     encryptionMode: 'plain' | 'e2ee'; dataKey: Uint8Array | null }>;
-  recipient: Readonly<{ workerIdentity: string; recipientKeyId: string; publicKey: string }>;
+  recipient?: Readonly<{ workerIdentity: string; recipientKeyId: string; publicKey: string }>;
   randomBytes: (length: number) => Uint8Array;
-}>): Promise<ScheduledArtifactKeyHandoff> {
+}>): Promise<ScheduledArtifactMediaHandoff> {
   const { request } = input.handoff;
   const blob = ArtifactBlobReferenceV1Schema.safeParse(input.artifact.body);
   const dataKey = input.artifact.dataKey;
+  if (request.requesterAccountId !== input.accountId || request.artifactId !== input.artifact.artifactId
+    || !input.artifact.revision || request.revision.headerVersion !== input.artifact.revision.headerVersion
+    || request.revision.bodyVersion !== input.artifact.revision.bodyVersion || !blob.success) {
+    throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
+  }
+  if (input.artifact.encryptionMode === 'plain') {
+    if (dataKey !== null) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
+    return ScheduledArtifactMediaHandoffSchema.parse({ custody: 'plain', binding: {
+      requesterAccountId: request.requesterAccountId, teamId: request.teamId,
+      scheduledPostId: request.scheduledPostId, scheduledAt: request.scheduledAt,
+      artifactId: request.artifactId, revision: request.revision.bodyVersion,
+      blobId: blob.data.blobId, recipientKeyId: null, provider: request.provider,
+    } });
+  }
   const useXWing = scheduledMediaWorkerRecipientTag === ENCRYPTED_DATA_KEY_OTHER_TAG;
+  const recipient = input.recipient;
   let publicKey: Uint8Array | null;
   try {
     publicKey = useXWing
-      ? readXWingDraft11PublicKeyBase64(input.recipient.publicKey)
-      : decodeBase64(input.recipient.publicKey);
+      ? readXWingDraft11PublicKeyBase64(recipient?.publicKey ?? '')
+      : decodeBase64(recipient?.publicKey ?? '');
   } catch {
     publicKey = null;
   }
-  if (!publicKey) {
+  if (!recipient || !publicKey) {
     throw Object.assign(new Error('growth_worker_recipient_unavailable'), { code: 'growth_worker_recipient_unavailable' });
   }
-  if (request.requesterAccountId !== input.accountId || request.artifactId !== input.artifact.artifactId
-    || !input.artifact.revision || request.revision.headerVersion !== input.artifact.revision.headerVersion
-    || request.revision.bodyVersion !== input.artifact.revision.bodyVersion
-    || input.artifact.encryptionMode !== 'e2ee' || !dataKey || dataKey.byteLength !== 32
-    || !blob.success || (!useXWing && publicKey.byteLength !== 32) || input.recipient.workerIdentity !== 'growth_worker'
-    || input.recipient.recipientKeyId !== computeSha256HexDigest(publicKey)) {
+  if (input.artifact.encryptionMode !== 'e2ee' || !dataKey || dataKey.byteLength !== 32
+    || (!useXWing && publicKey.byteLength !== 32) || recipient.workerIdentity !== 'growth_worker'
+    || recipient.recipientKeyId !== computeSha256HexDigest(publicKey)) {
     throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
   }
   const binding: ScheduledArtifactBinding = { requesterAccountId: request.requesterAccountId, teamId: request.teamId,
       scheduledPostId: request.scheduledPostId, scheduledAt: request.scheduledAt,
       artifactId: request.artifactId, revision: request.revision.bodyVersion,
-      blobId: blob.data.blobId, recipientKeyId: input.recipient.recipientKeyId, provider: request.provider };
+      blobId: blob.data.blobId, recipientKeyId: recipient.recipientKeyId, provider: request.provider };
   const sealInput = { purpose: 'artifact' as const, dataKey, recipientPublicKey: publicKey, randomBytes: input.randomBytes };
   const keyEnvelope = useXWing
     ? sealEncryptedDataKeyEnvelopeV1({ ...sealInput, suite: 'other', kem: await loadXWingDraft11() })

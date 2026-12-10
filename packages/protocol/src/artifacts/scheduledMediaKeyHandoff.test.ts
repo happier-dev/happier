@@ -28,6 +28,7 @@ describe('scheduled media key handoff', () => {
       workerIdentity: 'growth_worker', recipientKeyId: computeSha256HexDigest(worker.publicKey),
       publicKey: encodeBase64(worker.publicKey),
     } } : input);
+    if ('custody' in handoff) throw new Error('Expected encrypted handoff');
     expect(handoff.binding).toMatchObject({ requesterAccountId: 'requester', teamId: 'team-one',
       artifactId: 'artifact-one', revision: 4, blobId: input.artifact.body.blobId, recipientKeyId: worker ? computeSha256HexDigest(worker.publicKey) : input.recipient.recipientKeyId });
     const envelope = parseEncryptedDataKeyEnvelopeV1(Buffer.from(handoff.keyEnvelope, 'base64'));
@@ -41,9 +42,23 @@ describe('scheduled media key handoff', () => {
     expect(JSON.stringify(handoff)).not.toContain(Buffer.from(dataKey).toString('base64'));
   });
 
+  it('prepares an exact Plain Artifact without inventing a worker key', async () => {
+    const plain = await prepareScheduledMediaKeyHandoff({ ...input, recipient: undefined,
+      artifact: { ...input.artifact, encryptionMode: 'plain', dataKey: null } });
+    expect(plain).toEqual({ custody: 'plain', binding: {
+      requesterAccountId: 'requester', teamId: 'team-one', scheduledPostId: 'post-one', scheduledAt: 12345,
+      provider: 'instagram', artifactId: 'artifact-one', revision: 4, blobId: input.artifact.body.blobId,
+      recipientKeyId: null,
+    } });
+    await expect(prepareScheduledMediaKeyHandoff({ ...input, recipient: undefined,
+      artifact: { ...input.artifact, encryptionMode: 'plain', dataKey } }))
+      .rejects.toMatchObject({ code: 'artifact_content_unavailable' });
+  });
+
   it('refuses a classical-only worker recipient after activation', async () => {
     if (!pqcWriterActivationEnabled) {
       const handoff = await prepareScheduledMediaKeyHandoff(input);
+      if ('custody' in handoff) throw new Error('Expected encrypted handoff');
       expect(handoff.keyEnvelope).toBe('AFCmFAmx3dAyXpsWtwDnGel3LAcACxvXeG6QfGU9IEldBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFMAhZ6N2aMWMD09h2acqPqLZaBQ7e2PUvA5KzKt5WtX5jY+DM134D+KtEeEFsUbvO');
       expect(handoff.bindingTag).toBe('w8/aIZGa0u7GffSOst3U/py+KfANnGQtXDEt6kt+TQg=');
       return;

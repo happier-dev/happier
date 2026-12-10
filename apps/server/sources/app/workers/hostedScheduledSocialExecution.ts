@@ -78,9 +78,10 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
                         throw refusal('artifact_content_unavailable');
                     }
                     const { handoff, ownerAccountId, storedSizeBytes } = admitted;
-                    const key = await openScheduledArtifactKey({ handoff, expectedBinding: handoff.binding, readWorkerRecipient });
+                    const plain = 'custody' in handoff;
+                    const key = plain ? null : await openScheduledArtifactKey({ handoff, expectedBinding: handoff.binding, readWorkerRecipient });
                     signal.throwIfAborted();
-                    if (!key) throw refusal('artifact_content_unavailable');
+                    if (!plain && !key) throw refusal('artifact_content_unavailable');
                     const mediaDescriptor = { mime: attachment.mimeType, sha256: attachment.sha256,
                         sizeBytes: attachment.size, storedSizeBytes };
                     let mediaDeliveryUrl: string | undefined;
@@ -108,9 +109,11 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
                         try {
                             const opened = await readAdmittedScheduledArtifactBlob({ ownerAccountId,
                                 artifactId: handoff.binding.artifactId, blobId: handoff.binding.blobId,
-                                revision: handoff.binding.revision });
+                                revision: handoff.binding.revision, encryptionMode: plain ? 'plain' : 'e2ee' });
                             const bytes = await openAdmittedGrowthMediaBytes(mediaDescriptor, opened.ok
-                                ? { key, ciphertext: opened.ciphertext } : null);
+                                ? 'plaintext' in opened ? { plaintext: opened.plaintext }
+                                    : key ? { key, ciphertext: opened.ciphertext } : null
+                                : null);
                             if (!bytes || detectSocialMediaType(bytes) !== attachment.mimeType) throw refusal('media_changed');
                             body = bytes;
                             return body.subarray(start, end);
