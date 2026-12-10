@@ -42,11 +42,21 @@ const columnByDimension = {
 } as const satisfies Record<Exclude<AnalyticsFilterV1['kind'], 'property'>, keyof typeof eventColumns>;
 const counts = "count() AS events, uniqExact(nullIf(actor_id, '')) AS actors";
 
-type Bindings = Record<string, string | number>;
+type BindingValue = string | number | readonly string[] | readonly number[];
+type Bindings = Record<string, BindingValue>;
 function escapeParameter(value: string) {
     // The HTTP parameter parser uses ClickHouse's escaped format after percent decoding.
     return value.replaceAll('\\', '\\\\').replaceAll('\t', '\\t').replaceAll('\n', '\\n')
         .replaceAll('\r', '\\r').replaceAll('\0', '\\0');
+}
+
+function encodeParameter(value: BindingValue): string {
+    if (typeof value === 'string') return escapeParameter(value);
+    if (typeof value === 'number') return String(value);
+    // ClickHouse HTTP Array(T) parameters use single-quoted escaped items for strings and unquoted literals for numbers.
+    return `[${value.map(item => typeof item === 'string'
+        ? `'${escapeParameter(item).replaceAll("'", "\\'")}'`
+        : String(item)).join(',')}]`;
 }
 
 function storedProperty(key: string) {
@@ -141,7 +151,7 @@ export function createClickHouseAnalyticsStore(options: {
         const { endpoint, headers } = connected;
         const url = new URL(endpoint);
         for (const [name, value] of Object.entries(params)) {
-            url.searchParams.set(`param_${name}`, typeof value === 'string' ? escapeParameter(value) : String(value));
+            url.searchParams.set(`param_${name}`, encodeParameter(value));
         }
         if (incoming) {
             if (queryId) url.searchParams.set('query_id', queryId);
@@ -299,7 +309,7 @@ export function createClickHouseAnalyticsStore(options: {
             if (!ids.length) return new Set();
             const rows = await query<{ id: string }>(
                 'SELECT DISTINCT id FROM analytics_events WHERE partition = {partition:String} AND id IN {ids:Array(String)}',
-                { partition, ids: JSON.stringify(ids) },
+                { partition, ids },
             );
             return new Set(rows.map(row => row.id));
         },
@@ -314,7 +324,7 @@ export function createClickHouseAnalyticsStore(options: {
                 const [sample] = await query<{ observedAt: number; runningIds: string[] }>(
                     `SELECT toUnixTimestamp(now()) AS observedAt, groupArray(query_id) AS runningIds
                     FROM system.processes WHERE query_id IN {queryIds:Array(String)}`,
-                    { queryIds: JSON.stringify(bounded.map(([queryId]) => queryId)) });
+                    { queryIds: bounded.map(([queryId]) => queryId) });
                 if (sample && Number.isSafeInteger(sample.observedAt) && Array.isArray(sample.runningIds)
                     && sample.runningIds.every(id => typeof id === 'string')) {
                     const running = new Set(sample.runningIds);
@@ -330,7 +340,7 @@ export function createClickHouseAnalyticsStore(options: {
                 `SELECT DISTINCT query_id FROM system.query_log
                 WHERE query_id IN {queryIds:Array(String)} AND is_initial_query = 1
                 AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')`,
-                { queryIds: JSON.stringify([...pending.keys()]) });
+                { queryIds: [...pending.keys()] });
             for (const row of rows) pending.delete(row.query_id);
             return pending.size === 0;
         },
@@ -377,7 +387,7 @@ export function createClickHouseAnalyticsStore(options: {
                 lastDay: '{lastDay:Int64}',
             });
             const { dayOffsets, lastDay } = retention;
-            const rows = await query<RetentionRow>(retention.query, { ...params, lastDay, dayOffsets: JSON.stringify(dayOffsets) }, input.signal);
+            const rows = await query<RetentionRow>(retention.query, { ...params, lastDay, dayOffsets }, input.signal);
             return projectRetention(rows, dayOffsets, lastDay);
         },
         async queryFunnel(input) {

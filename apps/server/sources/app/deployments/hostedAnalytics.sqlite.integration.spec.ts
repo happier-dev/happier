@@ -109,6 +109,45 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         onReadExisting = undefined;
         ttlSql = [];
         onInsert = undefined;
+        function parseClickHouseStringArrayParam(raw: string | null): string[] {
+            const text = (raw ?? '[]').trim();
+            if (!text.startsWith('[') || !text.endsWith(']')) {
+                throw new Error(`CANNOT_PARSE_QUOTED_STRING: expected ClickHouse Array(String), got ${text}`);
+            }
+            const items: string[] = [];
+            let index = 1;
+            const end = text.length - 1;
+            while (index < end) {
+                if (text[index] !== "'") {
+                    throw new Error(`CANNOT_PARSE_QUOTED_STRING: expected single-quoted ClickHouse string at ${index} in ${text}`);
+                }
+                index += 1;
+                let value = '';
+                while (index < end && text[index] !== "'") {
+                    if (text[index] === '\\') {
+                        index += 1;
+                        const escaped = text[index];
+                        if (escaped === undefined) throw new Error(`CANNOT_PARSE_QUOTED_STRING: dangling escape in ${text}`);
+                        value += escaped === 'n' ? '\n'
+                            : escaped === 't' ? '\t'
+                            : escaped === 'r' ? '\r'
+                            : escaped === '0' ? '\0'
+                            : escaped;
+                    } else {
+                        value += text[index];
+                    }
+                    index += 1;
+                }
+                if (text[index] !== "'") throw new Error(`CANNOT_PARSE_QUOTED_STRING: unterminated string in ${text}`);
+                items.push(value);
+                index += 1;
+                if (index < end) {
+                    if (text[index] !== ',') throw new Error(`CANNOT_PARSE_QUOTED_STRING: expected comma at ${index} in ${text}`);
+                    index += 1;
+                }
+            }
+            return items;
+        }
         // Stub only ClickHouse's HTTP boundary. Its SQL, parameters and multipart rows are produced by the real store.
         vi.stubGlobal('fetch', async (input: URL, init: RequestInit) => {
             const sql = String(input.searchParams.get('query') ?? init.body).trim();
@@ -146,12 +185,12 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 return new Response();
             }
             if (sql.includes('FROM system.query_log')) {
-                const queryIds = JSON.parse(input.searchParams.get('param_queryIds') ?? '[]') as string[];
+                const queryIds = parseClickHouseStringArrayParam(input.searchParams.get('param_queryIds'));
                 return new Response(queryIds.filter(id => terminalInsertIds.has(id))
                     .map(id => JSON.stringify({ query_id: id })).join('\n'));
             }
             if (sql.includes('FROM system.processes')) {
-                const queryIds = JSON.parse(input.searchParams.get('param_queryIds') ?? '[]') as string[];
+                const queryIds = parseClickHouseStringArrayParam(input.searchParams.get('param_queryIds'));
                 return new Response(JSON.stringify({
                     observedAt: clickhouseNowSeconds, runningIds: queryIds.filter(id => runningInsertIds.has(id)),
                 }));
@@ -160,7 +199,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(partition).toMatch(/^hosted:/u);
             const selected = [...rows.entries()].filter(([, row]) => row.partition === partition);
             if (sql.includes('SELECT DISTINCT id FROM analytics_events')) {
-                const ids = new Set(JSON.parse(input.searchParams.get('param_ids') ?? '[]') as string[]);
+                const ids = new Set(parseClickHouseStringArrayParam(input.searchParams.get('param_ids')));
                 const existing = selected.filter(([, row]) => ids.has(row.id)).map(([, row]) => JSON.stringify({ id: row.id }));
                 await onReadExisting?.();
                 return new Response(existing.join('\n'));

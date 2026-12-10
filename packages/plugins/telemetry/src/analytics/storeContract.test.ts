@@ -443,4 +443,38 @@ describe('ClickHouse HTTP transport', () => {
         await expect(store.lastSampleAt('p')).rejects.toMatchObject({ status: 400 });
         expect(await store.lastSampleAt('p')).toBe(123);
     });
+
+    it('encodes Array(String) and Array(Int64) HTTP parameters in ClickHouse quoted-array syntax', async () => {
+        const fetch = vi.fn<typeof globalThis.fetch>()
+            .mockResolvedValueOnce(new Response()) // CREATE TABLE
+            .mockResolvedValueOnce(new Response('{"id":"evt-1"}\n')) // existingEventIds
+            .mockResolvedValueOnce(new Response('{"observedAt":10,"runningIds":["q-1"]}\n')) // system.processes
+            .mockResolvedValueOnce(new Response('{"query_id":"q-1"}\n{"query_id":"q\'2\\\\3"}\n')) // system.query_log
+            .mockResolvedValueOnce(new Response('')); // queryRetention
+        const store = createClickHouseAnalyticsStore({ url: 'http://example.test:8123/', fetch });
+
+        const trickyIds = ['evt-1', "o'brien", 'a\\b', "c\\'d", 'e\nf\tg\rh\0i', 'quote"ok'];
+        expect([...await store.existingEventIds('p', trickyIds)]).toEqual(['evt-1']);
+
+        expect(await store.hasQuiescentInserts([
+            { queryId: 'q-1', writeBefore: 100 },
+            { queryId: "q'2\\3", writeBefore: 100 },
+        ])).toBe(true);
+
+        await store.queryRetention({ partition: 'p', since: 0, until: 86_400_000 * 8, dayOffsets: [0, 1, 7] });
+
+        const existingParams = new URL(String(fetch.mock.calls[1]![0])).searchParams;
+        expect(existingParams.get('param_ids')).toBe(
+            "['evt-1','o\\'brien','a\\\\b','c\\\\\\'d','e\\nf\\tg\\rh\\0i','quote\"ok']",
+        );
+
+        const processesParams = new URL(String(fetch.mock.calls[2]![0])).searchParams;
+        expect(processesParams.get('param_queryIds')).toBe("['q-1','q\\'2\\\\3']");
+
+        const queryLogParams = new URL(String(fetch.mock.calls[3]![0])).searchParams;
+        expect(queryLogParams.get('param_queryIds')).toBe("['q-1','q\\'2\\\\3']");
+
+        const retentionParams = new URL(String(fetch.mock.calls[4]![0])).searchParams;
+        expect(retentionParams.get('param_dayOffsets')).toBe('[0,1,7]');
+    });
 });
