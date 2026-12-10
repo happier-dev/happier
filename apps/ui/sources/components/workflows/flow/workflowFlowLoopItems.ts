@@ -60,13 +60,21 @@ export function resolveWorkflowFlowLoopScope(params: Readonly<{
     runStates: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]>;
     loops: ReadonlyMap<string, WorkflowFlowLoopView>;
 }> {
-    const statesByLoop = new Map<string, WorkflowFlowNodeRunState[]>();
+    type LoopMember = Readonly<{
+        state: WorkflowFlowNodeRunState;
+        own: NonNullable<WorkflowFlowNodeRunState['repetitions']>[number];
+    }>;
+    const statesByLoop = new Map<string, LoopMember[]>();
     for (const states of params.runStates.values()) {
-        for (const state of states) {
-            for (const repetition of state.repetitions ?? []) {
+        for (let s = 0; s < states.length; s += 1) {
+            const state = states[s]!;
+            const repetitions = state.repetitions;
+            if (!repetitions || repetitions.length === 0) continue;
+            for (let r = 0; r < repetitions.length; r += 1) {
+                const repetition = repetitions[r]!;
                 const members = statesByLoop.get(repetition.loopNodeId);
-                if (members === undefined) statesByLoop.set(repetition.loopNodeId, [state]);
-                else members.push(state);
+                if (members === undefined) statesByLoop.set(repetition.loopNodeId, [{ state, own: repetition }]);
+                else members.push({ state, own: repetition });
             }
         }
     }
@@ -76,9 +84,11 @@ export function resolveWorkflowFlowLoopScope(params: Readonly<{
         if (node.kind !== 'loop') continue;
         const members = statesByLoop.get(node.nodeId);
         if (members === undefined) continue;
+        const scopedMembers = selected.size === 0
+            ? members
+            : members.filter(member => isInSelectedOuterItems(member.state, node.nodeId, selected));
         const view = resolveLoopView({
-            loopNodeId: node.nodeId,
-            members: members.filter(state => isInSelectedOuterItems(state, node.nodeId, selected)),
+            members: scopedMembers,
             projection: params.projection,
             pick: params.picks.get(node.nodeId),
             filter: params.filters.get(node.nodeId) ?? 'all',
@@ -111,48 +121,71 @@ export function retainWorkflowFlowLoopPicks(
 }
 
 function isInSelectedOuterItems(state: WorkflowFlowNodeRunState, loopNodeId: string, selected: ReadonlyMap<string, number>): boolean {
-    return (state.repetitions ?? []).every(repetition => repetition.loopNodeId === loopNodeId
-        || !selected.has(repetition.loopNodeId) || selected.get(repetition.loopNodeId) === repetition.index);
+    const repetitions = state.repetitions;
+    if (!repetitions) return true;
+    for (let i = 0; i < repetitions.length; i += 1) {
+        const repetition = repetitions[i]!;
+        if (repetition.loopNodeId === loopNodeId) continue;
+        const chosen = selected.get(repetition.loopNodeId);
+        if (chosen !== undefined && chosen !== repetition.index) return false;
+    }
+    return true;
 }
 
 function isInSelectedItems(state: WorkflowFlowNodeRunState, selected: ReadonlyMap<string, number>): boolean {
-    return (state.repetitions ?? []).every(repetition => !selected.has(repetition.loopNodeId) || selected.get(repetition.loopNodeId) === repetition.index);
+    const repetitions = state.repetitions;
+    if (!repetitions) return true;
+    for (let i = 0; i < repetitions.length; i += 1) {
+        const repetition = repetitions[i]!;
+        const chosen = selected.get(repetition.loopNodeId);
+        if (chosen !== undefined && chosen !== repetition.index) return false;
+    }
+    return true;
 }
 
 function resolveLoopView(params: Readonly<{
-    loopNodeId: string;
-    members: readonly WorkflowFlowNodeRunState[];
+    members: readonly Readonly<{ state: WorkflowFlowNodeRunState; own: NonNullable<WorkflowFlowNodeRunState['repetitions']>[number] }>[];
     projection: WorkflowFlowProjection;
     pick: number | undefined;
     filter: WorkflowFlowLoopItemFilter;
     classify: (state: WorkflowFlowNodeRunState, node: WorkflowFlowNode) => WorkflowFlowLoopItemStatus;
 }>): WorkflowFlowLoopView | null {
     // A retried step keeps its earlier attempts; only the latest says how the item is doing.
-    const latestByItem = new Map<number, Map<string, WorkflowFlowNodeRunState>>();
-    for (const state of params.members) {
-        const own = state.repetitions?.find(repetition => repetition.loopNodeId === params.loopNodeId);
-        if (own === undefined) continue;
+    type LatestEntry = Readonly<{ state: WorkflowFlowNodeRunState; label: string }>;
+    const latestByItem = new Map<number, Map<string, LatestEntry>>();
+    for (let m = 0; m < params.members.length; m += 1) {
+        const { state, own } = params.members[m]!;
         let latest = latestByItem.get(own.index);
         if (latest === undefined) latestByItem.set(own.index, latest = new Map());
-        const key = `${state.nodeId}\u0000${(state.repetitions ?? []).map(repetition => repetition.index).join(',')}`;
+        const repetitions = state.repetitions;
+        let key: string;
+        if (!repetitions || repetitions.length === 0) {
+            key = `${state.nodeId}\u0000`;
+        } else if (repetitions.length === 1) {
+            key = `${state.nodeId}\u0000${repetitions[0]!.index}`;
+        } else {
+            key = `${state.nodeId}\u0000${repetitions[0]!.index}`;
+            for (let r = 1; r < repetitions.length; r += 1) key += `,${repetitions[r]!.index}`;
+        }
         const before = latest.get(key);
-        if (before === undefined || Number(before.attempt ?? '0') < Number(state.attempt ?? '0')) latest.set(key, state);
+        if (before === undefined || Number(before.state.attempt ?? '0') < Number(state.attempt ?? '0')) {
+            latest.set(key, { state, label: own.label });
+        }
     }
     if (latestByItem.size === 0) return null;
     const items: WorkflowFlowLoopItem[] = [];
     for (const [index, latest] of latestByItem) {
-        let representative: WorkflowFlowNodeRunState | undefined;
+        let representative: LatestEntry | undefined;
         let status: WorkflowFlowLoopItemStatus = null;
-        for (const state of latest.values()) {
-            const stateStatus = params.classify(state, params.projection.nodesById.get(state.nodeId)!);
+        for (const entry of latest.values()) {
+            const stateStatus = params.classify(entry.state, params.projection.nodesById.get(entry.state.nodeId)!);
             if (representative === undefined || rankOf(stateStatus) < rankOf(status)) {
-                representative = state;
+                representative = entry;
                 status = stateStatus;
             }
         }
-        const label = representative!.repetitions!.find(repetition => repetition.loopNodeId === params.loopNodeId)!.label;
-        items.push({ index, label, status, lifecycle: representative!.lifecycle,
-            blockKind: params.projection.nodesById.get(representative!.nodeId)!.kind });
+        items.push({ index, label: representative!.label, status, lifecycle: representative!.state.lifecycle,
+            blockKind: params.projection.nodesById.get(representative!.state.nodeId)!.kind });
     }
     items.sort((left, right) => left.index - right.index);
     const counts = { needsYou: 0, failed: 0, running: 0 };

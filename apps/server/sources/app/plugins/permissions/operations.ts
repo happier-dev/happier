@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { PluginPermissionGrantActorV1, PluginPermissionGrantAuditEventV1, PluginPermissionGrantAuthoritySourceV1, PluginPermissionGrantDismissRequestActionInputV1, PluginPermissionGrantDismissRequestActionOutputV1, PluginPermissionGrantGrantActionInputV1, PluginPermissionGrantGrantActionOutputV1, PluginPermissionGrantListActionInputV1, PluginPermissionGrantListActionOutputV1, PluginPermissionGrantRequestActionInputV1, PluginPermissionGrantRequestActionOutputV1, PluginPermissionGrantRequestV1, PluginPermissionSubjectV1, PluginPermissionGrantRevokeActionInputV1, PluginPermissionGrantRevokeActionOutputV1, PluginPermissionGrantV1 } from '@happier-dev/protocol/plugins/permissions/grants';
-import { PluginPermissionGrantDismissRequestActionOutputV1Schema, PluginPermissionGrantGrantActionOutputV1Schema, PluginPermissionGrantListActionOutputV1Schema, PluginPermissionGrantRequestActionOutputV1Schema, PluginPermissionGrantRevokeActionOutputV1Schema, pluginPermissionSubjectsEqualV1 } from '@happier-dev/protocol/plugins/permissions/grants';
+import { pluginPermissionSubjectsEqualV1 } from '@happier-dev/protocol/plugins/permissions/grants';
 import { isPrismaUniqueConstraintError } from "@/storage/prisma";
 import type { CurrentPluginMaterializationCallerV1 } from "@/app/plugins/availability/callerMaterialization";
 
@@ -209,10 +209,10 @@ export function createPluginPermissionGrantOperations(
                         || pluginPermissionSubjectsEqualV1(grant.subject, params.input.subject)
                     )
                     && (params.input.includeRevoked || grant.status !== "revoked");
-                return PluginPermissionGrantListActionOutputV1Schema.parse({
+                return {
                     grants: matches ? [grant] : [],
                     pendingRequests: [],
-                });
+                };
             }
             const result = await store.list({
                 accountId: params.accountId,
@@ -224,7 +224,7 @@ export function createPluginPermissionGrantOperations(
                 includeResolvedRequests: params.input.includeResolvedRequests,
                 limit: params.input.limit,
             });
-            return PluginPermissionGrantListActionOutputV1Schema.parse(result);
+            return { grants: [...result.grants], pendingRequests: [...result.pendingRequests] };
         },
         async request(params) {
             const caller = params.admittedCaller;
@@ -249,9 +249,9 @@ export function createPluginPermissionGrantOperations(
                 authoritySource,
             });
             if (existingPendingRequest) {
-                return PluginPermissionGrantRequestActionOutputV1Schema.parse({
+                return {
                     pendingRequest: existingPendingRequest,
-                });
+                };
             }
             const now = runtime.now();
             const pendingRequest: PluginPermissionGrantRequestV1 = {
@@ -301,11 +301,11 @@ export function createPluginPermissionGrantOperations(
                 if (!racedPendingRequest) {
                     throw error;
                 }
-                return PluginPermissionGrantRequestActionOutputV1Schema.parse({
+                return {
                     pendingRequest: racedPendingRequest,
-                });
+                };
             }
-            return PluginPermissionGrantRequestActionOutputV1Schema.parse({ pendingRequest });
+            return { pendingRequest };
         },
         async grant(params) {
             const storedRequest = await store.getRequest({
@@ -314,7 +314,7 @@ export function createPluginPermissionGrantOperations(
             });
             const terminalOutcome = await readGrantedRequestOutcome(store, storedRequest);
             if (terminalOutcome) {
-                return PluginPermissionGrantGrantActionOutputV1Schema.parse(terminalOutcome);
+                return terminalOutcome;
             }
             const existing = assertPendingRequest(storedRequest);
             await assertTrustedGrantAuthoritySource({
@@ -350,10 +350,10 @@ export function createPluginPermissionGrantOperations(
                     reason: params.input.reason,
                 });
                 await store.resolvePendingRequestWithExistingGrant({ pendingRequest, event });
-                return PluginPermissionGrantGrantActionOutputV1Schema.parse({
+                return {
                     grant: existingActiveGrant,
                     pendingRequest,
-                });
+                };
             }
             const grant: PluginPermissionGrantV1 = {
                 v: 1,
@@ -403,7 +403,7 @@ export function createPluginPermissionGrantOperations(
                     requestId: existing.id,
                 }));
                 if (currentOutcome) {
-                    return PluginPermissionGrantGrantActionOutputV1Schema.parse(currentOutcome);
+                    return currentOutcome;
                 }
                 if (!isPrismaUniqueConstraintError(error)) {
                     throw error;
@@ -447,16 +447,16 @@ export function createPluginPermissionGrantOperations(
                         requestId: existing.id,
                     }));
                     if (resolvedOutcome) {
-                        return PluginPermissionGrantGrantActionOutputV1Schema.parse(resolvedOutcome);
+                        return resolvedOutcome;
                     }
                     throw resolveError;
                 }
-                return PluginPermissionGrantGrantActionOutputV1Schema.parse({
+                return {
                     grant: racedActiveGrant,
                     pendingRequest: racedPendingRequest,
-                });
+                };
             }
-            return PluginPermissionGrantGrantActionOutputV1Schema.parse({ grant, pendingRequest });
+            return { grant, pendingRequest };
         },
         async revoke(params) {
             const storedGrant = await store.getGrant({
@@ -481,9 +481,9 @@ export function createPluginPermissionGrantOperations(
                 }
             }
             if (storedGrant?.status === "revoked") {
-                return PluginPermissionGrantRevokeActionOutputV1Schema.parse({
+                return {
                     grant: storedGrant,
-                });
+                };
             }
             const existing = assertActiveGrant(storedGrant);
             const actor: PluginPermissionGrantActorV1 = params.selfRevokeAuthority
@@ -521,13 +521,13 @@ export function createPluginPermissionGrantOperations(
                     grantId: existing.id,
                 });
                 if (current?.status === "revoked") {
-                    return PluginPermissionGrantRevokeActionOutputV1Schema.parse({
+                    return {
                         grant: current,
-                    });
+                    };
                 }
                 throw error;
             }
-            return PluginPermissionGrantRevokeActionOutputV1Schema.parse({ grant });
+            return { grant };
         },
         async dismissRequest(params) {
             const storedRequest = await store.getRequest({
@@ -535,9 +535,9 @@ export function createPluginPermissionGrantOperations(
                 requestId: params.input.requestId,
             });
             if (storedRequest?.status === "dismissed") {
-                return PluginPermissionGrantDismissRequestActionOutputV1Schema.parse({
+                return {
                     pendingRequest: storedRequest,
-                });
+                };
             }
             const existing = assertPendingRequest(storedRequest);
             const now = runtime.now();
@@ -571,13 +571,13 @@ export function createPluginPermissionGrantOperations(
                     requestId: existing.id,
                 });
                 if (current?.status === "dismissed") {
-                    return PluginPermissionGrantDismissRequestActionOutputV1Schema.parse({
+                    return {
                         pendingRequest: current,
-                    });
+                    };
                 }
                 throw error;
             }
-            return PluginPermissionGrantDismissRequestActionOutputV1Schema.parse({ pendingRequest });
+            return { pendingRequest };
         },
     };
 }

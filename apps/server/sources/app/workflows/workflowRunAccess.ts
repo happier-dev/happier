@@ -47,10 +47,12 @@ export async function assertWorkflowDiscussionAdmissionInTx(tx: Tx, input: Reado
     authentication: SessionAccessAuthentication | undefined; publishes: boolean;
 }>): Promise<void> {
     if (!input.authentication) throw new WorkflowRunAccessError('run_access_denied');
+    const authentication = input.authentication;
     const discussionId = input.origin.discussion.discussionId;
-    const context = await resolveDiscussionContextInTx(tx, { discussionId, accountId: input.accountId,
-        authentication: input.authentication });
-    const row = await tx.discussion.findUnique({ where: { id: discussionId }, select: { archivedAt: true, anchorV1: true } });
+    const [context, row] = await Promise.all([
+        resolveDiscussionContextInTx(tx, { discussionId, accountId: input.accountId, authentication }),
+        tx.discussion.findUnique({ where: { id: discussionId }, select: { archivedAt: true, anchorV1: true } }),
+    ]);
     if (!context || !row || row.archivedAt || input.publishes && context.access.level === 'view') {
         throw new WorkflowRunAccessError('run_access_denied');
     }
@@ -70,27 +72,39 @@ export async function assertWorkflowDiscussionAdmissionInTx(tx: Tx, input: Reado
             if (participant.sessionId !== null) participantBySessionId.set(participant.sessionId, participant);
         }
     }
-    let runtimeChecked = false;
     for (const sessionId of uniqueTargetSessionIds) {
         const participant = participantBySessionId.get(sessionId);
         if (!participant?.session || participant.session.accountId !== input.accountId
             || participant.removedAt || participant.session.archivedAt || participant.answerPolicy === 'reads_only') {
             throw new WorkflowRunAccessError('run_access_denied');
         }
-        const source = await admitDiscussionSecondOpinionSourceInTx(tx, { actorAccountId: input.accountId,
-            authentication: input.authentication, anchor: row.anchorV1, destination: { kind: 'session', sessionId } });
-        if (!source.ok) throw new WorkflowRunAccessError('run_access_denied');
-        const disclosure = await mayInjectResourceContextInTx(tx, { configuringAccountId: input.accountId,
-            authentication: input.authentication, source: { kind: 'resource', resourceId: discussionId, adapter: discussionContextStorageAdapter },
-            destination: { kind: 'session', sessionId } });
-        if (!disclosure.ok) throw new WorkflowRunAccessError('run_access_denied');
-        if (!runtimeChecked) {
-            const runtime = await resolveDiscussionContextInTx(tx, { discussionId, accountId: input.accountId,
-                authentication: backgroundDeliveryAuthentication() });
-            if (!runtime?.keyReadiness) throw new WorkflowRunAccessError('content_unavailable');
-            runtimeChecked = true;
-        }
     }
+    const [sessionChecks, runtime] = await Promise.all([
+        Promise.all(uniqueTargetSessionIds.map(async sessionId => {
+            const [source, disclosure] = await Promise.all([
+                admitDiscussionSecondOpinionSourceInTx(tx, {
+                    actorAccountId: input.accountId,
+                    authentication,
+                    anchor: row.anchorV1,
+                    destination: { kind: 'session', sessionId },
+                }),
+                mayInjectResourceContextInTx(tx, {
+                    configuringAccountId: input.accountId,
+                    authentication,
+                    source: { kind: 'resource', resourceId: discussionId, adapter: discussionContextStorageAdapter },
+                    destination: { kind: 'session', sessionId },
+                }),
+            ]);
+            return source.ok && disclosure.ok;
+        })),
+        resolveDiscussionContextInTx(tx, {
+            discussionId,
+            accountId: input.accountId,
+            authentication: backgroundDeliveryAuthentication(),
+        }),
+    ]);
+    if (sessionChecks.some(ok => !ok)) throw new WorkflowRunAccessError('run_access_denied');
+    if (!runtime?.keyReadiness) throw new WorkflowRunAccessError('content_unavailable');
 }
 
 export type WorkflowRunAccessErrorCode = "run_not_found" | "run_access_denied" | "visible_team_not_granted"
@@ -606,7 +620,10 @@ async function projectKeysInTx(
     const ownerAccountCurrentness = projectOwnerAccountCurrentness(ownerAccount);
     const envelopes = ownerAccountCurrentness.mode === "plain"
         ? []
-        : await tx.workflowRunDataKeyEnvelope.findMany({ where: { runId: input.runId } });
+        : await tx.workflowRunDataKeyEnvelope.findMany({
+            where: { runId: input.runId },
+            select: { recipientAccountId: true, recipientContentPublicKeyFingerprint: true, encryptedDataKey: true },
+        });
     const currentRecipientIds = pqcWriterActivationEnabled ? audience : envelopes
         .filter(envelope => envelope.recipientAccountId === input.actorAccountId
             && readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) === ENCRYPTED_DATA_KEY_OTHER_TAG)
@@ -773,9 +790,12 @@ export function createWorkflowRunKeyProjectionReader(actorAccountId: string, rec
                 return currentness.status === "ready" && currentness.currentness.encryptionMode !== "plain";
             })
             .map(({ row }) => row.id);
-        const envelopes: Array<Awaited<ReturnType<typeof tx.workflowRunDataKeyEnvelope.findMany>>[number]> = [];
+        const envelopes: Array<RunKeyEnvelope & { runId: string }> = [];
         for (const chunk of portableQueryChunks({ values: envelopeRunIds, bindingsPerValue: 1, fixedBindings: 4 })) {
-            envelopes.push(...await tx.workflowRunDataKeyEnvelope.findMany({ where: { runId: { in: [...chunk] } } }));
+            envelopes.push(...await tx.workflowRunDataKeyEnvelope.findMany({
+                where: { runId: { in: [...chunk] } },
+                select: { runId: true, recipientAccountId: true, recipientContentPublicKeyFingerprint: true, encryptedDataKey: true },
+            }));
         }
         const envelopesByRunId = new Map<string, typeof envelopes>();
         for (const envelope of envelopes) {
@@ -1056,6 +1076,7 @@ async function applyPreparedEnvelopesInTx(tx: Tx, input: Readonly<{
             where: { runId_recipientAccountId: { runId: row.runId, recipientAccountId: row.recipientAccountId } },
             create: row, update: { encryptedDataKey: row.encryptedDataKey,
                 recipientContentPublicKeyFingerprint: row.recipientContentPublicKeyFingerprint },
+            select: { runId: true },
         });
     } else {
         // The Run publication lock serializes key writers. Replacing these

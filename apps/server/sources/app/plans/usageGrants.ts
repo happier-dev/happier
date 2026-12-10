@@ -107,7 +107,7 @@ export async function issueUsageResetTokenInTx(tx: Tx, input: Readonly<{
         ownerKind: 'account', ownerId: input.accountId, accountId: input.accountId,
         meter: input.meter, amount: input.amount, status: 'unredeemed',
         expiresAt: claimExpiresAt, tokenHash: createHash('sha256').update(token).digest('hex'),
-    } });
+    }, select: { id: true } });
     await markAccountChangedForPlanInTx(tx, input.accountId);
     return { token, grantId: grant.id, claimExpiresAt };
 }
@@ -122,11 +122,12 @@ export async function redeemUsageResetTokenInTx(tx: Tx, input: Readonly<{
     env: NodeJS.ProcessEnv;
     now: Date;
 } & ({ token: string; grantId?: never } | { grantId: string; token?: never })>): Promise<RedeemUsageResetResult> {
+    const redeemSelect = { id: true, accountId: true, status: true, period: true, expiresAt: true, amount: true, meter: true } as const;
     const grant = input.grantId !== undefined
-        ? await tx.usageGrant.findUnique({ where: { id: input.grantId } })
+        ? await tx.usageGrant.findUnique({ where: { id: input.grantId }, select: redeemSelect })
         : await tx.usageGrant.findUnique({ where: {
             tokenHash: createHash('sha256').update(input.token).digest('hex'),
-        } });
+        }, select: redeemSelect });
     if (!grant || grant.accountId !== input.accountId) return { ok: false, error: 'reset_token_not_found' };
     if (grant.status === 'redeemed' && grant.period && grant.expiresAt) {
         return { ok: true, amount: grant.amount, meter: grant.meter, period: grant.period, expiresAt: grant.expiresAt };
@@ -142,7 +143,7 @@ export async function redeemUsageResetTokenInTx(tx: Tx, input: Readonly<{
         data: { status: 'redeemed', period, redeemedAt: input.now, expiresAt },
     });
     if (won.count === 0) {
-        const replay = await tx.usageGrant.findUnique({ where: { id: grant.id } });
+        const replay = await tx.usageGrant.findUnique({ where: { id: grant.id }, select: redeemSelect });
         return replay?.status === 'redeemed' && replay.period && replay.expiresAt
             ? { ok: true, amount: replay.amount, meter: replay.meter, period: replay.period, expiresAt: replay.expiresAt }
             : { ok: false, error: 'reset_token_expired' };

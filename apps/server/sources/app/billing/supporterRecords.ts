@@ -64,7 +64,7 @@ export async function transferSupporterRecordInTx(tx: Tx, from: string, to: stri
     ]);
     if (!source || source.number === null || source.kind === "github_sponsor" || (target && target.number !== null)) return false;
     if (!toCode && !await tx.account.findUnique({ where: { id: to }, select: { id: true } })) return false;
-    if (target) await tx.supporterRecord.delete({ where: { id: target.id } });
+    if (target) await tx.supporterRecord.delete({ where: { id: target.id }, select: { id: true } });
     await tx.supporterRecord.update({
         where: { id: source.id },
         data: {
@@ -72,6 +72,7 @@ export async function transferSupporterRecordInTx(tx: Tx, from: string, to: stri
             code: toCode ? to : target?.code ?? generateSupporterCode(),
             publicName: null, publicLink: null, githubLogin: null, discordUserId: null,
         },
+        select: { id: true },
     });
     return true;
 }
@@ -149,6 +150,7 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
                 recurringSince,
                 revokedAt,
             },
+            select: { id: true },
         });
         return { changed: true, revokedNow: revokedAt !== null };
     }
@@ -171,7 +173,7 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     if ((existing.revokedAt?.getTime() ?? null) !== (revokedAt?.getTime() ?? null)) data.revokedAt = revokedAt;
     if (Object.keys(data).length === 0) return { changed: false, revokedNow: false };
 
-    await tx.supporterRecord.update({ where: { id: existing.id }, data });
+    await tx.supporterRecord.update({ where: { id: existing.id }, data, select: { id: true } });
     return { changed: true, revokedNow: existing.revokedAt === null && revokedAt !== null };
 }
 
@@ -199,9 +201,9 @@ export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
     };
     if (existing && sameSupporterRow(existing, next)) return { changed: false };
     if (existing) {
-        await tx.supporterRecord.update({ where: { id: existing.id }, data: next });
+        await tx.supporterRecord.update({ where: { id: existing.id }, data: next, select: { id: true } });
     } else {
-        await tx.supporterRecord.create({ data: { ...next, accountId: params.accountId } });
+        await tx.supporterRecord.create({ data: { ...next, accountId: params.accountId }, select: { id: true } });
     }
     return { changed: true };
 }

@@ -34,7 +34,7 @@ export async function enqueueTeamBillingCancellationInTx(tx: Tx, teamId: string,
     const pending = await readPendingTeamBillingCancellation(tx, teamId);
     if (pending) {
         if (immediate && !pending.immediate) {
-            await tx.teamBillingCancellation.update({ where: { id: pending.id }, data: { immediate: true } });
+            await tx.teamBillingCancellation.update({ where: { id: pending.id }, data: { immediate: true }, select: { id: true } });
         }
         return pending;
     }
@@ -89,10 +89,12 @@ export async function processTeamBillingCancellation(
             where: pending, select: { id: true },
         })) return "pending";
         const byId = new Map(subscriptions.map(subscription => [subscription.id, subscription]));
+        const providerOps: Promise<unknown>[] = [];
         for (const subscription of byId.values()) {
-            if (current.immediate) await polar.revokeSubscription(subscription.id);
-            else if (!subscription.cancel_at_period_end) await polar.cancelSubscriptionAtPeriodEnd(subscription.id);
+            if (current.immediate) providerOps.push(polar.revokeSubscription(subscription.id));
+            else if (!subscription.cancel_at_period_end) providerOps.push(polar.cancelSubscriptionAtPeriodEnd(subscription.id));
         }
+        if (providerOps.length > 0) await Promise.all(providerOps);
         providerOutcome = subscriptions.length === 0 ? "no_live_subscription" : current.immediate ? "revoked" : "scheduled";
     } catch (error) {
         if (!(error instanceof PolarRequestError)) throw error;

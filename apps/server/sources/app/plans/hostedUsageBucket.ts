@@ -169,6 +169,7 @@ export async function reserveHostedUsageBucketInTx(
             create: { ...key, accountId: input.accountId,
                 reserved: input.settleImmediately ? 0 : delta, settled: input.settleImmediately ? delta : 0 },
             update: { [input.settleImmediately ? 'settled' : 'reserved']: { increment: delta } },
+            select: { accountId: true },
         });
     }
     return { ok: true, bucket };
@@ -221,6 +222,7 @@ export async function settleHostedUsageBucketInTx(
             where: { ownerKind_ownerId_period_metric_accountId: { ...key, accountId: input.accountId } },
             create: { ...key, accountId: input.accountId, reserved: 0, settled: settledDelta },
             update: { reserved: { decrement: reservedDelta }, settled: { increment: settledDelta } },
+            select: { accountId: true },
         });
     }
 
@@ -243,6 +245,7 @@ export async function addSettledHostedUsageBucketInTx(tx: Tx, input: Readonly<{
             where: { ownerKind_ownerId_period_metric_accountId: { ...key, accountId: input.accountId } },
             create: { ...key, accountId: input.accountId, reserved: 0, settled: input.units },
             update: { settled: { increment: input.units } },
+            select: { accountId: true },
         });
     }
     return true;

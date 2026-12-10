@@ -287,15 +287,17 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
 export async function readReviewSeenBeforeInTx(tx: Tx, input: ReviewSeenBeforeRequestV1 & { actorAccountId: string }): Promise<ReviewSeenBeforeResponseV1> {
     const admitted = await readAccessibleArtifactIdsInTx(tx, { actorAccountId: input.actorAccountId, artifactIds: [input.reviewId] });
     if (!admitted.has(input.reviewId)) return { matches: [] };
-    const access = await readArtifactCandidateAccessInTx(tx, input.actorAccountId);
-    const arms = [...(access.owned ? [access.owned] : []), ...artifactReceivedCandidateArms(access, input.actorAccountId, 12)];
     const root: Prisma.ReviewCommentWhereInput = { findingIdentity: input.findingIdentity, parentCommentId: null, tombstoneJson: null };
-    const selected = await tx.artifact.findFirst({
-        where: { ...artifactVisibleWhere, id: input.reviewId, reviewMetadata: { isNot: null } },
-        select: { id: true, createdAt: true, reviewMetadata: { select: { projectSourceId: true } },
-            reviewComments: { where: root, take: 1, select: { workspaceJson: true, projectId: true } } },
-    });
+    const [access, selected] = await Promise.all([
+        readArtifactCandidateAccessInTx(tx, input.actorAccountId),
+        tx.artifact.findFirst({
+            where: { ...artifactVisibleWhere, id: input.reviewId, reviewMetadata: { isNot: null } },
+            select: { id: true, createdAt: true, reviewMetadata: { select: { projectSourceId: true } },
+                reviewComments: { where: root, take: 1, select: { workspaceJson: true, projectId: true } } },
+        }),
+    ]);
     if (!selected) return { matches: [] };
+    const arms = [...(access.owned ? [access.owned] : []), ...artifactReceivedCandidateArms(access, input.actorAccountId, 12)];
     const projectSourceId = selected.reviewMetadata!.projectSourceId;
     const context = selected.reviewComments[0];
     if (projectSourceId === null && !context?.workspaceJson && !context?.projectId) return { matches: [] };

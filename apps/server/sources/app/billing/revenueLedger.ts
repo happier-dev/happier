@@ -114,6 +114,7 @@ async function recordVerifiedPolarOrderEntriesBatchInTx(
         if (!previous || (previous.feeEstimated && !entry.feeEstimated)) deduplicated.set(entry.id, entry);
     }
     const existingIds = new Set<string>();
+    const measuredFeeUpdates: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[] = [];
     for (const chunk of portableQueryChunks({ values: [...deduplicated.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
         const existing = await tx.billingRevenueEntry.findMany({
             where: { id: { in: [...chunk] } },
@@ -122,8 +123,11 @@ async function recordVerifiedPolarOrderEntriesBatchInTx(
         for (const row of existing) {
             existingIds.add(row.id);
             const entry = deduplicated.get(row.id)!;
-            if (row.feeEstimated && !entry.feeEstimated) await recordMeasuredOrderFeeInTx(tx, entry);
+            if (row.feeEstimated && !entry.feeEstimated) measuredFeeUpdates.push(entry);
         }
+    }
+    if (measuredFeeUpdates.length > 0) {
+        await Promise.all(measuredFeeUpdates.map(entry => recordMeasuredOrderFeeInTx(tx, entry)));
     }
     const missing = [...deduplicated.values()].filter((entry) => !existingIds.has(entry.id));
     if (missing.length === 0) return;
@@ -163,7 +167,7 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
                 relatedEntryId: debit ? id : orderEntryId, currency, occurredAt,
                 featureKey: debit ? debit.featureKey : featureKey(order),
                 ...(debit ? reversedRefundAmounts(debit) : { grossCents: 0, netCents: 0 }),
-            }, update: {} });
+            }, update: {}, select: { id: true } });
             return;
         }
         const grossCents = -refund.amount;
@@ -172,7 +176,10 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
             relatedEntryId: orderEntryId, disputeId: refund.dispute?.id ?? null,
             grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
             currency, featureKey: featureKey(order), occurredAt,
-        }, update: {} });
+        }, update: {}, select: {
+            accountId: true, relatedEntryId: true, currency: true, grossCents: true,
+            feeCents: true, feeEstimated: true, netCents: true, featureKey: true,
+        } });
         if (debit.relatedEntryId === orderEntryId && debit.currency === currency) {
             await tx.billingRevenueEntry.updateMany({
                 where: { id: reversalId, relatedEntryId: orderEntryId, currency, kind: PENDING_POLAR_REFUND_REVERSAL },
@@ -216,7 +223,7 @@ export async function recordVerifiedPolarDispute(
             relatedEntryId: `polar:order:${order.id}`, disputeId: dispute.id,
             grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
             currency, featureKey: featureKey(order), occurredAt,
-        }, update: {} });
+        }, update: {}, select: { id: true } });
         return revokedOrderId;
     });
 }

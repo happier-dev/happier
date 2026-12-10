@@ -253,28 +253,24 @@ async function runNativeSkillScan(
   const items: Array<Omit<FoundNativeSkillItem, 'agents'> & { agents: string[] }> = [];
   const physicalItems = new Map<string, (typeof items)[number]>();
   const physicalNames = new Set<string>();
-  // Root directory reads are independent. Consume them in declaration order
-  // so the first physical alias still supplies the skill's presentation.
-  const directories = [...roots.values()].map(async root => {
-    if (root.status === 'failed') return { root, children: [] };
+  // Root directory and candidate reads are independent across roots. Start them
+  // concurrently, then merge in declaration and filename order so the first
+  // physical alias still supplies the skill's presentation.
+  const scannedRoots = await Promise.all([...roots.values()].map(async root => {
+    if (root.status === 'failed') return { root, candidates: [] as const };
+    let children: string[] | null;
     try {
-      return { root, children: root.layout === 'skill' ? [''] : await readdir(root.path) };
+      children = root.layout === 'skill' ? [''] : await readdir(root.path);
     } catch (error) {
       if (missing(error)) {
         // Existing broken aliases must be reported as failed roots.
-        try { await lstat(root.path); }
-        catch (metadataError) { if (missing(metadataError)) return { root, children: [] }; }
+        try { await lstat(root.path); children = null; }
+        catch (metadataError) { children = missing(metadataError) ? [] : null; }
+      } else {
+        children = null;
       }
-      return { root, children: null };
     }
-  });
-  for (const directory of directories) {
-    const { root, children } = await directory;
-    if (children === null) {
-      markRootFailed(root);
-      continue;
-    }
-    // Reads can finish in any order. Merge the results in filename order.
+    if (children === null) return { root, candidates: null };
     const candidates = await Promise.all(children.sort().map(async child => {
       const skillDirectory = join(root.path, child);
       const path = join(skillDirectory, 'SKILL.md');
@@ -293,14 +289,16 @@ async function runNativeSkillScan(
         return isAbsentSkillEntry(error) ? null : 'failed' as const;
       }
     }));
-    const digestPromises = input.purpose === 'found' && computeDigests
-      ? new Map<string, Promise<{ ok: true; digest: string } | { ok: false; error: unknown }>>()
-      : null;
-    if (digestPromises) {
+    return { root, candidates };
+  }));
+  const digestPromises = input.purpose === 'found' && computeDigests
+    ? new Map<string, Promise<{ ok: true; digest: string } | { ok: false; error: unknown }>>()
+    : null;
+  if (digestPromises) {
+    for (const { candidates } of scannedRoots) {
+      if (!candidates) continue;
       for (const candidate of candidates) {
-        if (!candidate || candidate === 'failed') continue;
-        const key = JSON.stringify([candidate.contentRoot, root.scope === 'plugin' ? 'plugin' : 'native', root.pluginName]);
-        if (physicalItems.has(key) || digestPromises.has(candidate.contentRoot)) continue;
+        if (!candidate || candidate === 'failed' || digestPromises.has(candidate.contentRoot)) continue;
         const preloaded = new Map<string, Buffer>([['SKILL.md', candidate.skillMdBuffer]]);
         digestPromises.set(
           candidate.contentRoot,
@@ -314,6 +312,12 @@ async function runNativeSkillScan(
           ),
         );
       }
+    }
+  }
+  for (const { root, candidates } of scannedRoots) {
+    if (candidates === null) {
+      markRootFailed(root);
+      continue;
     }
     for (const candidate of candidates) {
       if (!candidate) continue;

@@ -120,8 +120,11 @@ export async function verifyCloudPolarPrices(
     for (const tier of vault?.tiers ?? []) {
         expected.set(tier.polarProductId, { ...tier, interval: "month", type: "fixed" });
     }
-    for (const [productId, price] of expected) {
-        const product = await client.getProduct(productId);
+    const entries = [...expected.entries()];
+    const products = await Promise.all(entries.map(([productId]) => client.getProduct(productId)));
+    for (let i = 0; i < entries.length; i += 1) {
+        const [productId, price] = entries[i]!;
+        const product = products[i]!;
         if (product.id !== productId || !matchesPolarPrice(product, price)) {
             throw new CloudProviderProductsBootError({
                 ok: false, code: "cloud_polar_price_mismatch",

@@ -98,19 +98,35 @@ export function createSkillStore(input: Readonly<{ happyHomeDir: string; platfor
     const readRoots = async (): Promise<SkillCachePaths> => {
         const paths = new Set<string>();
         try {
-            for (const sessionId of await directoryEntries(sessions)) {
+            const sessionIds = await directoryEntries(sessions);
+            const sessionResults = await mapWithConcurrency(sessionIds, SKILL_STORE_FS_CONCURRENCY, async sessionId => {
                 const sessionRoot = ownerDirectory(sessionId);
                 const manifests = [join(sessionRoot, 'session.json')];
                 const runs = join(sessionRoot, 'runs');
-                for (const runId of await directoryEntries(runs)) manifests.push(join(ownerDirectory(`${sessionId}/runs/${runId}`), 'session.json'));
-                for (const path of manifests) {
-                    // A Run can be admitted before its parent's first skill plan exists.
-                    if (path === manifests[0] && manifests.length > 1 && !await exists(path)) continue;
-                    const items = await readManifest(path);
-                    if (!items) return { reliable: false, paths };
-                    paths.add(sessionRoot);
-                    for (const item of items) paths.add(cacheDirectory(item.digest));
+                for (const runId of await directoryEntries(runs)) {
+                    manifests.push(join(ownerDirectory(`${sessionId}/runs/${runId}`), 'session.json'));
                 }
+                const manifestResults = await mapWithConcurrency(manifests, SKILL_STORE_FS_CONCURRENCY, async (path, index) => {
+                    // A Run can be admitted before its parent's first skill plan exists.
+                    if (index === 0 && manifests.length > 1 && !await exists(path)) return { skipped: true as const };
+                    const items = await readManifest(path);
+                    if (!items) return { reliable: false as const };
+                    return { reliable: true as const, items };
+                });
+                const digests: string[] = [];
+                let hasMarked = false;
+                for (const outcome of manifestResults) {
+                    if ('skipped' in outcome) continue;
+                    if (!outcome.reliable) return { reliable: false as const };
+                    hasMarked = true;
+                    for (const item of outcome.items) digests.push(cacheDirectory(item.digest));
+                }
+                return { reliable: true as const, sessionRoot, hasMarked, digests };
+            });
+            for (const session of sessionResults) {
+                if (!session.reliable) return { reliable: false, paths };
+                if (session.hasMarked) paths.add(session.sessionRoot);
+                for (const digestPath of session.digests) paths.add(digestPath);
             }
             return { reliable: true, paths };
         } catch { return { reliable: false, paths }; }
@@ -130,9 +146,13 @@ export function createSkillStore(input: Readonly<{ happyHomeDir: string; platfor
         const marked = new Set(roots.paths);
         try { for (const digest of libraryDigests) marked.add(cacheDirectory(digest)); }
         catch { return; }
+        const stalePaths: string[] = [];
         for (const name of await directoryEntries(cache)) {
             const path = join(cache, name);
-            if ((name.startsWith('.staging-') || /^[a-f0-9]{64}$/u.test(name)) && !marked.has(path)) await removeOwnedTree(path);
+            if ((name.startsWith('.staging-') || /^[a-f0-9]{64}$/u.test(name)) && !marked.has(path)) stalePaths.push(path);
+        }
+        if (stalePaths.length > 0) {
+            await mapWithConcurrency(stalePaths, SKILL_STORE_FS_CONCURRENCY, removeOwnedTree);
         }
     };
     const materialize = async (item: SkillSessionDirItem): Promise<string> => {
@@ -313,7 +333,12 @@ export function createSkillStore(input: Readonly<{ happyHomeDir: string; platfor
                 const live = new Set(liveSessionIds.map(id => segment.parse(id)));
                 // Inventory uncertainty prevents both folder deletion and the subsequent cache sweep.
                 if (!(await readRoots()).reliable) return;
-                for (const sessionId of await directoryEntries(sessions)) if (!live.has(sessionId)) await removeOwnedTree(ownerDirectory(sessionId));
+                const staleSessionDirs = (await directoryEntries(sessions))
+                    .filter(sessionId => !live.has(sessionId))
+                    .map(ownerDirectory);
+                if (staleSessionDirs.length > 0) {
+                    await mapWithConcurrency(staleSessionDirs, SKILL_STORE_FS_CONCURRENCY, removeOwnedTree);
+                }
                 await collect(libraryDigests);
             });
         },

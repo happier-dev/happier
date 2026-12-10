@@ -158,11 +158,15 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
             const denied = scoped.filter(row => !admittedIds.has(row.id));
             const deniedKeys = new Set(denied.map(row => row.subjectKey));
             // Permission work follows distinct requested subjects, never trigger rows.
-            for (const [key, subject] of subjects) {
-              if (!deniedKeys.has(key) || subjectReadability.has(key)) continue;
-              subjectReadability.set(key, await resolveAutomationActionSubjectAccessInTx(tx, {
-                accountId: params.accountId, authentication: params.authentication, subject, capability: 'read',
-              }));
+            const pendingSubjects = [...subjects].filter(([key]) => deniedKeys.has(key) && !subjectReadability.has(key));
+            if (pendingSubjects.length > 0) {
+              const resolvedSubjects = await Promise.all(pendingSubjects.map(async ([key, subject]) => [
+                key,
+                await resolveAutomationActionSubjectAccessInTx(tx, {
+                  accountId: params.accountId, authentication: params.authentication, subject, capability: 'read',
+                }),
+              ] as const));
+              for (const [key, readable] of resolvedSubjects) subjectReadability.set(key, readable);
             }
             skippedNotSharedCount += denied.filter(row => row.subjectKey !== null
               && subjectReadability.get(row.subjectKey) === true).length;
@@ -189,8 +193,10 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                     select: { ...summaryTriggerSelect, ...automationActionTriggerConfigurationSelect } },
                 account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } } });
         const sources: AutomationTriggerSummarySource[] = rows;
-        const events = await loadAutomationEventStatusProjections({ automations: sources, tx });
-        const lifecycle = await loadAutomationSessionLifecycleStatusProjections({ automations: sources, tx });
+        const [events, lifecycle] = await Promise.all([
+            loadAutomationEventStatusProjections({ automations: sources, tx }),
+            loadAutomationSessionLifecycleStatusProjections({ automations: sources, tx }),
+        ]);
         const sourcesById = new Map(sources.map(source => [source.id, source]));
         const factsById = new Map(selected.map(row => [row.id, row]));
         const attached: WorkflowAttachedTriggerPageV1['attached'] = [];
