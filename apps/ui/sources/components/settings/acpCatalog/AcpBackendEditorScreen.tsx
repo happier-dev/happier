@@ -176,7 +176,7 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
         ? captureDraftAuthority(snapshot.catalog) : null, [snapshot]);
     // Leaving the captured Account's settings releases an in-flight save or delete: its approval
     // result could no longer apply to this editor, which then holds only the retained draft.
-    const departure = React.useRef(new AbortController());
+    const [departure] = React.useState(() => ({ current: new AbortController() }));
     React.useEffect(() => {
         if (!capturedScope || areAccountSettingsScopesEqual(activeScope, capturedScope)) return;
         departure.current.abort();

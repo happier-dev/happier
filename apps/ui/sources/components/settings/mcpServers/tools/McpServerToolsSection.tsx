@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { formatHappierCapabilityCount as formatCapabilityCount } from '@happier-dev/plugin-ui/presentation';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type {
   McpServerToolSettingsPatchV1,
@@ -12,7 +12,7 @@ import { resolveMcpToolDecisionV1 } from '@happier-dev/protocol/mcp/servers/tool
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
-import { resolveViewportClass } from '@/utils/platform/viewportClass';
+import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -113,7 +113,7 @@ export const McpServerToolsSection = React.memo(function McpServerToolsSection(
   }>,
 ) {
   const { theme } = useUnistyles();
-  const compact = resolveViewportClass(useWindowDimensions()) === 'compact';
+  const compact = useViewportClass() === 'compact';
   const [filter, setFilter] = React.useState<Filter>('all');
   const [query, setQuery] = React.useState('');
   const [showAll, setShowAll] = React.useState(false);

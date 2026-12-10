@@ -184,7 +184,16 @@ function WorkflowAuthoredInputReading({ document, testID }: Readonly<{ document:
  * Both the bounded reading and full inspection render the same exact value with the established viewers;
  * a settled or stopped attempt's detail reads its answer through the same rows (DESIGN-16 D5).
  */
+const workflowResultRowKey = (row: Readonly<{ key: string }>) => row.key;
+
 export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: prefix, scrollProps }: ReviewValueProps): React.ReactElement {
+    const renderResultRow = React.useCallback(
+        ({ item: row }: Readonly<{ item: Readonly<{ key: string; label: string; text: string }> }>) => (
+            <Item key={row.key} title={row.label} showChevron={false} accessoryLayout="stacked"
+                rightElement={<Text selectable variant="reading" style={styles.primary} testID={`${prefix}-value-${row.key}`}>{row.text}</Text>} />
+        ),
+        [prefix],
+    );
     const reading = (content: React.ReactElement) => scrollProps
         ? <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" {...scrollProps}>{content}</ScrollView> : content;
     // A step's authored input reads as the words it was given, never as its wire envelope (DESIGN-17 R1).
@@ -213,10 +222,9 @@ export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: 
     // Rows sit at their own height in the page or sheet that scrolls them (lab run-A_completed); only a caller
     // that bounds the reading (the review card's pane, with its edge fades) passes a viewport style.
     if (rows && rows.length === 0 && technical !== null) return technical;
-    return rows ? <VirtualizedList data={rows} keyExtractor={row => row.key} {...scrollProps}
+    return rows ? <VirtualizedList data={rows} keyExtractor={workflowResultRowKey} {...scrollProps}
         {...(technical === null ? {} : { ListFooterComponent: technical })}
-        renderItem={({ item: row }) => <Item key={row.key} title={row.label} showChevron={false} accessoryLayout="stacked"
-            rightElement={<Text selectable variant="reading" style={styles.primary} testID={`${prefix}-value-${row.key}`}>{row.text}</Text>} />} />
+        renderItem={renderResultRow} />
         // Without rows (a scalar, an empty list or page) it reads as its one line: an empty list says "None".
         : reading(<SectionContentRow><Text selectable variant="reading" style={styles.primary} testID={`${prefix}-value`}>{readWorkflowValueText(value)}</Text></SectionContentRow>);
 }

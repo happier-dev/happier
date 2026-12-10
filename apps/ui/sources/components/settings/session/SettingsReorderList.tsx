@@ -75,62 +75,104 @@ export function SettingsReorderList<TItem extends Readonly<{ id: string }>>(
         scrollMetrics={scrollMetrics}
         onScrollToOffset={onScrollToOffset}
       >
-        {({ order, retainedItemKeys, organizeControl }) => {
-          const items = order.flatMap((id) => itemsById.get(id) ?? []);
-          // Legend keeps these existing row instances, including their gesture and form anchors, alive.
-          const retained =
-            props.retainedId &&
-            itemsById.has(props.retainedId) &&
-            !retainedItemKeys.includes(props.retainedId)
-              ? [...retainedItemKeys, props.retainedId]
-              : retainedItemKeys;
-          return (
-            <VirtualizedItemList
-              ref={listRef}
-              testID={props.testID}
-              style={{ paddingTop: 0 }}
-              data={items}
-              keyExtractor={itemKey}
-              estimatedItemSize={56}
-              extraData={props.retainedId}
-              retainedItemKeys={retained}
-              onScroll={onScroll}
-              onContentSizeChange={onContentSizeChange}
-              ListHeaderComponent={<>{props.header}</>}
-              ListFooterComponent={
-                <>
-                  {organizeControl}
-                  {props.footer}
-                </>
-              }
-              ListEmptyComponent={props.wrapItems(
-                <ItemGroup>{null}</ItemGroup>,
-              )}
-              renderItem={({ item, index }) => {
-                const row = (
-                  <ItemGroup
-                    virtualizedSegment={{
-                      first: index === 0,
-                      last: index === items.length - 1,
-                    }}
-                  >
-                    <EntityFlatReorderRow id={item.id}>
-                      {({ renderHandle }) =>
-                        props.renderRow(item, renderHandle)
-                      }
-                    </EntityFlatReorderRow>
-                  </ItemGroup>
-                );
-                return index === 0 ? props.wrapItems(row) : row;
-              }}
-            />
-          );
-        }}
+        {({ order, retainedItemKeys, organizeControl }) => (
+          <SettingsReorderVirtualizedBody
+            listRef={listRef}
+            testID={props.testID}
+            itemsById={itemsById}
+            order={order}
+            retainedId={props.retainedId}
+            retainedItemKeys={retainedItemKeys}
+            organizeControl={organizeControl}
+            header={props.header}
+            footer={props.footer}
+            wrapItems={props.wrapItems}
+            renderRow={props.renderRow}
+            onScroll={onScroll}
+            onContentSizeChange={onContentSizeChange}
+          />
+        )}
       </EntityFlatReorderList>
       {props.overlay}
     </View>
   );
 }
 
+function SettingsReorderVirtualizedBody<T extends Readonly<{ id: string }>>(props: Readonly<{
+  listRef: React.RefObject<VirtualizedListRef | null>;
+  testID: string;
+  itemsById: ReadonlyMap<string, T>;
+  order: readonly string[];
+  retainedId?: string | null;
+  retainedItemKeys: readonly string[];
+  organizeControl: React.ReactNode;
+  header: React.ReactNode;
+  footer?: React.ReactNode;
+  wrapItems: (children: React.ReactElement) => React.ReactElement;
+  renderRow: (item: T, renderHandle: () => React.ReactNode) => React.ReactNode;
+  onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
+  onContentSizeChange: (width: number, height: number) => void;
+}>): React.ReactElement {
+  const { itemsById, order, retainedId, retainedItemKeys, organizeControl, header, footer, wrapItems, renderRow } = props;
+  const items = React.useMemo(() => order.flatMap((id) => itemsById.get(id) ?? []), [itemsById, order]);
+  const retained = React.useMemo(
+    () =>
+      retainedId && itemsById.has(retainedId) && !retainedItemKeys.includes(retainedId)
+        ? [...retainedItemKeys, retainedId]
+        : retainedItemKeys,
+    [itemsById, retainedId, retainedItemKeys],
+  );
+  const listHeader = React.useMemo(() => <>{header}</>, [header]);
+  const listFooter = React.useMemo(
+    () => (
+      <>
+        {organizeControl}
+        {footer}
+      </>
+    ),
+    [footer, organizeControl],
+  );
+  const listEmpty = React.useMemo(() => wrapItems(<ItemGroup>{null}</ItemGroup>), [wrapItems]);
+  const itemCount = items.length;
+  const renderItem = React.useCallback(
+    ({ item, index }: Readonly<{ item: T; index: number }>) => {
+      const row = (
+        <ItemGroup
+          virtualizedSegment={{
+            first: index === 0,
+            last: index === itemCount - 1,
+          }}
+        >
+          <EntityFlatReorderRow id={item.id}>
+            {({ renderHandle }) => renderRow(item, renderHandle)}
+          </EntityFlatReorderRow>
+        </ItemGroup>
+      );
+      return index === 0 ? wrapItems(row) : row;
+    },
+    [itemCount, renderRow, wrapItems],
+  );
+
+  return (
+    <VirtualizedItemList
+      ref={props.listRef}
+      testID={props.testID}
+      style={REORDER_LIST_STYLE}
+      data={items}
+      keyExtractor={itemKey}
+      estimatedItemSize={56}
+      extraData={retainedId}
+      retainedItemKeys={retained}
+      onScroll={props.onScroll}
+      onContentSizeChange={props.onContentSizeChange}
+      ListHeaderComponent={listHeader}
+      ListFooterComponent={listFooter}
+      ListEmptyComponent={listEmpty}
+      renderItem={renderItem}
+    />
+  );
+}
+
 const itemKey = (item: Readonly<{ id: string }>) => item.id;
 const FILL_STYLE = { flex: 1, minHeight: 0 } as const;
+const REORDER_LIST_STYLE = { paddingTop: 0 } as const;

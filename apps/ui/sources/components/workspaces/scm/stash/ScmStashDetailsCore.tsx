@@ -433,6 +433,18 @@ export const ScmStashDetailsCore = React.memo((props: ScmStashDetailsCoreProps) 
         }
     }, [ensureCanMutate, props.adapter, props.onAfterMutation, selectedStashRef]);
 
+    const truncatedDiffHeader = React.useMemo(
+        () =>
+            diffState.truncated ? (
+                <View style={{ paddingHorizontal: theme.space.s16, paddingTop: theme.space.s10, paddingBottom: theme.space.s4 }}>
+                    <Text style={{ ...Typography.variant('meta', 'semiBold'), color: theme.colors.state.neutral.textForeground }}>
+                        {t('files.stash.diffTruncated')}
+                    </Text>
+                </View>
+            ) : null,
+        [diffState.truncated, theme.colors.state.neutral.textForeground, theme.space.s10, theme.space.s16, theme.space.s4],
+    );
+
     const rootTestId = props.rootTestId;
 
     if (isLoadingStashes && stashes.length === 0) {
@@ -589,17 +601,7 @@ export const ScmStashDetailsCore = React.memo((props: ScmStashDetailsCoreProps) 
                         virtualizeFileList
                         onOpenFile={props.onOpenFile}
                         onOpenFilePinned={props.onOpenFilePinned}
-                        ListHeaderComponent={
-                            diffState.truncated
-                                ? () => (
-                                    <View style={{ paddingHorizontal: theme.space.s16, paddingTop: theme.space.s10, paddingBottom: theme.space.s4 }}>
-                                        <Text style={{ ...Typography.variant('meta', 'semiBold'), color: theme.colors.state.neutral.textForeground,  }}>
-                                            {t('files.stash.diffTruncated')}
-                                        </Text>
-                                    </View>
-                                )
-                                : null
-                        }
+                        ListHeaderComponent={truncatedDiffHeader}
                         onLayout={scrollFades.onViewportLayout}
                         onContentSizeChange={scrollFades.onContentSizeChange}
                         onScroll={scrollFades.onScroll}

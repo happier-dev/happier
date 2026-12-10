@@ -132,7 +132,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
      * recovered, and this screen never pretends otherwise: reissue is the only
      * honest way back to a link.
      */
-    const bearerLifetime = React.useRef<AbortController>(new AbortController());
+    const [bearerLifetime] = React.useState<React.MutableRefObject<AbortController>>(() => ({ current: new AbortController() }));
     React.useEffect(() => {
         const lifetime = bearerLifetime.current;
         return () => lifetime.abort();

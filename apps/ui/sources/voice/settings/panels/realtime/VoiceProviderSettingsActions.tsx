@@ -87,7 +87,7 @@ function useVoiceProviderSettingsAction(props: Readonly<{
   const settingsScope = useAccountSettingsScope();
   const { execute } = useMountedActionExecution(settingsScope);
   const [busyActionIds, setBusyActionIds] = React.useState<ReadonlySet<string>>(() => new Set());
-  const lifecycleRef = React.useRef(new AbortController());
+  const [lifecycleRef] = React.useState(() => ({ current: new AbortController() }));
   const lifecycleIdentity = React.useRef({ providerId: props.providerId, registrationToken });
   // Whether this panel is still on screen. `signal.aborted` cannot answer that:
   // it is also raised when the user switches provider under a mounted panel.

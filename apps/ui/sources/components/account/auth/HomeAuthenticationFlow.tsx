@@ -133,7 +133,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     const [browserWait, setBrowserWait] = React.useState<OAuthBrowserWait | null>(null);
     const [pendingActionId, setPendingActionId] = React.useState<string | null>(null);
     const inFlightRef = React.useRef(false);
-    const abortRef = React.useRef(new AbortController());
+    const [abortRef] = React.useState(() => ({ current: new AbortController() }));
     React.useEffect(() => () => abortRef.current.abort(), []);
     const cancellation = React.useMemo(() => mergeAbortSignals([abortRef.current.signal, props.signal]), [props.signal]);
     React.useEffect(() => () => cancellation.dispose(), [cancellation]);

@@ -51,8 +51,12 @@ export const SessionTerminalWorkspaceView = React.memo(function SessionTerminalW
     const [widthPx, setWidthPx] = React.useState<number | null>(null);
     const [tabMenu, setTabMenu] = React.useState<Readonly<{ tabId: string; anchor: PopoverAnchor | undefined }> | null>(null);
 
+    const descriptorByTabId = React.useMemo(
+        () => new Map(props.tabs.map((descriptor) => [descriptor.tabId, descriptor] as const)),
+        [props.tabs],
+    );
     const activeTab = workspace.tabs.find((tab) => tab.id === workspace.activeTabId) ?? null;
-    const activeDescriptor = props.tabs.find((tab) => tab.tabId === workspace.activeTabId) ?? null;
+    const activeDescriptor = workspace.activeTabId ? descriptorByTabId.get(workspace.activeTabId) ?? null : null;
     const focusedDescriptor = activeDescriptor?.members.find((member) => member.terminalId === activeTab?.focusedTerminalId) ?? null;
     // The list is a view, not a mode: below the width it needs, this window shows tabs (lab B3).
     const listShowing = props.renderTerminals !== false && workspace.showList && widthPx !== null && widthPx >= SESSION_TERMINAL_LIST_METRICS.minimumPaneWidthPx;
@@ -92,7 +96,7 @@ export const SessionTerminalWorkspaceView = React.memo(function SessionTerminalW
                         {workspace.tabs.map(tab => (
                             <RetainedPanelSurface key={tab.id} isActive={tab.id === workspace.activeTabId} mode="flow">
                                 <SessionTerminalTabCanvas scopeId={props.scopeId} tab={tab}
-                                    descriptor={props.tabs.find(descriptor => descriptor.tabId === tab.id) ?? null}
+                                    descriptor={descriptorByTabId.get(tab.id) ?? null}
                                     active={tab.id === workspace.activeTabId} minimumTerminalWidthPx={props.minimumTerminalWidthPx}
                                     onFocusTerminal={props.onFocusTerminal} onResize={props.onResize} renderLeaf={props.renderLeaf} />
                             </RetainedPanelSurface>

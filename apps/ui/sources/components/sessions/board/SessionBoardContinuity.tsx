@@ -124,18 +124,18 @@ function QualifiedSessionBoardContinuityProvider(props: React.PropsWithChildren<
     const announcement = React.useState<string | null>(null);
     const busy = React.useState(false);
     const addRequest = React.useState(false);
-    const editorDraftsRef = React.useRef(new Map<string, unknown>());
+    const [editorDraftsRef] = React.useState(() => ({ current: new Map<string, unknown>() }));
     const mountedRef = React.useRef(true);
     React.useLayoutEffect(() => {
         mountedRef.current = true;
         return () => { mountedRef.current = false; };
     }, []);
-    const presentationPositionsRef = React.useRef(new Map<string, SessionBoardPresentationPosition>());
+    const [presentationPositionsRef] = React.useState(() => ({ current: new Map<string, SessionBoardPresentationPosition>() }));
     const activeGuardRef = React.useRef<GuardedTransition | null>(null);
     const [activeEditorOwnerId, setActiveEditorOwnerId] = React.useState<string | null>(null);
     const activeEditorOwnerRef = React.useRef<string | null>(null);
     const desiredEditorOwnerRef = React.useRef<string | null>(null);
-    const editorFlushesRef = React.useRef(new Map<string, EditorDraftFlush>());
+    const [editorFlushesRef] = React.useState(() => ({ current: new Map<string, EditorDraftFlush>() }));
     const editorHandoffRef = React.useRef<Promise<void>>(Promise.resolve());
 
     const applyEditorHandoff = React.useCallback(() => {

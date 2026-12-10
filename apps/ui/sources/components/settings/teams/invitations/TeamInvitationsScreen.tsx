@@ -162,7 +162,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
      * wait is simply gone, so the only honest offer afterwards is to reissue
      * again.
      */
-    const bearerLifetime = React.useRef<AbortController>(new AbortController());
+    const [bearerLifetime] = React.useState<React.MutableRefObject<AbortController>>(() => ({ current: new AbortController() }));
     React.useEffect(() => {
         const lifetime = bearerLifetime.current;
         return () => lifetime.abort();
@@ -381,7 +381,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
         <VirtualizedItemList
             testID="team-invitations-virtualized-list"
             data={canManage ? invitationSegments : []}
-            keyExtractor={(segment) => segment.key}
+            keyExtractor={invitationSegmentKey}
             ListHeaderComponent={(
                 <>
                     <PageHeader
@@ -539,3 +539,5 @@ export const TeamInvitationsScreen = React.memo(function TeamInvitationsScreen(p
         </TeamSection>
     );
 });
+
+const invitationSegmentKey = (segment: Readonly<{ key: string }>) => segment.key;

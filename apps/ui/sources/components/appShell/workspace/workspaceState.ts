@@ -52,7 +52,8 @@ export function hideBackgroundWorkspacePreviews(state: WorkspaceState, group: Wo
     const shownPreview = group.mru.find(id => state.tabs[id]?.preview);
     const tabIds = group.tabIds.filter(id => id === shownPreview || !state.tabs[id]?.preview);
     if (tabIds.length === group.tabIds.length) return group;
-    return { ...group, tabIds, mru: group.mru.filter(id => tabIds.includes(id)) };
+    const keptTabIds = new Set(tabIds);
+    return { ...group, tabIds, mru: group.mru.filter(id => keptTabIds.has(id)) };
 }
 
 /** Presentation filters a layout without changing shared membership or its saved selection. */
@@ -200,8 +201,10 @@ function keepPreviewTab(state: WorkspaceState, group: WorkspaceGroup, tab: Works
 }
 
 function removePairMembers(state: WorkspaceState, ids: readonly string[]): WorkspaceState['tabPairs'] {
-    if (!state.tabPairs.some(pair => pair.some(id => ids.includes(id)))) return state.tabPairs;
-    return state.tabPairs.map(pair => pair.filter(id => !ids.includes(id))).filter(pair => pair.length >= 2);
+    if (ids.length === 0) return state.tabPairs;
+    const removedIds = new Set(ids);
+    if (!state.tabPairs.some(pair => pair.some(id => removedIds.has(id)))) return state.tabPairs;
+    return state.tabPairs.map(pair => pair.filter(id => !removedIds.has(id))).filter(pair => pair.length >= 2);
 }
 
 export function createWorkspaceState(tab: WorkspaceTab): WorkspaceState {

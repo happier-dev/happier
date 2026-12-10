@@ -509,7 +509,7 @@ export function DiscussionComposer(props: Readonly<{
     // The mounted Composer binding also listens for the focus request: one listener per binding feeds both,
     // so a new binding still receives the composer's request.
     type FocusRequestListener = (request: (() => void) | null) => void;
-    const focusListenersRef = React.useRef(new WeakMap<FocusRequestListener, FocusRequestListener>());
+    const [focusListenersRef] = React.useState(() => ({ current: new WeakMap<FocusRequestListener, FocusRequestListener>() }));
     const focusRequestListener = (bound: FocusRequestListener | undefined): FocusRequestListener => {
         if (!bound) return captureFocusRequest;
         let listener = focusListenersRef.current.get(bound);

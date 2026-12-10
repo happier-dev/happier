@@ -190,7 +190,7 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
         Object.values(audienceSource.serverProfilesById).map(resolveServerProfileScopeId),
     )], [audienceSource.serverProfilesById]);
     const resolveAccountSettings = useExactHomeAccountSettings(audienceSource.audienceScopes);
-    const lastFinishedSequence = React.useRef(new Map<string, number>());
+    const [lastFinishedSequence] = React.useState(() => ({ current: new Map<string, number>() }));
     React.useEffect(() => {
         if (Platform.OS !== 'android') return;
         const policies = new Set<AttentionDeliveryPolicyV1>();

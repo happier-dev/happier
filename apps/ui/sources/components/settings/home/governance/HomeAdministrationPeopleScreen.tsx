@@ -462,14 +462,15 @@ const PeopleRoster = React.memo(function PeopleRoster(
         billingLayout, planFacts.byAccountId, plans, filtered, filteredPeople, filter.nearLimit]);
 
     const renderRow = React.useCallback(({ item }: Readonly<{ item: PeopleVirtualizedRow }>) => item.render(), []);
+    const listHeader = React.useMemo(() => <>{props.header}{searchHeader}</>, [props.header, searchHeader]);
 
     return (
         <VirtualizedItemList
             testID="home-people-virtualized-list"
             data={rows}
-            keyExtractor={(item) => item.key}
+            keyExtractor={peopleRowKeyExtractor}
             renderItem={renderRow}
-            ListHeaderComponent={<>{props.header}{searchHeader}</>}
+            ListHeaderComponent={listHeader}
             initialNumToRender={6}
             maxToRenderPerBatch={4}
             windowSize={7}
@@ -478,6 +479,8 @@ const PeopleRoster = React.memo(function PeopleRoster(
         />
     );
 });
+
+const peopleRowKeyExtractor = (item: Readonly<{ key: string }>) => item.key;
 
 /** People under a billing filter, as the Home answered them: its pages in order, Load more, and a kept failure. */
 function filteredPeopleRows(input: Readonly<{

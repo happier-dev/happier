@@ -1467,8 +1467,11 @@ function prepareComposerPresentationTransactionApply(input: Readonly<{
     const mentions = additions.flatMap((operation, index) => operation.mentionAt
         ? [{ range: operation.mentionAt, instanceId: attachments.attachmentInstanceIds[index]!, index }] : []);
     mentions.sort((a, b) => b.range.start - a.range.start || b.index - a.index);
+    const attachmentByInstanceId = mentions.length > 0
+        ? new Map(attachments.attachments.map(item => [item.instanceId, item] as const))
+        : null;
     for (const mention of mentions) {
-        const attachment = attachments.attachments.find(item => item.instanceId === mention.instanceId);
+        const attachment = attachmentByInstanceId?.get(mention.instanceId);
         if (!attachment) continue;
         const insertionSnapshot = { ...snapshot, text: text.text, references: references.references, selection: mention.range };
         const operations = planComposerReferenceInsertion({ snapshot: insertionSnapshot, at: { kind: 'caret' },

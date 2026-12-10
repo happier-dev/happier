@@ -940,6 +940,11 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
         }
         : null;
 
+    const listFooter = React.useMemo(
+        () => (props.bodyFooter ? <>{paginationFooter}{props.bodyFooter}</> : paginationFooter),
+        [paginationFooter, props.bodyFooter],
+    );
+
     return (
         <View
             testID={measureMode ? undefined : selectionListTestId(props.rootTestID, 'body')}
@@ -981,9 +986,7 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
                     onEndReached={onEndReached}
                     onEndReachedThreshold={props.pagination ? 0.35 : undefined}
                     ListHeaderComponent={props.bodyHeader ?? undefined}
-                    ListFooterComponent={props.bodyFooter
-                        ? <>{paginationFooter}{props.bodyFooter}</>
-                        : paginationFooter}
+                    ListFooterComponent={listFooter}
                     ListEmptyComponent={props.emptyContent ?? undefined}
                 />
             </SelectionListVirtualizedRowStateProvider>

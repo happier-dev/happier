@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { ApprovalPostThreads } from './ApprovalPostThreads';
-import { View, useWindowDimensions, type TextStyle } from 'react-native';
+import { View, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
     HappierApprovalFieldEntries,
@@ -24,7 +24,7 @@ import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/compone
 import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
 import { readPluginUiHostTypography } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Text } from '@/components/ui/text/Text';
-import { resolveViewportClass } from '@/utils/platform/viewportClass';
+import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { getTranslationValue, t, tLoose } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import {
@@ -304,8 +304,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
         [actionId, exactRead, homeSettingsRegistry, language, rows, serverId]);
     const cardRows = React.useMemo(() => fieldRows.map((row, index) => foldApprovalFieldExtras(row, rows[index]!)), [fieldRows, rows]);
     // A phone reads each label over its value; anything wider sets the labels in one column beside the values.
-    const { width, height } = useWindowDimensions();
-    const columns = resolveViewportClass({ width, height }) !== 'compact';
+    const columns = useViewportClass() !== 'compact';
     // The thing the sentence is about reads by the same name it has there; only the folded card compares the two.
     const summary = props.collapsed ? props.summary?.trim() || null : null;
     const subject = summary && props.request ? readActionApprovalSubject(props.request) : undefined;
@@ -401,7 +400,7 @@ function isNamedBySummary(summary: string, row: HappierApprovalFieldRow<Approval
             && 'id' in subject.reference && row.source.reference.id === subject.reference.id ? subject.name : null
         : row.value;
     const value = named?.trim();
-    if (!value) return false;
+    if (!value || !summary.includes(value)) return false;
     const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, 'u').test(summary);
 }

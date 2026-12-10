@@ -281,7 +281,7 @@ export function WorkspaceProvider(props: Readonly<{
         });
     }, [scopeKey]);
     const readDestinationTitles = React.useCallback(() => latest.current.destinationTitles, []);
-    const backSteps = React.useRef(new Map<string, () => boolean>());
+    const [backSteps] = React.useState(() => ({ current: new Map<string, () => boolean>() }));
     // Expo's scene is only this workspace's URL mirror while the workspace hosts the route.
     const hostsActiveRoute = React.useRef(false);
     const canvasControlsRef = React.useRef<SplitCanvasHostControls | null>(null);

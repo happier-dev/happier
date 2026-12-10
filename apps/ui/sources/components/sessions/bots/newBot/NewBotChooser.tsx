@@ -324,6 +324,11 @@ function StoreTemplateDetail(props: Readonly<{
   const renderContribution = React.useCallback<VirtualizedListRenderItem<(typeof templates)[number]>>(({ item }) => (
     <Item testID={`new-bot.contribution.${item.id}`} title={item.id} onPress={() => setContributionId(item.id)} />
   ), []);
+  const contributionHeaderTitle = read.item?.summary.title;
+  const contributionListHeader = React.useMemo(
+    () => <ItemGroup title={contributionHeaderTitle} surface="none">{null}</ItemGroup>,
+    [contributionHeaderTitle],
+  );
   const source = onlySource ?? (contributionId === null ? null : sourceOf(contributionId));
   if (source) {
     return <ChooserDetail onBack={props.onBack} onBackWithinDetail={onlySource ? undefined : backToContributions}>
@@ -333,7 +338,7 @@ function StoreTemplateDetail(props: Readonly<{
   return <ChooserDetail onBack={props.onBack}>
     {templates.length > 1 ? (
       <VirtualizedList style={styles.fill} contentContainerStyle={styles.listContent} data={templates}
-        ListHeaderComponent={<ItemGroup title={read.item?.summary.title} surface="none">{null}</ItemGroup>}
+        ListHeaderComponent={contributionListHeader}
         keyExtractor={contributionKey} renderItem={renderContribution} />
     ) : read.error || (!read.loading && !read.stale) ? (
       <SurfaceStateCard kind="error" size="line" title={t('botTemplates.unavailable')}

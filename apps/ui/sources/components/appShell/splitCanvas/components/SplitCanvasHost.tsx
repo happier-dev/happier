@@ -234,7 +234,7 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
     const dispatch = useEventCallback(props.dispatch);
     // A retained member gets its layer once it is first presented and keeps it while it stays listed, so restoring
     // many tabs mounts layers for the visited ones only (a never-presented layer would render nothing anyway).
-    const presentedMembers = React.useRef(new Set<string>());
+    const [presentedMembers] = React.useState(() => ({ current: new Set<string>() }));
     const [liveRatios, setLiveRatios] = React.useState<Readonly<Record<string, number>>>({});
     const publishLiveRatio = React.useCallback((splitId: string, ratio: number | null) => {
         setLiveRatios(current => {
@@ -247,7 +247,7 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
             return current[splitId] === ratio ? current : { ...current, [splitId]: ratio };
         });
     }, []);
-    const resizeHandlers = React.useRef(new Map<string, (ratio: number) => boolean>());
+    const [resizeHandlers] = React.useState(() => ({ current: new Map<string, (ratio: number) => boolean>() }));
     const registerResize = React.useCallback((splitId: string, resize: (ratio: number) => boolean) => {
         resizeHandlers.current.set(splitId, resize);
         return () => { if (resizeHandlers.current.get(splitId) === resize) resizeHandlers.current.delete(splitId); };

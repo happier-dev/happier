@@ -478,7 +478,7 @@ function useCreateInboxModel(
         }
     }, []);
 
-    const noticeWrites = React.useRef(new Map<string, Promise<void>>());
+    const [noticeWrites] = React.useState(() => ({ current: new Map<string, Promise<void>>() }));
     const updateNotice = React.useCallback((entry: OpenUsageNoticeArtifact | AccountNoticeArtifact, intent: 'read' | 'dismiss'): Promise<void> => {
         const key = JSON.stringify([profileScope?.serverId, profileScope?.accountId, entry.artifact.id,
             entry.artifact.headerVersion, entry.artifact.bodyVersion, intent]);

@@ -44,15 +44,15 @@ export function useSplitCanvasDnD(input: Readonly<{
 }>) {
     const latest = React.useRef(input);
     latest.current = input;
-    const hosts = React.useRef(new Map<string, LeafHost>());
-    const nativeBounds = React.useRef(new Map<string, WindowRect>());
-    const retirements = React.useRef(new Map<string, () => void>());
+    const [hosts] = React.useState(() => ({ current: new Map<string, LeafHost>() }));
+    const [nativeBounds] = React.useState(() => ({ current: new Map<string, WindowRect>() }));
+    const [retirements] = React.useState(() => ({ current: new Map<string, () => void>() }));
     type LeafPassCache = {
         bounds: WindowBounds | null;
         pointer: WindowPointer | null;
         placementResult: Readonly<{ placement: SplitCanvasDropTarget['placement']; declined: SplitCanvasDirection | undefined }> | null;
     };
-    const passCache = React.useRef(new Map<string, LeafPassCache>());
+    const [passCache] = React.useState(() => ({ current: new Map<string, LeafPassCache>() }));
     const clearScheduled = React.useRef(false);
     const scheduleClearPassCache = React.useCallback(() => {
         if (clearScheduled.current) return;

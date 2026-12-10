@@ -121,7 +121,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
     const [problem, setProblem] = React.useState<EmailPasswordProblem | null>(null);
     const [busy, setBusy] = React.useState(false);
     const mountedRef = React.useRef(true);
-    const targetAbortRef = React.useRef(new AbortController());
+    const [targetAbortRef] = React.useState(() => ({ current: new AbortController() }));
     const contextRef = React.useRef<RecoveryContext | null>(null);
     const passwordRef = React.useRef<{ focus: () => void } | null>(null);
     const confirmRef = React.useRef<{ focus: () => void } | null>(null);

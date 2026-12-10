@@ -84,6 +84,10 @@ export function MachineSubPageScreen() {
         const result = runGuardedNavigation(() => router.dismissTo(pageHref as never));
         if (result !== true) fireAndForget(result, { tag: 'MachineSubPage.back' });
     }, [pageHref, router]);
+    const refreshControl = React.useMemo(
+        () => <RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} />,
+        [handleRefresh, isRefreshing],
+    );
     if (!isMachineSubPageId(page)) {
         // A page that moved into a tab (Security, Network, Sharing, Tools) opens its place there; anything else opens the machine.
         const movedTo = machineSubPageMovedToTab(page);
@@ -94,7 +98,7 @@ export function MachineSubPageScreen() {
     }
 
     const content = (
-        <ItemList pageColumn="wide" refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} />} keyboardShouldPersistTaps="handled">
+        <ItemList pageColumn="wide" refreshControl={refreshControl} keyboardShouldPersistTaps="handled">
             <MachineTabSubHead
                 testID={`machine-sub-page-header-${page}`}
                 placement="page"

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { useStore } from 'zustand';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -28,6 +28,7 @@ import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText
 import { StatusWord, type StatusPillVariant } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 import { Typography } from '@/constants/Typography';
 import { actionOperationStore, isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
 import { actionOperationAddressKey } from '@/sync/domains/actionOperations/qualifiedActionOperation';
@@ -559,7 +560,7 @@ function DomainRowControls(props: Readonly<{ item: DomainRowItem; context: Domai
   const facts = domainRowFacts(item, context);
   const { attention, state, failure } = facts;
   // A phone-width window gives the investigation its own line (the threshold the investigation's own buttons stack at).
-  const narrowWindow = useWindowDimensions().width < PAGE_LIST_METRICS.rowStackBelowWidthPx;
+  const narrowWindow = !useWindowWidthAtLeast(PAGE_LIST_METRICS.rowStackBelowWidthPx);
   const id = `project-deployments.environment.domains.${item.domain.id}`;
   const verify = context.actions?.verify;
   const { comparison, mismatch, comparisonShown } = facts;

@@ -798,6 +798,31 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
     ) : null;
 
     const showPathList = !props.approvedRequest && (!selectedPath || splitComparison);
+    const listContentContainerStyle = React.useMemo(
+        () => ({ paddingTop: theme.space.s12, paddingBottom: theme.space.s24 }),
+        [theme.space.s12, theme.space.s24],
+    );
+    const conflictRowCount = projection.rows.length;
+    const renderConflictRow = React.useCallback(
+        ({ item: row, index }: Readonly<{ item: typeof projection.rows[number]; index: number }>) => (
+            <ItemGroup
+                title={index === 0 ? t('workspaceSync.conflictsTitle') : undefined}
+                virtualizedSegment={{ first: index === 0, last: index === conflictRowCount - 1 }}>
+                <Item title={row.path} accessibilityLabel={row.path} copy={row.path} titleLines={2}
+                    selected={row.path === selectedPath}
+                    pressableRef={(target: React.ComponentRef<typeof Pressable> | null) => {
+                        if (target && row.path === (selectedPath ?? returnedPathRef.current)) rowFocusRef.current = target;
+                    }}
+                    subtitle={t('workspaceSync.review.linkCount', { count: row.entries.length })}
+                    onPress={() => {
+                        reinspectAfterTerminalRef.current = false;
+                        setReinspectingTerminal(false);
+                        setSelectedPath(row.path); setSelectedTargetWorkspaceRefIds(null); setOutcome(null); setResolveError(null);
+                    }} />
+            </ItemGroup>
+        ),
+        [conflictRowCount, selectedPath],
+    );
     return <View style={props.embedded ? undefined : { flex: 1, minHeight: 0, flexDirection: splitComparison && selectedPath ? 'row' : 'column' }}
         onLayout={(event) => {
             const width = event.nativeEvent.layout.width;
@@ -807,11 +832,11 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
         ref={listRef}
         testID="workspace-sync-conflict-path-list"
         data={projection.rows}
-        keyExtractor={(row) => row.path}
+        keyExtractor={conflictPathKeyExtractor}
         estimatedItemSize={64}
         extraData={selectedPath}
-        style={showPathList ? (splitComparison && selectedPath ? { width: 320, maxWidth: '40%' } : { flex: 1 }) : { display: 'none' }}
-        contentContainerStyle={{ paddingTop: theme.space.s12, paddingBottom: theme.space.s24 }}
+        style={showPathList ? (splitComparison && selectedPath ? CONFLICT_SPLIT_LIST_STYLE : CONFLICT_FULL_LIST_STYLE) : CONFLICT_HIDDEN_LIST_STYLE}
+        contentContainerStyle={listContentContainerStyle}
         onScroll={(event) => { if (showPathList) listScrollOffsetRef.current = event.nativeEvent.contentOffset.y; }}
         ListHeaderComponent={<>
             <ItemGroup title={t('workspaceSync.title')}>
@@ -829,21 +854,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                 })}
             </ItemGroup>
         </>}
-        renderItem={({ item: row, index }) => <ItemGroup
-            title={index === 0 ? t('workspaceSync.conflictsTitle') : undefined}
-            virtualizedSegment={{ first: index === 0, last: index === projection.rows.length - 1 }}>
-          <Item title={row.path} accessibilityLabel={row.path} copy={row.path} titleLines={2}
-            selected={row.path === selectedPath}
-            pressableRef={(target: React.ComponentRef<typeof Pressable> | null) => {
-                if (target && row.path === (selectedPath ?? returnedPathRef.current)) rowFocusRef.current = target;
-            }}
-            subtitle={t('workspaceSync.review.linkCount', { count: row.entries.length })}
-            onPress={() => {
-                reinspectAfterTerminalRef.current = false;
-                setReinspectingTerminal(false);
-                setSelectedPath(row.path); setSelectedTargetWorkspaceRefIds(null); setOutcome(null); setResolveError(null);
-            }} />
-        </ItemGroup>}
+        renderItem={renderConflictRow}
         ListFooterComponent={<>
             <ItemGroup title={projection.rows.length === 0 ? t('workspaceSync.conflictsTitle') : undefined}>
                 {scopes.length > 0 && projection.coverage.complete && !invalidated && projection.rows.length === 0
@@ -876,3 +887,8 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
       {selectedDetail}
     </View>;
 });
+
+const conflictPathKeyExtractor = (row: Readonly<{ path: string }>) => row.path;
+const CONFLICT_SPLIT_LIST_STYLE = { width: 320, maxWidth: '40%' } as const;
+const CONFLICT_FULL_LIST_STYLE = { flex: 1 } as const;
+const CONFLICT_HIDDEN_LIST_STYLE = { display: 'none' } as const;

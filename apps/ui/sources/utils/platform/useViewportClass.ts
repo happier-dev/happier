@@ -22,3 +22,22 @@ function subscribeToViewport(onChange: () => void): () => void {
 export function useViewportClass(): ViewportClass {
     return React.useSyncExternalStore(subscribeToViewport, readViewportClass, readViewportClass);
 }
+
+/** Whether the window width is at least `minWidthPx` right now. */
+export function readWindowWidthAtLeast(minWidthPx: number): boolean {
+    const window = Dimensions?.get?.('window');
+    if (!window) return true;
+    return window.width >= minWidthPx;
+}
+
+/**
+ * Boolean window-width threshold subscription backed by `Dimensions`, re-rendering only when
+ * crossing `minWidthPx` rather than on height changes (soft keyboard) or within-side resizes.
+ */
+export function useWindowWidthAtLeast(minWidthPx: number): boolean {
+    const getSnapshot = React.useCallback(
+        () => readWindowWidthAtLeast(minWidthPx),
+        [minWidthPx],
+    );
+    return React.useSyncExternalStore(subscribeToViewport, getSnapshot, getSnapshot);
+}

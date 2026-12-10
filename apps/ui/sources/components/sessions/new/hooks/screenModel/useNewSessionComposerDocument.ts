@@ -378,7 +378,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         ),
         [params.persistedAttachmentSeeds, retiredPendingAttachmentIds],
     );
-    const submissionCurrentnessRef = React.useRef(new WeakMap<object, ComposerDraftFieldCurrentness>());
+    const [submissionCurrentnessRef] = React.useState(() => ({ current: new WeakMap<object, ComposerDraftFieldCurrentness>() }));
     const composerInputEffects = useComposerPresentationInputEffects({
         ref,
     });

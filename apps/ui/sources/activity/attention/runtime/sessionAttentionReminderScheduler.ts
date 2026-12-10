@@ -113,10 +113,10 @@ export function useSessionAttentionReminderRefresh(params: Readonly<{
 }>): void {
     const launchUsable = useLaunchUsable();
     const [wakeRevision, setWakeRevision] = React.useState(0);
-    const completedTokensRef = React.useRef(new Set<string>());
-    const inFlightTokensRef = React.useRef(new Set<string>());
-    const refreshedInventoryServerIdsRef = React.useRef(new Set<string>());
-    const inventoryRefreshInFlightServerIdsRef = React.useRef(new Set<string>());
+    const [completedTokensRef] = React.useState(() => ({ current: new Set<string>() }));
+    const [inFlightTokensRef] = React.useState(() => ({ current: new Set<string>() }));
+    const [refreshedInventoryServerIdsRef] = React.useState(() => ({ current: new Set<string>() }));
+    const [inventoryRefreshInFlightServerIdsRef] = React.useState(() => ({ current: new Set<string>() }));
     const previousConnectivityRef = React.useRef<Readonly<Record<string, boolean>>>({});
     const catchUpServerIdRef = React.useRef(params.catchUpServerId);
     catchUpServerIdRef.current = params.catchUpServerId;

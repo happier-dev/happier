@@ -38,10 +38,14 @@ export function useQuietWorkflowTurnIds(items: readonly ChatTranscriptListItem[]
     )).join('\u0000'), [items, revealsTurn]);
     const subscriptionScope = React.useMemo(() => {
         if (source.kind !== 'app' || references.length === 0) return EMPTY_QUIET_TURN_STORAGE_SCOPE;
+        const seenRunKeys = new Set<string>();
         const runKeys: string[] = [];
         for (const reference of references) {
             const key = workflowRunStoreKey(reference.runId);
-            if (!runKeys.includes(key)) runKeys.push(key);
+            if (!seenRunKeys.has(key)) {
+                seenRunKeys.add(key);
+                runKeys.push(key);
+            }
         }
         return {
             ...(source.serverId ? { profileScope: true as const } : {}),

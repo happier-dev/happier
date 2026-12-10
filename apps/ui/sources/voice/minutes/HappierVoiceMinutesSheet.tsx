@@ -1,7 +1,6 @@
 import * as React from 'react';
 import {
   ActivityIndicator,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -25,6 +24,7 @@ import {
 } from '@/sync/domains/purchases/purchaseFlow';
 import { refreshHostedVoiceBalance } from '@/sync/domains/voice/hostedVoiceBalanceResource';
 import { t } from '@/text';
+import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 
 import {
   formatHappierVoicePackExpiry,
@@ -54,7 +54,7 @@ export type HappierVoiceMinutesSheetProps = CustomModalInjectedProps &
  * owner; "added" is the difference between two authoritative reads, never what the app hoped to buy.
  */
 export function HappierVoiceMinutesSheet(props: HappierVoiceMinutesSheetProps) {
-  const split = useWindowDimensions().width >= SPLIT_MIN_WINDOW_PX;
+  const split = useWindowWidthAtLeast(SPLIT_MIN_WINDOW_PX);
   const minutes = useHappierVoiceMinutes(true);
   const planName = useHappierVoicePlanName();
   const [step, setStep] = React.useState<Step>('add');

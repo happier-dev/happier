@@ -10,6 +10,7 @@ import { useRightPanelPlacement } from '@/components/appShell/panes/arrangement/
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 import { ThemeModePreview } from '@/components/settings/appearance/ThemeModePreview';
 import { useGlassAppearanceSummary } from '@/components/settings/appearance/GlassAppearanceControls';
 import { useAtmosphereMomentsSummary } from '@/components/settings/appearance/AtmosphereAppearanceRows';
@@ -31,7 +32,7 @@ import type { Settings } from '@/sync/domains/settings/settings';
 import { APPEARANCE_SETTINGS } from '@/components/settings/appearance/appearanceSettings';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import React from 'react';
-import { Platform, useWindowDimensions } from 'react-native';
+import { Platform } from 'react-native';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
@@ -88,7 +89,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     const openPersonalize = useOpenPersonalize();
     const { theme } = useUnistyles();
     // On a phone the theme counts would be squeezed beside the summary, so they join it instead.
-    const narrowWindow = useWindowDimensions().width < PAGE_LIST_METRICS.rowStackBelowWidthPx;
+    const narrowWindow = !useWindowWidthAtLeast(PAGE_LIST_METRICS.rowStackBelowWidthPx);
     const scope = useStorage(state => state.settingsScope);
     const resetAction = useMountedActionExecution(scope, { retainInvocation: true });
     const deviceType = useDeviceType();

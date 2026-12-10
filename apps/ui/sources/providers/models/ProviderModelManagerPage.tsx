@@ -313,7 +313,7 @@ export function ProviderModelManagerPage(props: Readonly<{
             ref={listRef}
             testID={host.testID}
             data={rows}
-            keyExtractor={(item) => item.key}
+            keyExtractor={providerModelPageRowKey}
             renderItem={renderRow}
             ListHeaderComponent={host.header}
             ListFooterComponent={host.footer ?? null}
@@ -431,3 +431,5 @@ const styles = StyleSheet.create(() => ({
         fontVariant: ['tabular-nums'],
     },
 }));
+
+const providerModelPageRowKey = (item: Readonly<{ key: string }>) => item.key;

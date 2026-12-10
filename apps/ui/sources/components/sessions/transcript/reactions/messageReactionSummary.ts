@@ -40,6 +40,7 @@ export function summarizeMessageReactions(
     {
       reaction: MessageReactionV1;
       actorIds: string[];
+      actorIdSet: Set<string>;
       viewerToken: string | null;
     }
   >();
@@ -48,32 +49,44 @@ export function summarizeMessageReactions(
     const viewer = entry.actorId === viewerAccountId;
     if (viewer && pending?.operation === 'remove' && pending.key === key)
       continue;
-    const pill = pills.get(key) ?? {
-      reaction: entry.reaction,
-      actorIds: [],
-      viewerToken: null,
-    };
-    if (!pill.actorIds.includes(entry.actorId))
+    let pill = pills.get(key);
+    if (!pill) {
+      pill = {
+        reaction: entry.reaction,
+        actorIds: [],
+        actorIdSet: new Set<string>(),
+        viewerToken: null,
+      };
+      pills.set(key, pill);
+    }
+    if (!pill.actorIdSet.has(entry.actorId)) {
+      pill.actorIdSet.add(entry.actorId);
       pill.actorIds.push(entry.actorId);
+    }
     if (viewer) pill.viewerToken = entry.equalityToken;
-    pills.set(key, pill);
   }
   if (pending?.operation === 'add') {
-    const pill = pills.get(pending.key) ?? {
-      reaction: pending.reaction,
-      actorIds: [],
-      viewerToken: null,
-    };
-    if (!pill.actorIds.includes(viewerAccountId))
+    let pill = pills.get(pending.key);
+    if (!pill) {
+      pill = {
+        reaction: pending.reaction,
+        actorIds: [],
+        actorIdSet: new Set<string>(),
+        viewerToken: null,
+      };
+      pills.set(pending.key, pill);
+    }
+    if (!pill.actorIdSet.has(viewerAccountId)) {
+      pill.actorIdSet.add(viewerAccountId);
       pill.actorIds.push(viewerAccountId);
-    pills.set(pending.key, pill);
+    }
   }
   return [...pills].map(([key, pill]) => ({
     key,
     reaction: pill.reaction,
     count: pill.actorIds.length,
     actorIds: pill.actorIds,
-    mine: pill.actorIds.includes(viewerAccountId),
+    mine: pill.actorIdSet.has(viewerAccountId),
     viewerToken: pill.viewerToken,
   }));
 }

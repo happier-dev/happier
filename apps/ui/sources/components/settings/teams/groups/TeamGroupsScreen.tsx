@@ -330,7 +330,7 @@ const GroupsList = React.memo(function GroupsList(props: Readonly<{
         <VirtualizedItemList
             testID="team-groups-virtualized-list"
             data={rows}
-            keyExtractor={(item) => item.key}
+            keyExtractor={teamGroupsRowKey}
             renderItem={renderRow}
             ListHeaderComponent={(
                 <>
@@ -392,3 +392,5 @@ export const TeamGroupsScreen = React.memo(function TeamGroupsScreen(props: Read
         </TeamSection>
     );
 });
+
+const teamGroupsRowKey = (item: Readonly<{ key: string }>) => item.key;

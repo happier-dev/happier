@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useWindowDimensions, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatHappierDataBytes, HappierProgress } from '@happier-dev/plugin-ui/presentation';
 import type { ModelPackTask } from '@happier-dev/protocol/modelPacks/manifest';
@@ -23,7 +23,7 @@ import {
     useDaemonVoiceModelCatalogState,
     type DaemonVoiceModelCatalogErrorCode,
 } from '@/voice/settings/panels/modelCatalog/useDaemonVoiceModelCatalogState';
-import { resolveViewportClass } from '@/utils/platform/viewportClass';
+import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
@@ -119,8 +119,7 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
     }, [activeCatalog.state.actionError, activeCatalog.state.errorCode, activeCatalog.state.statuses, hasTarget, speechOnly, targetOnline]);
 
     const readFailure = targetOnline ? presentReadFailure(activeCatalog.state.errorCode) : null;
-    const { width, height } = useWindowDimensions();
-    const compact = resolveViewportClass({ width, height }) === 'compact';
+    const compact = useViewportClass() === 'compact';
 
     const handleChipOpenChange = React.useCallback((open: boolean) => {
         setChipOpen(open);

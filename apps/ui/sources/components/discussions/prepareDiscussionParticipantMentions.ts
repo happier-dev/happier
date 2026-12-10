@@ -29,10 +29,16 @@ export async function prepareDiscussionParticipantMentions(input: Readonly<{
         const roster = await input.repository.participants(input.discussionId);
         if (!input.isCurrent()) return refuse('canceled');
         if (roster.kind !== 'succeeded') return { kind: 'refused', outcome: roster };
+        const participantBySlot = new Map<string, typeof roster.value.participants[number]>();
+        for (const row of roster.value.participants) {
+            if (row.participant.kind === 'model' && !participantBySlot.has(row.participant.participantSlotId)) {
+                participantBySlot.set(row.participant.participantSlotId, row);
+            }
+        }
         const sessions = new Map<string, string>();
         for (const slot of slots) {
             if (!input.isCurrent()) return refuse('canceled');
-            const participant = roster.value.participants.find(row => row.participant.kind === 'model' && row.participant.participantSlotId === slot);
+            const participant = participantBySlot.get(slot);
             if (!participant || !('launch' in participant)) return refuse('discussion_invalid_mention');
             if (participant.sessionId) { sessions.set(slot, participant.sessionId); continue; }
             const started = await input.inviteExecutable({ kind: 'model', launch: participant.launch }, {

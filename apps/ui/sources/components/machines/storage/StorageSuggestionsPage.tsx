@@ -180,6 +180,10 @@ export const StorageSuggestionsPage = React.memo(
         ) : null}
       </>
     );
+    const footerHint = React.useMemo(
+      () => <StorageHint icon="shield-check" text={t('machineStorage.suggestions.hint', { machine: props.machineName })} />,
+      [props.machineName],
+    );
     const dockDrawn = summary.summary !== null && summary.status !== 'policy_unavailable';
     return (
       <View testID="machine-storage-suggestions" onLayout={layout.onLayout} style={styles.page}>
@@ -187,12 +191,10 @@ export const StorageSuggestionsPage = React.memo(
           testID="machine-storage-suggestions-list"
           pageColumn={MACHINE_PAGE_COLUMN}
           data={entries}
-          keyExtractor={(entry) => entry.key}
+          keyExtractor={storageSuggestionEntryKey}
           renderItem={renderEntry}
           ListHeaderComponent={header}
-          ListFooterComponent={
-            <StorageHint icon="shield-check" text={t('machineStorage.suggestions.hint', { machine: props.machineName })} />
-          }
+          ListFooterComponent={footerHint}
           // The pile stays on screen over the list, at the page column's width, however far the list is scrolled.
           bottomOverlay={summary.summary && dockDrawn ? (
             <StoragePileDock
@@ -380,6 +382,8 @@ function describeGroupHeader(
       ) : undefined,
   };
 }
+
+const storageSuggestionEntryKey = (entry: Readonly<{ key: string }>) => entry.key;
 
 const styles = StyleSheet.create((theme) => ({
   page: {

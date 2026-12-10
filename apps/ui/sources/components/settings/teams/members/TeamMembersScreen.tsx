@@ -287,6 +287,10 @@ export const TeamMembersView = React.memo(function TeamMembersView(props: Readon
         ({ item }: Readonly<{ item: MemberVirtualizedRow }>) => item.render(),
         [],
     );
+    const listHeader = React.useMemo(
+        () => (props.header === undefined ? null : <>{props.header}</>),
+        [props.header],
+    );
 
     if (view === 'pending') return <DestinationBodyLoading routeServerId={context.address.serverId} />;
     if (view === 'land') {
@@ -312,9 +316,9 @@ export const TeamMembersView = React.memo(function TeamMembersView(props: Readon
         <VirtualizedItemList
             testID="team-members-virtualized-list"
             data={rows}
-            keyExtractor={(item) => item.key}
+            keyExtractor={teamMemberRowKeyExtractor}
             renderItem={renderRow}
-            ListHeaderComponent={props.header === undefined ? null : <>{props.header}</>}
+            ListHeaderComponent={listHeader}
             ListFooterComponent={removal.outcomeRows}
             bottomOverlay={removal.bar}
             initialNumToRender={6}
@@ -325,6 +329,8 @@ export const TeamMembersView = React.memo(function TeamMembersView(props: Readon
         />
     );
 });
+
+const teamMemberRowKeyExtractor = (item: Readonly<{ key: string }>) => item.key;
 
 const MemberRoster = React.memo(function MemberRoster(props: Readonly<{
     context: TeamSectionContext;

@@ -222,7 +222,7 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
     const inputRef = React.useRef(input);
     inputRef.current = input;
     const factsRef = React.useRef<SessionManagerEligibilitySnapshot | null>(null);
-    const destinationKeysRef = React.useRef(new WeakMap<EntityDropEffectV1, string | null>());
+    const [destinationKeysRef] = React.useState(() => ({ current: new WeakMap<EntityDropEffectV1, string | null>() }));
     const pointerVisualRef = React.useRef<TreeDropVisualGeometry>(NO_GEOMETRY);
     /** The topology the current carry started from (pointer or keyboard). */
     const carriedSnapshotRef = React.useRef<SessionListDragSnapshot | null>(null);

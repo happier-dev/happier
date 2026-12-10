@@ -20,19 +20,6 @@ export const ScmChangesSelectionHeaderRow = React.memo((props: ScmChangesSelecti
     const canSelectAll = Boolean(props.onSelectAll) && !props.disableSelectAll;
     const canSelectNone = Boolean(props.onSelectNone) && !props.disableSelectNone;
 
-    const Action = (p: {
-        label: string;
-        disabled: boolean;
-        onPress?: () => void;
-    }) => (
-        <ToolbarButton
-            label={p.label}
-            disabled={p.disabled}
-            onPress={p.onPress}
-            labelColor={props.theme.colors.text.link}
-        />
-    );
-
     return (
         <View
             style={{
@@ -62,10 +49,20 @@ export const ScmChangesSelectionHeaderRow = React.memo((props: ScmChangesSelecti
             {(props.onSelectAll || props.onSelectNone) ? (
                 <View style={{ flexDirection: 'row', gap: 8 }}>
                     {props.onSelectAll ? (
-                        <Action label={t('common.all')} disabled={!canSelectAll} onPress={props.onSelectAll} />
+                        <ToolbarButton
+                            label={t('common.all')}
+                            disabled={!canSelectAll}
+                            onPress={props.onSelectAll}
+                            labelColor={props.theme.colors.text.link}
+                        />
                     ) : null}
                     {props.onSelectNone ? (
-                        <Action label={t('files.sourceControlOperations.clear')} disabled={!canSelectNone} onPress={props.onSelectNone} />
+                        <ToolbarButton
+                            label={t('files.sourceControlOperations.clear')}
+                            disabled={!canSelectNone}
+                            onPress={props.onSelectNone}
+                            labelColor={props.theme.colors.text.link}
+                        />
                     ) : null}
                 </View>
             ) : null}

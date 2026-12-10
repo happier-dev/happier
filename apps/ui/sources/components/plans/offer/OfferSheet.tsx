@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useWindowDimensions, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { SupporterOfferV1 } from '@happier-dev/protocol';
@@ -23,6 +23,7 @@ import type { Package } from '@/sync/domains/purchases/types';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
+import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 
 import { formatMinorAmount, formatPlanCheckoutActionError, formatSupporterNumber } from '../planSurfaceCopy';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -89,7 +90,7 @@ export function OfferSheet(props: OfferSheetProps) {
     const [code, setCode] = React.useState(props.prefilledCode ?? '');
     const hosted = supportsHostedCheckout();
     // The pass and its story sit side by side on a dialog-wide sheet and stack on a phone.
-    const wide = useWindowDimensions().width >= WIDE_SHEET_MIN_WINDOW_PX;
+    const wide = useWindowWidthAtLeast(WIDE_SHEET_MIN_WINDOW_PX);
     const actions = React.useMemo(() => createDefaultActionExecutor(), []);
     const [githubPending, setGithubPending] = React.useState(false);
     const claimGitHub = React.useCallback(async () => {

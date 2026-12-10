@@ -101,12 +101,25 @@ const FINDING_BODY_HOST: HappierWorkHost = { Text: (props) => (
  * "Seen before": the earlier Reviews this finding appeared in. It is a section only when it has one to name (or its
  * read failed, with Retry); a finding seen nowhere else, or still being looked up, draws no empty section.
  */
+const seenBeforeMatchKeyExtractor = (match: Readonly<{ reviewId: string; commentId: string }>) =>
+  `${match.reviewId}:${match.commentId}`;
+
 function ReviewFindingSeenBeforeHistory(props: ReviewFindingSeenBefore & Readonly<{ rowId: string }>) {
-  const { history, rowId } = props;
+  const { history, rowId, href } = props;
   const { height } = useWindowDimensions();
+  const matches = history.data?.matches.length ?? 0;
+  const listStyle = React.useMemo(
+    () => ({ height: Math.min(height, matches * PAGE_ROW_TOUCH_MIN_HEIGHT_PX) }),
+    [height, matches],
+  );
+  const renderSeenBeforeItem = React.useCallback(
+    ({ item: match }: Readonly<{ item: NonNullable<ReviewSeenBeforeResponseV1['matches']>[number] }>) => (
+      <ReviewFindingSeenBeforeLink rowId={rowId} match={match} href={href(match)} />
+    ),
+    [href, rowId],
+  );
   const retry = { testID: `review-finding-seen-retry:${rowId}`, label: t('common.retry'), onPress: props.onRetry };
   const failure = history.error ? resolveActionExecutionErrorMessage(history.error, t('common.error')) : null;
-  const matches = history.data?.matches.length ?? 0;
   if (matches === 0 && !failure) return null;
   return <View testID={`review-finding-seen:${rowId}`} style={styles.section}>
     <Text accessibilityRole="header" variant="label" emphasis="semiBold" style={styles.label}>
@@ -116,10 +129,10 @@ function ReviewFindingSeenBeforeHistory(props: ReviewFindingSeenBefore & Readonl
       : <SurfaceStateCard kind="error" size="line" title={failure} action={retry} /> : null}
     {history.data && history.data.matches.length > 0 ? <VirtualizedList
       testID={`review-finding-seen-matches:${rowId}`} data={history.data.matches}
-      style={{ height: Math.min(height, history.data.matches.length * PAGE_ROW_TOUCH_MIN_HEIGHT_PX) }}
+      style={listStyle}
       estimatedItemSize={PAGE_ROW_TOUCH_MIN_HEIGHT_PX}
-      keyExtractor={match => `${match.reviewId}:${match.commentId}`}
-      renderItem={({ item: match }) => <ReviewFindingSeenBeforeLink rowId={rowId} match={match} href={props.href(match)} />} /> : null}
+      keyExtractor={seenBeforeMatchKeyExtractor}
+      renderItem={renderSeenBeforeItem} /> : null}
   </View>;
 }
 

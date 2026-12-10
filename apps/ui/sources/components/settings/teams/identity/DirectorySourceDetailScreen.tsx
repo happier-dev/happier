@@ -332,7 +332,7 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
         ref={listRef}
         testID="directory-source-detail-virtualized-list"
         data={rows}
-        keyExtractor={(item) => item.key}
+        keyExtractor={directorySourceDetailRowKey}
         renderItem={renderRow}
         ListHeaderComponent={props.header}
         initialNumToRender={8}
@@ -777,3 +777,5 @@ export const DirectorySourceDetailScreen = React.memo(function DirectorySourceDe
         </TeamSection>
     );
 });
+
+const directorySourceDetailRowKey = (item: Readonly<{ key: string }>) => item.key;

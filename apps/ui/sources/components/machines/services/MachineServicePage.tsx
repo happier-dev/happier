@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol';
 
@@ -28,7 +28,7 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
-import { resolveViewportClass } from '@/utils/platform/viewportClass';
+import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { describeActionExecutionPrerequisite, presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { MachineServicesReadError } from './useMachineServices';
@@ -188,8 +188,7 @@ function MachineServicePresent(props: Readonly<{
   const configurationSource = detail?.runtimeFacts?.configuration ?? null;
   const configurationDetails = detail?.runtimeFacts?.configurationDetails;
   // Wider than a phone, the configuration's labels share one column beside their values (the approval Details rule).
-  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
-  const fieldColumns = resolveViewportClass({ width: windowWidth, height: windowHeight }) !== 'compact';
+  const fieldColumns = useViewportClass() !== 'compact';
   const configuration = React.useMemo(() => configurationSource
     ? machineServiceConfigurationRows(configurationSource, configurationDetails) : null, [configurationSource, configurationDetails]);
   // The service's Environment, by the address its admitted header names (the Services list's Open environment).

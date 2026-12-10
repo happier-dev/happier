@@ -285,14 +285,18 @@ const HomeTeams = React.memo(function HomeTeams(
     }, [activeFailure, archived, archivedFailure, archivedLoading, context, directory, mayGovern, offerArchived, openTeam, router, serverId, serverIds, sharedRefusal, showArchived, teamsEnabled, theme.colors.text.secondary]);
 
     const renderRow = React.useCallback(({ item }: Readonly<{ item: HomeTeamsVirtualizedRow }>) => item.render(), []);
+    const listHeader = React.useMemo(
+        () => (props.header == null ? null : <>{props.header}</>),
+        [props.header],
+    );
 
     return (
         <VirtualizedItemList
             testID="home-teams-virtualized-list"
             data={rows}
-            keyExtractor={(item) => item.key}
+            keyExtractor={homeTeamsRowKeyExtractor}
             renderItem={renderRow}
-            ListHeaderComponent={props.header == null ? null : <>{props.header}</>}
+            ListHeaderComponent={listHeader}
             initialNumToRender={6}
             maxToRenderPerBatch={4}
             windowSize={7}
@@ -301,6 +305,8 @@ const HomeTeams = React.memo(function HomeTeams(
         />
     );
 });
+
+const homeTeamsRowKeyExtractor = (item: Readonly<{ key: string }>) => item.key;
 
 export const HomeAdministrationTeamsScreen = React.memo(function HomeAdministrationTeamsScreen(
     props: Readonly<{ serverId: string }>,

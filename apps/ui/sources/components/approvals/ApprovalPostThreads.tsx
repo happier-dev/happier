@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HappierSocialThreadPreview,
@@ -8,7 +8,7 @@ import {
 import { measureApprovalPostLength, type ApprovalPostThreadPreview } from '@happier-dev/protocol/actions';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { resolveViewportClass } from '@/utils/platform/viewportClass';
+import { useViewportClass } from '@/utils/platform/useViewportClass';
 
 const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'm4v', 'webm']);
 
@@ -52,8 +52,7 @@ export const ApprovalPostThreads = React.memo(function ApprovalPostThreads(
 ) {
   const { theme } = useUnistyles();
   const presentationTheme = usePluginUiTheme(theme);
-  const { width, height } = useWindowDimensions();
-  const narrow = resolveViewportClass({ width, height }) === 'compact';
+  const narrow = useViewportClass() === 'compact';
   const threads = React.useMemo(
     () =>
       props.threads.map((thread) => ({

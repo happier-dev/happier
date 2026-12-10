@@ -728,7 +728,7 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
     const styles = stylesheet;
     const [focusedIndex, setFocusedIndex] = React.useState(0);
     const [pressStates, setPressStates] = React.useState<ReadonlyMap<string, EntryPressState>>(() => new Map());
-    const pressTokensRef = React.useRef(new Map<string, number>());
+    const [pressTokensRef] = React.useState(() => ({ current: new Map<string, number>() }));
     const mountedRef = React.useRef(true);
     const reducedMotion = useReducedMotionPreference();
     const entries = props.entries;

@@ -50,10 +50,14 @@ export function useTranscriptSessionReferenceIdentities(
   const isSessionVisible = useSessionRecordingVisibility(enabled);
   const subscriptionScope = React.useMemo(() => {
     if (!enabled) return EMPTY_REFERENCE_SCOPE;
+    const seenIds = new Set<string>();
     const normalizedIds: string[] = [];
     for (const sessionId of sessionIds) {
       const trimmed = sessionId.trim();
-      if (trimmed && !normalizedIds.includes(trimmed)) normalizedIds.push(trimmed);
+      if (trimmed && !seenIds.has(trimmed)) {
+        seenIds.add(trimmed);
+        normalizedIds.push(trimmed);
+      }
     }
     return normalizedIds.length > 0 ? { sessions: normalizedIds } : EMPTY_REFERENCE_SCOPE;
   }, [enabled, sessionIds]);

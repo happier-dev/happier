@@ -34,7 +34,7 @@ export function useDestinationInstanceTabPresentations(entries: readonly Destina
         }
         return { sessionListRowsByServerId: [...keys] };
     }, [activeServer.serverId, sessionEntries]);
-    const derived = React.useRef(new Map<string, Readonly<{ row: object; nowMs: number; selected: string }>>()).current;
+    const [derived] = React.useState(() => new Map<string, Readonly<{ row: object; nowMs: number; selected: string }>>());
     const statuses = useStorage(useShallow((state) => {
         const selected: Record<string, string> = {};
         for (const entry of sessionEntries) {
@@ -63,7 +63,7 @@ export function useDestinationInstanceTabPresentations(entries: readonly Destina
         return selected;
     }), subscriptionScope);
     const previous = React.useRef<ReadonlyMap<string, DocumentTabPresentation>>(new Map());
-    const marks = React.useRef(new Map<string, Readonly<{ faceKey: string; mark: React.ReactElement }>>()).current;
+    const [marks] = React.useState(() => new Map<string, Readonly<{ faceKey: string; mark: React.ReactElement }>>());
     const projection = React.useMemo(() => {
         let nextWakeAtMs: number | null = null;
         const presentations = new Map<string, DocumentTabPresentation>();

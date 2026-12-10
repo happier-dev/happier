@@ -231,15 +231,15 @@ export function useTemporaryComputerLaunch(input: Readonly<{
     const preparationCanceledRef = React.useRef(false);
     const activationCreateStartedRef = React.useRef(false);
     const pendingPreparedRef = React.useRef<TemporaryComputerPreparedActivation | null>(null);
-    const completedActivationIdsRef = React.useRef(new Set<string>());
-    const completingActivationIdsRef = React.useRef(new Set<string>());
-    const closedActivationIdsRef = React.useRef(new Set<string>());
-    const dismissedClosedActivationIdsRef = React.useRef(new Set<string>());
-    const closureCleanupFailedIdsRef = React.useRef(new Set<string>());
-    const claimedActivationIdsRef = React.useRef(new Set<string>());
-    const claimingActivationIdsRef = React.useRef(new Set<string>());
+    const [completedActivationIdsRef] = React.useState(() => ({ current: new Set<string>() }));
+    const [completingActivationIdsRef] = React.useState(() => ({ current: new Set<string>() }));
+    const [closedActivationIdsRef] = React.useState(() => ({ current: new Set<string>() }));
+    const [dismissedClosedActivationIdsRef] = React.useState(() => ({ current: new Set<string>() }));
+    const [closureCleanupFailedIdsRef] = React.useState(() => ({ current: new Set<string>() }));
+    const [claimedActivationIdsRef] = React.useState(() => ({ current: new Set<string>() }));
+    const [claimingActivationIdsRef] = React.useState(() => ({ current: new Set<string>() }));
     const [claimRetirementRevision, setClaimRetirementRevision] = React.useState(0);
-    const materializingActivationIdsRef = React.useRef(new Set<string>());
+    const [materializingActivationIdsRef] = React.useState(() => ({ current: new Set<string>() }));
     const refreshAbortControllerRef = React.useRef<AbortController | null>(null);
     const mountedRef = React.useRef(true);
     const lifecycleCallbacksRef = React.useRef({

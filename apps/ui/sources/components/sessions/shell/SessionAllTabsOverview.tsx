@@ -258,6 +258,15 @@ export function SessionAllTabsOverviewBody(props: Readonly<{
     const { theme } = useUnistyles();
     const items = React.useMemo(() => buildAllTabsListItems(props.sections), [props.sections]);
     const { currentKey, onOpen } = props;
+    const listEmpty = React.useMemo(
+        () => (
+            <View style={styles.empty}>
+                <Text style={styles.emptyTitle}>{t('phoneNav.allTabs.emptyTitle')}</Text>
+                <Text style={styles.emptyDescription}>{t('phoneNav.allTabs.emptyDescription')}</Text>
+            </View>
+        ),
+        [],
+    );
     const renderItem = React.useCallback(({ item }: VirtualizedListRenderItemInfo<AllTabsListItem>) => item.kind === 'title' ? (
         <Text style={[styles.sectionTitle, item.first ? null : { marginTop: theme.space.s12 }]} accessibilityRole="header">{item.title}</Text>
     ) : (
@@ -281,12 +290,7 @@ export function SessionAllTabsOverviewBody(props: Readonly<{
             renderItem={renderItem}
             extraData={currentKey}
             estimatedItemSize={ESTIMATED_LIST_ROW_HEIGHT}
-            ListEmptyComponent={(
-                <View style={styles.empty}>
-                    <Text style={styles.emptyTitle}>{t('phoneNav.allTabs.emptyTitle')}</Text>
-                    <Text style={styles.emptyDescription}>{t('phoneNav.allTabs.emptyDescription')}</Text>
-                </View>
-            )}
+            ListEmptyComponent={listEmpty}
         />
     );
 }

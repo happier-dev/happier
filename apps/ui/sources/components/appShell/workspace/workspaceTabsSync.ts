@@ -48,10 +48,18 @@ export function createWorkspaceTabsSync(input: Readonly<{
     const normalize = (value: SharedWorkspaceTabs) => input.normalizeRecord?.(value) ?? value;
     const destinationIdentity = input.destinationIdentity ?? workspaceDestinationAdmissionIdentity;
     const rememberNormalizedAliases = (before: SharedWorkspaceTabs, after: SharedWorkspaceTabs) => {
+        let incumbentByDestinationKey: Map<string, string> | null = null;
         for (const id of before.order) {
             if (after.tabsById[id]) continue;
+            if (incumbentByDestinationKey === null) {
+                incumbentByDestinationKey = new Map<string, string>();
+                for (const kept of after.order) {
+                    const keptKey = destinationIdentity(after.tabsById[kept].target);
+                    if (!incumbentByDestinationKey.has(keptKey)) incumbentByDestinationKey.set(keptKey, kept);
+                }
+            }
             const destinationKey = destinationIdentity(before.tabsById[id].target);
-            const incumbent = after.order.find(kept => destinationIdentity(after.tabsById[kept].target) === destinationKey);
+            const incumbent = incumbentByDestinationKey.get(destinationKey);
             if (incumbent) tabAliases.set(id, { id: incumbent, destinationKey });
         }
     };

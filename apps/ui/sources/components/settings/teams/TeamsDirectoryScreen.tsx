@@ -249,7 +249,7 @@ const TeamsDirectoryPage = React.memo(function TeamsDirectoryPage(props: Readonl
         <VirtualizedItemList
             testID="teams-directory-virtualized-list"
             data={rows}
-            keyExtractor={(item) => item.key}
+            keyExtractor={teamsDirectoryRowKey}
             renderItem={renderRow}
             ListHeaderComponent={(
                 <>
@@ -451,3 +451,5 @@ function useTeamsDirectoryRows(input: Readonly<{
         return result;
     }, [active, archived, archivedPending, collection, createTeam, normalizedQuery, openTeam, showArchived, sourceHint, toggleArchived, visibleActiveRows, visibleArchivedRows, waiting]);
 }
+
+const teamsDirectoryRowKey = (item: Readonly<{ key: string }>) => item.key;

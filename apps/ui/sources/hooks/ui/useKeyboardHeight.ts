@@ -127,3 +127,20 @@ export function useKeyboardHeight(): number {
         getServerKeyboardHeightSnapshot,
     );
 }
+
+function getKeyboardOpenSnapshot(): boolean {
+    return getKeyboardHeightSnapshot() > 0;
+}
+
+function getServerKeyboardOpenSnapshot(): boolean {
+    return false;
+}
+
+/** Boolean soft-keyboard visibility signal; re-renders only on open/closed transitions. */
+export function useKeyboardOpen(): boolean {
+    return React.useSyncExternalStore(
+        subscribeKeyboardHeight,
+        getKeyboardOpenSnapshot,
+        getServerKeyboardOpenSnapshot,
+    );
+}

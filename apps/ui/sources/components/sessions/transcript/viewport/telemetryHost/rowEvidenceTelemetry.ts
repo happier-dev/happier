@@ -38,8 +38,8 @@ export function useTranscriptRowEvidenceTelemetry(params: Readonly<{
         resolveViewportTelemetryMode,
         sessionId,
     } = params;
-    const rowEvidenceHeightsRef = React.useRef(new Map<string, number>());
-    const rowEvidenceContentCountsRef = React.useRef(new Map<string, number>());
+    const [rowEvidenceHeightsRef] = React.useState(() => ({ current: new Map<string, number>() }));
+    const [rowEvidenceContentCountsRef] = React.useState(() => ({ current: new Map<string, number>() }));
     const rowEvidenceIndexLookupRef = React.useRef<{
         data: readonly ChatTranscriptListItem[];
         indexById: Map<string, number>;

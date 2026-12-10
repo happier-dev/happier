@@ -13,6 +13,23 @@ function selectVisibleKeyboardHeight(state: Readonly<{ isVisible: boolean; heigh
     return state.isVisible ? state.height : 0;
 }
 
+function selectKeyboardOpen(state: Readonly<{ isVisible: boolean; height: number }>): boolean {
+    return state.isVisible && state.height > 0;
+}
+
+/**
+ * Boolean soft-keyboard visibility signal for chrome that only hides/shows while the keyboard is open.
+ * Skips `useSafeAreaInsets()` and avoids re-renders on keyboard height adjustments while open.
+ */
+export function useKeyboardOpen(): boolean {
+    const selected = useKeyboardState(selectKeyboardOpen) as
+        | boolean
+        | Readonly<{ isVisible: boolean; height: number }>;
+    return typeof selected === 'boolean'
+        ? selected
+        : Boolean(selected?.isVisible && selected.height > 0);
+}
+
 export function useKeyboardHeight(): number {
     const safeArea = useSafeAreaInsets();
     const selected = useKeyboardState(selectVisibleKeyboardHeight) as

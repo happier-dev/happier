@@ -15,7 +15,7 @@ import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { Text } from '@/components/ui/text/Text';
 import { hapticsSelection } from '@/components/ui/theme/haptics';
 import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
-import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
+import { useKeyboardOpen } from '@/hooks/ui/useKeyboardHeight';
 import type { KeyboardCommandId } from '@/keyboard/types';
 import { t } from '@/text';
 import { isEmptyEdit } from '@happier-dev/protocol/sessions/media/imageMarksV1';
@@ -176,7 +176,7 @@ function PhonePalette(props: Readonly<{ annotator: ImageAnnotator }>) {
   const fades = useScrollEdgeFades({ enabledEdges: { left: true, right: true }, overflowThreshold: 4, edgeThreshold: 2 });
   const cropping = useImageAnnotatorState(annotator, (state) => state.tool === 'crop');
   // The rows make way for the keyboard while a text mark is typed (MIS §9).
-  const keyboardUp = useKeyboardHeight() > 0;
+  const keyboardUp = useKeyboardOpen();
   const tools = [...paletteTools(annotator), ...(hasTool(annotator, CROP_TOOL) ? [CROP_TOOL] : [])];
   const [trackWidth, setTrackWidth] = React.useState(0);
   // Revert ends the row after the tools.

@@ -170,7 +170,7 @@ function WorkspaceCanvas(props: Readonly<{
     }, [props.catalog, props.presentation, titleBarGroupIds, visibleGroups, workspace]);
     const previousMembers = React.useRef<ReadonlyMap<string, WorkspaceRetainedMember>>(new Map());
     // When each tab was last presented, for the hidden Session layer bound below.
-    const presentedOrder = React.useRef(new Map<string, number>());
+    const [presentedOrder] = React.useState(() => ({ current: new Map<string, number>() }));
     const presentationClock = React.useRef(0);
     const sessionLayerKeepCount = React.useRef<number | null>(null);
     sessionLayerKeepCount.current ??= readRetainedSessionLayerKeepCount();
