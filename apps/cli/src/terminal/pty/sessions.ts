@@ -31,7 +31,7 @@ import {
 } from '@/subprocess/supervision/processCustody';
 
 import { createTerminalByteRing, type TerminalByteRing, type TerminalByteRingChunk } from './byteRing';
-import { normalizeByteOffset, normalizeLegacyCursor } from './cursors';
+import { normalizeByteOffset } from './cursors';
 import { createUtf8StreamDecoder } from './decode';
 import { createTerminalPtyMetrics, type TerminalPtyMetrics } from './metrics';
 import type { Disposable, PtyProvider, PtyProcess } from './provider';
@@ -272,85 +272,17 @@ function isTerminalResizeUnavailableError(error: unknown): boolean {
   return error instanceof Error && error.message === 'terminal_resize_unavailable';
 }
 
-// Decoded output is retained locally for managed-service logs and output observers.
-type RetainedTerminalEvent =
-  | { t: 'data'; data: string }
-  | ({ t: 'url' } & DetectedTerminalUrl)
-  | { t: 'gap'; droppedBefore: number }
-  | { t: 'exit'; exitCode: number | null; signal: number | null };
-
-type EventBuffer = {
-  baseCursor: number;
-  events: RetainedTerminalEvent[];
-  bytes: number;
-};
-
-function estimateEventBytes(event: RetainedTerminalEvent): number {
-  switch (event.t) {
-    case 'data':
-      return Buffer.byteLength(event.data ?? '', 'utf8');
-    case 'url':
-      return Buffer.byteLength(event.url ?? '', 'utf8') + 64;
-    case 'gap':
-      return 32;
-    case 'exit':
-      return 32;
+// Avoid splitting a multi-byte UTF-8 sequence when paginating managed-service logs from byteRing.
+function completeUtf8PrefixLength(bytes: Buffer): number {
+  const len = bytes.length;
+  if (len === 0) return 0;
+  for (let back = 1; back <= 3 && back <= len; back += 1) {
+    const b = bytes[len - back]!;
+    if ((b & 0xc0) === 0x80) continue;
+    const expected = b < 0x80 ? 1 : (b & 0xe0) === 0xc0 ? 2 : (b & 0xf0) === 0xe0 ? 3 : (b & 0xf8) === 0xf0 ? 4 : 1;
+    return back < expected ? len - back : len;
   }
-}
-
-function pushEvent(buffer: EventBuffer, event: RetainedTerminalEvent, limits: Pick<TerminalPtySessionManagerConfig, 'bufferMaxBytes' | 'bufferMaxEvents'>): void {
-  buffer.events.push(event);
-  buffer.bytes += estimateEventBytes(event);
-
-  const maxEvents = Math.max(1, Math.trunc(limits.bufferMaxEvents));
-  const maxBytes = Math.max(1, Math.trunc(limits.bufferMaxBytes));
-
-  while (buffer.events.length > maxEvents || buffer.bytes > maxBytes) {
-    const removed = buffer.events.shift();
-    if (!removed) break;
-    buffer.bytes -= estimateEventBytes(removed);
-    buffer.baseCursor += 1;
-  }
-}
-
-function readFromBuffer(params: Readonly<{
-  buffer: EventBuffer;
-  cursor: number;
-  maxBytes: number;
-  maxEvents: number;
-  done: boolean;
-}>): { events: readonly RetainedTerminalEvent[]; nextCursor: number; done: boolean } {
-  const buffer = params.buffer;
-  const baseCursor = buffer.baseCursor;
-  const requested = normalizeLegacyCursor(params.cursor);
-  const effectiveCursor = Math.max(requested, baseCursor);
-  const startIndex = effectiveCursor - baseCursor;
-
-  const boundedMaxBytes = Math.max(1, Math.trunc(params.maxBytes));
-  const boundedMaxEvents = Math.max(1, Math.trunc(params.maxEvents));
-
-  const out: RetainedTerminalEvent[] = [];
-  let returnedStoredEvents = 0;
-  let bytes = 0;
-
-  if (requested < baseCursor) {
-    out.push({ t: 'gap', droppedBefore: baseCursor });
-  }
-
-  for (let i = startIndex; i < buffer.events.length; i += 1) {
-    const event = buffer.events[i]!;
-    const eventBytes = estimateEventBytes(event);
-    if (returnedStoredEvents >= boundedMaxEvents) break;
-    if (returnedStoredEvents > 0 && bytes + eventBytes > boundedMaxBytes) break;
-    out.push(event);
-    returnedStoredEvents += 1;
-    bytes += eventBytes;
-    if (bytes >= boundedMaxBytes) break;
-  }
-
-  const nextCursor = effectiveCursor + returnedStoredEvents;
-  const done = params.done && nextCursor >= baseCursor + buffer.events.length;
-  return { events: out, nextCursor, done };
+  return len;
 }
 
 type ByteMode =
@@ -383,9 +315,10 @@ type PtySession = {
   outputSequence: number;
   cols: number;
   rows: number;
-  pty: PtyProcess;
+  pid: number;
+  foregroundPid: number;
+  pty: PtyProcess | null;
   disposables: Disposable[];
-  buffer: EventBuffer;
   byteRing: TerminalByteRing;
   byteMode: ByteMode;
   ended: boolean;
@@ -393,8 +326,8 @@ type PtySession = {
   lastActivityAtMs: number;
   terminalGuardStateV1?: TerminalGuardStateV1;
   guardWarningFailedPolicy?: Readonly<{ afterMs: number; warnBeforeMs: number }>;
-  urlDetector: ReturnType<typeof createTerminalUrlDetector>;
-  decoder: ReturnType<typeof createUtf8StreamDecoder>;
+  urlDetector?: ReturnType<typeof createTerminalUrlDetector>;
+  decoder?: ReturnType<typeof createUtf8StreamDecoder>;
   controlFrames: SequencedTerminalControlFrame[];
   nextControlFrameSeq: number;
   rendererAcks: Map<string, number>;
@@ -408,24 +341,6 @@ type PtySession = {
   /** The size each viewer last asked for. */
   viewerSizes: Map<string, Readonly<{ cols: number; rows: number }>>;
 };
-
-function splitByApproxBytesUtf8(input: string, maxBytes: number): string[] {
-  const safeMaxBytes = Math.max(1, Math.trunc(maxBytes));
-  const out: string[] = [];
-  let cursor = 0;
-  while (cursor < input.length) {
-    let end = Math.min(input.length, cursor + safeMaxBytes);
-    while (end > cursor && Buffer.byteLength(input.slice(cursor, end), 'utf8') > safeMaxBytes) {
-      end -= 1;
-    }
-    if (end <= cursor) {
-      end = Math.min(input.length, cursor + 1);
-    }
-    out.push(input.slice(cursor, end));
-    cursor = end;
-  }
-  return out;
-}
 
 function resolveTerminalSpawnEnv(env: ProcessEnvInput): Record<string, string> {
   const configuredPromptEolMark = env.HAPPIER_DAEMON_TERMINAL_PROMPT_EOL_MARK;
@@ -460,16 +375,14 @@ function pushDetectedUrls(
   config: TerminalPtySessionManagerConfig,
   streamByteOffset?: number,
 ): void {
+  if (streamByteOffset === undefined) return;
   for (const url of urls) {
-    pushEvent(session.buffer, { t: 'url', ...url }, config);
-    if (streamByteOffset !== undefined) {
-      pushControlFrame(session, {
-        t: 'url',
-        terminalId: session.terminalId,
-        byteOffset: streamByteOffset,
-        ...url,
-      }, config);
-    }
+    pushControlFrame(session, {
+      t: 'url',
+      terminalId: session.terminalId,
+      byteOffset: streamByteOffset,
+      ...url,
+    }, config);
   }
 }
 
@@ -480,22 +393,21 @@ function pushDecodedText(
   streamByteOffset?: number,
 ): void {
   if (!text) return;
-  const chunks = splitByApproxBytesUtf8(text, config.maxWriteChunkBytes);
-  for (const chunk of chunks) {
-    pushEvent(session.buffer, { t: 'data', data: chunk }, config);
+  if (session.urlDetector) {
+    pushDetectedUrls(session, session.urlDetector.ingest(text), config, streamByteOffset);
   }
-  pushDetectedUrls(session, session.urlDetector.ingest(text), config, streamByteOffset);
   for (const observer of session.outputObservers) observer();
 }
 
-function latestRetainedOutputLine(buffer: EventBuffer, maxLength: number): string | null {
-  let raw = '';
+function latestRetainedOutputLine(byteRing: TerminalByteRing, maxLength: number): string | null {
+  const tailChunks: Buffer[] = [];
   let latest = '';
-  for (let index = buffer.events.length - 1; index >= 0; index--) {
-    const event = buffer.events[index]!;
-    if (event.t !== 'data') continue;
-    raw = event.data + raw;
+  byteRing.forEachChunkReverse((chunkBytes) => {
+    tailChunks.push(chunkBytes);
     // Decode terminal controls across retained chunk boundaries; CR is an updated line.
+    const raw = tailChunks.length === 1
+      ? tailChunks[0]!.toString('utf8')
+      : Buffer.concat(tailChunks.slice().reverse()).toString('utf8');
     const lines = stripVTControlCharacters(raw).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').split(/\r\n|[\r\n]/);
     let last = -1;
     for (let lineIndex = lines.length - 1; lineIndex >= 0; lineIndex -= 1) {
@@ -504,12 +416,13 @@ function latestRetainedOutputLine(buffer: EventBuffer, maxLength: number): strin
         break;
       }
     }
-    if (last < 0) continue;
+    if (last < 0) return true;
     latest = lines[last]!.trim();
     // A preceding newline proves the full line; otherwise read earlier retained chunks.
     // The caller's schema bound also lets us stop at the latest visible suffix of a long line.
-    if (last > 0 || latest.length >= maxLength) break;
-  }
+    if (last > 0 || latest.length >= maxLength) return false;
+    return true;
+  });
   if (!latest) return null;
   const bounded = latest.slice(-maxLength);
   // Do not cut an astral character in half at the strict schema's UTF-16 bound.
@@ -558,8 +471,31 @@ export function createTerminalPtySessionManager(params: Readonly<{
   const probeProcessGroup = params.probeProcessGroup ?? probeProcessGroupLiveness;
 
   const sessionsById = new Map<string, PtySession>();
+  const endedSessionsById = new Map<string, PtySession>();
   const terminalIdByKey = new Map<string, string>();
   const liveWorkListeners = new Set<() => void>();
+  const getSession = (terminalId: string): PtySession | undefined =>
+    sessionsById.get(terminalId) ?? endedSessionsById.get(terminalId);
+  const allSessions = (): PtySession[] => [...sessionsById.values(), ...endedSessionsById.values()];
+  const disposeSessionListeners = (session: PtySession): void => {
+    for (const d of session.disposables) {
+      try {
+        d.dispose();
+      } catch {
+        // best-effort
+      }
+    }
+    session.disposables.length = 0;
+  };
+  const settleEndedSession = (session: PtySession): void => {
+    if (!session.ended || session.finiteHold || session.stopPending || session.stopUnconfirmed) return;
+    if (!session.serviceOwned) {
+      session.pty = null;
+    }
+    if (sessionsById.delete(session.terminalId)) {
+      endedSessionsById.set(session.terminalId, session);
+    }
+  };
   let disposed = false;
   const notifyLiveWorkChanged = () => {
     for (const listener of liveWorkListeners) {
@@ -580,7 +516,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
   const getLiveWorkProducer = (): LiveWorkProducerV1 => ({
     read: () => ({
       coverage: disposed ? 'unknown' : 'complete',
-      items: Array.from(sessionsById.values(), (session): LiveWorkItemV1 => ({
+      items: allSessions().map((session): LiveWorkItemV1 => ({
         category: 'terminal',
         ownerRef: session.terminalId,
         // Access-loss inventory is compared with the receiver's routing profile;
@@ -626,26 +562,34 @@ export function createTerminalPtySessionManager(params: Readonly<{
 
   const removeSession = (session: PtySession): void => {
     session.nativeLaunch?.finish();
+    session.nativeLaunch = undefined;
+    session.onOperationRuntimeSelfRetired = undefined;
+    session.agent = undefined;
     for (const observer of session.exitObservers) observer({ kind: 'unavailable' });
     session.exitObservers.clear();
     session.outputObservers.clear();
+    session.processOutputObservers.clear();
+    session.viewerSizes.clear();
+    session.rendererAcks.clear();
+    session.controlFrames.length = 0;
     wakeByteStreamReads(session);
+    const livePty = !session.ended ? session.pty : null;
     retireSessionOwner(session, () => {
-      try {
-        session.pty.kill();
-      } catch {
-        // best-effort
-      }
-      for (const d of session.disposables) {
+      if (livePty) {
         try {
-          d.dispose();
+          livePty.kill();
         } catch {
           // best-effort
         }
       }
+      disposeSessionListeners(session);
     });
+    session.pty = null;
+    session.urlDetector = undefined;
+    session.decoder = undefined;
     session.byteRing.clear();
     sessionsById.delete(session.terminalId);
+    endedSessionsById.delete(session.terminalId);
     if (terminalIdByKey.get(session.storageKey) === session.terminalId) {
       terminalIdByKey.delete(session.storageKey);
     }
@@ -653,7 +597,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
   };
 
   const closeById = (terminalId: string): SimpleOk => {
-    const session = sessionsById.get(terminalId);
+    const session = getSession(terminalId);
     if (session) removeSession(session);
     return { ok: true };
   };
@@ -676,7 +620,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
       // Fresh exact Session authority can adopt its retained association.
       // Standalone legacy records have no resource witness and are never inferred.
       const legacyId = terminalIdByKey.get(terminalStorageKey({ ...input, custody: undefined, requesterAccountId: undefined }));
-      const legacy = legacyId ? sessionsById.get(legacyId) : undefined;
+      const legacy = legacyId ? getSession(legacyId) : undefined;
       if (legacy && !legacy.custody && legacy.sessionId === input.custody.sessionId && legacy.cwd === input.cwd
         && !legacy.finiteHold && !legacy.stopPending && !legacy.stopUnconfirmed) {
         terminalRegistry?.unregister({ terminalKey: legacy.storageKey, terminalId: legacy.terminalId });
@@ -685,8 +629,8 @@ export function createTerminalPtySessionManager(params: Readonly<{
         legacy.requesterAccountId = requesterAccountId;
         legacy.custody = Object.freeze({ ...input.custody });
         terminalIdByKey.set(storageKey, legacy.terminalId);
-        if (terminalRegistry && legacy.pty.pid && !legacy.ended) terminalRegistry.registerTerminalProcesses({
-          terminalKey: storageKey, workspacePath: legacy.cwd, pids: [legacy.pty.pid], terminalId: legacy.terminalId,
+        if (terminalRegistry && legacy.pid && !legacy.ended) terminalRegistry.registerTerminalProcesses({
+          terminalKey: storageKey, workspacePath: legacy.cwd, pids: [legacy.pid], terminalId: legacy.terminalId,
           sessionId: legacy.sessionId,
         });
         notifyLiveWorkChanged();
@@ -694,7 +638,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
     }
     const existingId = terminalIdByKey.get(storageKey) ?? null;
     if (existingId) {
-      const existing = sessionsById.get(existingId);
+      const existing = getSession(existingId);
       if (existing && existing.requesterAccountId !== requesterAccountId) return okDisabled('terminal_not_found');
       if (existing) {
         const prior = existing.nativeExecutionIdentity, next = input.nativeExecutionIdentity;
@@ -705,7 +649,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
       // A live Agent terminal has one host; a second start would leave its screen without output.
       if (existing && !existing.ended && (input.agent || input.auxiliaryAgent)) return okDisabled('terminal_busy');
       if (existing?.ended && (existing.finiteHold || existing.stopPending || existing.stopUnconfirmed)) return okDisabled('terminal_busy');
-      if (existing && !existing.ended) {
+      if (existing && !existing.ended && existing.pty) {
         const cols = typeof input.cols === 'number' && Number.isFinite(input.cols) ? Math.max(2, Math.trunc(input.cols)) : existing.cols;
         const rows = typeof input.rows === 'number' && Number.isFinite(input.rows) ? Math.max(2, Math.trunc(input.rows)) : existing.rows;
         if (cols !== existing.cols || rows !== existing.rows) {
@@ -803,7 +747,6 @@ export function createTerminalPtySessionManager(params: Readonly<{
       return { ...okDisabled('terminal_spawn_failed'), error: spawnFailureMessage(spawnFailure, 'terminal_spawn_failed'), spawnFailure };
     }
 
-    const buffer: EventBuffer = { baseCursor: 0, events: [], bytes: 0 };
     const byteRing = createTerminalByteRing({
       maxBytes: config.bufferMaxBytes,
       maxChunks: config.bufferMaxEvents,
@@ -857,9 +800,11 @@ export function createTerminalPtySessionManager(params: Readonly<{
       outputSequence: 0,
       cols,
       rows,
+      pid: pty.pid,
+      foregroundPid: Number.isSafeInteger(pty.ownedProcessGroupId) && pty.ownedProcessGroupId! > 0
+        ? pty.ownedProcessGroupId! : pty.pid,
       pty,
       disposables: [],
-      buffer,
       byteRing,
       // The holder carries the terminal's own bytes on every OS (on Windows: the pseudoconsole's output).
       byteMode: byteCapablePlatform || held
@@ -891,7 +836,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
       if (after < before + (written ? 1 : 0)) {
         metrics.recordChunksDropped(before + (written ? 1 : 0) - after);
       }
-      const decoded = session.decoder.decode(bytes);
+      const decoded = session.decoder ? session.decoder.decode(bytes) : bytes.toString('utf8');
       pushDecodedText(
         session,
         decoded,
@@ -917,10 +862,13 @@ export function createTerminalPtySessionManager(params: Readonly<{
         metrics.recordLegacyOnlyProvider();
       }
       if (outputSanitizer) { consumeBytes(Buffer.from(text, 'utf8')); return; }
-      if (text) recordIo(session);
-      pushDecodedText(session, String(text ?? ''), config);
-      if (text) {
-        const chunk: PluginProcessOutput = { sequence: session.outputSequence++, stream: 'stdout', data: Buffer.from(text) };
+      const decodedText = String(text ?? '');
+      if (decodedText) {
+        recordIo(session);
+        const bytes = Buffer.from(decodedText, 'utf8');
+        session.byteRing.write(bytes);
+        pushDecodedText(session, decodedText, config);
+        const chunk: PluginProcessOutput = { sequence: session.outputSequence++, stream: 'stdout', data: bytes };
         for (const observer of session.processOutputObservers) observer(chunk);
       }
     };
@@ -956,14 +904,21 @@ export function createTerminalPtySessionManager(params: Readonly<{
         if (outputSanitizer) consumePayloadBytes(Buffer.from(outputSanitizer.flushBytes()));
         session.lastActivityAtMs = now();
         const finalByteOffset = session.byteRing.bounds().totalBytesWritten;
-        pushDecodedText(session, session.decoder.flush(), config, finalByteOffset);
-        pushDetectedUrls(session, session.urlDetector.flush(), config, finalByteOffset);
+        pushDecodedText(session, session.decoder?.flush() ?? '', config, finalByteOffset);
+        pushDetectedUrls(session, session.urlDetector?.flush() ?? [], config, finalByteOffset);
+        disposeSessionListeners(session);
+        session.decoder = undefined;
+        session.urlDetector = undefined;
+        session.nativeLaunch = undefined;
+        session.onOperationRuntimeSelfRetired = undefined;
+        session.processOutputObservers.clear();
+        session.viewerSizes.clear();
         session.ended = true;
         session.exit = { exitCode: e.exitCode ?? null, signal: typeof e.signal === 'number' ? e.signal : null };
         wakeByteStreamReads(session);
         if (!session.stopPending && !session.stopUnconfirmed) {
-          const windowsCustody = session.pty.windowsJobCustody;
-          const groupId = session.pty.ownedProcessGroupId;
+          const windowsCustody = session.pty?.windowsJobCustody;
+          const groupId = session.pty?.ownedProcessGroupId;
           const ownedGroup = typeof groupId === 'number' && Number.isInteger(groupId)
             && groupId > 1 && groupId <= 2_147_483_647;
           if (session.finiteHold && windowsCustody) {
@@ -975,18 +930,19 @@ export function createTerminalPtySessionManager(params: Readonly<{
               const state = established ? await queryProcessCustodyJob({
                 ...windowsCustody, execFile: params.processCustodyExecFile,
               }) : 'unavailable';
-              if (sessionsById.get(session.terminalId) !== session) return;
+              if (getSession(session.terminalId) !== session) return;
               if (state === 'absent' && !session.stopPending && session.exit) {
                 session.stopUnconfirmed = false;
                 session.finiteHold = false;
                 for (const observer of session.exitObservers) observer({ kind: 'exited', exit: session.exit });
                 session.exitObservers.clear();
+                settleEndedSession(session);
               } else if (state !== 'absent') {
                 for (const observer of session.exitObservers) observer({ kind: 'outcome_uncertain' });
               }
               notifyLiveWorkChanged();
             })().catch(() => {
-              if (sessionsById.get(session.terminalId) !== session) return;
+              if (getSession(session.terminalId) !== session) return;
               for (const observer of session.exitObservers) observer({ kind: 'outcome_uncertain' });
               notifyLiveWorkChanged();
             });
@@ -997,18 +953,24 @@ export function createTerminalPtySessionManager(params: Readonly<{
             session.finiteHold = false;
             for (const observer of session.exitObservers) observer({ kind: 'exited', exit: session.exit });
             session.exitObservers.clear();
+            settleEndedSession(session);
           }
         }
         metrics.recordExit();
-        pushEvent(session.buffer, { t: 'exit', ...session.exit }, config);
         input.agent?.onExit(session.exit);
+        session.agent = undefined;
         // Preserve the first native witness before identity-checked unregister;
         // the canonical owner retains ended roots and observes surviving children.
         retireSessionOwner(session);
-        if (sessionsById.get(session.terminalId) === session) notifyLiveWorkChanged();
+        if (getSession(session.terminalId) === session) notifyLiveWorkChanged();
       }),
     );
 
+    const supersededId = terminalIdByKey.get(storageKey);
+    const superseded = supersededId ? getSession(supersededId) : undefined;
+    if (superseded && superseded.ended && !superseded.finiteHold && !superseded.stopPending && !superseded.stopUnconfirmed) {
+      removeSession(superseded);
+    }
     sessionsById.set(terminalId, session);
     terminalIdByKey.set(storageKey, terminalId);
     notifyLiveWorkChanged();
@@ -1085,14 +1047,14 @@ export function createTerminalPtySessionManager(params: Readonly<{
     // Retain the predecessor's own unqualified restart only for one unambiguous
     // legacy record. It cannot select a Project/requester-attributed terminal.
     const legacy = !input.custody && !input.sessionId
-      ? [...sessionsById.values()].filter(session => !session.custody && session.terminalKey === input.terminalKey
+      ? allSessions().filter(session => !session.custody && session.terminalKey === input.terminalKey
         && session.requesterAccountId === input.requesterAccountId) : [];
     if (legacy.length > 1) return okDisabled('terminal_not_found');
     const existing = terminalIdByKey.get(terminalStorageKey(input)) ?? legacy[0]?.terminalId ?? null;
-    const previous = existing ? sessionsById.get(existing) : undefined;
+    const previous = existing ? getSession(existing) : undefined;
     if (previous && previous.requesterAccountId !== (input.custody?.requesterAccountId ?? input.requesterAccountId)) return okDisabled('terminal_not_found');
     if (previous?.serviceOwned || previous?.finiteHold || previous?.stopPending || previous?.stopUnconfirmed) return okDisabled('terminal_busy');
-    const sessionId = input.sessionId ?? (existing ? sessionsById.get(existing)?.sessionId : undefined);
+    const sessionId = input.sessionId ?? previous?.sessionId;
     if (existing) {
       closeById(existing);
     }
@@ -1100,7 +1062,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
   };
 
   const readBytes = (input: Readonly<{ terminalId: string; byteOffset: number; maxBytes: number; maxChunks: number }>): TerminalByteReadResult => {
-    const session = sessionsById.get(input.terminalId);
+    const session = getSession(input.terminalId);
     if (!session) return okDisabled('terminal_not_found');
     if (session.byteMode.kind === 'legacyOnly') {
       return {
@@ -1158,7 +1120,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
       if (!ack.ok) return ack;
     }
     if (maxBytes <= 0) {
-      const session = sessionsById.get(input.terminalId);
+      const session = getSession(input.terminalId);
       if (!session) return { ok: false, code: 'terminal_not_found', message: 'terminal_not_found' };
       if (session.byteMode.kind === 'legacyOnly') {
         return {
@@ -1248,7 +1210,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
       };
     }
 
-    const session = sessionsById.get(raw.terminalId);
+    const session = getSession(raw.terminalId);
     const frames: TerminalByteStreamFrame[] = [];
     let nextControlCursor = controlCursor;
     let streamNextByteOffset = raw.chunks[0]?.byteOffset ?? raw.nextByteOffset;
@@ -1324,7 +1286,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
   };
 
   const acknowledgeByteStream = (input: TerminalByteStreamAckRequest): TerminalByteStreamAckResponse => {
-    const session = sessionsById.get(input.terminalId);
+    const session = getSession(input.terminalId);
     if (!session) {
       return { ok: false, code: 'terminal_not_found', message: 'terminal_not_found' };
     }
@@ -1366,7 +1328,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
       if (outcome === 'aborted') return okDisabled('terminal_forbidden');
     }
     if (options?.signal?.aborted) return okDisabled('terminal_forbidden');
-    if (!session || sessionsById.get(input.terminalId) !== session || session.ended) return okDisabled('terminal_not_found');
+    if (!session || sessionsById.get(input.terminalId) !== session || session.ended || !session.pty) return okDisabled('terminal_not_found');
     const viewerSize = options?.viewerId ? session.viewerSizes.get(options.viewerId) : undefined;
     if (viewerSize && (viewerSize.cols !== session.cols || viewerSize.rows !== session.rows)) {
       const resized = applySize(session, viewerSize.cols, viewerSize.rows);
@@ -1407,6 +1369,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
 
   /** The one place a terminal takes a size: the PTY, then the host's screen model. */
   const applySize = (session: PtySession, cols: number, rows: number): SimpleOk | ErrorResult => {
+    if (!session.pty) return okDisabled('terminal_not_found');
     try {
       session.pty.resize(cols, rows);
       session.cols = cols;
@@ -1429,11 +1392,11 @@ export function createTerminalPtySessionManager(params: Readonly<{
     return applySize(session, input.cols, input.rows);
   };
 
-  const close = (input: Readonly<{ terminalId: string }>): SimpleOk | ErrorResult => sessionsById.get(input.terminalId)?.serviceOwned
+  const close = (input: Readonly<{ terminalId: string }>): SimpleOk | ErrorResult => getSession(input.terminalId)?.serviceOwned
     ? okDisabled('terminal_busy') : closeById(input.terminalId);
 
   const waitForExit = (input: Readonly<{ terminalId: string; signal?: AbortSignal; onOutcomeUncertain?: () => void }>): Promise<TerminalProcessExitObservation> => {
-    const session = sessionsById.get(input.terminalId);
+    const session = getSession(input.terminalId);
     if (!session || input.signal?.aborted) return Promise.resolve({ kind: 'unavailable' });
     if (session.exit && !session.stopPending && !session.stopUnconfirmed) {
       return Promise.resolve({ kind: 'exited', exit: session.exit,
@@ -1458,18 +1421,20 @@ export function createTerminalPtySessionManager(params: Readonly<{
   };
 
   const requestStop = async (input: Readonly<{ terminalId: string }>): Promise<TerminalProcessStopObservation> => {
-    const session = sessionsById.get(input.terminalId);
+    const session = getSession(input.terminalId);
     if (!session) return { kind: 'unavailable' };
     if (session.exit && !session.serviceOwned && !session.stopPending && !session.stopUnconfirmed) return { kind: 'exited' };
     if (session.stopPending) return { kind: 'requested' };
+    const pty = session.pty;
+    if (!pty) return session.exit ? { kind: 'exited' } : { kind: 'unavailable' };
     if (session.nativeLaunch && !session.exit) {
       // sudo forwards this to the exact shim; that identity owns payload-tree
       // termination. The daemon must not infer cross-UID cleanup from a carrier.
       session.stopRequested = true;
-      try { session.pty.kill('SIGTERM'); return { kind: 'requested' }; }
+      try { pty.kill('SIGTERM'); return { kind: 'requested' }; }
       catch { session.stopUnconfirmed = true; notifyLiveWorkChanged(); return { kind: 'unconfirmed' }; }
     }
-    const windowsCustody = session.pty.windowsJobCustody;
+    const windowsCustody = pty.windowsJobCustody;
     if (windowsCustody) {
       session.stopRequested = true;
       session.stopPending = true;
@@ -1497,10 +1462,11 @@ export function createTerminalPtySessionManager(params: Readonly<{
         return { kind: 'unconfirmed' };
       } finally {
         session.stopPending = false;
+        settleEndedSession(session);
         notifyLiveWorkChanged();
       }
     }
-    const groupId = session.pty.ownedProcessGroupId;
+    const groupId = pty.ownedProcessGroupId;
     const ownedGroup = typeof groupId === 'number' && Number.isInteger(groupId)
       && groupId > 1 && groupId <= 2_147_483_647;
     // A missing root cannot locate reparented descendants. Retry only through
@@ -1513,15 +1479,16 @@ export function createTerminalPtySessionManager(params: Readonly<{
       session.finiteHold = false;
       for (const observer of session.exitObservers) observer({ kind: 'exited', exit: session.exit });
       session.exitObservers.clear();
+      settleEndedSession(session);
       notifyLiveWorkChanged();
       return { kind: 'exited' };
     }
-    if (session.pty.terminateTree) {
+    if (pty.terminateTree) {
       session.stopRequested = true;
       session.stopPending = true;
       notifyLiveWorkChanged();
       try {
-        await session.pty.terminateTree();
+        await pty.terminateTree();
         // The target reports PTY closure, not descendant-group absence.
         session.stopUnconfirmed = true;
         return { kind: 'unconfirmed' };
@@ -1530,10 +1497,11 @@ export function createTerminalPtySessionManager(params: Readonly<{
         return { kind: 'unconfirmed' };
       } finally {
         session.stopPending = false;
+        settleEndedSession(session);
         notifyLiveWorkChanged();
       }
     }
-    if (!session.pty.pid) {
+    if (!pty.pid) {
       session.stopUnconfirmed = true;
       notifyLiveWorkChanged();
       return { kind: 'unconfirmed' };
@@ -1546,7 +1514,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
         await stopProcessTree({ pid: groupId, ...(session.exit ? { exitCode: session.exit.exitCode } : {}) },
           { ownedProcessGroup: true });
       } else {
-        await stopProcessTree({ pid: session.pty.pid });
+        await stopProcessTree({ pid: pty.pid });
       }
       session.stopUnconfirmed = false;
       if (session.exit) {
@@ -1561,13 +1529,14 @@ export function createTerminalPtySessionManager(params: Readonly<{
       return { kind: 'unconfirmed' };
     } finally {
       session.stopPending = false;
+      settleEndedSession(session);
       notifyLiveWorkChanged();
     }
   };
 
   const dispose = (): void => {
     disposed = true;
-    for (const session of [...sessionsById.values()]) {
+    for (const session of allSessions()) {
       removeSession(session);
     }
     notifyLiveWorkChanged();
@@ -1592,12 +1561,11 @@ export function createTerminalPtySessionManager(params: Readonly<{
 
   return {
     getLiveWorkProducer,
-    readGuardResources: () => Array.from(sessionsById.values()).filter(session => !session.serviceOwned).map(session => ({
-      terminalId: session.terminalId, terminalKey: session.terminalKey, pid: session.pty.pid, cwd: session.cwd,
+    readGuardResources: () => allSessions().filter(session => !session.serviceOwned).map(session => ({
+      terminalId: session.terminalId, terminalKey: session.terminalKey, pid: session.pid, cwd: session.cwd,
       // Native relays expose their owned shell via the existing private control
       // port; their carrier's process group does not describe the PTY foreground.
-      foregroundPid: Number.isSafeInteger(session.pty.ownedProcessGroupId) && session.pty.ownedProcessGroupId! > 0
-        ? session.pty.ownedProcessGroupId! : session.pty.pid,
+      foregroundPid: session.foregroundPid,
       ...(session.sessionId ? { sessionId: session.sessionId } : {}), ...(session.custody ? { custody: session.custody } : {}),
       lastActivityAtMs: session.lastActivityAtMs, ended: session.ended, finiteHold: session.finiteHold,
       stopPending: session.stopPending, stopUnconfirmed: session.stopUnconfirmed,
@@ -1605,7 +1573,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
       ...(session.guardWarningFailedPolicy ? { guardWarningFailedPolicy: session.guardWarningFailedPolicy } : {}),
     })),
     setGuardState: input => {
-      const session = input.state ? guardCurrent(input) : sessionsById.get(input.terminalId);
+      const session = input.state ? guardCurrent(input) : getSession(input.terminalId);
       if (!session || session.lastActivityAtMs !== input.expectedLastActivityAtMs) return false;
       if (session.terminalGuardStateV1?.stopAt === input.state?.stopAt && !input.failedPolicy && !session.guardWarningFailedPolicy) return true;
       if (input.state) session.terminalGuardStateV1 = input.state;
@@ -1616,7 +1584,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
     },
     clearGuardWarningFailures: () => {
       let changed = false;
-      for (const session of sessionsById.values()) if (session.guardWarningFailedPolicy) {
+      for (const session of allSessions()) if (session.guardWarningFailedPolicy) {
         delete session.guardWarningFailedPolicy; changed = true;
       }
       if (changed) notifyLiveWorkChanged();
@@ -1644,9 +1612,9 @@ export function createTerminalPtySessionManager(params: Readonly<{
       return { ok: true };
     },
     // A read-only projection: listing neither reaps nor renews a terminal's activity.
-    list: () => Array.from(sessionsById.values(), projectListEntry),
+    list: () => allSessions().map(projectListEntry),
     get: terminalId => {
-      const session = sessionsById.get(terminalId);
+      const session = getSession(terminalId);
       return session && projectListEntry(session);
     },
     ensure,
@@ -1654,47 +1622,65 @@ export function createTerminalPtySessionManager(params: Readonly<{
       const opened = await ensure({ terminalKey: input.terminalKey, cwd: input.launch.cwd ?? input.custody.rootPath,
         custody: input.custody, serviceProcess: true, authorizedProjectLaunch: input.launch, signal: input.signal });
       if (!opened.ok) throw new PluginError({ code: opened.errorCode, message: opened.error });
-      const session = sessionsById.get(opened.terminalId)!;
-      const established = session.pty.windowsJobCustody ? await session.pty.windowsJobCustody.established : undefined;
-      if (session.pty.windowsJobCustody && !established) {
+      const session = getSession(opened.terminalId)!;
+      const windowsJobCustody = session.pty?.windowsJobCustody;
+      const established = windowsJobCustody ? await windowsJobCustody.established : undefined;
+      if (windowsJobCustody && !established) {
         await requestStop({ terminalId: session.terminalId });
         throw new PluginError({ code: 'plugin_exec_termination_incomplete', retryable: true });
       }
-      const service = createTerminalServiceProcess({ terminalId: session.terminalId, pid: established?.pid ?? session.pty.pid,
+      const service = createTerminalServiceProcess({ terminalId: session.terminalId, pid: established?.pid ?? session.pid,
         write: data => inputData({ terminalId: session.terminalId, data }),
         waitForExit: () => waitForExit({ terminalId: session.terminalId }),
         requestStop: () => requestStop({ terminalId: session.terminalId }),
         retainedOutput() {
-          if (session.byteMode.kind === 'bytes') {
-            const result = session.byteRing.read({ byteOffset: 0, maxBytes: config.bufferMaxBytes, maxChunks: config.bufferMaxEvents });
-            return { bytes: Buffer.concat(result.chunks.map(chunk => chunk.bytes)), truncated: !!result.gap };
-          }
-          return { bytes: Buffer.from(session.buffer.events.flatMap(event => event.t === 'data' ? [event.data] : []).join('')),
-            truncated: session.buffer.baseCursor > 0 };
+          const result = session.byteRing.read({ byteOffset: 0, maxBytes: config.bufferMaxBytes, maxChunks: config.bufferMaxEvents });
+          return { bytes: Buffer.concat(result.chunks.map(chunk => chunk.bytes)), truncated: !!result.gap };
         },
         onOutput(listener) { session.processOutputObservers.add(listener); return { dispose() { session.processOutputObservers.delete(listener); } }; },
         readLog(cursor, maxBytes) {
-          const result = readFromBuffer({ buffer: session.buffer, cursor, maxBytes, maxEvents: config.bufferMaxEvents, done: session.ended });
-          return { text: result.events.flatMap(event => event.t === 'data' ? [event.data] : []).join(''),
-            nextCursor: result.nextCursor, truncated: result.events.some(event => event.t === 'gap') };
+          const result = session.byteRing.read({
+            byteOffset: normalizeByteOffset(cursor),
+            maxBytes: Math.max(1, Math.trunc(maxBytes)),
+            maxChunks: config.bufferMaxEvents,
+          });
+          const combined = result.chunks.length === 0
+            ? Buffer.alloc(0)
+            : result.chunks.length === 1
+              ? result.chunks[0]!.bytes
+              : Buffer.concat(result.chunks.map(chunk => chunk.bytes));
+          let deliveredLength = combined.length;
+          if (deliveredLength > 0 && result.nextByteOffset < result.availableByteOffset) {
+            const safeLength = completeUtf8PrefixLength(combined);
+            if (safeLength > 0) deliveredLength = safeLength;
+          }
+          const trimmed = combined.length - deliveredLength;
+          const text = deliveredLength === combined.length
+            ? combined.toString('utf8')
+            : combined.subarray(0, deliveredLength).toString('utf8');
+          return {
+            text,
+            nextCursor: result.nextByteOffset - trimmed,
+            truncated: !!result.gap,
+          };
         },
         observeLog(listener) { session.outputObservers.add(listener); listener(); return () => { session.outputObservers.delete(listener); }; },
       });
       return { ...service, terminalId: session.terminalId, cwd: session.cwd,
-        ...(session.pty.windowsJobCustody ? { windowsJobName: session.pty.windowsJobCustody.jobName } : {}) };
+        ...(windowsJobCustody ? { windowsJobName: windowsJobCustody.jobName } : {}) };
     },
-    getCustody: (terminalId) => sessionsById.get(terminalId)?.custody ?? null,
-    getNativeExecutionIdentity: terminalId => sessionsById.get(terminalId)?.nativeExecutionIdentity ?? null,
-    isFiniteHeld: (terminalId) => sessionsById.get(terminalId)?.finiteHold === true,
-    isFiniteRun: (terminalId) => sessionsById.get(terminalId)?.finiteRun === true,
-    isServiceOwned: (terminalId) => sessionsById.get(terminalId)?.serviceOwned === true,
+    getCustody: (terminalId) => getSession(terminalId)?.custody ?? null,
+    getNativeExecutionIdentity: terminalId => getSession(terminalId)?.nativeExecutionIdentity ?? null,
+    isFiniteHeld: (terminalId) => getSession(terminalId)?.finiteHold === true,
+    isFiniteRun: (terminalId) => getSession(terminalId)?.finiteRun === true,
+    isServiceOwned: (terminalId) => getSession(terminalId)?.serviceOwned === true,
     waitForExit,
     requestStop,
     observeOutput: ({ terminalId, maxLength, onOutput }) => {
-      const session = sessionsById.get(terminalId);
+      const session = getSession(terminalId);
       if (!session) return () => {};
       const observe = () => {
-        const line = latestRetainedOutputLine(session.buffer, maxLength);
+        const line = latestRetainedOutputLine(session.byteRing, maxLength);
         if (line !== null) onOutput(line);
       };
       session.outputObservers.add(observe);
@@ -1707,7 +1693,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
     waitForByteStreamChange: async ({ terminalId, signal, remainingMs }) => await waitForChangeOrDeadline({ signal,
       ...(remainingMs === undefined ? {} : { remainingMs }),
       waitForChange: async released => {
-        const session = sessionsById.get(terminalId);
+        const session = getSession(terminalId);
         if (!session) return;
         await new Promise<void>(resolve => {
           released.addEventListener('abort', () => { session.byteStreamWakes.delete(resolve); resolve(); }, { once: true });

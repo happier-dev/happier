@@ -27,6 +27,7 @@ export type TerminalByteRingReadResult = Readonly<{
 export type TerminalByteRing = Readonly<{
   write: (bytes: Uint8Array | Buffer) => TerminalByteRingChunkMetadata | null;
   read: (input: Readonly<{ byteOffset: number; maxBytes: number; maxChunks: number }>) => TerminalByteRingReadResult;
+  forEachChunkReverse: (visit: (bytes: Buffer) => boolean | void) => void;
   clear: () => void;
   bounds: () => Readonly<{
     availableByteOffset: number;
@@ -216,6 +217,11 @@ export function createTerminalByteRing(params: Readonly<{
   return {
     write,
     read,
+    forEachChunkReverse: (visit) => {
+      for (let i = count - 1; i >= 0; i -= 1) {
+        if (visit(at(i).bytes) === false) break;
+      }
+    },
     clear: () => {
       slots = [];
       head = 0;

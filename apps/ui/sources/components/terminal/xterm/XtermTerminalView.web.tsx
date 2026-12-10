@@ -143,13 +143,17 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
     const terminalRef = React.useRef<Terminal | null>(null);
     const resourceRef = React.useRef<XtermRetainedResource | null>(null);
     const activeHostRef = React.useRef<HTMLDivElement | null>(null);
-    const currentPropsRef = React.useRef(props);
+    const currentPropsRef = React.useRef<XtermTerminalViewProps | null>(props);
     currentPropsRef.current = props;
+    const detachedRef = React.useRef(false);
     const pendingWritesRef = React.useRef(0);
     const settledWaitersRef = React.useRef<Array<() => void>>([]);
     const completePendingWrite = React.useCallback(() => {
         pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
         if (pendingWritesRef.current === 0) {
+            if (detachedRef.current) {
+                onWriteCompleteRef.current = undefined;
+            }
             for (const resolve of settledWaitersRef.current.splice(0)) resolve();
         }
     }, []);
@@ -459,21 +463,21 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         if (!term) return;
         lastAppliedAppearanceRef.current = currentAppearance;
         try {
-            const cursor = resolveXtermCursorAppearance(props.readOnly === true, theme.colors.text.primary);
+            const cursor = resolveXtermCursorAppearance(currentAppearance.readOnly, currentAppearance.foreground);
             // Application cursor commands remain authoritative while writable. Only a change
             // in host input eligibility replaces them with the hidden/default cursor options.
-            if (term.options.disableStdin !== (props.readOnly === true)) {
+            if (term.options.disableStdin !== currentAppearance.readOnly) {
                 Object.assign(term.options, cursor.options);
             }
-            term.options.fontSize = Math.max(8, Math.round(props.fontSize));
-            term.options.lineHeight = props.lineHeight ?? 1.35;
+            term.options.fontSize = currentAppearance.fontSize;
+            term.options.lineHeight = currentAppearance.lineHeight;
             term.options.theme = {
-                background: backgroundColor,
-                foreground: theme.colors.text.primary,
+                background: currentAppearance.backgroundColor,
+                foreground: currentAppearance.foreground,
                 cursor: cursor.color,
-                selectionBackground: selectionBackgroundColor,
+                selectionBackground: currentAppearance.selectionBackgroundColor,
             };
-            findRef.current?.setColors(resolveXtermFindColors(theme.colors.find, theme.colors.surface.base));
+            findRef.current?.setColors(resolveXtermFindColors(currentAppearance.find, currentAppearance.surfaceBase));
         } catch {
             // ignored
         }
@@ -542,9 +546,14 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
             const host = containerRef.current;
             if (!host) return false;
             ensureXtermStylesheet();
+            const latestProps = currentPropsRef.current;
+            if (!latestProps) return false;
+            const applyAppearance = applyAppearanceRef.current;
             const current = resourceRef.current;
             current?.detach();
-            if (!resource.attach(host, currentPropsRef.current)) return false;
+            currentPropsRef.current = latestProps;
+            applyAppearanceRef.current = applyAppearance;
+            if (!resource.attach(host, latestProps)) return false;
             resourceRef.current = resource;
             terminalRef.current = resource.runtime.terminal;
             fitAddonRef.current = resource.runtime.fitAddon;
@@ -555,42 +564,53 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         hasRetainedOutput: () => resourceRef.current?.retained === true,
     }), [localHandle]);
 
+    const maxPendingWriteBytes = props.maxPendingWriteBytes;
+    const initialAppearanceRef = React.useRef(currentAppearance);
+    initialAppearanceRef.current = currentAppearance;
+
     React.useLayoutEffect(() => {
         const container = containerRef.current;
-        if (!container) {
+        let initialProps = currentPropsRef.current;
+        if (!container || !initialProps) {
             return;
         }
         ensureXtermStylesheet();
         activeHostRef.current = container;
 
-        const retained = props.retainedResource;
+        const retained = initialProps.retainedResource;
         if (retained instanceof XtermRetainedResource && retained.canAttach()) {
+            const attachProps = initialProps;
+            initialProps = null;
             resourceRef.current = retained;
             terminalRef.current = retained.runtime.terminal;
             fitAddonRef.current = retained.runtime.fitAddon;
             findRef.current = retained.runtime.find;
-            retained.attach(container, props);
+            retained.attach(container, attachProps);
             applyAppearanceRef.current();
             return () => {
                 retained.detach();
                 resourceRef.current = null;
+                currentPropsRef.current = null;
+                applyAppearanceRef.current = () => {};
             };
         }
 
-        const cursor = resolveXtermCursorAppearance(props.readOnly === true, theme.colors.text.primary);
+        const initialAppearance = initialAppearanceRef.current;
+        initialProps = null;
+        const cursor = resolveXtermCursorAppearance(initialAppearance.readOnly, initialAppearance.foreground);
         const term = new Terminal({
             allowProposedApi: true,
             allowTransparency: true,
             ...cursor.options,
             fontFamily: DEFAULT_FONT_FAMILY,
-            fontSize: Math.max(8, Math.round(props.fontSize)),
-            lineHeight: props.lineHeight ?? 1.35,
+            fontSize: initialAppearance.fontSize,
+            lineHeight: initialAppearance.lineHeight,
             ...XTERM_READABILITY_OPTIONS,
             scrollback: 5000,
             screenReaderMode: XTERM_INTERACTION_CONTRACT.screenReaderMode,
             theme: {
                 background: backgroundColorRef.current,
-                foreground: theme.colors.text.primary,
+                foreground: initialAppearance.foreground,
                 cursor: cursor.color,
                 selectionBackground: selectionBackgroundColorRef.current,
             },
@@ -607,7 +627,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         replayWritesInFlightRef.current = 0;
         term.open(container);
         const cursorPolicy = registerXtermReadOnlyCursorPolicy(term, () => readOnlyRef.current);
-        const find = loadXtermSearchAddon(term, resolveXtermFindColors(theme.colors.find, theme.colors.surface.base));
+        const find = loadXtermSearchAddon(term, resolveXtermFindColors(initialAppearance.find, initialAppearance.surfaceBase));
         findRef.current = find;
         onFindEngineRef.current?.(find);
         // The freshly constructed terminal and find addon already hold the initial appearance;
@@ -615,12 +635,12 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         lastAppliedAppearanceRef.current = {
             backgroundColor: backgroundColorRef.current,
             selectionBackgroundColor: selectionBackgroundColorRef.current,
-            fontSize: Math.max(8, Math.round(props.fontSize)),
-            lineHeight: props.lineHeight ?? 1.35,
-            readOnly: props.readOnly === true,
-            foreground: theme.colors.text.primary,
-            find: theme.colors.find,
-            surfaceBase: theme.colors.surface.base,
+            fontSize: initialAppearance.fontSize,
+            lineHeight: initialAppearance.lineHeight,
+            readOnly: initialAppearance.readOnly,
+            foreground: initialAppearance.foreground,
+            find: initialAppearance.find,
+            surfaceBase: initialAppearance.surfaceBase,
         };
 
         const readLayoutGeometry = () => {
@@ -809,7 +829,13 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         resizeObserver?.observe(container);
 
         const destroy = () => {
+            detachedRef.current = true;
             onFindEngineRef.current?.(null);
+            onFindEngineRef.current = undefined;
+            onWriteCompleteRef.current = undefined;
+            onWriteRejectedRef.current = undefined;
+            currentPropsRef.current = null;
+            applyAppearanceRef.current = () => {};
             find.dispose();
             findRef.current = null;
             dataDisposable.dispose();
@@ -886,6 +912,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
                 readOnlyRef.current = next.readOnly === true;
             },
             attach: (host) => {
+                detachedRef.current = false;
                 containerRef.current = container;
                 activeHostRef.current = host;
                 screenElementRef.current = null;
@@ -908,6 +935,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
                 reportCursorRow();
             },
             detach: () => {
+                detachedRef.current = true;
                 term.blur();
                 container.removeEventListener('paste', handlePaste, true);
                 container.removeEventListener('pointerdown', focusFromPointer, true);
@@ -924,6 +952,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
                 webglAttachment?.dispose();
                 webglAttachment = null;
                 onFindEngineRef.current?.(null);
+                onFindEngineRef.current = undefined;
                 onInputRef.current = () => {};
                 onPasteRef.current = undefined;
                 onCopySelectionRef.current = undefined;
@@ -933,12 +962,18 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
                 onReadyRef.current = () => {};
                 onCursorRowChangeRef.current = undefined;
                 onContentHeightChangeRef.current = undefined;
+                currentPropsRef.current = null;
+                applyAppearanceRef.current = () => {};
                 screenElementRef.current = null;
                 layoutGeometryRef.current = null;
                 lastReportedContentHeightRef.current = null;
                 activeHostRef.current = null;
                 // Pending parser callbacks still publish their exact applied cursor before handoff.
                 writeQueueRef.current?.flush();
+                onWriteRejectedRef.current = undefined;
+                if (pendingWritesRef.current === 0) {
+                    onWriteCompleteRef.current = undefined;
+                }
             },
             destroy,
         });
@@ -946,14 +981,18 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         return () => {
             resourceRef.current?.detach();
             resourceRef.current = null;
+            currentPropsRef.current = null;
+            applyAppearanceRef.current = () => {};
         };
     // Appearance updates below change the existing terminal's options. Recreating it here
     // discards retained output behind the same renderer handle, so the controller cannot
     // distinguish the empty replacement from the renderer it has already hydrated.
-    }, [applyOutputPreviewAttribute, ensureWriteQueue, fitTerminal, localHandle, props.maxPendingWriteBytes, resetWriteState, scheduleFlushWrites]);
+    }, [applyOutputPreviewAttribute, ensureWriteQueue, fitTerminal, localHandle, maxPendingWriteBytes, resetWriteState, scheduleFlushWrites]);
 
     React.useLayoutEffect(() => {
-        resourceRef.current?.bind(props);
+        if (currentPropsRef.current) {
+            resourceRef.current?.bind(currentPropsRef.current);
+        }
     });
 
     React.useEffect(() => {
