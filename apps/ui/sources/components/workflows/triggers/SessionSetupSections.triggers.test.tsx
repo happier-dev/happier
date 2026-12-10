@@ -21,8 +21,12 @@ import {
   type WorkflowTriggerSetV1,
 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import {
+  WorkflowDefinitionListResultV1Schema,
   WorkflowRunAutomationSummariesRequestV1Schema,
   WorkflowRunAutomationSummariesResultV1Schema} from '@happier-dev/protocol/workflows/actionsV1';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 
 import { createDeferred, createSessionFixture, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -72,7 +76,21 @@ vi.mock('@/text', async () => {
 // Account discovery observes an authenticated, connected Home; Socket.IO is the boundary.
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness'))
   .createSocketIoClientBoundary(importOriginal));
-installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
+const emptyWorkflowProjection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+  protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {}, familiesById: {} },
+});
+const configureWorkflowSocket: Parameters<typeof installDisconnectedServerSocketBoundary>[0] = socket => {
+  configureConnectedServerSocketBoundary(socket);
+  const emitWithAck = socket.emitWithAck.bind(socket);
+  vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string, payload: SocketRpcRequestPayload) => {
+    if (event === SOCKET_RPC_EVENTS.CALL
+      && payload.method === `machine-a:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) {
+      return { ok: true, result: emptyWorkflowProjection };
+    }
+    return emitWithAck(event, payload);
+  });
+};
+installDisconnectedServerSocketBoundary(configureWorkflowSocket);
 
 const { SessionHabitsSection, SessionSetupSections } =
   await import('@/components/sessions/work/SessionSetupSections');
@@ -150,6 +168,8 @@ let failRunReads = false;
 let holdAutomationRead: (() => Promise<void>) | undefined;
 let finishRunRead: (() => Promise<void>) | undefined;
 let workflowInventoryReads = 0;
+let fixtureAccountId = 'account-a';
+let workflowInventory = WorkflowDefinitionListResultV1Schema.parse({ definitions: [] });
 let runListInputs: unknown[] = [];
 let subjectQueries: unknown[] = [];
 const contextAttachmentsBySession = new Map<string, WorkflowAttachedTriggerV1[]>();
@@ -164,7 +184,7 @@ function attachedTo(sessionId: string) {
     summary: trigger.kind === 'schedule'
       ? { kind: 'schedule' as const, schedule: trigger.schedule, remainingOccurrences: null }
       : { kind: 'sessionLifecycle' as const, events: ['parentTurnCompleted' as const] },
-    setUpBy: { accountId: 'account-a', displayName: 'Owner' },
+    setUpBy: { accountId: fixtureAccountId, displayName: 'Owner' },
   })));
 }
 const automationHttp = vi.fn(async (url: URL, init?: RequestInit): Promise<Response> => {
@@ -258,8 +278,10 @@ function resetTriggerSets() {
 }
 beforeEach(async () => {
   previousState = getStorage().getState();
+  fixtureAccountId = 'account-a';
+  workflowInventory = WorkflowDefinitionListResultV1Schema.parse({ definitions: [] });
   home = await serveSessionActionHome({ homes: [{ key: 'session', serverUrl: 'https://server-a', serverIdentityId: 'srv_session_habit_home',
-    accountId: 'account-a', currentAccount: true }],
+    accountId: fixtureAccountId, currentAccount: true }],
     route: request => request.path === '/v1/artifacts' ? Response.json([]) : undefined });
   resetTriggerSets();
   rows = [];
@@ -271,13 +293,13 @@ beforeEach(async () => {
   runListInputs = [];
   subjectQueries = [];
   contextAttachmentsBySession.clear();
-  machineRow = createPlainMachineRowFixture({ id: 'machine-a', accountId: 'account-a' });
-  workflowHttp = await installWorkflowActionHttpBoundary({ accountId: () => 'account-a', automationDefinitions: automationHttp,
+  machineRow = createPlainMachineRowFixture({ id: 'machine-a', accountId: fixtureAccountId });
+  workflowHttp = await installWorkflowActionHttpBoundary({ accountId: () => fixtureAccountId, automationDefinitions: automationHttp,
     machineRows: () => [machineRow],
     fixtureResponse: async (actionId, input) => {
       if (actionId === 'workflow.definition.list') {
         workflowInventoryReads += 1;
-        return { ok: true, result: { definitions: [], nextCursor: null } };
+        return { ok: true, result: workflowInventory };
       }
       if (actionId === 'workflow.run.list') {
         runListInputs.push(input);
@@ -298,9 +320,19 @@ beforeEach(async () => {
   await (await import('@/sync/runtime/orchestration/connectionManager')).restoreConnectionToActiveServer(workflowHttp.credentials);
   await seedSessionMachine(true);
 });
+
+async function switchWorkflowAccount(accountId: string) {
+  fixtureAccountId = accountId;
+  await workflowHttp.refreshAccount();
+  await vi.waitFor(() => {
+    expect(getStorage().getState().profileScope?.accountId).toBe(accountId);
+    expect(getStorage().getState().isDataReady).toBe(true);
+  });
+  await seedSessionMachine(true);
+}
 afterEach(async () => {
   await standardCleanup();
-  installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
+  installDisconnectedServerSocketBoundary(configureWorkflowSocket);
   resetTriggerSets();
   await workflowHttp?.dispose();
   await home.dispose();
@@ -312,7 +344,7 @@ afterEach(async () => {
 async function seedSessionMachine(machineActive: boolean) {
   const previous = getStorage().getState().machines['machine-a'];
   const observedAt = Math.max(Date.now(), (previous?.activeAt ?? 0) + 1);
-  machineRow = { ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'account-a' }),
+  machineRow = { ...createPlainMachineRowFixture({ id: 'machine-a', accountId: fixtureAccountId }),
     presenceProtocolVersion: 1, active: machineActive, activeAt: observedAt, updatedAt: observedAt };
   await act(async () => { await (await import('@/sync/sync')).sync.refreshMachines(); });
   const machine = getStorage().getState().machines['machine-a'];
@@ -779,6 +811,8 @@ describe('the Session Info page Automations section', () => {
   });
 
   it('reads workflow options only after a Habit editor opens', async () => {
+    // A cold Account scope, independent of editors opened earlier in this file.
+    await switchWorkflowAccount('account-habit-cold');
     answer([triggerSet([lifecycleTrigger('trig-1', true)])]);
     workflowInventoryReads = 0;
     const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
@@ -787,6 +821,44 @@ describe('the Session Info page Automations section', () => {
     expect(workflowInventoryReads).toBe(0);
     await screen.pressByTestIdAsync(ROW);
     await vi.waitFor(() => expect(workflowInventoryReads).toBeGreaterThan(0));
+  });
+
+  it('reuses loaded workflow options when a Habit editor reopens in the same Account', async () => {
+    await switchWorkflowAccount('account-habit-warm');
+    const savedWorkflow = { ref: '10000000-0000-4000-8000-000000000001', title: 'Saved follow-up workflow' };
+    workflowInventory = WorkflowDefinitionListResultV1Schema.parse({
+      definitions: [{
+        kind: 'workflow-definition.v1', definitionId: savedWorkflow.ref,
+        revision: { headerVersion: 1, bodyVersion: 1 },
+        metadata: { title: savedWorkflow.title },
+        ownerAccountId: fixtureAccountId, access: 'owner', contentStatus: 'available',
+        stepCount: 1, triggers: [], nextRunAt: null,
+      }],
+    });
+    answer([triggerSet([lifecycleTrigger('trig-1', true)])]);
+    workflowInventoryReads = 0;
+    const { useWorkflowDefinitionLibrary } = await import('../library/workflowLibraryReads');
+    const library = await renderHook(() => useWorkflowDefinitionLibrary({ demanded: false }));
+    const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
+    await vi.waitFor(() => expect(screen.findByTestId(ROW)).not.toBeNull());
+    await screen.pressByTestIdAsync(ROW);
+    await vi.waitFor(() => expect(workflowInventoryReads).toBeGreaterThan(0));
+    const { TriggerPopover } = await import('./TriggerPopover');
+    const expectSavedWorkflow = () => expect(screen.findByType(TriggerPopover).props.workflowOptions)
+      .toContainEqual(expect.objectContaining(savedWorkflow));
+    await vi.waitFor(expectSavedWorkflow);
+    await vi.waitFor(() => expect(library.getCurrent()).toMatchObject({
+      status: 'loaded', loadingMore: false, loadMoreFailed: false,
+      definitions: [expect.objectContaining({ definitionId: savedWorkflow.ref })],
+    }));
+    await act(async () => screen.findByType(TriggerPopover).props.onRequestClose());
+    await vi.waitFor(() => expect(screen.findAllByType(TriggerPopover)).toHaveLength(0));
+
+    workflowInventoryReads = 0;
+    await screen.pressByTestIdAsync(ROW);
+    await vi.waitFor(expectSavedWorkflow);
+    await settle();
+    expect(workflowInventoryReads).toBe(0);
   });
   it.each(['starts-and-writes', 'account-writes', 'starts-only'] as const)(
     'shows a scheduled Habit exactly once in its owning group (%s), retaining it after a read failure', async (relation) => {
