@@ -8596,6 +8596,142 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it.each(['full', 'root-and-child', 'root-only', 'machine-only'] as const)(
+        'preserves the independent Artifact read grant below a contributed Analytics read (%s)',
+        async scope => {
+            const fixture = await createFixture({ qualifiedPat: false });
+            const action = { pluginId: 'happier.analytics-views', localId: 'read' };
+            const actionId = 'happier.analytics-views/actions/read';
+            const artifactId = crypto.randomUUID();
+            const artifact = await createArtifact({ actorUserId: fixture.account.id, artifactId,
+                header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'analytics-view.v1', title: 'Recent orders' })),
+                body: decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
+                dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            expect(artifact).toMatchObject({ ok: true });
+            if (scope !== 'full') await db.accountApiToken.update({
+                where: { id: fixture.pat.tokenId }, data: { accessGrant: { ...API_TOKEN_FULL_GRANT_V1,
+                    actions: { families: [], ids: scope === 'root-only' ? [actionId] : [actionId, 'artifact.get'] },
+                    targets: scope === 'machine-only' ? { machines: [fixture.machine.id], sessions: [] } : null,
+                } },
+            });
+            const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, artifactsRoutes);
+            try {
+                const authorization = await mint(app, fixture, 'action.invoke', {
+                    ...fixture.envelope, input: { action, input: { artifactId } },
+                });
+                const get = (path: string, effectActionId: string) => app.inject({
+                    method: 'GET', url: path, headers: machineHeaders({
+                        authorizationToken: authorization.token, effectActionId,
+                        method: 'GET', path, body: undefined, privateKey: fixture.keyPair.secretKey,
+                    }),
+                });
+                const path = `/v1/artifacts/${artifactId}`;
+                const result = await get(path, 'artifact.get');
+                if (scope === 'full' || scope === 'root-and-child') {
+                    expect(result.statusCode, result.body).toBe(200);
+                    expect(result.json()).toMatchObject({ id: artifactId, access: 'owner' });
+                } else {
+                    expect(result.statusCode).toBe(403);
+                    expect(result.json()).toMatchObject({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
+                }
+                expect((await get(path, 'session.status.get')).statusCode).toBeGreaterThanOrEqual(400);
+            } finally { await app.close(); }
+        },
+    );
+
+    it.each(['artifact.create', 'artifact.update'] as const)(
+        'requires a reviewed and independently granted signed Artifact mutation below Analytics (%s)', async effectActionId => {
+            const fixture = await createFixture({ qualifiedPat: false });
+            const creating = effectActionId === 'artifact.create';
+            const action = { pluginId: 'happier.analytics-views', localId: creating ? 'create' : 'update' };
+            const qualifiedId = `happier.analytics-views/actions/${action.localId}`;
+            const artifactId = crypto.randomUUID();
+            const header = { kind: 'analytics-view.v1', title: 'Recent orders' };
+            const body = '{"revision":2}';
+            const wireBody = encodePlainArtifactStoredContent({ body });
+            if (!creating) {
+                const artifact = await createArtifact({ actorUserId: fixture.account.id, artifactId,
+                    header: decodeBase64(encodePlainArtifactStoredContent(header)),
+                    body: decodeBase64(encodePlainArtifactStoredContent({ body: '{"revision":1}' })),
+                    dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+                expect(artifact).toMatchObject({ ok: true });
+            }
+            const payload = creating ? { id: artifactId, header: encodePlainArtifactStoredContent(header), body: wireBody,
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER } : { body: wireBody, expectedBodyVersion: 1 };
+            const purpose = { actionId: effectActionId, role: 'actions.execute',
+                inputDigest: computeActionInputApprovalDigestV1(effectActionId, { artifactId, header, body,
+                    ...(creating ? {} : { expectedRevision: { headerVersion: 1, bodyVersion: 1 } }) }) };
+            const path = creating ? '/v1/artifacts' : `/v1/artifacts/${artifactId}`;
+            const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, artifactsRoutes);
+            try {
+                const grant = (ids: string[]) => db.accountApiToken.update({ where: { id: fixture.pat.tokenId },
+                    data: { accessGrant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids } } } });
+                const issue = () => mint(app, fixture, 'action.invoke', { ...fixture.envelope, requestId: crypto.randomUUID(),
+                    input: { action, input: { artifactId } } });
+                const write = (authorization: Awaited<ReturnType<typeof issue>>, reviewedChild?: typeof purpose) => app.inject({
+                    method: 'POST', url: path, payload, headers: createExternalActionAuthorizedRequestHeaders({
+                        authorization, effectActionId, target: authorization.binding.target,
+                        installationId: authorization.binding.installationId, method: 'POST', path, body: payload,
+                        ...(reviewedChild ? { reviewedChild } : {}), privateKey: fixture.keyPair.secretKey,
+                    }),
+                });
+                await grant([qualifiedId]);
+                const missingGrant = await write(await issue(), purpose);
+                expect(missingGrant.statusCode).toBe(403);
+                expect(missingGrant.json()).toMatchObject({ error: 'credential_scope_denied' });
+                await grant([qualifiedId, effectActionId]);
+                const authorized = await issue();
+                expect((await write(authorized)).statusCode).toBe(401);
+                const result = await write(authorized, purpose);
+                expect(result.statusCode, result.body).toBe(200);
+                const { readArtifactForCaller } = await import('@/app/artifacts/artifactAccessService');
+                const stored = await readArtifactForCaller({ actorAccountId: fixture.account.id, artifactId });
+                expect(stored).toMatchObject({ ok: true, artifact: { bodyVersion: creating ? 1 : 2,
+                    body: decodeBase64(wireBody) } });
+            } finally { await app.close(); }
+        },
+    );
+
+    it('admits only the independently granted Workbench collection read below Analytics', async () => {
+        const { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');
+        const { PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
+        const { DATABASE_CONNECTION_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_COLLECTION_ID_V1 } = await import('@happier-dev/database-protocol/v1');
+        const fixture = await createFixture({ qualifiedPat: false });
+        const action = { pluginId: 'happier.analytics-views', localId: 'read-series' };
+        const qualifiedId = 'happier.analytics-views/actions/read-series';
+        const get = (collectionId: string) => ({ pluginId: DATABASE_PLUGIN_ID_V1, collectionId, rowId: 'saved-query',
+            readerContext: { pluginId: DATABASE_PLUGIN_ID_V1, collectionId, schemaVersion: 1, contractDigest: 'a'.repeat(43) } });
+        const body = get(SAVED_DATABASE_QUERY_COLLECTION_ID_V1);
+        const { app } = await createApp(fixture.team.id);
+        try {
+            const issue = () => mint(app, fixture, 'action.invoke', { ...fixture.envelope, requestId: crypto.randomUUID(),
+                input: { action, input: { viewRef: { artifactId: crypto.randomUUID() } } } });
+            const verify = (authorization: Awaited<ReturnType<typeof issue>>, path: string, payload: unknown) => {
+                const headers = machineHeaders({ authorizationToken: authorization.token,
+                    effectActionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, method: 'POST', path, body: payload,
+                    privateKey: fixture.keyPair.secretKey });
+                return verifyExternalActionDomainExecutionRequest({ authorizationToken: authorization.token,
+                    effectActionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, method: 'POST', path, body: payload,
+                    encodedTarget: headers[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER],
+                    machineSignature: headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] });
+            };
+            const full = await issue();
+            const admitted = { principal: { accountId: fixture.account.id }, effectActionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1 };
+            expect(await verify(full, PLUGIN_COLLECTION_GET_HTTP_PATH_V1, body)).toMatchObject(admitted);
+            expect(await verify(full, PLUGIN_COLLECTION_GET_HTTP_PATH_V1, get(DATABASE_CONNECTION_COLLECTION_ID_V1))).toMatchObject(admitted);
+            expect(await verify(full, PLUGIN_COLLECTION_GET_HTTP_PATH_V1, get('another-collection'))).toBeNull();
+            expect(await verify(full, PLUGIN_COLLECTION_GET_HTTP_PATH_V1, { ...body, pluginId: 'another.plugin' })).toBeNull();
+            expect(await verify(full, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, body)).toBeNull();
+            const grant = (ids: string[]) => db.accountApiToken.update({ where: { id: fixture.pat.tokenId }, data: { accessGrant: {
+                ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids },
+            } } });
+            await grant([qualifiedId, DATABASE_STATEMENT_RUN_ACTION_ID_V1]);
+            expect(await verify(await issue(), PLUGIN_COLLECTION_GET_HTTP_PATH_V1, body)).toMatchObject(admitted);
+            await grant([qualifiedId]);
+            expect(await verify(await issue(), PLUGIN_COLLECTION_GET_HTTP_PATH_V1, body)).toBeNull();
+        } finally { await app.close(); }
+    });
+
     it.each(['api_token', 'restricted_api_token', 'terminal'] as const)('preserves own Account settings credential rights for an origin-free signed transcript read (%s)', async authentication => {
         const fixture = await createFixture({ qualifiedPat: false });
         const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),

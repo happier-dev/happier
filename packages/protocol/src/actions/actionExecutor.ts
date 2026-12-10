@@ -36,7 +36,7 @@ import { createTodoLinkedEvidenceReaderV1 } from './executor/taskLinkedEvidence.
 import { buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js';
 import type { StampedStartV1 } from '../account/settings/admitAgentStartV1.js';
 import { isPluginActionInvokeConfirmationV1 } from './invocationAuthority.js';
-import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, isContributedActionRoot, isWorkspaceSyncRelationshipWriteActionId, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from './actionIds.js';
 import { isProjectSourceActionIdV1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from './filesystemActionIdsV1.js';
 import { COMPUTER_RECORDING_ACTION_IDS_V1 } from './recordingActionIds.js';
@@ -1396,7 +1396,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? { ok: true } : { ok: false, reason: target ? 'target_not_granted' : 'target_required' }
       : evaluateApiTokenGrantV1;
     const reviewedChild = readHostReviewedChildOperationV1(ctx, actionId, input);
-    const reviewedRoot = readHostReviewedChildRootV1(ctx, actionId, input, discovery);
+    const reviewedParent = readHostReviewedChildRootV1(ctx, actionId, input, discovery);
+    // Generic plugin children inherit review, while their own Action still
+    // needs ordinary credential admission. Explicit native purposes below
+    // keep the grant owner for their declared effect.
+    const reviewedRoot = reviewedParent && !isContributedActionRoot(reviewedParent.actionId) ? reviewedParent : null;
     hostInternal ||= reviewedChild !== null;
     const deploymentRoot = readDeploymentRoleRootInputV1(ctx, actionId, input, hostInternal || discovery, discovery);
     const environmentScoped = actionId === 'deployments.deploy' || actionId === 'action.operations.get'

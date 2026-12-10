@@ -15,6 +15,7 @@ import { getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsS
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 export function createCliArtifactsActionDeps(
   params: Pick<CliActionDepsParams, 'machineActionDirectTargetTransport' | 'onPublicLinkIssued' | 'consumeArtifactSignedInLinkSecret' | 'onArtifactSignedInLinkOpened' | 'serverHttpBaseUrl' | 'serverId'>,
   { artifactCallerContext, callMachineAction, homeAccountId, readRawRoleSettings, mutateRawAccountSettings, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore, readWidgetTitles, widgetAccountScope, isWidgetScopeCurrent }: Readonly<{
@@ -57,11 +58,14 @@ export function createCliArtifactsActionDeps(
       // Machine) reads with that requester's captured store, as deployment and
       // transfer do; the installed Account's material is never substituted.
       const foreignRequester = authorization !== undefined && authorization.binding.accountId !== homeAccountId;
-      const requesterStore = setupDecision || foreignRequester || (expectedHomeServerId !== undefined && authorization) || handoff && authorization?.binding.accountId === handoff.request.requesterAccountId
+      const signedPluginArtifact = authorization !== undefined && 'credentialId' in authorization.binding
+        && authorization.binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && authorization.binding.contributedActionId !== undefined
+        && (args.actionId === 'artifact.get' || args.actionId === 'artifact.create' || args.actionId === 'artifact.update');
+      const requesterStore = setupDecision || foreignRequester || signedPluginArtifact || (expectedHomeServerId !== undefined && authorization) || handoff && authorization?.binding.accountId === handoff.request.requesterAccountId
         ? readRequesterDeploymentArtifactStore(authorization) : null;
       if (setupDecision && !requesterStore) return { ok: false, errorCode: 'project_requester_authority_unavailable', error: 'project_requester_authority_unavailable' };
       // A plain requester's signed reads need no Account material.
-      if (foreignRequester && !requesterStore && authorization?.binding.accountEncryptionMode !== 'plain')
+      if (!requesterStore && (signedPluginArtifact || foreignRequester && authorization?.binding.accountEncryptionMode !== 'plain'))
         return { ok: false, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
       if (handoff && handoff.request.requesterAccountId !== homeAccountId && !requesterStore)
         return { ok: false, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
@@ -76,7 +80,7 @@ export function createCliArtifactsActionDeps(
       const context = { ...artifactCallerContext(args.context),
         ...(requesterStore && authorization ? { runtimeAccountId: authorization.binding.accountId } : {}) };
       const { createCliArtifactActions } = await import("../artifactActions");
-      const execute = createCliArtifactActions({ store, onPublicLinkIssued: params.onPublicLinkIssued,
+      const execute = createCliArtifactActions({ store, signedPluginArtifact, onPublicLinkIssued: params.onPublicLinkIssued,
         consumeArtifactSignedInLinkSecret: params.consumeArtifactSignedInLinkSecret,
         onArtifactSignedInLinkOpened: params.onArtifactSignedInLinkOpened,
         authorizationHeaders: (context, effectActionId) => async request => {

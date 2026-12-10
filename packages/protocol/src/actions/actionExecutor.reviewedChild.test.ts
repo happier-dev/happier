@@ -24,6 +24,7 @@ import {
 import { SessionSpawnNewActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '../providers/brokerRouteGrantV1.js';
+import { createActionAutomationPortV1 } from './executor/actionAutomationAdmission.js';
 
 const parent = { actionId: 'machines.setup.apply', input: { homeId: 'home', machineId: 'machine' } };
 const child = { action: { pluginId: 'acme.fixture', localId: 'inspect' }, role: 'inspect',
@@ -37,6 +38,55 @@ const context: ActionExecutorContext = { surface: 'cli', authority: 'present_use
   } }) };
 
 describe('generic reviewed host children', () => {
+  it.each(['full', 'root-and-child', 'root-only'] as const)(
+    'keeps the ordinary Artifact grant on a reviewed contributed child with a %s PAT',
+    async scope => {
+      const action = { pluginId: 'happier.analytics-views', localId: 'create' };
+      const actionId = 'happier.analytics-views/actions/create';
+      const root = { actionId: 'action.invoke', input: { action, input: { title: 'Recent orders' } } };
+      const target = { kind: 'machine', machineId: 'machine' } as const;
+      const grant = scope === 'full' ? API_TOKEN_FULL_GRANT_V1 : {
+        ...API_TOKEN_FULL_GRANT_V1,
+        actions: { families: [], ids: scope === 'root-only' ? [actionId] : [actionId, 'artifact.create'] },
+      };
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
+        serverIdentityId: 'home', requestId: 'parent-request', accountId: 'owner', principalId: 'owner',
+        credentialId: 'original-pat', grant, actionId: root.actionId, contributedActionId: actionId,
+        custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation',
+        requestEnvelopeDigest: 'A'.repeat(43), target,
+      } });
+      const child = { action: 'artifact.create' as const, role: 'actions.execute',
+        input: { header: { kind: 'analytics-view.v1', title: 'Recent orders' }, body: '{}' } };
+      const artifactId = '801966f3-d5b5-48ed-ac17-4bdfb457dd53';
+      let writes = 0;
+      const executor = createActionExecutor({
+        actionAutomations: createActionAutomationPortV1({ accountId: 'owner',
+          seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
+        artifactAction: async () => {
+          writes++;
+          return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
+        },
+      });
+      const result = await invokeHostReviewedChildV1({
+        parent: root, child, context: { ...context, surface: 'plugin', authority: 'account_automation',
+          actionCaller: { kind: 'plugin', pluginId: action.pluginId, contributionLocalId: action.localId,
+            sourceCustody: { kind: 'development', registeredRootId: 'analytics-views-fixture' } },
+          externalActionCredential: { accountId: 'owner', principalId: 'owner', credentialId: 'original-pat', grant },
+          externalActionExecutionAuthorization: authorization, externalActionTarget: target },
+        admittedReview: { action: child.action, role: child.role, surface: 'plugin' },
+        execute: (input, childContext, id) => executor.execute(id, input, childContext),
+      });
+      if (scope === 'root-only') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
+          details: { reason: 'action_not_granted', actionId: 'artifact.create' } });
+        expect(writes).toBe(0);
+      } else {
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { artifactId } });
+        expect(writes).toBe(1);
+      }
+    },
+  );
+
   it('retains native demanded children and their review through explicit approval creation', async () => {
     const input = { rootPath: '/workspace', path: 'README.md' };
     const demanded = { action: 'machines.work.summary.get' as const, role: 'inspect',

@@ -9,6 +9,9 @@ import {
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PLUGIN_COLLECTION_GET_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 
 import {
@@ -370,7 +373,10 @@ describe('Account Data for an API-token root', () => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
     const installationId = 'installation';
     const { requesterHttpProjection: _stub, ...wire } = tokenRoot('e2ee');
-    const root = ExternalActionExecutionAuthorizationV1Schema.parse(wire);
+    const series = WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1;
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse(occurrence === 'direct' ? wire : {
+      ...wire, binding: { ...wire.binding, contributedActionId: `${series.pluginId}/actions/${series.localId}` },
+    });
     const binding = root.binding as Extract<typeof root.binding, { credentialId: string }>;
     const projected = await projectExternalActionRequesterHttpAuthorization({ authorization: root, serverId: 'home',
       serverIdentityId, serverHttpBaseUrl: home, target, installationId, privateKey: installation.secretKey,
@@ -390,13 +396,16 @@ describe('Account Data for an API-token root', () => {
     expect(custody).not.toBeNull();
     admitted = retainVerifiedExternalActionRequester({ authorization: admitted, isCurrent: async () => true });
 
-    // Home: a signed request is admitted only for the invoked plugin's own Data.
+    // At the HTTP boundary the signature must identify the consumer of the
+    // Collection. Currentness continues to use the original Action.
     const refused: string[] = [];
     const admit = (method: string, path: string, headers: Record<string, string>, body?: string) => {
       const parsed = body === undefined ? undefined : JSON.parse(body) as unknown;
+      const effectActionId = occurrence === 'workbench' && path === PLUGIN_COLLECTION_GET_HTTP_PATH_V1
+        ? DATABASE_STATEMENT_RUN_ACTION_ID_V1 : 'action.invoke';
       const signed = headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === root.token
-        && headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER] === 'action.invoke'
-        && verifyExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId: 'action.invoke', target,
+        && headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER] === effectActionId
+        && verifyExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId, target,
           installationId, requestId: binding.requestId, method, path, ...(parsed === undefined ? {} : { body: parsed }),
           publicKey: installation.publicKey, signature: headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ?? '' });
       if (!signed || headers.Authorization !== undefined) refused.push(`${method} ${path}`);
@@ -439,6 +448,7 @@ describe('Account Data for an API-token root', () => {
       externalActionExecutionAuthorization: admitted, externalActionTarget: target,
     };
     const account = host.bind({ pluginId: PLUGIN_ID, occurrenceId: '1', signal: new AbortController().signal,
+      ...(occurrence === 'workbench' ? { consumerId: DATABASE_STATEMENT_RUN_ACTION_ID_V1 } : {}),
       isOccurrenceCurrent: () => true,
       requester: { accountId: requester, externalActionContext, agentCaller: false,
         approvalContext: { authority: 'account_automation', surface: 'http', serverId: 'home', serverIdentityId,
@@ -447,9 +457,13 @@ describe('Account Data for an API-token root', () => {
     });
     if (!account) throw new Error('Expected Account Data binding');
     try {
-      await expect(account.kv.get('capture')).resolves.toBeNull();
-      await expect(account.collection(definition).query({ index: 'by-status', prefix: ['open'], order: 'asc' }))
-        .resolves.toMatchObject({ rows: [] });
+      if (occurrence === 'workbench') {
+        await expect(account.collection(definition).get('saved-query')).resolves.toBeNull();
+      } else {
+        await expect(account.kv.get('capture')).resolves.toBeNull();
+        await expect(account.collection(definition).query({ index: 'by-status', prefix: ['open'], order: 'asc' }))
+          .resolves.toMatchObject({ rows: [] });
+      }
       expect(refused).toEqual([]);
       expect(readCredentials).not.toHaveBeenCalled();
     } finally {

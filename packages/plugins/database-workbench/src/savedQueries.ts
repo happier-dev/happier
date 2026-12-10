@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
-    bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1, SavedDatabaseQueryReadResultV1Schema, SavedDatabaseQueryRefV1Schema,
+    bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, SavedDatabaseQueryReadResultV1Schema, SavedDatabaseQueryRefV1Schema,
     type DatabaseStatementReadSavedQueryInputV1, type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
     type SavedDatabaseQueryTrustStatusV1, type SavedDatabaseQueryV1,
 } from '@happier-dev/database-protocol/v1';
@@ -39,7 +39,7 @@ type QueryEvent = ReturnType<typeof queryEventSchema.parse>;
 const kindIndex = 'by-row';
 
 export const savedDatabaseQueries = defineAccountCollection({
-    id: 'saved-database-queries',
+    id: SAVED_DATABASE_QUERY_COLLECTION_ID_V1,
     schemaVersion: 1,
     schema: defineProtocolObject({
         rowId: text,

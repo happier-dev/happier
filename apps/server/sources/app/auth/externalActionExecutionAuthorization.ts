@@ -128,7 +128,10 @@ import { isDeploymentDomainDnsActionIdV1, isDeploymentEnvironmentMetadataReadAct
     DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentReferenceServiceListEnvironmentIdV1, readDeploymentReviewedChildV1, readDeploymentRolloutRecoveryChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { createDeploymentRolloutRecoveryPublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
-import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_CONNECTION_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentCancelTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretAdmissionRequestV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { DeploymentEnvironmentUpdateStorageInputV1Schema, DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
@@ -2281,8 +2284,9 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
         || sibling.declaredEffect || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
         || sibling.publicProfile || prepareSession !== null || deploymentWorkspaceRead || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
-    const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead;
-    return { managedProvisionerCatalog, effectFamilyAdmitted, usesRootCredential, usesPublicRootCredential, machineGrantSetRead, managedExecWake, databaseReadAccessBindings,
+    const analyticsWorkbenchRead = isAnalyticsWorkbenchHttpRead(binding, effectActionId, proof);
+    const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead || analyticsWorkbenchRead;
+    return { managedProvisionerCatalog, effectFamilyAdmitted, usesRootCredential, usesPublicRootCredential, analyticsWorkbenchRead, machineGrantSetRead, managedExecWake, databaseReadAccessBindings,
         createPreparationEffect, targetRetentionPurpose, reviewedMachineSetupChild, reviewedSessionAgentReadinessChild, reviewedManagedAcquirePurpose,
         reviewedSetupRead, candidatePublication, rolloutRecovery, prepareSession, deploymentWorkspaceRead, deploymentReferenceRead, deploymentReferenceServices, sibling,
         nativeTransition: readDeploymentNativeTransition(binding, effectActionId, proof),
@@ -3054,7 +3058,7 @@ async function isStoredBotTemplateArtifact(artifactId: string): Promise<boolean>
 }
 
 /** The text Artifact writer signs its revision CAS and resulting recipient-envelope commit. */
-function isArtifactJsonUpdateHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
+function isArtifactJsonUpdateHttpPurpose(proof: ExternalActionExecutionRequestProof, ordinaryContentOnly = false): boolean {
     if (proof.method.toUpperCase() !== 'POST') return false;
     if (isArtifactRecipientKeyPreparationHttpPurpose(proof)) return true;
     const match = /^\/v1\/artifacts\/([^/?#]+)$/u.exec(proof.path);
@@ -3063,7 +3067,9 @@ function isArtifactJsonUpdateHttpPurpose(proof: ExternalActionExecutionRequestPr
         const artifactId = decodeURIComponent(match[1]);
         if (!artifactId || match[1] !== encodeURIComponent(artifactId)) return false;
         const update = ArtifactJsonUpdateHttpInputV1Schema.safeParse(proof.body);
-        return update.success && (proof.routeInput === undefined
+        return update.success && (!ordinaryContentOnly || update.data.reviewMetadata === undefined
+            && update.data.approvalState === undefined && update.data.approvalSessionId === undefined
+            && update.data.transcriptVisualPublication === undefined) && (proof.routeInput === undefined
             || sameManagedInput(proof.routeInput, { id: artifactId, ...update.data }));
     } catch { return false; }
 }
@@ -4558,6 +4564,41 @@ function isInvokedPluginDataHttpPurpose(verified: VerifiedSignedChildRequest, pr
     return isTargetRestrictedTokenBinding(binding) ? refuseScopedTokenGrant(proof, 'target_not_granted') : true;
 }
 
+/** A saved-query run opens its own Workbench revision and connection rows through the Collection access owner. */
+function isAnalyticsWorkbenchHttpRead(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
+    proof: ExternalActionExecutionRequestProof): boolean {
+    if ('authentication' in binding || binding.actionId !== ACTION_INVOKE_ACTION_ID_V1
+        || effectActionId !== DATABASE_STATEMENT_RUN_ACTION_ID_V1
+        || proof.method.toUpperCase() !== 'POST' || proof.path !== PLUGIN_COLLECTION_GET_HTTP_PATH_V1) return false;
+    const source = binding.contributedActionId && parseQualifiedPluginActionId(binding.contributedActionId);
+    if (!source || source.pluginId !== ANALYTICS_VIEWS_PLUGIN_ID
+        || (source.localId !== ANALYTICS_VIEW_ACTION_IDS.read && source.localId !== WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1.localId)) return false;
+    const get = PluginCollectionGetRequestV1Schema.safeParse(proof.body);
+    return get.success && get.data.pluginId === DATABASE_PLUGIN_ID_V1
+        && (get.data.collectionId === SAVED_DATABASE_QUERY_COLLECTION_ID_V1 || get.data.collectionId === DATABASE_CONNECTION_COLLECTION_ID_V1)
+        && get.data.readerContext.pluginId === get.data.pluginId && get.data.readerContext.collectionId === get.data.collectionId
+        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, get.data));
+}
+
+/** Ordinary Artifact children retain their own grant and the Artifact route's access and revision checks. */
+function isInvokedPluginArtifactHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean | null {
+    const { binding, effectActionId } = verified;
+    if (binding.actionId !== ACTION_INVOKE_ACTION_ID_V1 || 'authentication' in binding || !binding.contributedActionId
+        || (effectActionId !== 'artifact.get' && effectActionId !== 'artifact.create' && effectActionId !== 'artifact.update')) return null;
+    if (isTargetRestrictedTokenBinding(binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+    const admission = evaluateApiTokenGrantV1({ grant: binding.grant, actionId: effectActionId });
+    if (!admission.ok) return refuseScopedTokenGrant(proof, admission.reason);
+    if (effectActionId === 'artifact.get') return isReadOnlyArtifactHttpPurpose(proof);
+    if (verified.reviewedChildAdmission?.role !== 'actions.execute') return false;
+    if (effectActionId === 'artifact.update') return proof.method.toUpperCase() === 'GET' && isArtifactRecipientKeyPreparationHttpPurpose(proof)
+        || isArtifactJsonUpdateHttpPurpose(proof, true);
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {});
+    if (proof.method.toUpperCase() !== 'POST' || proof.path !== '/v1/artifacts') return false;
+    const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
+    return create.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, create.data))
+        && create.data.reviewMetadata === undefined && create.data.approvalState === undefined && create.data.approvalSessionId === undefined;
+}
+
 /**
  * Account settings and approval profiles are Account-wide, outside any named Machine or Session. A
  * target-restricted token's policy or settings read gets the typed scope cause; an unrestricted token keeps
@@ -4660,8 +4701,16 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if (verified.signedChildPurpose.sibling.connectedCredentialPromotion) return verified.boundMachineSigned === true;
     if (isPluginCollectionSharingActionIdV1(root))
         return verified.effectActionId === root && isCollectionSharingHttpPurpose(root, proof);
+    if (verified.signedChildPurpose.analyticsWorkbenchRead && !('authentication' in verified.binding)) {
+        if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+        const admission = evaluateApiTokenGrantV1({ grant: verified.binding.grant, actionId: ACTION_INVOKE_ACTION_ID_V1,
+            contributedQualifiedId: DATABASE_STATEMENT_RUN_ACTION_ID_V1 });
+        return admission.ok || refuseScopedTokenGrant(proof, admission.reason);
+    }
     const invokedPluginData = isInvokedPluginDataHttpPurpose(verified, proof);
     if (invokedPluginData !== null) return invokedPluginData;
+    const invokedPluginArtifact = isInvokedPluginArtifactHttpPurpose(verified, proof);
+    if (invokedPluginArtifact !== null) return invokedPluginArtifact;
     const scopedSettingsRead = readTargetRestrictedTokenSettingsReadRefusal(verified, proof);
     if (scopedSettingsRead !== null) return scopedSettingsRead;
     if (verified.signedChildPurpose.sibling.projectSetupSet) {

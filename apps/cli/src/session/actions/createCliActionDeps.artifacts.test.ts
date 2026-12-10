@@ -281,7 +281,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       expect(http.post).toHaveBeenCalledTimes(1);
     } finally { custody?.dispose(); retire(); }
   });
-  it('opens a viewer\'s Artifact inside an admitted contributed Action on another Account\'s Machine with the viewer\'s material', async () => {
+  it.each(['view-recipient', 'daemon-owner'])('opens %s’s Artifact inside an admitted contributed Action with the requester’s material', async accountId => {
     // F2: a recipient's pinned Analytics View call runs on the owner's Machine and
     // its plugin reads the View through the nested artifact.get port.
     const machineKey = new Uint8Array(32).fill(31);
@@ -290,12 +290,12 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const keyPair = tweetnacl.sign.keyPair();
     const target = { kind: 'machine' as const, machineId: 'local-machine' };
     const tokenId = '44444444-4444-4444-8444-444444444444';
-    const accountId = 'view-recipient';
     const serverIdentityId = 'srv_view-home';
     const rootFor = (requester: string): ExternalActionExecutionAuthorizationV1 => ({ v: 1, token: `${requester}-root-proof`, binding: {
       accountId: requester, principalId: requester, credentialId: tokenId, grant: API_TOKEN_FULL_GRANT_V1,
       accountEncryptionMode: 'e2ee', serverIdentityId, machineId: target.machineId,
       custodianAccountId: 'daemon-owner', installationId: 'installation', actionId: 'action.invoke',
+      contributedActionId: 'happier.analytics-views/actions/read',
       requestId: `${requester}-view`, requestEnvelopeDigest: 'd'.repeat(43), target,
     }, requesterHttpProjection: { accountId: requester, serverId: 'home', serverIdentityId,
       serverHttpBaseUrl: 'https://view-home.test', accountEncryptionMode: 'e2ee', isCurrent: async () => true,

@@ -30,6 +30,7 @@ export function createCliArtifactActions(params: Readonly<{
   consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
   onArtifactSignedInLinkOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
   authorizationHeaders?: (context: ActionExecutorContext, effectActionId: string) => ArtifactRequestAuthorizationHeaders;
+  signedPluginArtifact?: boolean;
 }>) {
   const readUpload = async (context: ActionExecutorContext, input: Readonly<{ uploadPath: string; mime?: string; header: Readonly<Record<string, unknown>> }>, signal?: AbortSignal) => {
     const caller = await params.resolvePublishCaller(context);
@@ -51,7 +52,7 @@ export function createCliArtifactActions(params: Readonly<{
     const approvedReplayActionId = args.context.approvedActionReplay
       ? args.context.externalActionExecutionAuthorization?.binding.actionId : undefined;
     const setupDecision = args.context.externalActionExecutionAuthorization?.binding.actionId === PROJECT_SETUP_SET_ACTION_ID_V1;
-    const useRequesterEffectAuthorization = Boolean(args.context.externalActionCredential)
+    const useRequesterEffectAuthorization = params.signedPluginArtifact || Boolean(args.context.externalActionCredential)
       || Boolean(args.context.externalActionExecutionAuthorization
         && (args.context.surface !== 'agent' || args.context.approvedActionReplay
           || setupDecision || args.context.artifactBinaryTransfer?.expectedHomeServerId !== undefined));
@@ -59,7 +60,7 @@ export function createCliArtifactActions(params: Readonly<{
       || useRequesterEffectAuthorization ? resolveAuthorization : undefined;
     const setupReplayChild = approvedReplayActionId === PROJECT_SETUP_SET_ACTION_ID_V1
       && isProjectSetupSetChildActionIdV1(args.actionId);
-    const readAuthorization = args.context.artifactBinaryTransfer?.scheduledMediaHandoff
+    const readAuthorization = params.signedPluginArtifact || args.context.artifactBinaryTransfer?.scheduledMediaHandoff
       || args.context.artifactBinaryTransfer?.expectedHomeServerId !== undefined ? effectAuthorization
       : args.actionId === 'artifact.get' && approvedReplayActionId
       && approvedReplayActionId !== args.actionId && !setupReplayChild ? undefined : effectAuthorization;
@@ -141,7 +142,7 @@ export function createCliArtifactActions(params: Readonly<{
           }
           const artifact = await params.store.read(input.artifactId, { signal, includeSharedAudience: false,
             projectSourceId: input.projectSourceId,
-            ...(setupDecision || 'readOnly' in args && args.readOnly ? { prepareRecipients: false } : {}),
+            ...(params.signedPluginArtifact || setupDecision || 'readOnly' in args && args.readOnly ? { prepareRecipients: false } : {}),
             ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
           return { artifact: artifact ? projectArtifactDocumentV1(artifact) : null };
         }
@@ -190,6 +191,9 @@ export function createCliArtifactActions(params: Readonly<{
           const result = await params.store.update({ artifactId: input.artifactId, header: input.header,
             expectedRevision: input.expectedRevision, ...content, savedBy, ...(signal ? { signal } : {}),
             authorityCeiling: artifactWriteAuthorityCeilingFromActionContextV1(args.context),
+            ...(params.signedPluginArtifact && readAuthorization
+              ? { authorizationHeaders: request => readAuthorization(args.context,
+                request.path.endsWith('/access/recipients') ? 'artifact.update' : 'artifact.get')(request) } : {}),
             ...(effectAuthorization ? { mutationAuthorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) });
           return result.ok ? { artifactId: input.artifactId, revision: result.revision } : result;
         }

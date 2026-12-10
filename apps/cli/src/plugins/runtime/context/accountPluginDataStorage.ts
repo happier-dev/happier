@@ -19,6 +19,9 @@ import { PluginAccountKvRowError, assertPluginAccountKvExpectedVersionV1, cloneP
 import type { PluginAccountStorageEntryV1, AccountEncryptionCurrentnessResponse, AccountScopedCryptoMaterial, NormalizedPluginAccountCollectionContractV1, PluginCollectionLogicalDecodeFailureReasonV1, PluginAccountCollectionContributionV1, PluginCollectionCandidatePreparationBindingV1, PluginCollectionContractRefV1, PluginDataCollectionsCapabilities, PluginCollectionMutationOperationV1, PluginCollectionMutationRequestMeasurementV1, PluginCollectionMutationRequestV1, PluginCollectionMutationResultV1, PluginCollectionRowV1, PluginCollectionLogicalValueV1, PluginAccountStorageRowV1 } from '@happier-dev/protocol';
 import { PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1, PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1, PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, PluginCollectionCandidatePreparationBindingV1Schema, PluginCollectionCandidatePreparationErrorV1Schema, PluginCollectionCandidatePreparationRetireRequestV1Schema, PluginCollectionCandidatePreparationRetireResultV1Schema, PluginCollectionCandidatePreparationSourcePageRequestV1Schema, PluginCollectionCandidatePreparationSourcePageResultV1Schema, PluginCollectionCandidatePreparationStageRequestV1Schema, PluginCollectionCandidatePreparationStageResultV1Schema, PluginCollectionGetRequestV1Schema, PluginCollectionGetResultV1Schema, PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PluginCollectionForgetRequestV1Schema, PluginCollectionForgetResultV1Schema, PluginCollectionMutationErrorV1Schema, PluginCollectionMutationResultV1Schema, PluginCollectionQueryRequestV1Schema, PluginCollectionQueryResultV1Schema, PluginCollectionReadErrorV1Schema, normalizePluginAccountCollectionContractV1, resolveEffectivePluginCollectionLimitsV1, resolvePluginCollectionIdentityTagV1, splitPluginCollectionCandidatePreparationStageRequestsForKnownLimitsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PLUGIN_COLLECTION_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { assertPluginCollectionContentEnvelopeForModeV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
 import { PluginCollectionSharingErrorV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
@@ -880,9 +883,15 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             const config = requestConfig(credentials, signal, automation);
             if (!tokenRoot) return config;
             if (!tokenCustody || credentials !== tokenCustody.credentials) throw requesterMaterialUnavailable();
-            // Home admits this exact plugin-data purpose for the token's root once, at admission.
-            const headers = await tokenCustody.http.createRequestHeaders({ ...request,
-                effectActionId: tokenCustody.effectActionId, signal });
+            // The Workbench child signs its own Collection reads. Home checks the
+            // original requester's grant for this exact effect under the root.
+            const source = tokenRoot.binding.contributedActionId;
+            const effectActionId = lifecycle.consumerId === DATABASE_STATEMENT_RUN_ACTION_ID_V1
+                && (source === `${ANALYTICS_VIEWS_PLUGIN_ID}/actions/${ANALYTICS_VIEW_ACTION_IDS.read}`
+                    || source === `${WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1.pluginId}/actions/${WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1.localId}`)
+                && request.method === 'POST' && request.path === PLUGIN_COLLECTION_GET_HTTP_PATH_V1
+                ? lifecycle.consumerId : tokenCustody.effectActionId;
+            const headers = await tokenCustody.http.createRequestHeaders({ ...request, effectActionId, signal });
             if (!headers) throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account Data is not admitted for this token request');
             return { ...config, headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers,
                 'Content-Type': 'application/json' } };

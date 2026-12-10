@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
 import { createCanonicalJsonSigningInput, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
     DatabaseReadRoleError, decideDatabaseAccessV1, generateDatabaseReadRoleName, resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1,
@@ -53,7 +54,7 @@ export type DatabaseConnectionV1 = ReturnType<typeof DatabaseConnectionV1Schema.
 const projectOwnerIndex = 'by-project-owner';
 
 export const databaseConnections = defineAccountCollection({
-    id: 'database-connections',
+    id: DATABASE_CONNECTION_COLLECTION_ID_V1,
     schemaVersion: 1,
     schema: DatabaseConnectionV1Schema,
     rowIdField: 'connectionId',
