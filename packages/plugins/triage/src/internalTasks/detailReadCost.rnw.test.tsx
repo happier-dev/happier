@@ -301,14 +301,14 @@ describe('F4 + F5: triage detail read cost contracts', () => {
     }
     expect(detailReads).toBe(1);
 
-    // Real sourceUpdatedAtMs advance -> 1 refresh.
+    // sourceUpdatedAtMs advance alone updates the composed observation locally without re-reading durable links.
     await act(async () => {
       updateSource({
         ...initial,
         observation: { ...initial.observation, observedAtMs: 7_000, sourceUpdatedAtMs: 600 },
       });
     });
-    await vi.waitFor(() => expect(detailReads).toBe(2));
+    expect(detailReads).toBe(1);
 
     // Real snapshot.version advance -> 1 refresh.
     await act(async () => {
@@ -322,6 +322,6 @@ describe('F4 + F5: triage detail read cost contracts', () => {
         },
       });
     });
-    await vi.waitFor(() => expect(detailReads).toBe(3));
+    await vi.waitFor(() => expect(detailReads).toBe(2));
   });
 });
