@@ -80,9 +80,14 @@ it.each([true, false])('previews Project matches with bounded body reads and saf
     const queries = requests.filter(request => request.path === '/v2/sessions/query');
     // The checkout's own id is part of its Project's scope (owner 11-08).
     if (supported) expect(queries[0]!.input).toMatchObject({ projectKeys: { include: ['payments', 'checkout'], exclude: [] } });
-    const bodyReads = requests.filter(request => request.path === '/v2/sessions/read-batch')
-        .flatMap(request => SessionReadBatchRequestV1Schema.parse(request.input).sessionIds).length;
-    expect(bodyReads).toBe(supported ? 3 : rows.length);
+    const bodyReads = requests.filter(request => request.method === 'GET'
+        && request.path.startsWith('/v2/sessions/project-session-'));
+    const snapshotBatches = requests.filter(request => request.path === '/v2/sessions/read-batch')
+        .map(request => SessionReadBatchRequestV1Schema.parse(request.input))
+        .filter(request => request.includeSnapshot);
+    // Published Project and owner facts are sufficient for this initial preview.
+    expect(bodyReads).toEqual([]);
+    expect(snapshotBatches).toEqual([]);
     expect(queries).toHaveLength(supported ? 1 : Math.ceil(rows.length / 200));
     if (!supported) expect(queries.every(request => !Object.hasOwn(request.input as object, 'projectKeys'))).toBe(true);
 

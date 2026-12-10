@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { resolveFleetMachineAvailability } from '@/sync/domains/machines/administration/fleetUnion';
 
 import { isWorkspaceScopeReachableFromState } from './workspaceReachability';
@@ -7,6 +8,7 @@ import { isWorkspaceScopeReachableFromState } from './workspaceReachability';
 describe('workspaceReachability', () => {
     it('keeps the same live machine online in Browse and workspace Search during an inventory refresh', () => {
         const machine = createMachineFixture({ id: 'refreshing-machine', active: true, activeAt: Date.now() });
+        publishMachineActivityForTest([machine]);
         const accountScope = { serverId: 'server-a', accountId: 'workspace-account' };
         const state = {
             machines: { [machine.id]: machine },
@@ -26,6 +28,7 @@ describe('workspaceReachability', () => {
 
     it('uses settled Machine inventory independently of Account readiness', () => {
         const machine = createMachineFixture({ id: 'independent-machine', active: true, activeAt: Date.now() });
+        publishMachineActivityForTest([machine]);
         const state = {
             isDataReady: false,
             machines: { [machine.id]: machine },
@@ -43,6 +46,7 @@ describe('workspaceReachability', () => {
     it('honors settled exact-machine absence instead of borrowing a stale active row', () => {
         const stale = createMachineFixture({ id: 'machine-gone', active: true, activeAt: Date.now() });
         const other = createMachineFixture({ id: 'machine-other', active: true, activeAt: Date.now() });
+        publishMachineActivityForTest([stale, other]);
         expect(isWorkspaceScopeReachableFromState({
             machines: { [stale.id]: stale },
             machineListByServerId: { 'server-a': [other] }, machineListStatusByServerId: { 'server-a': 'idle' },
@@ -51,7 +55,8 @@ describe('workspaceReachability', () => {
 
     it('requires the exact server-scoped machine to be currently online', () => {
         const activeMachine = createMachineFixture({ id: 'shared-machine', active: true, activeAt: Date.now() });
-        const offlineOtherServerMachine = createMachineFixture({ id: 'shared-machine', active: false, activeAt: 0 });
+        const offlineOtherServerMachine = createMachineFixture({ id: 'shared-machine', active: false, activeAt: 0, presenceProtocolVersion: 1 });
+        publishMachineActivityForTest([activeMachine, offlineOtherServerMachine]);
         const state = {
             machines: { shared: activeMachine },
             machineListByServerId: { 'server-b': [offlineOtherServerMachine] },

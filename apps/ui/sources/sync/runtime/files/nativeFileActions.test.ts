@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
 vi.mock('expo-localization', () => ({ getLocales: () => [{ languageCode: 'en' }] }));
 
-import { setPreferredLanguageFromSettings } from '@/text';
+import { preloadTranslations, setPreferredLanguageFromSettings } from '@/text';
 import { performAndroidFileAction } from './nativeFileActions';
 
 afterEach(() => setPreferredLanguageFromSettings(null));
@@ -14,6 +14,7 @@ it('reports unavailable native file actions in the selected language', async () 
     setPreferredLanguageFromSettings('en');
     const english = await failure();
     setPreferredLanguageFromSettings('fr');
+    await preloadTranslations();
     const french = await failure();
     expect(english).toBeInstanceOf(Error);
     expect(french).toBeInstanceOf(Error);

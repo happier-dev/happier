@@ -496,7 +496,7 @@ describe('connectHomeAtAddress', () => {
         expect(resolveActiveServerRuntimeOrigin(profiles.getActiveServerSnapshot())).toBe(enteredUrl);
         const { resolveHomeAuthenticationTarget } = await import('@/auth/flows/resolveHomeAuthenticationTarget');
         expect(resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: existing.id })).toMatchObject({
-            endpointUrl: canonicalUrl, canonicalServerUrl: canonicalUrl, serverIdentityId: homeIdentity,
+            endpointUrl: enteredUrl, canonicalServerUrl: canonicalUrl, serverIdentityId: homeIdentity,
         });
         const { resolveServerScopedTransport } = await import('@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport');
         const transport = await resolveServerScopedTransport({ profile: profiles.getServerProfileById(existing.id)!, credentials });
