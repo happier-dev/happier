@@ -62,12 +62,12 @@ async function startRestrictedMachineHome(homeId) {
                     } });
                     return sibling.id;
                 },
-                async publishPlacedSession({ sessionId, binding, envelope, metadata, agentState, placementMachineId }) {
+                async publishPlacedSession({ sessionId, binding, envelope, metadata, agentState, placementMachineId, publisherGeneration = 1n }) {
                     const { accountId, machineId, installationId } = binding;
                     await db.session.create({ data: {
                         id: sessionId, accountId, tag: sessionId,
                         encryptionMode: 'e2ee', metadataLayoutVersion: 0,
-                        metadata, metadataVersion: 7, agentState, agentStateVersion: 3, seq: 42,
+                        metadata, metadataVersion: 7, agentState, agentStateVersion: 3, seq: 42, publisherGeneration,
                         runtimeMachineTarget: {
                             accountId, sessionId, homeId, machineId: placementMachineId ?? machineId, installationId,
                         },

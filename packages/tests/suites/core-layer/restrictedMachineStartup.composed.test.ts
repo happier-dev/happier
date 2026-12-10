@@ -67,6 +67,11 @@ it('opens its own Restricted Machine during CLI startup, refuses a sibling and r
         agentState: encodeBase64(await sealSessionDataKeyBundleV0(agentState, sessionKey)),
       };
       await home.publishPlacedSession({ ...published, sessionId, envelope: sessionEnvelope });
+      const unregisteredSessionId = randomUUID();
+      await home.publishPlacedSession({ ...published, sessionId: unregisteredSessionId, envelope: null, publisherGeneration: 0n });
+      await expect(cli.attachSession(home.origin, token, unregisteredSessionId)).resolves.toEqual({
+        ok: false, reason: 'credential_scope_denied',
+      });
       const keylessSessionId = randomUUID();
       await home.publishPlacedSession({ ...published, sessionId: keylessSessionId, envelope: null });
       const foreignSessionId = randomUUID();
