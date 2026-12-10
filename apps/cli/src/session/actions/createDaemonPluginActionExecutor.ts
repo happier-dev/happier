@@ -47,6 +47,17 @@ function readActionMetadataId(actionId: string, input: unknown): unknown {
     : actionId === 'action.options.resolve' && 'actionId' in input ? input.actionId : null;
 }
 
+async function readsDaemonNotificationCatalog(actionId: string, input: unknown, nativeId: ActionId): Promise<boolean> {
+  if (actionId !== 'action.options.resolve' || typeof input !== 'object' || input === null
+    || !('fieldPath' in input) || typeof input.fieldPath !== 'string') return false;
+  const [{ getActionSpec }, { findActionInputFieldHint }] = await Promise.all([
+    import('@happier-dev/protocol/actions/actionSpecs'),
+    import('@happier-dev/protocol/actions/actionCatalog'),
+  ]);
+  const field = findActionInputFieldHint(getActionSpec(nativeId), input.fieldPath);
+  return field?.optionsSourceId === 'notifications.channels.available';
+}
+
 /** Exact target shared by local placement and the daemon descriptor read. */
 export function readPluginActionExecutionReference(actionId: string, input: unknown): PluginContributionIdentityV1 | null {
   const record = typeof input === 'object' && input !== null ? input : null;
@@ -213,10 +224,11 @@ export function createPluginActionExecutor(params: Readonly<{
     },
     execute: async (actionId, input, context) => {
       const normalizedActionId = String(actionId);
-      // Native metadata belongs to the native Action owner. Sending it through
-      // contributed placement refuses plugin callers before their real Action
-      // can run (including the Session-input schema preflight).
-      if (ActionIdSchema.safeParse(readActionMetadataId(normalizedActionId, input)).success) {
+      const native = ActionIdSchema.safeParse(readActionMetadataId(normalizedActionId, input));
+      // The daemon serves notification source reads. Preserve the native field
+      // address so the serving executor still checks the consuming Action.
+      if (native.success && (!params.requestPluginActionExecution || context?.surface === 'plugin'
+        || !await readsDaemonNotificationCatalog(normalizedActionId, input, native.data))) {
         return await params.base.execute(actionId, input, context);
       }
       if (isPluginActionExecutionDispatchId(normalizedActionId)) {

@@ -7,6 +7,24 @@ import { serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
 describe('createDaemonPluginActionExecutor', () => {
+  it('resolves a native notification field through the same daemon catalog as its direct source', async () => {
+    const channel = { value: 'happier.channel.email/alerts', label: 'Email' };
+    const native = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      notificationChannelsList: async () => ({ items: [{ value: 'builtin:expo_push', label: 'Push notifications' }] }) });
+    const daemon = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      notificationChannelsList: async () => ({ items: [channel] }) });
+    const executor = createDaemonPluginActionExecutor({ base: native,
+      // This substitute for daemon IPC runs the real public Action on the serving host.
+      requestPluginActionExecution: async request => ({ matched: true,
+        result: await daemon.execute('action.options.resolve', request.input, { surface: request.surface }) }) });
+
+    for (const input of [{ optionsSourceId: 'notifications.channels.available' },
+      { actionId: 'notifications.notify_me', fieldPath: 'channels' }]) {
+      await expect(executor.execute('action.options.resolve', input, { surface: 'cli' }))
+        .resolves.toMatchObject({ ok: true, result: { options: [channel] } });
+    }
+  });
+
   it('retains a deliberately complete catalog when merging local and daemon discovery', async () => {
     const local = createActionExecutor(createUnavailableActionTransportDeps());
     const base = serializeActionSpec(getActionSpec('action.spec.search'), { includeOutputSchema: false });
