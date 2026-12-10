@@ -1001,6 +1001,27 @@ describe('signed Account Action transport purpose', () => {
     const kvPath = (kvPluginId: string) => PLUGIN_ACCOUNT_STORAGE_HTTP_PATH.replace(':pluginId', encodeURIComponent(kvPluginId));
     const kvWrite = { expectedRevision: 'absent', content: { t: 'plain', v: { v: 1, values: { mode: { version: 1, value: 'on' } } } } };
 
+    it('admits the Triage PAT create effect only for one new task and its private index', async () => {
+      const requester = await createRequesterMachine({ actionsOnly: true, extraActionIds: ['happier.triage/actions/tasks/create-v1'] });
+      const root = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, {
+        action: { pluginId: 'happier.triage', localId: 'tasks/create-v1' }, input: { v: 1, title: 'PAT Task' },
+      });
+      const verify = requester.verifier(root);
+      const effect = 'tasks.internal.create';
+      const index = { key: 'todo.index', version: 3, value: 'opaque-index' };
+      const row = { key: 'todo.17cd122c-7d7b-4efe-a937-ad608304634f', version: -1, value: 'opaque-task' };
+      expect(await verify('GET', '/v1/kv/todo.index', undefined, effect, { key: 'todo.index' })).toBe(true);
+      expect(await verify('GET', '/v1/account/encryption/currentness', undefined, effect)).toBe(true);
+      expect(await verify('GET', `/v1/kv/${row.key}`, undefined, effect, { key: row.key })).not.toBe(true);
+      expect(await verify('GET', '/v1/kv/todo.index', undefined, effect, { key: row.key })).not.toBe(true);
+      expect(await verify('POST', '/v1/kv', { mutations: [row, index] }, effect)).toBe(true);
+      expect(await verify('POST', '/v1/kv', { mutations: [{ ...row, version: 1 }, index] }, effect)).not.toBe(true);
+      expect(await verify('POST', '/v1/kv', { mutations: [{ ...row, key: 'workspace:tabs:v1' }, index] }, effect)).not.toBe(true);
+      expect(await verify('POST', '/v1/kv', { mutations: [row, index] })).not.toBe(true);
+      const unrelated = requester.verifier(await requester.mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId)));
+      expect(await unrelated('POST', '/v1/kv', { mutations: [row, index] }, effect)).not.toBe(true);
+    });
+
     it('admits the invoked plugin’s own Data phases to a full token action.invoke root and refuses a target-restricted one', async () => {
       const full = await createRequesterMachine({ fullGrant: true });
       const { mint, verifier, homeId, machine } = await createRequesterMachine();

@@ -4703,6 +4703,31 @@ function isUsageCoachSuppressionsHttpRead(proof: ExternalActionExecutionRequestP
         && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { key }));
 }
 
+/** The Triage create Action can insert a new Task and atomically update its own Account index. */
+function isInvokedTriageTaskCreateHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean | null {
+    const { binding, effectActionId } = verified;
+    if (binding.actionId !== ACTION_INVOKE_ACTION_ID_V1 || 'authentication' in binding
+        || binding.contributedActionId !== 'happier.triage/actions/tasks/create-v1'
+        || effectActionId !== 'tasks.internal.create') return null;
+    if (verified.boundMachineSigned !== true) return false;
+    if (isTargetRestrictedTokenBinding(binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+    const grant = evaluateApiTokenGrantV1({ grant: binding.grant, actionId: binding.actionId,
+        contributedQualifiedId: binding.contributedActionId });
+    if (!grant.ok) return refuseScopedTokenGrant(proof, grant.reason);
+    if (isAccountEncryptionCurrentnessHttpRead(proof))
+        return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {});
+    if (proof.method.toUpperCase() === 'GET' && proof.path === '/v1/kv/todo.index' && proof.body === undefined)
+        return proof.routeInput === undefined || sameManagedInput(proof.routeInput, { key: 'todo.index' });
+    if (proof.method.toUpperCase() !== 'POST' || proof.path !== '/v1/kv'
+        || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, proof.body)) return false;
+    const request = KvMutationRequestSchema.safeParse(proof.body);
+    if (!request.success || request.data.mutations.length !== 2) return false;
+    const [row, index] = request.data.mutations;
+    return row!.key.startsWith('todo.') && z.uuid().safeParse(row!.key.slice('todo.'.length)).success
+        && row!.value !== null && row!.version === -1
+        && index!.key === 'todo.index' && index!.value !== null && Number.isInteger(index!.version) && index!.version >= -1;
+}
+
 async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof, snapshotBatch: SessionReadBatchRequestV1 | null): Promise<boolean | null> {
     const root = verified.binding.actionId;
@@ -4741,6 +4766,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             contributedQualifiedId: DATABASE_STATEMENT_RUN_ACTION_ID_V1 });
         return admission.ok || refuseScopedTokenGrant(proof, admission.reason);
     }
+    const invokedTaskCreate = isInvokedTriageTaskCreateHttpPurpose(verified, proof);
+    if (invokedTaskCreate !== null) return invokedTaskCreate;
     const invokedPluginData = isInvokedPluginDataHttpPurpose(verified, proof);
     if (invokedPluginData !== null) return invokedPluginData;
     const invokedPluginArtifact = isInvokedPluginArtifactHttpPurpose(verified, proof);

@@ -4,6 +4,7 @@ import { executeInternalTaskAction, executeInternalTaskReorder } from '@happier-
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
+import { readRequesterTokenAccountKvCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliTaskResourceOptions, createCliTaskResourceClient } from '@/api/client/taskResourceTransport';
 import { createTaskResourceSessionLinkPortV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 export function createCliTasksActionDeps(
@@ -18,20 +19,34 @@ export function createCliTasksActionDeps(
 ): Pick<ActionExecutorDeps, 'internalTaskAction' | 'listReorder' | 'todoSessionLink'> {
   return {
     internalTaskAction: async ({ actionId, input, context, claimant, linkedEvidence, signal }) => {
-      if (!params.credentials || !homeAccountId) return { status: 'unavailable' };
+      const authorization = context?.externalActionExecutionAuthorization;
+      const tokenCreate = actionId === 'tasks.internal.create' && authorization && 'credentialId' in authorization.binding
+        ? authorization : undefined;
+      const credentials = tokenCreate ? readRequesterTokenAccountKvCredentials(tokenCreate) : params.credentials;
+      const accountId = tokenCreate ? tokenCreate.binding.accountId : homeAccountId;
+      const requesterHttp = tokenCreate?.requesterHttpProjection;
+      if (!credentials || !accountId || tokenCreate && (!requesterHttp || requesterHttp.accountId !== accountId
+        || requesterHttp.serverIdentityId !== actionHomeId
+        || requesterHttp.serverHttpBaseUrl.replace(/\/+$/, '') !== todoHomeBaseUrl.replace(/\/+$/, ''))) {
+        return { status: 'unavailable' };
+      }
+      const shouldContinue = () => !signal?.aborted
+        && (params.serverId !== undefined || configuration.activeServerId === todoHomeServerId);
       const requireCurrent = () => {
-        if (signal?.aborted || (params.serverId === undefined && configuration.activeServerId !== todoHomeServerId)) {
-          throw Object.assign(new Error('task_scope_mismatch'), { code: 'task_scope_mismatch' });
-        }
+        if (!shouldContinue()) throw Object.assign(new Error('task_scope_mismatch'), { code: 'task_scope_mismatch' });
       };
-      const { createCliAccountKvJsonCollectionTransport } = await import("@/api/client/accountKvJsonTransport");
-      return executeInternalTaskAction({ actionId, input, scope: { serverId: actionHomeId, accountId: homeAccountId }, requireCurrent, createId: randomUUID,
+      const { createCliAccountKvJsonCollectionTransport } = await import('@/api/client/accountKvJsonTransport');
+      return executeInternalTaskAction({ actionId, input, scope: { serverId: actionHomeId, accountId }, requireCurrent, createId: randomUUID,
         claimant, linkedEvidence,
-        resources: createCliTaskResourceOptions({ credentials: params.credentials, accountId: homeAccountId, serverBaseUrl: todoHomeBaseUrl,
-          requireCurrent, signal, resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, actionId, request) }),
-        port: createCliAccountKvJsonCollectionTransport({ credentials: params.credentials, serverBaseUrl: todoHomeBaseUrl, signal,
-          shouldContinue: () => !signal?.aborted && (params.serverId !== undefined || configuration.activeServerId === todoHomeServerId),
-          resolveAuthorizationHeaders: request => { requireCurrent(); return resolveServerRequestHeaders(context, actionId, request); },
+        ...(!tokenCreate ? { resources: createCliTaskResourceOptions({ credentials, accountId, serverBaseUrl: todoHomeBaseUrl,
+          requireCurrent, signal, resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, actionId, request) }) } : {}),
+        port: createCliAccountKvJsonCollectionTransport({ credentials, serverBaseUrl: todoHomeBaseUrl, signal, shouldContinue,
+          resolveAuthorizationHeaders: async request => {
+            requireCurrent();
+            if (!requesterHttp) return resolveServerRequestHeaders(context, actionId, request);
+            if (!await requesterHttp.isCurrent()) return null;
+            return requesterHttp.createRequestHeaders({ ...request, effectActionId: actionId, ...(signal ? { signal } : {}) });
+          },
         }),
       });
     },

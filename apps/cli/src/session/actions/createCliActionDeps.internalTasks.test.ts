@@ -1,5 +1,6 @@
 import axios from 'axios';
 import fastify from 'fastify';
+import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 import { createActionExecutor } from '@happier-dev/protocol';
@@ -18,6 +19,12 @@ import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { createHostApprovalOriginCurrentness } from './approvals/hostOriginCurrentness';
+import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
+import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 
 const scope = { serverId: 'task-home', accountId: 'task-account' };
 const token = `header.${Buffer.from(JSON.stringify({ sub: scope.accountId })).toString('base64url')}.signature`;
@@ -301,6 +308,85 @@ it.each(['cli', 'agent'] as const)('persists personal reorder through the public
     expect(await create().execute('tasks.internal.list', {}, context))
       .toMatchObject({ ok: true, result: { status: 'ok', undoneOrder: ['second', 'first'] } });
   } finally { restore(); await app.close(); }
+});
+
+it('creates a Task in the admitted PAT Account without using the daemon Account', async () => {
+  const accountId = 'tasks-requester';
+  const serverIdentityId = 'srv_tasks-home';
+  const endpoint = 'https://task-home.test';
+  const machineKey = new Uint8Array(32).fill(29);
+  const contentPublicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey);
+  const wrappingSecret = new Uint8Array(32).fill(7);
+  const tokenId = '33333333-3333-4333-8333-333333333333';
+  const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+    createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'dataKey', machineKey }, dataKeyPublicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey
+    }).contentPublicKeyFingerprint,
+  );
+  const target = { kind: 'machine', machineId: 'target-machine' } as const;
+  const authorization: ExternalActionExecutionAuthorizationV1 = {
+    v: 1, token: 'task-root-proof',
+    binding: {
+      accountId, principalId: accountId, credentialId: tokenId,
+      grant: API_TOKEN_FULL_GRANT_V1, accountEncryptionMode: 'e2ee', serverIdentityId,
+      machineId: target.machineId, custodianAccountId: scope.accountId, installationId: 'task-installation',
+      actionId: 'action.invoke', contributedActionId: 'happier.triage/actions/tasks/create-v1',
+      requestId: 'task-request', requestEnvelopeDigest: 'd'.repeat(43), target,
+    },
+    requesterHttpProjection: {
+      accountId, serverId: scope.serverId, serverIdentityId, serverHttpBaseUrl: endpoint, accountEncryptionMode: 'e2ee',
+      isCurrent: async () => true,
+      createRequestHeaders: async () => ({ 'x-test-action-proof': 'task-root-proof' }),
+    },
+  };
+  const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context: { serverIdentityId, accountId, tokenId, contentPublicKey },
+    wrappingSecret, contentPrivateKey: machineKey, randomBytes: length => new Uint8Array(length).fill(1) });
+  vi.spyOn(axios, 'request').mockImplementation(async request => {
+    expect(new URL(request.url!).pathname).toBe('/v1/auth/api-tokens/encryption-access');
+    return { status: 200, data: { v: 1, accountId, tokenId, encryptionAccess } };
+  });
+  const retire = retainApiTokenDeploymentContentAccess(authorization, { contentPublicKey,
+    wrappingSecret: encodeBase64(wrappingSecret, 'base64url') });
+  const projection = await prepareApiTokenDeploymentAccountProjection(authorization);
+  const mutations: Array<{ key: string; version: number; value: string }> = [];
+  const observed: string[] = [];
+  const checkRequest = (url: string, headers: unknown) => {
+    const { origin, pathname } = new URL(url);
+    expect(origin).toBe(endpoint);
+    expect(headers).toMatchObject({ 'x-test-action-proof': 'task-root-proof' });
+    expect(headers).not.toHaveProperty('Authorization');
+    observed.push(pathname);
+    return pathname;
+  };
+  vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    const path = checkRequest(url, config?.headers);
+    if (path === '/v1/account/encryption/currentness') {
+      return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', contentKeyFingerprint }) };
+    }
+    expect(path).toBe('/v1/kv/todo.index');
+    return { status: 404 };
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+    expect(checkRequest(url, config?.headers)).toBe('/v1/kv');
+    mutations.push(...(body as { mutations: typeof mutations }).mutations);
+    return { status: 200, data: { success: true, results: mutations.map(({ key }) => ({ key, version: 0 })) } };
+  });
+  try {
+    expect(projection).not.toBeNull();
+    const host = createCliActionDeps({ token, credentials: { token, encryption: null },
+      sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: scope.serverId, serverIdentityId, serverHttpBaseUrl: endpoint });
+    const result = await host.internalTaskAction!({ actionId: 'tasks.internal.create', input: { fields: { title: 'PAT Task' } },
+      context: { surface: 'plugin', authority: 'account_automation', runtimeAccountId: accountId,
+        externalActionExecutionAuthorization: authorization, externalActionTarget: target } });
+    expect(result, JSON.stringify(result)).toMatchObject({ status: 'applied', scope: { serverId: serverIdentityId, accountId }, todo: { title: 'PAT Task' } });
+    expect(observed).toContain('/v1/kv/todo.index');
+    expect(mutations).toHaveLength(2);
+    const task = mutations.find(mutation => mutation.key !== 'todo.index');
+    expect(task?.key).toMatch(/^todo\./);
+    expect(decryptResult(machineKey, 'dataKey', decodeBase64(task!.value))).toMatchObject({
+      status: 'authenticated', value: { title: 'PAT Task' },
+    });
+  } finally { projection?.dispose(); retire(); }
 });
 
 it('executes public task Actions against released Account rows, rebasing atomic index changes and refusing ambiguous create replay', async () => {

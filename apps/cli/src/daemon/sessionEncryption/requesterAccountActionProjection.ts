@@ -78,6 +78,7 @@ export type RequesterAccountActionCustody = Readonly<{
 }>;
 
 const requesterDeploymentArtifacts = Symbol('requesterDeploymentArtifacts');
+const requesterTokenStorage = Symbol('admittedRequesterTokenStorage');
 const requesterAccountMaterial = Symbol('requesterAccountMaterial');
 const requesterTelemetryArtifact = Symbol('requesterTelemetryArtifact');
 type TelemetryArtifactAuthorization = ExternalActionExecutionAuthorizationV1 & {
@@ -142,6 +143,7 @@ export function readOwnAccountTelemetryArtifact(input: Readonly<{
 type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
   [requesterDeploymentArtifacts]?: ReturnType<typeof createAccountArtifactStore>;
   [requesterAccountMaterial]?: AccountScopedCryptoMaterialSnapshotV1;
+  [requesterTokenStorage]?: StoredCredentials;
 };
 
 /** Exact token content custody uses the incumbent signed HTTP and Artifact codecs.
@@ -247,6 +249,10 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material,
           dataKeyPublicKey: encryption.publicKey }) : undefined;
     Object.defineProperty(projection, requesterAccountMaterial, { get: () => live ? snapshot : undefined, enumerable: false });
+    // The execution token keys the storage identity read. The KV transport must
+    // authorize every request with the bound signature instead of a bearer.
+    const storage = { token: authorization.token, encryption } satisfies StoredCredentials;
+    Object.defineProperty(projection, requesterTokenStorage, { get: () => live ? storage : undefined, enumerable: false });
     Object.defineProperty(projection, requesterDeploymentArtifacts, { get: () => live ? artifacts : undefined, enumerable: false });
     Object.defineProperty(authorization, 'requesterAccountProjection', { value: Object.freeze(projection), enumerable: false });
     const retainedKey = key;
@@ -257,6 +263,10 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     if (parseActionExecuteFailure(error)) throw error;
     return null;
   } finally { key?.fill(0); }
+}
+
+export function readRequesterTokenAccountKvCredentials(authorization: ExternalActionExecutionAuthorizationV1): StoredCredentials | undefined {
+  return (authorization.requesterAccountProjection as TokenProjection | undefined)?.[requesterTokenStorage];
 }
 
 /** Only an admitted requester projection publishes its captured Account store. */

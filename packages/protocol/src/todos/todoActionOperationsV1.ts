@@ -354,11 +354,12 @@ export async function executeInternalTaskAction(args: Readonly<{
     const created = createFields ? createTodoItemV1({ ...createFields, id: taskId }, Date.now()) : null;
     args.requireCurrent();
     const [row, indexRow] = await Promise.all([
-      args.port.read(key),
+      // A new identifier uses the same absent-row CAS as plan adoption.
+      // Create authority does not include reading an existing Task.
+      created ? Promise.resolve({ value: null, version: -1 }) : args.port.read(key),
       created || transition ? args.port.read('todo.index') : Promise.resolve(null),
     ]);
     args.requireCurrent();
-    if (created && row.value !== null) return { status: 'refused', reason: 'task_already_exists' };
     if (!created && row.value === null) return { status: 'refused', reason: 'task_deleted' };
     if (expectedVersion !== undefined && expectedVersion !== row.version) {
       return replayFromRow(row) ?? { status: 'refused', reason: 'task_version_conflict' };
@@ -391,6 +392,7 @@ export async function executeInternalTaskAction(args: Readonly<{
     const result = await args.port.mutate(mutations);
     writing = false;
     if (!result.success) {
+      if (created && result.errors.some(row => row.key === key)) return { status: 'refused', reason: 'task_already_exists' };
       const conflict = expectedVersion === undefined ? undefined : result.errors.find(row => row.key === key);
       return conflict ? replayFromRow(conflict) ?? { status: 'refused', reason: 'task_version_conflict' }
         : { status: 'refused', reason: 'task_conflict' };

@@ -71,7 +71,11 @@ describe('Internal Task Action revisions', () => {
       },
     };
     const base = { scope: { serverId: 'home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'task' };
-    await expect(executeInternalTaskAction({ ...base, actionId: 'tasks.internal.create',
+    const createOnlyPort = { ...port, read: async (key: string) => {
+      if (key !== 'todo.index') throw new Error('Task create has no permission to read an existing task');
+      return port.read(key);
+    } };
+    await expect(executeInternalTaskAction({ ...base, port: createOnlyPort, actionId: 'tasks.internal.create',
       input: { fields: { title: 'Queue item' } },
     })).resolves.toMatchObject({ status: 'applied', todo: { version: 0 } });
     expect(value).not.toHaveProperty('labelChange');
