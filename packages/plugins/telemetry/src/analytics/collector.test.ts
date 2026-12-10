@@ -298,16 +298,17 @@ it('commits OTLP traces while a product event burst is held and when analytics s
     } finally { vi.unstubAllEnvs(); }
 });
 
-it('refuses browser ingestion after unassignment and retains previously stored events', async () => {
-    await withCollector(async ({ endpoint, analytics, unassign }) => {
+it('clears withdrawn analytics partitions while preserving the assigned neighbor', async () => {
+    await withCollector(async ({ endpoint, analytics, store, unassign }) => {
+        await store.ingest('environment:other', [{ id: 'neighbor', name: 'buy', at: 1 }]);
         const post = () => fetch(`${endpoint}/v1/analytics/events?key=${key}`, {
             method: 'POST', headers: { origin, 'content-type': 'text/plain' },
-            body: JSON.stringify({ events: [{ id: 'keep', name: 'buy' }] }),
+            body: JSON.stringify({ events: [{ id: 'withdraw', name: 'buy' }] }),
         });
         expect((await post()).status).toBe(200);
         await unassign();
         expect.soft((await post()).status).toBe(403);
-        expect(await analytics.db.query('SELECT id FROM analyticsEvents ORDER BY id')).toEqual([{ id: 'keep' }, { id: 'old' }]);
+        expect(await analytics.db.query('SELECT id FROM analyticsEvents ORDER BY id')).toEqual([{ id: 'neighbor' }]);
     });
 });
 

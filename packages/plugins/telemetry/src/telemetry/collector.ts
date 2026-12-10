@@ -14,6 +14,7 @@ export interface TelemetryCollectorOptions {
     acquireRuntime?: (assignments: readonly TelemetryAssignment[]) => Promise<CollectorRuntimeLease | undefined>;
     onRetainedStoreReconciled?: (runtime: CaptureRuntime) => Promise<void>;
     analytics?: import('../analytics/types.js').AnalyticsStore;
+    onAnalyticsReconciliationFailure?: (error: unknown) => void;
     readAssignments: () => Promise<readonly TelemetryAssignment[]>;
     /** The existing Machine-change transport invokes this once per addressed change. */
     subscribeAssignmentsChanged: (refresh: () => Promise<void>) => () => void;
@@ -39,6 +40,9 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
     // Reconcile offline removal from the same store, without a second persisted
     // assignment record. Local capture partitions are never selected for deletion.
     const knownPartitions = new Set<string>();
+    const knownAnalyticsPartitions = new Set<string>();
+    let activeAnalyticsWrite: { partition: string; done: Promise<unknown> } | undefined;
+    let analyticsInventoryRead = false;
     let lease: CollectorRuntimeLease | undefined;
     let cold = true;
     if (options.runtime) {
@@ -101,8 +105,8 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
         }
         cold = false;
         const runtime = lease?.runtime ?? options.runtime;
-        if (!runtime || stopped) return;
-        if (assigned.size > 0 && !receiver) {
+        if (stopped) return;
+        if (runtime && assigned.size > 0 && !receiver) {
             receiver = await runtime.acquireReceiver({
                 port: options.port,
                 host: options.host,
@@ -113,9 +117,14 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
                 analytics: analytics && {
                     admit: (request, key) => admission.admitAnalytics(request, key, refreshOnMiss),
                     allowsOrigin: admission.allowsOrigin,
-                    ingest: (partition, events) => runtime.ingest.writeAnalytics(
-                        partition, events.length, () => analytics.ingest(partition, events),
-                    ),
+                    async ingest(partition, events) {
+                        knownAnalyticsPartitions.add(partition);
+                        const done = runtime.ingest.writeAnalytics(partition, events.length, () => analytics.ingest(partition, events));
+                        // The Analytics receiver serializes authenticated payloads; at most one write is admitted.
+                        activeAnalyticsWrite = { partition, done };
+                        try { return await done; }
+                        finally { activeAnalyticsWrite = undefined; }
+                    },
                 },
                 writerAvailable: () => !stopped && options.signal?.aborted !== true,
                 onExceptionsCommitted: (context, fingerprints) => options.onExceptionsCommitted?.({ partition: context.partition,
@@ -128,13 +137,31 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
             await receiver.release();
             receiver = null;
         }
+        if (analytics && !analyticsInventoryRead) {
+            try {
+                for (const partition of await analytics.listPartitions(TELEMETRY_PARTITION_PREFIX)) knownAnalyticsPartitions.add(partition);
+                analyticsInventoryRead = true;
+            } catch (error) {
+                options.onAnalyticsReconciliationFailure?.(error);
+            }
+        }
         for (const partition of assigned) knownPartitions.add(partition);
-        const stalePartitions = [...knownPartitions].filter(partition => !assigned.has(partition));
+        const stalePartitions = [...new Set([...knownPartitions, ...knownAnalyticsPartitions])]
+            .filter(partition => !assigned.has(partition));
         await Promise.all(stalePartitions.map(async partition => {
-            await runtime.clear(partition);
+            if (activeAnalyticsWrite?.partition === partition) await activeAnalyticsWrite.done.catch(() => {});
+            if (knownPartitions.has(partition)) await runtime?.clear(partition);
             knownPartitions.delete(partition);
+            if (knownAnalyticsPartitions.has(partition)) {
+                try {
+                    await analytics?.clear(partition);
+                    knownAnalyticsPartitions.delete(partition);
+                } catch (error) {
+                    options.onAnalyticsReconciliationFailure?.(error);
+                }
+            }
         }));
-        if (assigned.size === 0 && lease) {
+        if (assigned.size === 0 && lease && runtime) {
             if (recoveringRetainedStore) await options.onRetainedStoreReconciled?.(runtime);
             const idleLease = lease;
             lease = undefined;

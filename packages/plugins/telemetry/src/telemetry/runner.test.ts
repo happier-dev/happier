@@ -64,6 +64,38 @@ it('projects worktree findings in one summary read across healthy traces with no
 });
 
 describe('registered production collector runner', () => {
+    it('clears a cold Analytics-only partition without opening capture', async () => {
+        const fixture = createCaptureSqliteFixture();
+        const owner = createCaptureBackgroundOwner();
+        const lifetime = new AbortController();
+        const subscription = Promise.withResolvers<() => Promise<void>>();
+        const opens: string[] = [];
+        for (const migration of owner.analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+        const daemon: DaemonDatabaseService = {
+            async databaseExists(name) { return name === 'analytics'; },
+            async database(name) { opens.push(name); return fixture.db; },
+        };
+        const context = { signal: lifetime.signal, services: { storage: { daemon } } };
+        await owner.analyticsStore(context).ingest('environment:retired', [{ id: 'stale', name: 'buy', at: 1 }]);
+        opens.length = 0;
+        const running = runTelemetryCollector({ ...context, services: { ...context.services,
+            deploymentTelemetry: {
+                async readAssignments() { return []; },
+                subscribeAssignmentsChanged(refresh) { subscription.resolve(refresh); return () => {}; },
+                exposeEndpoint() { throw new Error('an idle collector cannot expose a receiver'); },
+            },
+        } }, owner);
+        try {
+            await (await Promise.race([subscription.promise, running.then(() => { throw new Error('collector stopped'); })]))();
+            expect(await fixture.db.query('SELECT id FROM analyticsEvents')).toEqual([]);
+            expect(opens).toEqual(['analytics']);
+        } finally {
+            lifetime.abort();
+            try { await running; }
+            finally { fixture.close(); }
+        }
+    });
+
     it('does not open a missing store at boot or when an uncaptured worktree is removed', async () => {
         const fixture = createCaptureSqliteFixture();
         const lifetime = new AbortController();

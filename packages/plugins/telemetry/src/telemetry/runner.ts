@@ -117,6 +117,11 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
                     .catch(error => reportFindingsFailure(error, context.signal));
             },
             analytics: owner.analyticsStore(context),
+            onAnalyticsReconciliationFailure(error) {
+                context.services.logger?.warn('Analytics withdrawal cleanup is unavailable', {
+                    code: readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed',
+                });
+            },
             readAssignments: () => context.services.deploymentTelemetry.readAssignments({ signal: context.signal }),
             subscribeAssignmentsChanged: refresh => context.services.deploymentTelemetry.subscribeAssignmentsChanged(refresh),
             onAssignmentsReconciled(assignments) {

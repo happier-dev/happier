@@ -44,6 +44,7 @@ export interface AnalyticsStore {
     listCatalog(input: AnalyticsWindow & Page & { kind: 'names' }): Promise<Result<'names'>>;
     listCatalog(input: AnalyticsWindow & Page & { kind: 'properties'; event?: string }): Promise<Result<'properties'>>;
     lastSampleAt(partition: string): Promise<number | null>;
+    listPartitions(prefix: string): Promise<readonly string[]>;
     clear(partition: string): Promise<void>;
     close(): Promise<void>;
 }

@@ -306,6 +306,18 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             }
         },
         async deleteActor(partition, actorId) { return { deleted: await remove(partition, actorId) }; },
+        async listPartitions(prefix) {
+            const partitions: string[] = [];
+            let after = '';
+            for (;;) {
+                const page = await database.query<{ partition: string }>(
+                    'SELECT DISTINCT partition FROM analyticsEvents WHERE partition > ? AND partition GLOB ? ORDER BY partition LIMIT ?',
+                    [after, `${prefix}*`, limits.maximumResultRows]);
+                for (const { partition } of page) partitions.push(partition);
+                if (page.length < limits.maximumResultRows) return partitions;
+                after = page[page.length - 1]!.partition;
+            }
+        },
         async clear(partition) { await remove(partition); },
         // The lifetime of the invocation-bound database is owned by the daemon.
         async close() {},

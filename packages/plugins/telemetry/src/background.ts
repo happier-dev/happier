@@ -97,7 +97,14 @@ export function createCaptureBackgroundOwner() {
    execute: async (...args) => (await active()).execute(...args),
    transaction: async (...args) => (await active()).transaction(...args),
   };
-  return createSqliteAnalyticsStore(database, publishAnalytics);
+  const store = createSqliteAnalyticsStore(database, publishAnalytics);
+  return {
+   ...store,
+   async listPartitions(prefix: string) {
+    if (!opened && await context.services.storage.daemon.databaseExists?.('analytics', { signal: context.signal }) !== true) return [];
+    return store.listPartitions(prefix);
+   },
+  };
  }
  async function acquireRuntime(context: CaptureRuntimeContext): Promise<CaptureRuntimeLease> {
   const binding: Binding = { daemon: context.services.storage.daemon, signal: context.signal, logger: context.services.logger };

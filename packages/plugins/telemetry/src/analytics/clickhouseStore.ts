@@ -484,6 +484,11 @@ export function createClickHouseAnalyticsStore(options: {
                 return { deleted };
             });
         },
+        async listPartitions(prefix) {
+            const rows = await query<{ partition: string }>(
+                'SELECT DISTINCT partition FROM analytics_events WHERE startsWith(partition, {prefix:String})', { prefix });
+            return rows.map(({ partition }) => partition);
+        },
         async clear(partition) {
             return serializeClear(async () => {
                 if (await lastSampleAt(partition) === null) return;
