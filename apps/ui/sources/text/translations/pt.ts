@@ -8819,6 +8819,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     temporaryComputerNotReady: "Este computador temporário não está pronto. Revise a configuração e tente novamente.",
 
     actionDefault: newSessionActionDefaultTranslations['pt'],
+    cloudAutomationUnavailable: "As automações não estão disponíveis na nuvem do agente. Escolhe uma máquina para continuar.",
     // Used by new-session screen and launch flows
     title: "Iniciar nova sessão",
     wizardSection: {

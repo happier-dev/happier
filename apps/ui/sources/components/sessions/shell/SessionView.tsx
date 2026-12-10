@@ -729,7 +729,8 @@ type SessionTranscriptLoadIssueNoticeProps = Readonly<{
 
 const SessionTranscriptLoadIssueNotice = React.memo(function SessionTranscriptLoadIssueNotice(props: SessionTranscriptLoadIssueNoticeProps) {
     // Only an issue mounts the transcript render-state read: the seat stays still on ordinary sequence updates.
-    const hasTranscriptLoadIssue = useStorage((state) => state.sessionTranscriptLoadIssues[props.sessionId] != null);
+    const hasTranscriptLoadIssue = useStorage((state) => state.sessionTranscriptLoadIssues[props.sessionId] != null
+        || state.getSessionCloudTranscriptIssue(props.sessionId) != null);
     return hasTranscriptLoadIssue ? <SessionTranscriptLoadIssueBody {...props} /> : null;
 });
 
@@ -782,7 +783,7 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
     agentId,
     retainedTranscriptVisible = false,
 }: Readonly<{ sessionId: string; serverId: string | null; machineId: string | null; agentId: string | null; retainedTranscriptVisible?: boolean }>) {
-    const issue = useStorage((state) => state.sessionTranscriptLoadIssues[sessionId] ?? null);
+    const issue = useStorage((state) => state.sessionTranscriptLoadIssues[sessionId] ?? state.getSessionCloudTranscriptIssue(sessionId));
     // The same catalog identity the header mark reads names the Agent in a format failure.
     const agentName = useAgentCatalogIdentities({ agentIds: agentId ? [agentId] : [], machineId, serverId })[0]?.entry.title ?? null;
     const [retrying, setRetrying] = React.useState(false);
@@ -819,14 +820,15 @@ const ExternalTranscriptLoadIssueBanner = React.memo(function ExternalTranscript
     }, [retryable, sessionId]);
 
     if (!issue || !presented) return null;
+    const actionLabel = retryable ? t('status' in issue ? 'common.refresh' : 'common.retry') : undefined;
 
     const banner = (
                 <WarningActionBanner
                     testID="session.externalTranscript.loadIssue"
                     title={presented?.title}
                     body={presented?.body}
-                    actionLabel={retryable ? t('common.retry') : undefined}
-                    actionAccessibilityLabel={retryable ? t('common.retry') : undefined}
+                    actionLabel={actionLabel}
+                    actionAccessibilityLabel={actionLabel}
                     actionTestID={retryable ? 'session.externalTranscript.loadIssue.retry' : undefined}
                     onActionPress={retryable ? handleRetry : undefined}
                     actionBusy={retrying}

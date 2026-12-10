@@ -1,8 +1,11 @@
 import type { StoreGet, StoreSet } from './_shared';
 import type { SessionMessagesTailBoundary } from '@/sync/runtime/sessionMessagesTailDiscontinuity';
 import type { ExternalSessionsRpcErrorCode } from '@happier-dev/protocol/sessions/external/rpcErrorCodes';
+import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 
 import type { ExternalSessionTranscriptUnavailableReason } from '@/sync/runtime/external/externalSessionTranscriptAuthority';
+
+export type SessionCloudTranscriptIssue = Exclude<SessionCloudTranscriptObservationResultV1, { status: 'observed' }>;
 
 export type SessionTranscriptLoadIssue =
     | Readonly<{
@@ -59,6 +62,8 @@ export type TranscriptLoadingDomain = {
     sessionTailContiguousBoundary: Record<string, SessionMessagesTailBoundary>;
     /** Last non-authoritative initial transcript outcome, absent after authoritative success. */
     sessionTranscriptLoadIssues: Record<string, SessionTranscriptLoadIssue>;
+    /** A successful Home page read does not settle a vendor refresh. */
+    sessionCloudTranscriptIssues: Record<string, SessionCloudTranscriptIssue>;
     /** True while at least one newer catch-up flow is running for the session. */
     isSessionCatchingUpNewer: (sessionId: string) => boolean;
     /** Mark a newer catch-up flow as started for the session (ref-counted). */
@@ -75,6 +80,8 @@ export type TranscriptLoadingDomain = {
     getSessionTranscriptLoadIssue: (sessionId: string) => SessionTranscriptLoadIssue | null;
     /** Replace or clear the last non-authoritative initial transcript outcome. */
     setSessionTranscriptLoadIssue: (sessionId: string, issue: SessionTranscriptLoadIssue | null) => void;
+    getSessionCloudTranscriptIssue: (sessionId: string) => SessionCloudTranscriptIssue | null;
+    setSessionCloudTranscriptIssue: (sessionId: string, issue: SessionCloudTranscriptIssue | null) => void;
 };
 
 export function createTranscriptLoadingDomain<S extends TranscriptLoadingDomain>({
@@ -88,6 +95,18 @@ export function createTranscriptLoadingDomain<S extends TranscriptLoadingDomain>
         sessionCatchUpNewerInFlight: {},
         sessionTailContiguousBoundary: {},
         sessionTranscriptLoadIssues: {},
+        sessionCloudTranscriptIssues: {},
+        getSessionCloudTranscriptIssue: sessionId => get().sessionCloudTranscriptIssues[sessionId] ?? null,
+        setSessionCloudTranscriptIssue: (sessionId, issue) => {
+            set(state => {
+                const current = state.sessionCloudTranscriptIssues[sessionId];
+                if (!sessionId || (issue ? current?.status === issue.status && current.code === issue.code : !current)) return state;
+                const next = { ...state.sessionCloudTranscriptIssues };
+                if (issue) next[sessionId] = issue;
+                else delete next[sessionId];
+                return { ...state, sessionCloudTranscriptIssues: next };
+            });
+        },
         isSessionCatchingUpNewer: (sessionId) => {
             if (!sessionId) return false;
             return (get().sessionCatchUpNewerInFlight[sessionId] ?? 0) > 0;

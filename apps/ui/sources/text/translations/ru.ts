@@ -8461,6 +8461,7 @@ export const ru: TranslationStructure = {
     temporaryComputerNotReady: "Временный компьютер не готов. Проверьте настройки и повторите попытку.",
 
     actionDefault: newSessionActionDefaultTranslations['ru'],
+    cloudAutomationUnavailable: "Автоматизации недоступны в облаке агента. Выберите машину, чтобы продолжить.",
     // Used by new-session screen and launch flows
     title: "Начать новую сессию",
     wizardSection: {

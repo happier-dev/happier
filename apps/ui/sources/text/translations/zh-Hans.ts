@@ -8426,6 +8426,7 @@ export const zhHans: TranslationStructure = {
     temporaryComputerNotReady: "此临时计算机尚未就绪。请检查设置后重试。",
 
     actionDefault: newSessionActionDefaultTranslations['zh-Hans'],
+    cloudAutomationUnavailable: "代理云端不支持自动化。请选择一台机器继续编辑。",
     // Used by new-session screen and launch flows
     title: "启动新会话",
     wizardSection: {

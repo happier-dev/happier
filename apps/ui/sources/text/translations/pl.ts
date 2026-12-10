@@ -8564,6 +8564,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     temporaryComputerNotReady: "Ten komputer tymczasowy nie jest gotowy. Sprawdź konfigurację i spróbuj ponownie.",
 
     actionDefault: newSessionActionDefaultTranslations['pl'],
+    cloudAutomationUnavailable: "Automatyzacje są niedostępne w chmurze agenta. Wybierz maszynę, aby kontynuować.",
     // Used by new-session screen and launch flows
     title: "Rozpocznij nową sesję",
     wizardSection: {

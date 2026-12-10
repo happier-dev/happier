@@ -8711,6 +8711,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     temporaryComputerNotReady: "Este ordenador temporal no está listo. Revisa su configuración e inténtalo de nuevo.",
 
     actionDefault: newSessionActionDefaultTranslations['es'],
+    cloudAutomationUnavailable: "Las automatizaciones no están disponibles en la nube del agente. Elige una máquina para continuar.",
     // Used by new-session screen and launch flows
     title: "Iniciar nueva sesión",
     wizardSection: {

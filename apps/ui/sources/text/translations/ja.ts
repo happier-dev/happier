@@ -9023,6 +9023,7 @@ localTailscale: {
     temporaryComputerNotReady: "この一時コンピューターはまだ準備できていません。設定を確認して再試行してください。",
 
     actionDefault: newSessionActionDefaultTranslations['ja'],
+    cloudAutomationUnavailable: "エージェントのクラウドでは自動化を利用できません。続けるにはマシンを選択してください。",
     // Used by new-session screen and launch flows
     title: "新しいセッションを開始",
     wizardSection: {

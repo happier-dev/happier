@@ -3920,6 +3920,7 @@ class Sync {
         for (const sessionId of Object.keys(storage.getState().sessionTranscriptLoadIssues)) {
             storage.getState().setSessionTranscriptLoadIssue(sessionId, null);
         }
+        storage.setState({ sessionCloudTranscriptIssues: {} });
         this.sessionMessagesWindowStateBySessionId.clear();
         clearTargetWindowRequestEpochs();
         this.sessionViewport.clear();
@@ -4270,13 +4271,15 @@ class Sync {
         private observeCloudSessionTranscript = async (
             sessionId: string,
             demand: AbortSignal,
-        ): Promise<SessionCloudTranscriptObservationResultV1 | undefined> => {
+        ): Promise<void> => {
             if (this.embedSessionScope || demand.aborted) return;
             const session = storage.getState().sessions[sessionId];
             const address = normalizeSessionAddress(session?.serverId, sessionId);
             if (!session || !address) return;
             if (!sessionUsesCloudRuntime(readSessionOwnerMetadataView(session))) return;
+            const isCurrent = this.createServerScopeGuard();
             const unavailable = { status: 'unavailable', code: 'target_unavailable' } as const;
+            let observation: SessionCloudTranscriptObservationResultV1;
             try {
                 const result = await this.withSessionRequestLifetime(demand, signal =>
                     sessionRpcWithPreferredSessionScope<SessionCloudTranscriptObservationResultV1, Record<string, never>>({
@@ -4284,11 +4287,15 @@ class Sync {
                         method: SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1,
                         payload: {}, signal,
                     }));
-                return result?.status === 'observed' || result?.status === 'unsupported' || result?.status === 'unavailable'
+                observation = result?.status === 'observed' || result?.status === 'unsupported' || result?.status === 'unavailable'
                     ? result : unavailable;
-            } catch {
-                return unavailable;
+            } catch (error) {
+                if (error instanceof StaleServerGenerationError) return;
+                const code = readRpcErrorCode(error);
+                observation = code ? { status: 'unavailable', code } : unavailable;
             }
+            if (demand.aborted || !isCurrent()) return;
+            storage.getState().setSessionCloudTranscriptIssue(sessionId, observation.status === 'observed' ? null : observation);
         };
 
         refreshSessionMessages = async (
@@ -4306,9 +4313,8 @@ class Sync {
             const normalized = String(sessionId ?? '').trim();
             if (!normalized) return;
             if (options?.cloudObservationDemand) {
-                fireAndForget(this.observeCloudSessionTranscript(normalized, options.cloudObservationDemand), {
-                    tag: 'Sync.refreshSessionMessages.cloudTranscript',
-                });
+                await this.observeCloudSessionTranscript(normalized, options.cloudObservationDemand);
+                if (options.cloudObservationDemand.aborted) return;
             }
             if (options?.authority) {
                 const authority = options.authority;
@@ -14635,6 +14641,7 @@ class Sync {
               this.externalSessionTranscriptFenceAuthorityKeyBySessionId.delete(sessionId);
           }
           storage.getState().setSessionTranscriptLoadIssue(sessionId, null);
+          storage.getState().setSessionCloudTranscriptIssue(sessionId, null);
           this.transcriptAuthorityKeyBySessionId.delete(sessionId);
           this.deferredTranscriptState = clearDeferredTranscriptStateForSession(this.deferredTranscriptState, sessionId);
 

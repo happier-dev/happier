@@ -1,4 +1,7 @@
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { resolveAutomationAuthoringAvailability } from '@/components/sessions/new/modules/automationFeatureGate';
+import { ComposerAuxiliaryFrame } from '@/components/sessions/shell/view/ComposerAuxiliaryFrame';
+import { Text } from '@/components/ui/text/Text';
 import { resolveSessionOwnerContentForWrite } from '@/sync/encryption/sessionDisplayCrypto';
 import { getV1FavoriteModelRefs } from '@/sync/domains/models/favoriteModelSelections';
 import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
@@ -919,7 +922,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // New-session capability gating should be evaluated in spawn scope (target server),
     // not in main selection scope (which can be a multi-server group).
     const automationsSupport = useAutomationsSupport({ scopeKind: 'spawn', serverId: targetServerId });
-    const automationFeatureEnabled = automationsSupport?.enabled === true;
 
     const capabilityServerId = React.useMemo(() => {
         return resolveNewSessionCapabilityServerId({
@@ -1647,6 +1649,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
         : undefined, [hydratedTempAuthoringDraft?.providerSessionResume, hydratedTempBackendTarget, selectedBackendTargetKey]);
     const cloudSelected = Boolean(cloudUi && (agentOptionState?.cloudSelected === true
         || (agentOptionState?.cloudSelected === undefined && hydratedCloudSelection !== undefined)));
+    const automationAvailability = resolveAutomationAuthoringAvailability({
+        automationsEnabled: automationsSupport?.enabled === true,
+        cloudSelected,
+    });
+    const automationFeatureEnabled = automationAvailability === 'available';
     const supportsDefaultCloudEnvironment = cloudUi?.supportsDefaultEnvironment === true;
     const cloudSelection = React.useMemo(() => {
         if (agentOptionState?.providerSessionResume === undefined) {
@@ -3626,6 +3633,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // workflow editor instead of embedding a second settings surface.
     // The source draft is not cleared: Back or cancel returns to it intact.
     const openAutomationEditor = React.useCallback((automation: NewSessionAutomationDraft) => {
+        if (!automationFeatureEnabled) return;
         // Read the live composer and rebuild the draft here, not from the last
         // render: the model does not rerender per keystroke, so a chip press
         // straight after typing would otherwise transfer older text and the
@@ -3645,7 +3653,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             pathname: '/workflows/new',
             params: { newSessionDraftSeedId: seedId },
         } as never));
-    }, [buildCurrentAuthoringDraft, newSessionComposerDocument, router]);
+    }, [automationFeatureEnabled, buildCurrentAuthoringDraft, newSessionComposerDocument, router]);
     openAutomationEditorRef.current = openAutomationEditor;
     const openAutomationEditorWithComposedDraft = React.useCallback(() => {
         openAutomationEditor(effectiveAutomationDraft);
@@ -5008,6 +5016,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
     );
     const composerBottomContent = React.useMemo(() => <>
         {input?.composerBottomContent}
+        {automationAvailability === 'cloud_unavailable' ? (
+            <ComposerAuxiliaryFrame>
+                <Text testID="new-session-cloud-automation-unavailable" variant="meta" accessibilityLiveRegion="polite">
+                    {t('newSession.cloudAutomationUnavailable')}
+                </Text>
+            </ComposerAuxiliaryFrame>
+        ) : null}
         {!cloudSelected && targetServerId && selectedMachineId && selectedPath && !managedMachineSelection && !managedPlacementPreset && !managedWake
             ? <SameFolderWorktreeHint key={draftId} serverId={targetServerId} machineId={selectedMachineId}
                 path={selectedPath} machineHomeDir={selectedMachineHomeDir}
@@ -5016,7 +5031,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 sameFolderSelectedRef={sameFolderSelectedRef} /> : null}
         {draftScope && hasActionDefault ? <NewSessionActionDefaults key={draftId} scope={draftScope} draftId={draftId}
             getCurrentDraft={buildCurrentPersistedDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} /> : null}
-    </>, [authoringExecution.executeValue, buildCurrentPersistedDraft, checkoutCreationDraft, cloudSelected, draftId, draftScope,
+    </>, [authoringExecution.executeValue, automationAvailability, buildCurrentPersistedDraft, checkoutCreationDraft, cloudSelected, draftId, draftScope,
         hasActionDefault, input?.composerBottomContent, managedMachineSelection, managedPlacementPreset, managedWake,
         repoScmSnapshot, selectedMachine?.metadata?.platform, selectedMachineHomeDir, selectedMachineId, selectedPath,
         setSelectedProfileId, targetServerId]);

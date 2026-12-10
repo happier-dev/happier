@@ -8163,6 +8163,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     temporaryComputerNotReady: "Aquest ordinador temporal no està preparat. Revisa’n la configuració i torna-ho a provar.",
 
     actionDefault: newSessionActionDefaultTranslations['ca'],
+    cloudAutomationUnavailable: "Les automatitzacions no estan disponibles al núvol de l’agent. Tria una màquina per continuar.",
     // Used by new-session screen and launch flows
         title: 'Inicia una nova sessió',
         wizardSection: {

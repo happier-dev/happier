@@ -1,4 +1,5 @@
-import type { SessionTranscriptLoadIssue } from '@/sync/store/domains/transcriptLoading';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import type { SessionCloudTranscriptIssue, SessionTranscriptLoadIssue } from '@/sync/store/domains/transcriptLoading';
 import { t } from '@/text';
 
 /** Read failures the session's Machine reports; every other read failure crossed the Home. */
@@ -23,12 +24,13 @@ export function isTranscriptLoadIssueRetryable(
 ): boolean {
   if (issue.kind === 'source_discontinuity') return true;
   if (issue.kind === 'read_failed')
-    return issue.errorCode !== 'invalid_request';
+    return issue.errorCode !== 'invalid_request' && issue.errorCode !== 'agent_format_unsupported';
   return issue.reason === 'machine_offline';
 }
 
 function resolveTranscriptLoadIssueReason(
   issue: SessionTranscriptLoadIssue,
+  agentName: string | null | undefined,
 ): string | null {
   if (issue.kind === 'authority_unavailable') {
     return issue.reason === 'machine_offline'
@@ -44,6 +46,8 @@ function resolveTranscriptLoadIssueReason(
       return t('externalSessions.browseAgentTimedOut');
     if (issue.errorCode === 'agent_error')
       return t('externalSessions.browseAgentFailed');
+    if (issue.errorCode === 'agent_format_unsupported')
+      return t('externalSessions.browseAgentFormatUnsupported', { agent: agentName?.trim() || t('externalSessions.browseThisAgent') });
     if (issue.errorCode === 'network_error')
       return t('externalSessions.transcriptUnreachable');
   }
@@ -55,13 +59,26 @@ function resolveTranscriptLoadIssueReason(
  * Machine or the Home, by name), the body why. Over retained rows the title says what is on screen.
  */
 export function presentTranscriptLoadIssue(
-  issue: SessionTranscriptLoadIssue,
+  issue: SessionTranscriptLoadIssue | SessionCloudTranscriptIssue,
   context: Readonly<{
     retainedTranscriptVisible: boolean;
     machineName: string | null;
     homeName: string | null;
+    /** Catalog name of the Session's Agent, for failures that name it. */
+    agentName?: string | null;
   }>,
 ): Readonly<{ title: string; body: string | undefined; retryable: boolean }> {
+  if ('status' in issue) {
+    return {
+      title: context.retainedTranscriptVisible
+        ? t('externalSessions.transcriptRetainedRefreshFailedTitle')
+        : t('externalSessions.cloudTranscriptUnavailable'),
+      body: issue.status === 'unsupported' ? t('externalSessions.cloudTranscriptUnsupported')
+        : issue.code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE ? t('externalSessions.cloudTranscriptDisconnected')
+          : t('externalSessions.cloudTranscriptRefreshFailed'),
+      retryable: true,
+    };
+  }
   const source = resolveTranscriptLoadIssueSource(issue);
   const place =
     source === 'machine'
@@ -69,7 +86,7 @@ export function presentTranscriptLoadIssue(
       : source === 'home'
         ? context.homeName
         : null;
-  const reason = resolveTranscriptLoadIssueReason(issue);
+  const reason = resolveTranscriptLoadIssueReason(issue, context.agentName);
   const title = context.retainedTranscriptVisible
     ? t('externalSessions.transcriptRetainedRefreshFailedTitle')
     : place

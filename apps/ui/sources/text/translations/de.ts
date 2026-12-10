@@ -8676,6 +8676,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
     temporaryComputerNotReady: "Dieser temporäre Computer ist noch nicht bereit. Prüfe die Einrichtung und versuche es erneut.",
 
     actionDefault: newSessionActionDefaultTranslations['de'],
+    cloudAutomationUnavailable: "Automatisierungen sind in der Agent-Cloud nicht verfügbar. Wähle eine Maschine, um fortzufahren.",
         // Used by new-session screen and launch flows
         title: 'Neue Session starten',
         wizardSection: {

@@ -9361,6 +9361,7 @@ const enNewSession = {
     temporaryComputerNotReady: "This temporary computer request is not ready to create a session. Review its setup and try again.",
 
     actionDefault: newSessionActionDefaultTranslations['en'],
+    cloudAutomationUnavailable: "Automations are unavailable in Agent Cloud. Choose a Machine to keep authoring.",
   // Used by new-session screen and launch flows
   title: 'Start New Session',
   wizardSection: {

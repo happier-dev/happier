@@ -6,6 +6,16 @@ import {
 } from '@/components/sessions/new/modules/automationFeatureGate';
 
 describe('automationFeatureGate', () => {
+    it('suspends Automation authoring on Cloud and restores the same draft on a Machine', () => {
+        const draft = { enabled: true, name: 'Nightly', description: 'Check the release branch', triggers: [] };
+        const cloud = { automationsEnabled: true, cloudSelected: true };
+        expect(shouldShowAutomationActionChips(cloud)).toBe(false);
+        expect(resolveEffectiveAutomationDraft({ ...cloud, draft })).toEqual({ ...draft, enabled: false });
+        const machine = { ...cloud, cloudSelected: false };
+        expect(shouldShowAutomationActionChips(machine)).toBe(true);
+        expect(resolveEffectiveAutomationDraft({ ...machine, draft })).toBe(draft);
+    });
+
     it('disables automation draft execution when server support is unavailable', () => {
         const draft = {
             enabled: true,

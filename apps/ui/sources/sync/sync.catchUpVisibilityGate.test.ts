@@ -21,7 +21,7 @@ vi.mock('react-native', async () => {
 const requestMock = vi.hoisted(() => vi.fn());
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { MetadataSchema } from '@happier-dev/session-core/state';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -233,13 +233,22 @@ describe('sync catch-up visibility gate', () => {
     it('sends Cloud visibility and explicit transcript refresh to the exact Session owner', async () => {
         const method = `${SESSION_ID}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`;
         const observations: SocketRpcRequestPayload[] = [];
+        const replies = [
+            { status: 'unavailable', code: 'target_unavailable' },
+            { status: 'unavailable', code: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE },
+            { status: 'unsupported', code: 'unsupported_operation' },
+            { status: 'observed' },
+        ] as const;
         await restoreTestHome('https://cloud-observation.example', socket => {
             configureConnectedServerSocketBoundary(socket);
             const emitWithAck = socket.emitWithAck.bind(socket);
             socket.emitWithAck = async (event, request: SocketRpcRequestPayload) => {
                 if (event === SOCKET_RPC_EVENTS.CALL && request.method === method) {
                     observations.push(request);
-                    return { ok: true, result: { status: 'observed' } };
+                    if (observations.length === 2) {
+                        return { ok: false, error: 'Socket disconnected before the read completed', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE };
+                    }
+                    return { ok: true, result: replies[observations.length - 1] };
                 }
                 return await emitWithAck(event, request);
             };
@@ -256,11 +265,14 @@ describe('sync catch-up visibility gate', () => {
         markSessionSurfaceVisible(SESSION_ID);
         try {
             sync.onSessionVisible(SESSION_ID, demand.signal);
-            await vi.waitFor(() => expect(observations).toHaveLength(1));
-            await sync.refreshSessionMessages(SESSION_ID, { awaitQueue: false, cloudObservationDemand: demand.signal });
-            await vi.waitFor(() => expect(observations).toHaveLength(2));
+            const readIssue = () => storage.getState().getSessionCloudTranscriptIssue(SESSION_ID);
+            await vi.waitFor(() => expect(readIssue()).toEqual(replies[0]));
+            for (const reply of replies.slice(1)) {
+                await sync.refreshSessionMessages(SESSION_ID, { awaitQueue: false, cloudObservationDemand: demand.signal });
+                expect(readIssue()).toEqual(reply.status === 'observed' ? null : reply);
+            }
             await sync.refreshSessionMessages(SESSION_ID, { awaitQueue: false });
-            expect(observations).toHaveLength(2);
+            expect(observations).toHaveLength(replies.length);
         } finally {
             demand.abort();
             markSessionSurfaceHidden(SESSION_ID);

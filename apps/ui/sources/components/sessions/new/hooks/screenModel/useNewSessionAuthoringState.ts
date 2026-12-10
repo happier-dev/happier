@@ -189,7 +189,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         primaryTeamId: params.primaryTeamId,
         projectContext: params.projectContext,
         teamCredentialBindings: params.teamCredentialBindings,
-        initialTriggers: params.initialTriggers,
+        initialTriggers: agentEnvironment ? undefined : params.initialTriggers,
         prompt: sessionPrompt,
         displayText: sessionPrompt,
         agentTarget: params.agentTarget,
@@ -300,7 +300,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
     const buildCurrentPersistedDraft = React.useCallback(() => {
         // Rebuild from the live composer text rather than the last-rendered draft: the model
         // no longer re-renders per keystroke, so `currentAuthoringDraft` can lag the input.
-        let draft = buildCurrentAuthoringDraft(effectiveAutomationDraft);
+        let draft = buildCurrentAuthoringDraft(agentEnvironment ? params.automationDraft : effectiveAutomationDraft);
         if (agentEnvironment) {
             draft = {
                 ...draft,
@@ -310,6 +310,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
                 sessionPlacement: params.sessionPlacement,
                 resumeSessionId: params.resumeSessionId,
                 providerSessionResume: undefined,
+                initialTriggers: params.initialTriggers,
             };
         }
         if (params.modelSelectionForPersistence) {
@@ -373,6 +374,8 @@ export function useNewSessionAuthoringState(params: Readonly<{
         };
     }, [
         agentEnvironment,
+        params.automationDraft,
+        params.initialTriggers,
         buildCurrentAuthoringDraft,
         effectiveAutomationDraft,
         params.checkoutCreationDraft,
