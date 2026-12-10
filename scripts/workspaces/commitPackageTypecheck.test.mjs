@@ -1637,6 +1637,31 @@ test('rolling Action drift reports the generator and the first closure touch in 
   assert.ok(posts[0].includes('pnpm --filter @happier-dev/plugin-sdk generate:action-type-map'));
 });
 
+test('rolling website output drift reports its writer and earliest input change', { skip: process.platform === 'win32' }, async t => {
+  const { repo, commit } = await workspace(t);
+  const base = await commit('apps/website/package.json', '{"name":"@happier-dev/website"}');
+  const unrelated = await commit('apps/desktop/src/index.ts', 'export const value = 2;');
+  const first = await commit('apps/website/scripts/writeChangedFile.mjs', 'export const value = 3;');
+  const output = 'apps/website/src/r11/generated/actions-catalog.js';
+  const head = await commit(output, 'export const value = 4;');
+  const state = join(repo, '.git/typecheck-state');
+  const runner = join(repo, 'scripts/workspaces/runCommitPostChecks.sh');
+  await mkdir(state);
+  await mkdir(dirname(runner), { recursive: true });
+  await writeFile(runner, [
+    `if [ "$2" != ${head} ]; then exit 75; fi`,
+    `printf 'HAPPIER_POST_COMMIT_FAILURE\\tgenerated output freshness\\t%s\\t%s\\n' ${output} ${output}`,
+    'exit 10',
+  ].join('\n'));
+  const posts = [];
+  assert.equal(await rollingBroadReport({ repo, recorded: base, head,
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, post: entry => posts.push(entry) }), 10);
+  assert.equal(posts.length, 1);
+  assert.ok(posts[0].includes('pnpm --filter @happier-dev/website generate:actions'), posts[0]);
+  assert.ok(posts[0].includes(`First generator input change in this window was \`${first}\``), posts[0]);
+  assert.ok(!posts[0].includes(unrelated));
+});
+
 test('a broad HEAD RED survives a historical attribution refusal', { skip: process.platform === 'win32' }, async t => {
   const { repo, commit } = await workspace(t);
   const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();

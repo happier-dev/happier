@@ -1053,20 +1053,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInput
   const { website, api, toolchain, dto, protocolExports, workflowStarters } = protocolOnly
     ? { protocolExports: selected.protocolExports } : selected;
   if (!website && !api && !toolchain && !dto && !protocolExports && !workflowStarters) return;
-  const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
-  const packages = treeWorkspacePackages(git, tree);
-  const roots = ['@happier-dev/cli-common', '@happier-dev/protocol',
-    ...(website ? ['@happier-dev/deployment-protocol', '@happier-dev/brand'] : []),
-    ...(api || toolchain || dto || protocolExports ? ['@happier-dev/plugin-sdk'] : []),
-    ...(protocolExports ? ['@happier-dev/plugin-ui', ...bundledPluginWorkspaceNames(packages)] : [])];
-  const closure = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);
-  const capturePaths = [...new Set([...closure, ...PROTOCOL_POLICY_INPUTS, 'package.json', 'pnpm-workspace.yaml',
-    ...(website ? [...WEBSITE_ACTION_CATALOG_PATHS, 'apps/website/package.json', 'apps/cli/package.json'] : []),
-    ...(api ? ['scripts/api-governance', 'scripts/workspaces'] : []),
-    ...(toolchain ? SDK_TOOLCHAIN_MANIFESTS : []),
-    ...(dto ? ['scripts/workspaces', 'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs'] : []),
-    ...(protocolExports ? ['scripts/workspaces', 'apps/stack/scripts/utils/paths', 'apps/cli/package.json'] : []),
-    ...(workflowStarters ? WORKFLOW_STARTERS_INPUTS : [])])];
+  const capturePaths = generatedOutputInputs(git, tree, { website, api, toolchain, dto, protocolExports, workflowStarters });
   recordInputs?.(capturePaths);
   // Some candidate fixture trees lack optional root config. An absent checked output
   // is different: its producer must see the absence and return a drift finding.
@@ -1158,6 +1145,22 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInput
   return { context, run };
 }
 
+function generatedOutputInputs(git, tree, { website, api, toolchain, dto, protocolExports, workflowStarters }) {
+  const packages = treeWorkspacePackages(git, tree);
+  const roots = ['@happier-dev/cli-common', '@happier-dev/protocol',
+    ...(website ? ['@happier-dev/deployment-protocol', '@happier-dev/brand'] : []),
+    ...(api || toolchain || dto || protocolExports ? ['@happier-dev/plugin-sdk'] : []),
+    ...(protocolExports ? ['@happier-dev/plugin-ui', ...bundledPluginWorkspaceNames(packages)] : [])];
+  const closure = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);
+  return [...new Set([...closure, ...PROTOCOL_POLICY_INPUTS, 'package.json', 'pnpm-workspace.yaml',
+    ...(website ? [...WEBSITE_ACTION_CATALOG_PATHS, 'apps/website/package.json', 'apps/cli/package.json'] : []),
+    ...(api ? ['scripts/api-governance', 'scripts/workspaces'] : []),
+    ...(toolchain ? SDK_TOOLCHAIN_MANIFESTS : []),
+    ...(dto ? ['scripts/workspaces', 'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs'] : []),
+    ...(protocolExports ? ['scripts/workspaces', 'apps/stack/scripts/utils/paths', 'apps/cli/package.json'] : []),
+    ...(workflowStarters ? WORKFLOW_STARTERS_INPUTS : [])])];
+}
+
 /** Run the rolling freshness consumers in one candidate capture. Parent
  * parity still opens only the separately selected parent inputs. */
 export async function checkRollingGeneratedFreshness({ repo, base, tree, paths, env, onCheck }) {
@@ -1242,19 +1245,40 @@ function actionDtoInputRoots(git, tree) {
     'scripts/workspaces/commitProducerClosure.mjs', 'scripts/workspaces/commitSharedIndex.mjs'];
 }
 
-export function actionDtoDriftRepair({ repo, base, head, failure }) {
+function firstGeneratorInputChange(git, base, head, inputs) {
+  const paths = [...new Set([...inputs(git, base), ...inputs(git, head)])];
+  // A package can enter the closure only by changing an already-reachable manifest.
+  return git(['log', '--first-parent', '--full-history', '--reverse', '--format=%H', `${base}..${head}`,
+    '--', ...paths, ':(top,glob)*.json', ':(top,glob)*.d.ts', ':(top,glob)*.d.cts', ':(top,glob)*.d.mts'])
+    .toString().trim().split('\n')[0];
+}
+
+export function generatedOutputDriftRepair({ repo, base, head, failure }) {
   const { check, path } = failure ?? {};
   const dtoOutput = path && (DTO_REPLAY_OUTPUT.test(path)
     || path === 'packages/protocol/src/actions/clientRoutedActionIds.generated.ts'
     || path === 'packages/protocol/src/tools/autoApprovedNames.generated.ts');
-  if (check !== `Entry load (${ACTION_DTO_GRAPH})` && !(check === 'generated output freshness' && dtoOutput)) return;
   const git = gitAt(repo);
-  const paths = [...new Set([...actionDtoInputRoots(git, base), ...actionDtoInputRoots(git, head)])];
-  // A package can enter the closure only by changing an already-reachable manifest.
-  const first = git(['log', '--first-parent', '--full-history', '--reverse', '--format=%H', `${base}..${head}`,
-    '--', ...paths, ':(top,glob)*.json', ':(top,glob)*.d.ts', ':(top,glob)*.d.cts', ':(top,glob)*.d.mts'])
-    .toString().trim().split('\n')[0];
-  return { first, command: 'pnpm --filter @happier-dev/plugin-sdk generate:action-type-map' };
+  if (check === `Entry load (${ACTION_DTO_GRAPH})` || (check === 'generated output freshness' && dtoOutput)) {
+    return { first: firstGeneratorInputChange(git, base, head, actionDtoInputRoots),
+      command: 'pnpm --filter @happier-dev/plugin-sdk generate:action-type-map', label: 'Action generator' };
+  }
+  if (check !== 'generated output freshness' || !path) return;
+  const writers = [
+    [path === WORKFLOW_STARTERS_OUTPUT, 'workflowStarters', 'pnpm --filter @happier-dev/website generate:workflow-starters'],
+    [WEBSITE_REPLAY_OUTPUTS.has(path), 'website', 'pnpm --filter @happier-dev/website generate:actions'],
+    [path === SDK_TOOLCHAIN_OUTPUT, 'toolchain', 'pnpm --filter @happier-dev/plugin-sdk generate:public-toolchain'],
+    [path === `${SDK_ROOT}/API.md` || path === `${SDK_ROOT}/src/index.browser.ts`, 'api',
+      'pnpm --dir packages/plugin-sdk exec node ./scripts/apiSurfaceCli.mjs --materialize-source --write'],
+    [path === 'packages/protocol' || path.startsWith('packages/protocol/'), 'protocolExports',
+      'pnpm --filter @happier-dev/protocol generate:exports'],
+  ];
+  const writer = writers.find(([matches]) => matches);
+  if (!writer) return;
+  const [, kind, command] = writer;
+  const inputs = (git, tree) => [...generatedOutputInputs(git, tree, { [kind]: true }),
+    'pnpm-lock.yaml', '.npmrc', 'patches'];
+  return { first: firstGeneratorInputChange(git, base, head, inputs), command, label: 'generator' };
 }
 
 async function actionDtoVerdictFile({ repo, tree, root, env }, installed) {

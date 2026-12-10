@@ -48,7 +48,7 @@ import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, isWorkspaceBundleLockActive, wit
 import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
 import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs';
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
-import { actionDtoDriftRepair, affectsBundledPluginCompile, defaultCommitTreeLedger, locateBundledManifestDrift, readCommitTreeWorkspacePackages,
+import { generatedOutputDriftRepair, affectsBundledPluginCompile, defaultCommitTreeLedger, locateBundledManifestDrift, readCommitTreeWorkspacePackages,
   selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT, reportRollingEntryLoadDiskRefusal } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
@@ -1169,13 +1169,13 @@ function broadFailureAtHead({ git, state, verdictPath, cut, failure }) {
   return { head, present: keys ? keys.includes(failure.key ?? 'failed') : undefined };
 }
 
-function actionDtoFixForward({ repo, base, head, failure }) {
-  const repair = actionDtoDriftRepair({ repo, base, head, failure });
+function generatedOutputFixForward({ repo, base, head, failure }) {
+  const repair = generatedOutputDriftRepair({ repo, base, head, failure });
   if (!repair) return [];
   return [
     `- Regenerate from the repository root with ${inlineCode(repair.command)}.`,
-    repair.first ? `- First Action generator input change in this window was ${inlineCode(repair.first)}.`
-      : '- No Action generator inputs changed in this window.',
+    repair.first ? `- First ${repair.label} input change in this window was ${inlineCode(repair.first)}.`
+      : `- No ${repair.label} inputs changed in this window.`,
   ];
 }
 
@@ -1239,7 +1239,7 @@ async function reportBroadCommitReplay({ repo, commit, env, post = entry => post
   const body = [
     `- ${lane ? `${lane}: fix forward` : `P03 ORCH: route to author ${author} for a fix forward`}. The exact commit ${commit} adds an entry, bundle or export failure over its parent ${base}.`,
     `- ${failure?.check ?? 'Broad post-commit replay'} failed at ${failure?.path ? inlineCode(failure.path) : 'an unreported path'}. Details in \`verdicts.log\` and \`runs/rolling.log\`.`,
-    ...(rollingWindow ? actionDtoFixForward({ repo, ...rollingWindow, failure }) : []),
+    ...(rollingWindow ? generatedOutputFixForward({ repo, ...rollingWindow, failure }) : []),
     ...(checkedHead ? [`- This failure is also present in the broad report for checked HEAD ${checkedHead}.`] : []),
     '',
   ].join('\n');
@@ -1705,7 +1705,7 @@ export async function rollingBroadReport({ repo, env = process.env, recorded, he
           subject: `Broad verdict RED at checked HEAD ${head.slice(0, 11)}`,
           body: `${check} failed${path} at exact HEAD ${head}, compared with ${base}. Probe ${unverified} could not establish the introducing commit. `
             + ['See `verdicts.log` and `runs/rolling.log` for the current and historical results.',
-              ...actionDtoFixForward({ repo, base, head, failure })].join('\n') });
+              ...generatedOutputFixForward({ repo, base, head, failure })].join('\n') });
       } catch (error) {
         log(`[commit-checks] broad report board post failed for ${head}: ${error.message}`);
       }
