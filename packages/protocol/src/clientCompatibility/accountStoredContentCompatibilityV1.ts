@@ -117,34 +117,59 @@ export function buildAccountStoredContentCompatibilityHttpHeadersV1(
   };
 }
 
+const ACCOUNT_STORED_CONTENT_COMPATIBILITY_HEADER_LEN =
+  ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER.length;
+const MISSING_COMPATIBILITY_RESULT: AccountStoredContentCompatibilityDeclarationParseResult =
+  Object.freeze({ status: 'missing' });
+const MALFORMED_COMPATIBILITY_RESULT: AccountStoredContentCompatibilityDeclarationParseResult =
+  Object.freeze({ status: 'malformed' });
+const CACHED_VALID_COMPATIBILITY_RESULTS: readonly (AccountStoredContentCompatibilityDeclarationParseResult | undefined)[] = [
+  undefined,
+  Object.freeze({ status: 'valid', declaration: Object.freeze({ v: 1, protocolVersion: 1 }) }),
+  Object.freeze({ status: 'valid', declaration: Object.freeze({ v: 1, protocolVersion: 2 }) }),
+  Object.freeze({ status: 'valid', declaration: Object.freeze({ v: 1, protocolVersion: 3 }) }),
+  Object.freeze({ status: 'valid', declaration: Object.freeze({ v: 1, protocolVersion: 4 }) }),
+];
+
 export function parseAccountStoredContentCompatibilityHttpHeadersV1(
   input: Readonly<Record<string, unknown>>,
 ): AccountStoredContentCompatibilityDeclarationParseResult {
-  const values: unknown[] = [];
-  for (const [rawName, rawValue] of Object.entries(input)) {
+  let foundCount = 0;
+  let foundValue: unknown;
+  for (const rawName in input) {
+    if (!Object.prototype.hasOwnProperty.call(input, rawName)) continue;
     if (
-      rawName.toLowerCase()
-      === ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER
+      rawName === ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER
+      || (
+        rawName.length === ACCOUNT_STORED_CONTENT_COMPATIBILITY_HEADER_LEN
+        && rawName.toLowerCase() === ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER
+      )
     ) {
-      values.push(rawValue);
+      foundCount += 1;
+      if (foundCount > 1) return MALFORMED_COMPATIBILITY_RESULT;
+      foundValue = input[rawName];
     }
   }
-  if (values.length === 0) return { status: 'missing' };
-  if (
-    values.length !== 1
-    || typeof values[0] !== 'string'
-    || values[0].includes(',')
-    || !/^[1-9][0-9]*$/.test(values[0])
-  ) {
-    return { status: 'malformed' };
+  if (foundCount === 0) return MISSING_COMPATIBILITY_RESULT;
+  if (typeof foundValue !== 'string') return MALFORMED_COMPATIBILITY_RESULT;
+  const len = foundValue.length;
+  if (len === 0 || len > 16) return MALFORMED_COMPATIBILITY_RESULT;
+  const firstCode = foundValue.charCodeAt(0);
+  if (firstCode < 49 || firstCode > 57) return MALFORMED_COMPATIBILITY_RESULT;
+  if (len === 1) {
+    const version = firstCode - 48;
+    const cached = CACHED_VALID_COMPATIBILITY_RESULTS[version];
+    return cached ?? { status: 'valid', declaration: { v: 1, protocolVersion: version } };
   }
-  const parsed = AccountStoredContentCompatibilityDeclarationV1Schema.safeParse({
-    v: 1,
-    protocolVersion: Number(values[0]),
-  });
-  return parsed.success
-    ? { status: 'valid', declaration: parsed.data }
-    : { status: 'malformed' };
+  for (let i = 1; i < len; i += 1) {
+    const code = foundValue.charCodeAt(i);
+    if (code < 48 || code > 57) return MALFORMED_COMPATIBILITY_RESULT;
+  }
+  const version = Number(foundValue);
+  if (!Number.isSafeInteger(version) || version < ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION_V1) {
+    return MALFORMED_COMPATIBILITY_RESULT;
+  }
+  return { status: 'valid', declaration: { v: 1, protocolVersion: version } };
 }
 
 export const AccountStoredContentCompatibilitySocketAuthV1Schema = lazyZodSchema(() => z.looseObject({
