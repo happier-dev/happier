@@ -1526,7 +1526,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       && !Array.isArray(internalExecution.details) ? internalExecution.details as Readonly<Record<string, unknown>> : null;
     refuseExternalActionPhase('action_execution', input.currentMachineId, undefined, {
       ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
-      refusalBranch: typeof details?.reason === 'string' ? details.reason : 'action_result_target_unavailable',
+      refusalBranch: typeof details?.reason === 'string' ? details.reason
+        : typeof internalExecution.failureCause?.nativeErrorReason === 'string' ? internalExecution.failureCause.nativeErrorReason
+        : 'action_result_target_unavailable',
     });
   }
   let execution = projectExternalActionExecutionResultV1(internalExecution) ?? {

@@ -1,4 +1,5 @@
 import { resolveMachineRegistrationPath } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
+import { projectManagedOpaqueSetupSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -201,6 +202,19 @@ vi.mock('../../../../apps/cli/src/persistence', async importOriginal => {
 // File reads select the installed identity for the fixture's current process scope.
 vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
+    let registrationStatSeq = 0n;
+    const stat = (...args: Parameters<typeof actual.stat>) => {
+        const [file] = args;
+        if (typeof file === 'string' && basename(file) === basename(resolveMachineRegistrationPath('.', 'cloud'))) {
+            const machineId = nativeBoundary.installationScope?.getStore()?.machineId ?? nativeBoundary.machineId;
+            if (machineId) {
+                registrationStatSeq += 1n;
+                return Promise.resolve({ ino: registrationStatSeq, size: BigInt(machineId.length),
+                    mtimeNs: registrationStatSeq, ctimeNs: registrationStatSeq } as unknown as Awaited<ReturnType<typeof actual.stat>>);
+            }
+        }
+        return actual.stat(...args);
+    };
     const readFile = (...args: Parameters<typeof actual.readFile>) => {
         const [file, encoding] = args;
         if (typeof file === 'string' && basename(file) === basename(resolveMachineRegistrationPath('.', 'cloud'))) {
@@ -210,7 +224,7 @@ vi.mock('node:fs/promises', async importOriginal => {
         }
         return actual.readFile(...args);
     };
-    return { ...actual, readFile };
+    return { ...actual, stat, readFile };
 });
 vi.mock('../../../../apps/cli/src/daemon/identity/store', async importOriginal => {
     const actual = await importOriginal<typeof import('../../../../apps/cli/src/daemon/identity/store')>();
@@ -274,7 +288,7 @@ vi.mock('node:child_process', async importOriginal => {
     } };
 });
 
-type Machine = Readonly<{ id: string; installationId: string; keys: tweetnacl.SignKeyPair }>;
+type Machine = Readonly<{ id: string; installationId: string; keys: tweetnacl.SignKeyPair; token?: string }>;
 type PublishHostChoice = 'environment' | 'person' | 'agent';
 type DeploymentContentReference = Readonly<{ contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number }>;
 type ServerBoundary = Readonly<{
@@ -737,7 +751,7 @@ describe('explicit present-user Workflow parent approval replay', () => {
 });
 
 function reviewedSetupSources(presetRevision = 1): NonNullable<DeploymentPublishInputV1['preparedChildren']['setup']>[number]['targets'][number]['sources'] {
-    return [{ kind: 'accountPreset', presetId: 'reviewed-preset', presetRevision,
+    return [{ kind: 'accountPreset', presetId: 'reviewed-preset', presetRevision, contentEncryptionMode: 'plain',
         setup: { scripts: [{ body: 'echo machine-setup', affects: 'none' }] } },
         { kind: 'direct', setup: {} }];
 }
@@ -1063,6 +1077,12 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         target.sources = [{ ...source, setup: { ...source.setup, items: [nativeApp.item] } }, ...target.sources.slice(1)];
         target.appChildren = [nativeApp.child];
     }
+    if (registeredSetup && !authoredSetup && !nativeApp) {
+        for (const target of setupInput.targets) {
+            target.sources = projectManagedOpaqueSetupSourcesV1(target.sources.map(source => source.kind === 'accountPreset'
+                ? { ...source, contentEncryptionMode: mode } : source) as Parameters<typeof projectManagedOpaqueSetupSourcesV1>[0]);
+        }
+    }
     if (registeredSetup && !authoredSetup) runId = deriveWorkflowReplacementId(['machines.setup.apply', server.homeId, server.accountId, parentRequestId]);
     let publishFixture: Readonly<{ input: DeploymentPublishInputV1 }> | undefined;
     if (registeredPublish && !nativeApp) throw new Error('Publish requires real candidate preparation');
@@ -1387,6 +1407,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         custodyBinding: { serverId: profileId, installationId: host.installationId },
         resolveAccountId: async () => server.accountId });
     const admission = createActionExecutor(createActionExecutorBoundaryFixture({
+        actionAutomations: publishReadDeps.actionAutomations,
         ...(registeredSetup ? { ...setupDeps, runActionOperation: operations.runActionOperation }
             : publishFixture ? { ...publishDeps, runActionOperation: operations.runActionOperation } : {}),
         approvalsCreate: async args => { parentPrompts.push(args.request); return approvalsCreate(args); },
@@ -1439,7 +1460,9 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
       const nativeReceiver = !deploymentAdmission && nativeApp !== undefined && nativeApp !== null && machine.id === first.id;
       const desired: MachineSetupDesiredV1 = deploymentWalk ? createEmptyMachineSetupDesiredV1()
         : { version: 1, revision: 0, sources: registeredSetup
-        ? (setupInput.targets.find(target => target.machineId === machine.id)?.sources ?? reviewedSetupSources()).map(source => ({
+        ? ((setupInput.targets.find(target => target.machineId === machine.id)?.sources ?? reviewedSetupSources()).some(source => source.kind === 'accountPresetOpaque')
+            ? reviewedSetupSources()
+            : (setupInput.targets.find(target => target.machineId === machine.id)?.sources ?? reviewedSetupSources())).map(source => ({
             ...source, setup: { ...source.setup, ...(source.setup.items ? {
                 // This is admitted state before first Apply. App intent first
                 // joins the Machine copy at successful native settlement.
@@ -1451,16 +1474,17 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
           homeDir: '/users/worker', happyHomeDir: '/users/worker/.happier',
           setup: desired } };
       if (registeredSetup) await server.seedMachineSetupDesired(machine.id, desired);
+      const machineCredentials: StoredCredentials = machine.token ? { ...credentials, token: machine.token } : credentials;
       const previousIdentity = nativeBoundary.identity;
       let client: ApiMachineClient;
       try {
         // Each daemon captures its installed identity when its client is born.
         nativeBoundary.identity = installation;
         client = await runWithServerHttpBaseUrl(server.baseUrl, async () => {
-            if (!nativeReceiver && !registeredSetup && !(installedParent && machine.id === host.id)) return new ApiMachineClient(server.token, model);
+            if (!nativeReceiver && !registeredSetup && !(installedParent && machine.id === host.id)) return new ApiMachineClient(machineCredentials.token, model);
             // Native transport consumes the real stored key basis and the same
             // snapshot/recovery loader as the daemon bootstrap owner.
-            const api = await ApiClient.create(credentials);
+            const api = await ApiClient.create(machineCredentials);
             if (deploymentWalk || (authoredSetup || installedParent) && machine.id === host.id) {
                 // machineSyncClient consumes the daemon's retained Home
                 // observation, not an unobserved caller-selected identity.
@@ -1526,7 +1550,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
                 createRedactionLease: () => ({ add() {}, close() {} }),
             });
             runtime = await runWithServerHttpBaseUrl(server.baseUrl, () => startDaemonSessionControlRuntime({
-                machineId: machine.id, credentials, serverId: profileId, serverBaseUrl: server.baseUrl,
+                machineId: machine.id, credentials: machineCredentials, serverId: profileId, serverBaseUrl: server.baseUrl,
                 externalActionAccountId: server.accountId, api,
                 managedProviderOperationAuthority,
                 connectedServicesMaterializationBaseDir: join(directory, machine.id, 'connected-services'),
@@ -1564,7 +1588,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         client.registerDeploymentChildRoutes(receiverLifetime.signal);
         cleanups.push(async function stopNativeDeploymentMachine() { await client.shutdown(); });
         const previousConnect = { credentials: nativeBoundary.credentials, identity: nativeBoundary.identity, machineId: nativeBoundary.machineId };
-        nativeBoundary.credentials = credentials;
+        nativeBoundary.credentials = machineCredentials;
         nativeBoundary.identity = installation;
         nativeBoundary.machineId = machine.id;
         try {
@@ -1586,7 +1610,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
             // including raw Plan RPCs and asynchronous native work it admits.
             const listeners = socket.listeners(SOCKET_RPC_EVENTS.REQUEST).map(listener => {
                 const scoped = (...args: Parameters<typeof listener>) => scope.run({
-                    machineId: machine.id, identity: installation, credentials,
+                    machineId: machine.id, identity: installation, credentials: machineCredentials,
                 }, () => listener.apply(socket, args));
                 socket.off(SOCKET_RPC_EVENTS.REQUEST, listener);
                 socket.on(SOCKET_RPC_EVENTS.REQUEST, scoped);
@@ -1913,6 +1937,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         },
     }) : undefined;
     effectiveHostDeps = createActionExecutorBoundaryFixture({
+        actionAutomations: hostActionDeps.actionAutomations,
         ...(deploymentStorage ? { runActionOperation: operations.runActionOperation } : {}),
         ...(authoredSetup ? { prepareMachineSetupApply: hostActionDeps.prepareMachineSetupApply,
             runActionOperation: operations.runActionOperation } : {}),
@@ -2060,7 +2085,8 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         flow?.setPhase('review');
         const requested = installedParent ? await invokeInstalledHost(parentActionId, input, parentRequestId)
             : await admission.execute(parentActionId, input, parentContext);
-        if (!requested.ok) throw new Error(`parent_approval_${requested.errorCode}_${JSON.stringify({ setupArtifactReads,
+        if (!requested.ok) throw new Error(`parent_approval_${requested.errorCode}_${JSON.stringify({
+            failureCause: requested.failureCause, details: requested.details, setupArtifactReads,
             installedReplayFailures, receivingDiagnostics: await readReceivingDiagnostics() })}`);
         expect(requested).toMatchObject({ ok: true, result: { artifactId: expect.any(String) } });
         if (!requested.ok || !requested.result || typeof requested.result !== 'object'
@@ -2428,8 +2454,8 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
     };
     return { server, credentials, coordinate, coordinateProduction, coordinateDeploymentWalk, invokeDeploymentWalkAction, publicSetupPlan, publicSetupApply, publicSetupPreparation, failNativeStarts, workflowDirectory, get effects() {
         return registeredSetup ? nativeBoundary.launches.slice(nativeLaunchIndex).flatMap(launch => {
-            const preset = setupInput.targets.find(target => target.machineId === launch.machineId)?.sources.find(source => source.kind === 'accountPreset');
-            return launch.machineId && preset?.kind === 'accountPreset' ? [{ machineId: launch.machineId, presetRevision: preset.presetRevision }] : [];
+            const preset = setupInput.targets.find(target => target.machineId === launch.machineId)?.sources.find(source => source.kind === 'accountPreset' || source.kind === 'accountPresetOpaque');
+            return launch.machineId && (preset?.kind === 'accountPreset' || preset?.kind === 'accountPresetOpaque') ? [{ machineId: launch.machineId, presetRevision: preset.presetRevision }] : [];
         }) : effects;
     }, prompts, parentPrompts, host, first, second, storage, runId, delivered, readStoredSnapshot,
         selection, environments, environmentController, personChoice, agentMachine, publishFixture, nativeApp, nativeReceiptAdmissions,

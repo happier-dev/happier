@@ -276,7 +276,7 @@ describe('executeExternalAction', () => {
     expect(terminal).toMatchObject({ state: 'succeeded', result: { type: 'success', sessionId: 'created-session' } });
   });
 
-  it.each(['omitted-projection', 'omitted-setup-fact', 'invented-setup-fact'] as const)(
+  it.each(['omitted-projection', 'omitted-setup-fact', 'invented-setup-fact', 'omitted-agent-fact'] as const)(
     'rejects %s before opening encrypted spawn setup to effects', async variant => {
       const target = { kind: 'machine' as const, machineId: 'machine-1' };
       const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(23) };
@@ -291,10 +291,11 @@ describe('executeExternalAction', () => {
         }) };
       const facts = projectApiTokenSessionSpawnAdmissionV1(spawn);
       const { machineSetupRequested: _setup, ...withoutSetup } = facts;
+      const { agentTarget: _agentTarget, ...withoutAgent } = facts;
       const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding, material, input: spawn, randomBytes: tweetnacl.randomBytes,
         ...(variant === 'omitted-projection' ? {} : { sessionSpawnAdmission: variant === 'omitted-setup-fact'
-          ? withoutSetup : { ...facts, machineSetupRequested: true } }),
+          ? withoutSetup : variant === 'omitted-agent-fact' ? withoutAgent : { ...facts, machineSetupRequested: true } }),
       });
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-root', binding: {
         ...binding, principalId: principal.principalId, custodianAccountId: 'custodian', installationId: 'installation',
@@ -528,7 +529,6 @@ describe('executeExternalAction', () => {
         expect.soft(await invoke(`unsupported-${mode}-${operand}`, protectedInput))
           .toMatchObject({ result: { kind: 'invalid_request', errorCode: mode === 'e2ee' ? 'invalid_encrypted_envelope' : 'invalid_envelope' } });
       }
-
       expect(nativeReads).toBe(1);
       expect(network).not.toHaveBeenCalled();
     } finally { network.mockRestore(); }
@@ -1714,6 +1714,8 @@ describe('executeExternalAction', () => {
     let homeCurrent = true;
     let retired: (() => Promise<boolean>) | undefined;
     let deliveredTo: string | undefined;
+    let custodyChecks = 0;
+    let admittedCustodyChecks = 0;
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       expect(config?.headers?.Authorization).toBe('Bearer bob-private');
       if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
@@ -1734,15 +1736,17 @@ describe('executeExternalAction', () => {
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'alice-custodian', encryption: null } }),
       executor: createActionExecutor(createUnavailableHostActionDeps()),
       prepareRequesterAccountContext: async ({ authorization: root }) => {
-        return await prepareRequesterAccountActionContext({ authorization: root, purpose: { kind: 'external_action' },
+        const prepared = await prepareRequesterAccountActionContext({ authorization: root, purpose: { kind: 'external_action' },
           machineId: target.machineId, installationId: 'installation', installationPrivateKey: installation.secretKey,
-          serverId: 'profile', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test', isCurrent: async () => homeCurrent,
+          serverId: 'profile', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test',
+          isCurrent: async () => { custodyChecks += 1; return homeCurrent; },
           createExecutor: admitted => {
             retired = admitted.isCurrent;
             // The private runtime owns credentials, but Project effects still require original Home HTTP authority on the carrier.
             return createActionExecutor({ ...createUnavailableHostActionDeps(),
             // Notification delivery is the external boundary; admission and crypto owners stay real.
             notificationsNotifyMe: async (_input, context) => {
+              expect(custodyChecks - admittedCustodyChecks).toBe(0);
               deliveredTo = context.externalActionExecutionAuthorization?.requesterAccountProjection?.accountId;
               expect(context.externalActionExecutionAuthorization?.requesterHttpProjection?.accountId).toBe('bob');
               expect(JSON.stringify(context.externalActionExecutionAuthorization)).not.toContain('requesterAccountContext');
@@ -1750,6 +1754,8 @@ describe('executeExternalAction', () => {
             } });
           },
         });
+        admittedCustodyChecks = custodyChecks;
+        return prepared;
       },
     });
     try {
@@ -3712,6 +3718,27 @@ describe('executeExternalAction', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it.each(['execution.run.get', 'execution.run.stop'] as const)(
+    'answers %s on a Session this requester cannot reach exactly as for a Run that does not exist', async actionId => {
+      const execute = vi.fn();
+      const run = async (sessionId: string) => await executeExternalAction({
+        actionId,
+        envelope: { v: 1, target: { kind: 'session', sessionId }, input: { sessionId, runId: 'run-1' } },
+        principal: { accountId: 'account-2', principalId: 'principal-2', credentialId: 'credential-2', authority: 'account_automation' },
+        currentMachineId: 'machine-1',
+        resolveTarget: async () => null,
+        executor: { execute },
+      });
+      const notFound = { kind: 'response', response: { v: 1, actionId,
+        execution: { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' } } };
+      // Another person's Session and a Session that does not exist give the same answer.
+      const foreign = await run('session-another-person');
+      expect(foreign).toMatchObject(notFound);
+      expect(JSON.stringify(foreign)).not.toContain('target_');
+      expect(await run('session-never-existed')).toEqual(foreign);
+      expect(execute).not.toHaveBeenCalled();
+    });
+
   it('rejects an explicit session target that is no longer owned by this daemon', async () => {
     const execute = vi.fn();
     const resolveTarget = vi.fn(async () => null);
@@ -4110,6 +4137,44 @@ describe('executeExternalAction', () => {
       })],
     ]);
     expect(sessionSpawnNew).not.toHaveBeenCalled();
+    phaseLog.mockRestore();
+  });
+
+  it('surfaces failureCause.nativeErrorReason in refusalBranch when target_unavailable omits details.reason', async () => {
+    const phaseLog = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    const result = await executeExternalAction({
+      actionId: 'machines.setup.apply',
+      envelope: { v: 1, requestId: 'p20-automation-refusal', target: { kind: 'machine', machineId: 'machine-1' }, input: {} },
+      principal,
+      currentMachineId: 'machine-1',
+      currentServerId: 'server-1',
+      resolveTarget: async () => ({ kind: 'machine', machineId: 'machine-1' }),
+      executor: {
+        execute: async () => ({
+          ok: false,
+          errorCode: 'target_unavailable',
+          error: 'target_unavailable',
+          effectAttempted: false,
+          failureCause: {
+            phase: 'action.automations.admission',
+            errorClass: 'Error',
+            errorCode: 'target_unavailable',
+            httpStatus: null,
+            nativeErrorReason: 'action_automation_selection_unavailable',
+          },
+        }),
+      },
+    });
+
+    expect(result).toMatchObject({
+      kind: 'response',
+      response: { requestId: 'p20-automation-refusal', execution: { ok: false, errorCode: 'target_unavailable' } },
+    });
+    expect(phaseLog).toHaveBeenCalledWith('[external-action-phase]', expect.objectContaining({
+      machineId: 'machine-1',
+      requestId: 'p20-automation-refusal',
+      refusalBranch: 'action_automation_selection_unavailable',
+    }));
     phaseLog.mockRestore();
   });
 });
