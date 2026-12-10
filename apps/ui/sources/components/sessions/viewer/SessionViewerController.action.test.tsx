@@ -5,6 +5,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import {
   CURRENT_SESSION_PRESENTATION_ACK_RPC_METHOD,
   CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY,
+  CURRENT_SESSION_PRESENTATION_APPLY_RPC_METHOD,
   CURRENT_SESSION_PRESENTATION_BIND_RPC_METHOD,
   CurrentSessionPresentationAckV1Schema,
   CurrentSessionPresentationActionInputV1Schema,
@@ -20,16 +21,24 @@ import { AutomationDefinitionListResponseSchema} from '@happier-dev/protocol/aut
 import { createPlainSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { CurrentCursorResponseSchema} from '@happier-dev/protocol/changes';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { SessionInputAdmissionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
-vi.mock('@/utils/platform/responsive', () => ({ useDeviceType: () => 'desktop' }));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({ useWindowDimensions: () => ({ width: 1440, height: 900 }) });
+});
 
 const home = createHomeGovernanceHarness();
 // The device's transactional record store is an external browser boundary;
@@ -81,12 +90,18 @@ installDisconnectedServerSocketBoundary((socket) => {
 });
 
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { createApprovalArtifactAccess } = await import('@/sync/ops/actions/approvalReading');
+const { writeApprovalRequestArtifact } = await import('@/sync/ops/actions/approvalArtifactWriter');
+const { sessionRpcWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc');
+const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+const { Modal } = await import('@/modal');
 const { storage } = await import('@/sync/domains/state/storage');
 const { loadAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
 const { profileDefaults } = await import('@/sync/domains/profiles/profile');
 const { FeedResponseSchema } = await import('@/sync/domains/social/feedTypes');
-const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
-const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+const { createPlainSessionByIdResponseFixture, createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+const { createMachineFixture, createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
 const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
 const { flushHookEffects } = await import('@/dev/testkit/hooks/flushHookEffects');
 const { standardCleanup } = await import('@/dev/testkit/cleanup/standardCleanup');
@@ -99,7 +114,7 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
 const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
 const { useOpenSessionComputerScreen } = await import('@/components/computer/useOpenSessionComputerScreen');
-const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
+const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
 const initialState = storage.getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 let boundarySnapshot: unknown;
@@ -121,7 +136,10 @@ describe('Session viewer semantic Action ingress', () => {
   it('applies all five semantic Actions through the exact bound mounted owner and keeps geometry local', async () => {
     let stage = 'Home restoration';
     onTestFailed(() => console.error('Viewer Action boundary failure', JSON.stringify({ stage, boundarySnapshot })));
-    const serverId = await home.addHome({ name: 'Viewer Home', serverUrl: 'https://viewer-action.test', accountId: 'alice' });
+    const serverIdentityId = 'srv_viewer_action_home';
+    const serverId = await home.addHome({
+      name: 'Viewer Home', serverUrl: 'https://viewer-action.test', accountId: 'alice', serverIdentityId, currentAccount: true,
+    });
     const token = home.findByServerUrl('https://viewer-action.test')!.token!;
     let serverPresentation: CurrentSessionPresentationStateV1 = { v: 1, hostNonce: 'viewer-host', revision: 0, statuses: [], widgets: [] };
     const ownerMetadata = createPlainSessionOwnerMetadataEnvelopeV1(SessionOwnerMetadataV1Schema.parse({
@@ -139,12 +157,23 @@ describe('Session viewer semantic Action ingress', () => {
     // Session; otherwise the real Sync correctly retires a storage-only fixture.
     home.answer(serverId, '/v2/sessions/active?limit=500', { select: sessionsAnswer });
     home.answer(serverId, '/v2/sessions?includeAttention=true&limit=50', { select: sessionsAnswer });
+    const sessionAnswer = {
+      select: () => ({ body: createPlainSessionByIdResponseFixture(createSessionFixture({
+        id: 'session-a', serverId, active: true, agentStateVersion: serverPresentation.revision + 1,
+        agentState: { [CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY]: serverPresentation },
+      })) }),
+    };
+    home.answer(serverId, '/v2/sessions/session-a?accessProjectionVersion=1', sessionAnswer);
+    home.answer(serverId, '/v2/sessions/session-a', sessionAnswer);
     home.answer(serverId, '/v2/sessions/metadata-upgrades', { body: { sessionIds: [] } });
     home.answer(serverId, '/v1/account/profile', { body: AccountProfileSchema.parse({ ...profileDefaults, id: 'alice' }) });
     home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     home.answer(serverId, '/v2/cursor', { body: CurrentCursorResponseSchema.parse({ cursor: 0, changesFloor: 0 }) });
     home.answer(serverId, '/v1/kv?prefix=todo.&limit=1000', { body: { items: [] } });
-    home.answer(serverId, '/v1/machines', { body: [] });
+    const onlineMachine = createMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
+    let machineRow = createPlainMachineRowFixture({ id: onlineMachine.id, accountId: 'alice', machine: onlineMachine });
+    home.answer(serverId, '/v1/machines', { select: () => ({ body: [machineRow] }) });
+    home.answer(serverId, '/v1/machines/machine-1', { select: () => ({ body: { machine: machineRow } }) });
     home.answer(serverId, '/v1/account/pets', { body: AccountPetListResponseV1Schema.parse({ ok: true, pets: [] }) });
     home.answer(serverId, '/v1/feed?limit=100', { body: FeedResponseSchema.parse({ items: [], hasMore: false }) });
     home.answer(serverId, '/v3/automations?limit=100', { body: AutomationDefinitionListResponseSchema.parse({ automations: [], nextCursor: null }) });
@@ -153,7 +182,7 @@ describe('Session viewer semantic Action ingress', () => {
         availabilityCursor: 0, pluginIds: [], intentReads: [], failedPluginIds: [],
       }),
     });
-    connection = await restoreServerAccountForTest({ serverUrl: 'https://viewer-action.test', accountId: 'alice', credentials: { token },
+    connection = await restoreServerAccountForTest({ serverUrl: 'https://viewer-action.test', accountId: 'alice', credentials: { token }, serverIdentityId,
       request: (url, init) => home.request(url, init) });
     stage = 'real Account bootstrap';
     await waitForHomeGovernance(() => {
@@ -170,9 +199,8 @@ describe('Session viewer semantic Action ingress', () => {
     };
     publish(serverPresentation);
     setFocusedSessionId('session-a', serverId);
-    const onlineMachine = createMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now() });
-    storage.getState().applyMachines([onlineMachine], true, { sourceServerId: serverId });
-    observeMachinePresenceForTest({ serverId, accountId: 'alice' }, ['machine-1']);
+    const machineScope = { serverId, accountId: 'alice' };
+    await publishMachineInventoryForTest(machineScope, [onlineMachine]);
     const ingress: {
       pane: ReturnType<typeof useAppPaneScope> | null;
       openFromWatch: ReturnType<typeof useOpenSessionComputerScreen>;
@@ -255,9 +283,6 @@ describe('Session viewer semantic Action ingress', () => {
       await act(async () => { await hook.getCurrent().requestSemantic({ kind: 'viewer.open', source: 'browser' }); });
       expect(hook.getCurrent().state).toMatchObject({ mode: 'floating', source: 'browser' });
       stage = 'reachable Machine header';
-      await act(async () => { storage.setState({
-        machines: { 'machine-1': onlineMachine }, machineListByServerId: { [serverId]: [onlineMachine] },
-      }); });
       await pressHeader();
       await waitForHomeGovernance(() => expect(hook.getCurrent().state).toMatchObject({ mode: 'floating', source: 'computer' }));
       const afterUiOpen = count;
@@ -281,49 +306,123 @@ describe('Session viewer semantic Action ingress', () => {
       expect(outgoing.filter((packet) => packet.method === 'session-a:session.presentation.apply')).toHaveLength(afterUiOpen);
       stage = 'Ask policy';
       await home.requireUiApproval(serverId, 'session.presentation.apply');
-      const deferred = await hook.getCurrent().requestSemantic({ kind: 'viewer.close' });
-      expect(deferred, JSON.stringify(deferred)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      const artifactsBeforeClose = home.artifacts(serverId).list().length;
+      await act(async () => {
+        await expect(hook.getCurrent().requestSemantic({ kind: 'viewer.close' })).resolves.toMatchObject({
+          ok: false, errorCode: 'approval_canceled',
+        });
+      });
+      expect(vi.mocked(Modal.confirm)).toHaveBeenCalledTimes(1);
+      expect(home.artifacts(serverId).list()).toHaveLength(artifactsBeforeClose);
       expect(hook.getCurrent().state.mode).toBe('docked');
       expect(outgoing.filter((packet) => packet.method === 'session-a:session.presentation.apply')).toHaveLength(afterUiOpen);
-      if (!deferred.ok || !deferred.result || typeof deferred.result !== 'object'
-        || !('artifactId' in deferred.result) || typeof deferred.result.artifactId !== 'string') {
-        throw new Error('Expected the canonical pending approval Artifact');
-      }
+      stage = 'Session Agent Ask policy';
+      await home.requireActionApproval(serverId, 'session.presentation.apply', 'agent');
+      let proposal!: ActionExecuteResult;
+      await act(async () => { proposal = await execute.execute('session.presentation.apply', {
+        intent: { kind: 'viewer.close' },
+      }, {
+        surface: 'agent', authority: 'account_automation', serverId,
+        actionRequestId: 'viewer-close-from-agent', defaultSessionId: 'session-a', defaultSessionMachineId: 'machine-1',
+        actionCaller: { kind: 'session', sessionId: 'session-a', starterDepth: 0, turnDepth: 0 },
+      }); });
+      expect(proposal, JSON.stringify(proposal)).toMatchObject({
+        ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) },
+      });
+      const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(proposal.ok ? proposal.result : null);
+      expect(JSON.parse(home.artifacts(serverId).readPlainBody(artifactId)!)).toMatchObject({
+        executionOriginV1: { serverIdentityId, sessionId: 'session-a', machineId: 'machine-1' },
+      });
       for (const surface of ['api', 'plugin'] as const) {
         stage = `${surface} refusal`;
         const refused = await execute.execute('approval.request.decide', {
-          artifactId: deferred.result.artifactId, decision: 'approve',
+          artifactId, decision: 'approve',
         }, { surface, serverId, authority: 'present_user', defaultSessionId: 'session-a' });
         expect(refused).toMatchObject({ ok: false });
         expect(hook.getCurrent().state.mode).toBe('docked');
         expect(outgoing.filter((packet) => packet.method === 'session-a:session.presentation.apply')).toHaveLength(afterUiOpen);
       }
       stage = 'trusted UI approval replay';
-      const artifactId = deferred.result.artifactId;
+      const daemonRefusal = Symbol('daemonRefusal');
+      await answerExternalActionAccountForHome(home, serverId, {
+        machineId: onlineMachine.id,
+        actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
+        tokenEpoch: 0,
+        requesterInvocation: 'none',
+        execute: async (input, { target, requestId, requestHeaders, signal }) => {
+          expect(target.machineId).toBe(onlineMachine.id);
+          expect(requestHeaders.get('authorization')).toBe(`Bearer ${token}`);
+          const account = await captureLazyActionAccountContext(serverId);
+          try {
+            const read = (id: string) => account.fetchArtifact(id, { fresh: true, prepareRecipientKeys: false });
+            const settings = await account.readSettings();
+            // The test replaces the external daemon delivery. Approval admission,
+            // Artifact CAS, and the mounted viewer command/ACK use their real owners.
+            const ports = {
+              readActionsSettings: () => settings.actionsSettingsV1,
+              approvalsGet: createApprovalArtifactAccess({ read }).get,
+              approvalsUpdate: async ({ artifactId, request, expectedStatus }) => writeApprovalRequestArtifact({
+                artifactId, request, expectedStatus, read,
+                write: (basis, header, body) => account.updateArtifact(artifactId, header, body, basis, undefined, { savedBy: null }),
+              }),
+              isApprovalExecutionOriginCurrent: async ({ origin }) => origin.serverIdentityId === serverIdentityId
+                && origin.accountId === account.accountId && origin.machineId === target.machineId && origin.sessionId === 'session-a',
+              sessionSendMessage: async ({ sessionId, localId }) => {
+                expect(sessionId).toBe('session-a');
+                return SessionInputAdmissionResultV1Schema.parse({ status: 'accepted', localId });
+              },
+              currentSessionPresentationApply: async ({ input, context, signal }) => {
+                expect(context.defaultSessionId).toBe('session-a');
+                return await sessionRpcWithServerScope({ serverId, sessionId: 'session-a',
+                  method: CURRENT_SESSION_PRESENTATION_APPLY_RPC_METHOD, payload: input, timeoutMs: null, signal });
+              },
+            } satisfies Pick<ActionExecutorDeps, 'readActionsSettings' | 'approvalsGet' | 'approvalsUpdate'
+              | 'isApprovalExecutionOriginCurrent' | 'sessionSendMessage' | 'currentSessionPresentationApply'>;
+            const result = await createActionExecutor(ports as ActionExecutorDeps).execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, input, {
+              surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+              serverId, serverIdentityId, runtimeAccountId: account.accountId, actionRequestId: requestId, signal: signal ?? undefined,
+            });
+            return result.ok ? result.result : { [daemonRefusal]: result };
+          } finally { account.dispose(); }
+        },
+        failure: result => {
+          if (!result || typeof result !== 'object' || !(daemonRefusal in result)) return null;
+          const parsed = ActionExecuteResultSchema.parse(result[daemonRefusal]);
+          return parsed.ok ? null : parsed;
+        },
+      });
       let approved!: ActionExecuteResult;
       await act(async () => { approved = await execute.execute('approval.request.decide', {
         artifactId, decision: 'approve',
-      }, { surface: 'ui', serverId, defaultSessionId: 'caller-claimed-other-session' }); });
-      expect(approved).toMatchObject({ ok: true, result: { status: 'executed' } });
+      }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        serverId, defaultSessionId: 'caller-claimed-other-session' }); });
+      expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed' } });
+      expect(JSON.parse(home.artifacts(serverId).readPlainBody(artifactId)!)).toMatchObject({ status: 'executed' });
       expect(hook.getCurrent().state.mode).toBe('closed');
       const afterApproval = afterUiOpen + 1;
       expect(outgoing.filter((packet) => packet.method === 'session-a:session.presentation.apply')).toHaveLength(afterApproval);
 
       stage = 'offline header Ask policy';
       sessionRpcAvailable = false;
-      const offlineMachine = createMachineFixture({ id: 'machine-1', active: false });
-      await act(async () => { storage.setState({
-        machines: { 'machine-1': offlineMachine }, machineListByServerId: { [serverId]: [offlineMachine] },
-      }); });
+      vi.mocked(Modal.confirm).mockClear();
+      const offlineMachine = { ...onlineMachine, active: false };
+      machineRow = createPlainMachineRowFixture({ id: offlineMachine.id, accountId: 'alice', machine: offlineMachine });
+      await act(async () => { await publishMachineInventoryForTest(machineScope, [offlineMachine]); });
       const artifactsBefore = home.requestsFor('/v1/artifacts').length;
       // An offline Machine keeps the launcher, disabled with its presence reason.
       expect(ingress.openFromWatch?.disabledReason).toEqual(expect.any(String));
       await pressHeader();
       expect(hook.getCurrent().state.mode).toBe('closed');
       expect(home.requestsFor('/v1/artifacts')).toHaveLength(artifactsBefore);
+      expect(vi.mocked(Modal.confirm)).not.toHaveBeenCalled();
       // Launcher availability does not replace the already-mounted viewer's semantic authority.
-      await act(async () => { await hook.getCurrent().requestSemantic({ kind: 'viewer.open', source: 'computer' }); });
-      await waitForHomeGovernance(() => expect(home.requestsFor('/v1/artifacts').length).toBeGreaterThan(artifactsBefore));
+      await act(async () => {
+        await expect(hook.getCurrent().requestSemantic({ kind: 'viewer.open', source: 'computer' })).resolves.toMatchObject({
+          ok: false, errorCode: 'approval_canceled',
+        });
+      });
+      expect(vi.mocked(Modal.confirm)).toHaveBeenCalledTimes(1);
+      expect(home.requestsFor('/v1/artifacts')).toHaveLength(artifactsBefore);
       expect(outgoing.filter((packet) => packet.method === 'session-a:session.presentation.apply')).toHaveLength(afterApproval);
 
       stage = 'offline viewer open and Close without Session RPC';
