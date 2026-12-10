@@ -78,6 +78,7 @@ import { runAppBootSequence, reportDesktopAppBootPhase, type AppBootPhase, type 
 import { AppBootPendingSurface } from '@/boot/AppBootPendingSurface';
 import { AppLaunchState, LaunchCurtain } from '@/components/appShell/workspace/AppLaunchState';
 import { finishLaunchCurtain, useLaunchCurtainHold, useLaunchDestinationBodyMounted, useLaunchUsable } from '@/boot/launchCurtain';
+import { createDeferredMount } from '@/boot/createDeferredMount';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { prepareWarmCacheStorage } from '@/sync/domains/state/warmCachePersistence';
 import { installTauriMcpBridgeOnce } from '@/desktop/mcp/maybeInstallTauriMcpBridge';
@@ -104,68 +105,30 @@ import { CompanionNoDragRegionProvider } from '@/components/companion/interactio
 import { isPersonalHomeBootstrapRuntimeHost } from '@/utils/platform/personalHomeBootstrapHost';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 
-/**
- * Loads non-first-paint root layout subtrees asynchronously on demand so Metro does not emit
- * their transitive chunks as eager `<link rel="preload">` scripts on cold boot (`J1`).
- */
-function createDeferredLayoutMount<TProps extends Record<string, unknown> = Record<string, never>>(
-    load: () => Promise<React.ComponentType<TProps>>,
-) {
-    let cached: React.ComponentType<TProps> | null = null;
-    let pending: Promise<React.ComponentType<TProps>> | null = null;
-    const ensureLoaded = (): Promise<React.ComponentType<TProps>> => {
-        if (cached) return Promise.resolve(cached);
-        if (!pending) {
-            pending = load()
-                .then((Component) => {
-                    cached = Component;
-                    return Component;
-                })
-                .catch((error) => {
-                    pending = null;
-                    throw error;
-                });
-        }
-        return pending;
-    };
-    return React.memo(function DeferredLayoutMount(props: TProps) {
-        const [Loaded, setLoaded] = React.useState<React.ComponentType<TProps> | null>(() => cached);
-        React.useEffect(() => {
-            if (Loaded !== null) return;
-            let mounted = true;
-            void ensureLoaded().then((Component) => {
-                if (mounted) setLoaded(() => Component);
-            });
-            return () => {
-                mounted = false;
-            };
-        }, [Loaded]);
-        return Loaded ? <Loaded {...props} /> : null;
-    });
-}
-
-const DeferredPersonalHomeBootstrapRuntimeMount = createDeferredLayoutMount<Readonly<{ children: React.ReactNode }>>(
+// Primary shell wrappers and embed roots must load without waiting on launchUsable so they never hold up the first destination.
+const DeferredPersonalHomeBootstrapRuntimeMount = createDeferredMount<Readonly<{ children: React.ReactNode }>>(
     () => import('@/components/personalHome/bootstrap/usePersonalHomeBootstrapRuntime').then((module) => module.PersonalHomeBootstrapRuntimeMount),
+    { waitForLaunchUsable: false },
 );
-const DeferredNewSessionDockedRuntime = createDeferredLayoutMount(
+const DeferredNewSessionDockedRuntime = createDeferredMount(
     () => import('@/components/sessions/new/components/NewSessionDockedHost').then((module) => module.NewSessionDockedRuntime),
 );
-const DeferredThemeTryBarHost = createDeferredLayoutMount(
+const DeferredThemeTryBarHost = createDeferredMount(
     () => import('@/theme/ThemeTryBarHost').then((module) => module.ThemeTryBarHost),
 );
-const DeferredFaviconPermissionIndicator = createDeferredLayoutMount(
+const DeferredFaviconPermissionIndicator = createDeferredMount(
     () => import('@/components/web/FaviconPermissionIndicator').then((module) => module.FaviconPermissionIndicator),
 );
-const DeferredSettingsAnalyticsRuntime = createDeferredLayoutMount(
+const DeferredSettingsAnalyticsRuntime = createDeferredMount(
     () => import('@/track/settingsAnalytics/SettingsAnalyticsRuntime').then((module) => module.SettingsAnalyticsRuntime),
 );
-const DeferredCurrentUiContextActionHost = createDeferredLayoutMount(
+const DeferredCurrentUiContextActionHost = createDeferredMount(
     () => import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort').then((module) => module.CurrentUiContextActionHost),
 );
-const DeferredOrganizationPolicyDiagnostic = createDeferredLayoutMount(
+const DeferredOrganizationPolicyDiagnostic = createDeferredMount(
     () => import('@/components/organizationPolicy/OrganizationPolicyFieldNotice').then((module) => module.OrganizationPolicyDiagnostic),
 );
-const DeferredEmbedAppShell = createDeferredLayoutMount(async () => {
+const DeferredEmbedAppShell = createDeferredMount(async () => {
     const [{ EmbedSessionRuntimeProvider }, { EmbedBridgeRuntime }] = await Promise.all([
         import('@/embed/runtime/EmbedSessionRuntimeProvider'),
         import('@/embed/bridge/EmbedBridgeRuntime'),
@@ -178,8 +141,8 @@ const DeferredEmbedAppShell = createDeferredLayoutMount(async () => {
             </EmbedSessionRuntimeProvider>
         );
     };
-});
-const DeferredDesktopFallbackShellChrome = createDeferredLayoutMount<Readonly<{
+}, { waitForLaunchUsable: false });
+const DeferredDesktopFallbackShellChrome = createDeferredMount<Readonly<{
     chromeSafeArea: Readonly<{ top: number; left: number }>;
 }>>(async () => {
     const [
@@ -222,7 +185,7 @@ const DeferredDesktopFallbackShellChrome = createDeferredLayoutMount<Readonly<{
             </View>
         );
     };
-});
+}, { waitForLaunchUsable: false });
 
 const embedWindowContext = isEmbedWindowContext();
 const desktopWindowContext = resolveDesktopWindowContext();

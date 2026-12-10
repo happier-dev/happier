@@ -2,6 +2,7 @@ import { router, Slot } from 'expo-router';
 import { readCurrentRouteAddress, useCurrentRoutePathname } from '@/components/appShell/workspace/currentRouteLocation';
 import { isHomeInventoryDemandOnlyDestination } from '@/components/appShell/workspace/workspaceRoutes';
 import { useLaunchUsable } from '@/boot/launchCurtain';
+import { createDeferredMount } from '@/boot/createDeferredMount';
 import { WorkspaceRootStack as Stack } from '@/components/appShell/workspace/WorkspaceRootStack';
 import { getFocusedRouteNameFromRoute } from 'expo-router/build/react-navigation/native/index';
 import 'react-native-reanimated';
@@ -69,67 +70,29 @@ const sessionRouteScreenOptions: SessionRouteScreenOptions = ({ route }) => (
     buildSessionRouteScreenOptions({ childRouteName: getFocusedRouteNameFromRoute(route) })
 );
 
-/**
- * Loads non-boot root layout subtrees asynchronously on demand so Metro does not emit their
- * transitive chunks as eager `<link rel="preload">` scripts on cold boot (`J1`).
- */
-function createDeferredLayoutMount<TProps extends Record<string, unknown> = Record<string, never>>(
-    load: () => Promise<React.ComponentType<TProps>>,
-) {
-    let cached: React.ComponentType<TProps> | null = null;
-    let pending: Promise<React.ComponentType<TProps>> | null = null;
-    const ensureLoaded = (): Promise<React.ComponentType<TProps>> => {
-        if (cached) return Promise.resolve(cached);
-        if (!pending) {
-            pending = load()
-                .then((Component) => {
-                    cached = Component;
-                    return Component;
-                })
-                .catch((error) => {
-                    pending = null;
-                    throw error;
-                });
-        }
-        return pending;
-    };
-    return React.memo(function DeferredLayoutMount(props: TProps) {
-        const [Loaded, setLoaded] = React.useState<React.ComponentType<TProps> | null>(() => cached);
-        React.useEffect(() => {
-            if (Loaded !== null) return;
-            let mounted = true;
-            void ensureLoaded().then((Component) => {
-                if (mounted) setLoaded(() => Component);
-            });
-            return () => {
-                mounted = false;
-            };
-        }, [Loaded]);
-        return Loaded ? <Loaded {...props} /> : null;
-    });
-}
-
-const DeferredAuthenticatedAppRuntimeMounts = createDeferredLayoutMount<Readonly<{
+const DeferredAuthenticatedAppRuntimeMounts = createDeferredMount<Readonly<{
     isAuthenticated: boolean;
     isDesktopShell: boolean;
 }>>(
     () => import('@/components/appShell/runtime/AuthenticatedAppRuntimeMounts').then((module) => module.AuthenticatedAppRuntimeMounts),
 );
 
-const DeferredDesktopMainWindowRuntimes = createDeferredLayoutMount(
+const DeferredDesktopMainWindowRuntimes = createDeferredMount(
     () => import('@/desktop/DesktopMainWindowRuntimes').then((module) => module.DesktopMainWindowRuntimes),
 );
 
-const DeferredVoiceAnnouncer = createDeferredLayoutMount(
+const DeferredVoiceAnnouncer = createDeferredMount(
     () => import('@/components/voice/surface/VoiceAnnouncer').then((module) => module.VoiceAnnouncer),
 );
 
-const DeferredPresentationNoticeHostInner = createDeferredLayoutMount(
+const DeferredPresentationNoticeHostInner = createDeferredMount(
     () => import('@/components/sessions/presentation/PresentationNoticeHost').then((module) => module.PresentationNoticeHost),
+    { waitForLaunchUsable: false },
 );
 
-const DeferredMobileBottomChromePortalInner = createDeferredLayoutMount<Readonly<{ site: 'shell' | 'route' }>>(
+const DeferredMobileBottomChromePortalInner = createDeferredMount<Readonly<{ site: 'shell' | 'route' }>>(
     () => import('@/components/navigation/mobile/chrome/MobileBottomChromePortal').then((module) => module.MobileBottomChromePortal),
+    { waitForLaunchUsable: false },
 );
 
 const hasPresentationNotices = () => readPresentationNotices().length > 0;

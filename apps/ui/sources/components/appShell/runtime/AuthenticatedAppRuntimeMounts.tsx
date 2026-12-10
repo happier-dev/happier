@@ -9,111 +9,67 @@ import { CurrentSessionPresentationRuntime } from '@/components/sessions/present
 import { ActionOperationRuntime } from '@/sync/domains/actionOperations/actionOperationRuntime';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { useDesktopHomeResponder } from '@/desktop/window/appWindowRuntime';
+import { createDeferredMount } from '@/boot/createDeferredMount';
 
-function createDeferredRuntimeMount<TProps extends Record<string, unknown> = Record<string, never>>(
-    load: () => Promise<React.ComponentType<TProps>>,
-    isEnabled?: () => boolean,
-) {
-    let cached: React.ComponentType<TProps> | null = null;
-    let pending: Promise<React.ComponentType<TProps>> | null = null;
-    const ensureLoaded = (): Promise<React.ComponentType<TProps>> => {
-        if (cached) return Promise.resolve(cached);
-        if (!pending) {
-            pending = load()
-                .then((Component) => {
-                    cached = Component;
-                    return Component;
-                })
-                .catch((error) => {
-                    pending = null;
-                    throw error;
-                });
-        }
-        return pending;
-    };
-    return React.memo(function DeferredRuntimeMount(props: TProps) {
-        const enabled = isEnabled ? isEnabled() : true;
-        const [Runtime, setRuntime] = React.useState<React.ComponentType<TProps> | null>(() => (enabled ? cached : null));
-
-        React.useEffect(() => {
-            if (!enabled) {
-                setRuntime(null);
-                return;
-            }
-            if (Runtime !== null) return;
-            let mounted = true;
-            void ensureLoaded().then((Loaded) => {
-                if (mounted) setRuntime(() => Loaded);
-            });
-            return () => {
-                mounted = false;
-            };
-        }, [Runtime, enabled]);
-
-        if (!enabled || Runtime === null) return null;
-        return <Runtime {...props} />;
-    });
-}
-
-const IosActivitySurfacesRuntimeMount = createDeferredRuntimeMount(
+const IosActivitySurfacesRuntimeMount = createDeferredMount(
     () => import('@/activity/adapters/ios/runtime/ActivitySurfacesRuntime').then((module) => module.ActivitySurfacesRuntime),
-    () => Platform.OS === 'ios',
+    { isEnabled: () => Platform.OS === 'ios' },
 );
 
-const NativeMemoryPressureRuntimeMount = createDeferredRuntimeMount(
+const NativeMemoryPressureRuntimeMount = createDeferredMount(
     () => import('./NativeMemoryPressureRuntime').then((module) => module.NativeMemoryPressureRuntime),
-    () => Platform.OS !== 'web',
+    { isEnabled: () => Platform.OS !== 'web' },
 );
 
-const DeferredActivityBadgeRuntime = createDeferredRuntimeMount(
+const DeferredActivityBadgeRuntime = createDeferredMount(
     () => import('@/activity/badges/ActivityBadgeRuntime').then((module) => module.ActivityBadgeRuntime),
 );
 
-const DeferredSessionAttentionReminderRuntime = createDeferredRuntimeMount(
+const DeferredSessionAttentionReminderRuntime = createDeferredMount(
     () => import('@/activity/attention/runtime/SessionAttentionReminderRuntime').then((module) => module.SessionAttentionReminderRuntime),
 );
 
-const DeferredActivityLocalNotificationRuntime = createDeferredRuntimeMount(
+const DeferredActivityLocalNotificationRuntime = createDeferredMount(
     () => import('@/activity/notifications/runtime/ActivityLocalNotificationRuntime').then((module) => module.ActivityLocalNotificationRuntime),
 );
 
-const DeferredPushNotificationPermissionPrimingRuntime = createDeferredRuntimeMount(
+const DeferredPushNotificationPermissionPrimingRuntime = createDeferredMount(
     () => import('@/activity/notifications/permission/PushNotificationPermissionPrimingRuntime').then((module) => module.PushNotificationPermissionPrimingRuntime),
 );
 
-const DeferredDesktopActivityOverlayRuntime = createDeferredRuntimeMount(
+const DeferredDesktopActivityOverlayRuntime = createDeferredMount(
     () => import('@/activity/adapters/desktop/runtime/DesktopActivityOverlayRuntime').then((module) => module.DesktopActivityOverlayRuntime),
 );
 
-const DeferredDesktopPetOverlayRuntimeMount = createDeferredRuntimeMount(
+const DeferredDesktopPetOverlayRuntimeMount = createDeferredMount(
     () => import('@/components/pets/runtime/DesktopPetOverlayRuntimeMount').then((module) => module.DesktopPetOverlayRuntimeMount),
 );
 
-const DeferredPetAppShellCompanionMount = createDeferredRuntimeMount(
+const DeferredPetAppShellCompanionMount = createDeferredMount(
     () => import('@/components/pets/runtime/PetAppShellCompanionMount').then((module) => module.PetAppShellCompanionMount),
 );
 
-const DeferredVoiceKeyboardRuntime = createDeferredRuntimeMount(
+const DeferredVoiceKeyboardRuntime = createDeferredMount(
     () => import('@/components/voice/attempt/VoiceKeyboardRuntime').then((module) => module.VoiceKeyboardRuntime),
 );
 
-const DeferredRequesterMachineNoticeRuntime = createDeferredRuntimeMount(
+const DeferredRequesterMachineNoticeRuntime = createDeferredMount(
     () => import('@/components/machines/managed/RequesterMachineNoticeRuntime').then((module) => module.RequesterMachineNoticeRuntime),
 );
 
-const DeferredEntityDragRealmPreview = createDeferredRuntimeMount(
+const DeferredEntityDragRealmPreview = createDeferredMount(
     () => import('./EntityDragRealmPreview').then((module) => module.EntityDragRealmPreview),
 );
 
-const DeferredClientActionReverseRuntime = createDeferredRuntimeMount<Readonly<{ sideChatOnly?: boolean }>>(
+const DeferredClientActionReverseRuntime = createDeferredMount<Readonly<{ sideChatOnly?: boolean }>>(
     () => import('./ClientActionReverseRuntime').then((module) => module.ClientActionReverseRuntime),
 );
 
-const DeferredOnboardingShowcaseAutoShowMount = createDeferredRuntimeMount(
+const DeferredOnboardingShowcaseAutoShowMount = createDeferredMount(
     () => import('@/onboarding/showcase').then((module) => module.OnboardingShowcaseAutoShowMount),
 );
 
-const DeferredReleaseNotesAutoShowMount = createDeferredRuntimeMount(
+const DeferredReleaseNotesAutoShowMount = createDeferredMount(
     () => import('@/changelog/releaseNotes').then((module) => module.ReleaseNotesAutoShowMount),
 );
 
@@ -122,48 +78,23 @@ type DesktopBrowserRecordingLoadedDeps = Readonly<{
     DesktopBrowserRecordingReverseCaptureRuntime: typeof import('@/sync/domains/browser/recording/DesktopBrowserRecordingReverseCaptureRuntime')['DesktopBrowserRecordingReverseCaptureRuntime'];
 }>;
 
-let cachedDesktopBrowserRecordingDeps: DesktopBrowserRecordingLoadedDeps | null = null;
-let pendingDesktopBrowserRecordingDeps: Promise<DesktopBrowserRecordingLoadedDeps> | null = null;
-
-function loadDesktopBrowserRecordingDeps(): Promise<DesktopBrowserRecordingLoadedDeps> {
-    if (cachedDesktopBrowserRecordingDeps) return Promise.resolve(cachedDesktopBrowserRecordingDeps);
-    if (!pendingDesktopBrowserRecordingDeps) {
-        pendingDesktopBrowserRecordingDeps = Promise.all([
-            import('@/components/settings/machines/localControl/useLocalDaemonControl'),
-            import('@/sync/domains/browser/recording/DesktopBrowserRecordingReverseCaptureRuntime'),
-        ])
-            .then(([localDaemonMod, captureMod]) => {
-                const deps: DesktopBrowserRecordingLoadedDeps = {
-                    useLocalDaemonControl: localDaemonMod.useLocalDaemonControl,
-                    DesktopBrowserRecordingReverseCaptureRuntime: captureMod.DesktopBrowserRecordingReverseCaptureRuntime,
-                };
-                cachedDesktopBrowserRecordingDeps = deps;
-                return deps;
-            })
-            .catch((error) => {
-                pendingDesktopBrowserRecordingDeps = null;
-                throw error;
-            });
-    }
-    return pendingDesktopBrowserRecordingDeps;
-}
+const DeferredDesktopBrowserRecordingForAccount = createDeferredMount<Readonly<{ uiAccountId: string }>>(async () => {
+    const [localDaemonMod, captureMod] = await Promise.all([
+        import('@/components/settings/machines/localControl/useLocalDaemonControl'),
+        import('@/sync/domains/browser/recording/DesktopBrowserRecordingReverseCaptureRuntime'),
+    ]);
+    const deps: DesktopBrowserRecordingLoadedDeps = {
+        useLocalDaemonControl: localDaemonMod.useLocalDaemonControl,
+        DesktopBrowserRecordingReverseCaptureRuntime: captureMod.DesktopBrowserRecordingReverseCaptureRuntime,
+    };
+    return function DesktopBrowserRecordingForAccountLoaded(props: Readonly<{ uiAccountId: string }>): React.ReactElement {
+        return <DesktopBrowserRecordingForAccount uiAccountId={props.uiAccountId} deps={deps} />;
+    };
+});
 
 function DesktopBrowserRecordingReverseCaptureRuntimeMount(): React.ReactElement | null {
     const uiAccountId = useStorage((state) => state.profile?.id?.trim() || null);
-    const [deps, setDeps] = React.useState<DesktopBrowserRecordingLoadedDeps | null>(() => cachedDesktopBrowserRecordingDeps);
-
-    React.useEffect(() => {
-        if (!uiAccountId || deps !== null) return;
-        let mounted = true;
-        void loadDesktopBrowserRecordingDeps().then((loaded) => {
-            if (mounted) setDeps(loaded);
-        });
-        return () => {
-            mounted = false;
-        };
-    }, [deps, uiAccountId]);
-
-    return uiAccountId && deps ? <DesktopBrowserRecordingForAccount uiAccountId={uiAccountId} deps={deps} /> : null;
+    return uiAccountId ? <DeferredDesktopBrowserRecordingForAccount uiAccountId={uiAccountId} /> : null;
 }
 
 function DesktopBrowserRecordingForAccount({ uiAccountId, deps }: Readonly<{

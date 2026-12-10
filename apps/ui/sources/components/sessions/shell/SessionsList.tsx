@@ -24,6 +24,7 @@ import {
     type SessionListCorpusStorage,
     type SessionListViewFilterController,
 } from './search/useSessionListViewFilterController';
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { preloadEnrichedMarkdownRuntime } from '@/components/markdown/enriched/preloadEnrichedMarkdownRuntime';
 import { SessionListViewportDemandPublisher, useSessionListViewStateFromPaneState } from './useSessionListViewState';
 import {
@@ -158,7 +159,21 @@ export function SessionsListViewWithFilterController(props: Readonly<{
 }>) {
     const attentionInteraction = useSessionListAttentionInteractionOwner();
     React.useEffect(() => {
-        fireAndForget(preloadEnrichedMarkdownRuntime(), { tag: 'SessionsList.preloadEnrichedMarkdownRuntime' });
+        if (isLaunchUsable()) {
+            fireAndForget(preloadEnrichedMarkdownRuntime(), { tag: 'SessionsList.preloadEnrichedMarkdownRuntime' });
+            return;
+        }
+        let cancelled = false;
+        fireAndForget(
+            whenLaunchUsable().then(() => {
+                if (cancelled) return;
+                return preloadEnrichedMarkdownRuntime();
+            }),
+            { tag: 'SessionsList.preloadEnrichedMarkdownRuntime' },
+        );
+        return () => {
+            cancelled = true;
+        };
     }, []);
 
     const filterController = props.filterController;
