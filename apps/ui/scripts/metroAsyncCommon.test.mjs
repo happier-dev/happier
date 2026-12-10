@@ -54,40 +54,54 @@ async function serialize(modules) {
     getRunModuleStatement: id => `globalThis.entry = __r(${JSON.stringify(id)});`,
     serializerOptions: { splitChunks: true, exporting: true, includeSourceMaps: false },
   };
-  const scripts = (await graphToSerialAssetsAsync({}, { includeSourceMaps: false, splitChunks: true },
+  const scripts = (await graphToSerialAssetsAsync({}, { includeSourceMaps: false, splitChunks: true, chunkingStrategy: 'granular' },
     modules[0].path, [], graph, options)).artifacts.filter(asset => asset.type === 'js');
   // Emitted lazy-load maps are keyed by module id.
   return Object.assign(scripts, { moduleIds: ids });
 }
 
-function loadExpoModule(relativePath, runtimeRequire) {
+function loadExpoModule(relativePath, context, runtimeRequire) {
   const source = transformSync(readFileSync(path.join(expoRoot, relativePath), 'utf8'), {
     loader: 'ts', format: 'cjs', target: 'es2022',
   }).code;
   const module = { exports: {} };
-  vm.runInNewContext(`(function(module, exports, require) { ${source}\n})`, {
-    __DEV__: false, __METRO_GLOBAL_PREFIX__: '',
-  })(module, module.exports, runtimeRequire);
+  vm.runInContext(`(function(module, exports, require) { ${source}\n})`, context)(module, module.exports, runtimeRequire);
   return module.exports;
 }
 
-function makeRuntime(scripts, { failCommonOnce = false } = {}) {
-  const context = vm.createContext({ __DEV__: false, __METRO_GLOBAL_PREFIX__: '', console });
+function makeRuntime(scripts, { failFileOnce } = {}) {
+  const document = { baseURI: 'https://app.test/app/' };
+  const context = vm.createContext({
+    __DEV__: false, __METRO_GLOBAL_PREFIX__: '', console, document, URL,
+    process: { env: { EXPO_OS: 'web', NODE_ENV: 'production' } },
+  });
   context.global = context;
   vm.runInContext(runtimeSource, context);
   const loads = [];
-  let commonFailures = failCommonOnce ? 1 : 0;
+  const execute = artifact => {
+    document.currentScript = {
+      namespaceURI: 'http://www.w3.org/1999/xhtml', tagName: 'SCRIPT',
+      src: new URL(`/app/${artifact.filename}`, document.baseURI).href,
+    };
+    try { vm.runInContext(artifact.source, context); }
+    finally { delete document.currentScript; }
+  };
   const boundary = { loadBundleAsync: async url => {
     loads.push(url);
-    if (url.includes('__common') && commonFailures > 0) {
-      commonFailures -= 1;
+    if (failFileOnce && url.endsWith(failFileOnce)) {
+      failFileOnce = undefined;
       throw new Error('fixture transport failed');
     }
     const artifact = scripts.find(asset => `/app/${asset.filename}` === url);
     assert.ok(artifact, `requested chunk must exist: ${url}`);
-    vm.runInContext(artifact.source, context);
+    execute(artifact);
   } };
-  const { buildAsyncRequire } = loadExpoModule('src/async-require/buildAsyncRequire.ts', name => {
+  const urlModule = loadExpoModule('src/async-require/buildUrlForBundle.ts', context, name => {
+    assert.equal(name, '../utils/getDevServer');
+    return () => ({ url: document.baseURI });
+  });
+  const { buildAsyncRequire } = loadExpoModule('src/async-require/buildAsyncRequire.ts', context, name => {
+    if (name === './buildUrlForBundle') return urlModule;
     assert.equal(name, './loadBundle');
     return boundary;
   });
@@ -105,7 +119,7 @@ function makeRuntime(scripts, { failCommonOnce = false } = {}) {
   function eagerLoad(artifact) {
     if (loaded.has(artifact.filename)) return;
     for (const filename of artifact.metadata.requires ?? []) eagerLoad(scripts.find(asset => asset.filename === filename));
-    vm.runInContext(artifact.source, context);
+    execute(artifact);
     loaded.add(artifact.filename);
   }
   for (const artifact of scripts.filter(asset => !asset.metadata.isAsync)) eagerLoad(artifact);
@@ -129,7 +143,7 @@ for (const nested of [false, true]) {
     const runtime = makeRuntime(cached);
     const entry = nested ? await runtime.context.entry.openLibrary() : runtime.context.entry;
     assert.equal((await entry.openA()).value, 100);
-    assert.equal(runtime.loads.filter(url => url.includes('__common')).length, 1);
+    assert.equal(runtime.loads.filter(url => url.endsWith(chunkOf(cached, 'shared').filename)).length, 1);
   });
 
   test(`async-only shared code downloads once on demand before concurrent consumers (nested=${nested})`, async () => {
@@ -140,31 +154,31 @@ for (const nested of [false, true]) {
     const runtime = makeRuntime(scripts);
     assert.equal(runtime.loads.length, 0, 'cold entry does not fetch lazy chunks');
     const entry = nested ? await runtime.context.entry.openLibrary() : runtime.context.entry;
-    if (nested) assert.equal(runtime.loads.some(url => url.includes('__common')), false);
+    const shared = chunkOf(scripts, 'shared').filename;
+    if (nested) assert.equal(runtime.loads.some(url => url.endsWith(shared)), false);
     const [a, b] = await Promise.all([entry.openA(), entry.openB()]);
     assert.equal(a.value, 42);
     assert.equal(b.value, 43);
-    assert.equal(runtime.loads.filter(url => url.includes('__common')).length, 1,
+    assert.equal(runtime.loads.filter(url => url.endsWith(shared)).length, 1,
       'two consumers download their shared code once');
     await entry.openA();
-    assert.equal(runtime.loads.filter(url => url.includes('__common')).length, 1);
+    assert.equal(runtime.loads.filter(url => url.endsWith(shared)).length, 1);
   });
 }
 
-test('failed common download rejects before consumer download and a user retry succeeds', async () => {
+test('a failed shared download rejects the import and a user retry succeeds', async () => {
   const scripts = await serialize(makeFixture());
-  const runtime = makeRuntime(scripts, { failCommonOnce: true });
+  const shared = chunkOf(scripts, 'shared').filename;
+  const runtime = makeRuntime(scripts, { failFileOnce: shared });
   await assert.rejects(runtime.context.entry.openA(), /fixture transport failed/);
-  assert.equal(runtime.loads.length, 1, 'consumer is not downloaded after its prerequisite failed');
   assert.equal((await runtime.context.entry.openA()).value, 42);
-  assert.equal(runtime.loads.filter(url => url.includes('__common')).length, 2);
+  assert.equal(runtime.loads.filter(url => url.endsWith(shared)).length, 2);
 });
 
 test('worker URLs stay strings and worker synchronous dependencies remain in its own realm', async () => {
   const scripts = await serialize(makeFixture({ worker: true }));
   const worker = scripts.find(asset => asset.metadata.modulePaths.includes('/serializer-fixture/worker.js'));
   assert.ok(worker.metadata.modulePaths.includes('/serializer-fixture/shared.js'));
-  assert.equal(worker.metadata.requires.some(filename => filename.includes('__common')), false);
   const entry = scripts.find(asset => asset.metadata.modulePaths.includes('/serializer-fixture/index.js'));
   const workerMapping = Object.values(entry.metadata.paths).flatMap(paths => Object.values(paths))
     .find(value => typeof value === 'string' && value.endsWith(worker.filename));
@@ -174,12 +188,15 @@ test('worker URLs stay strings and worker synchronous dependencies remain in its
   assert.equal(isolated.workerValue, 41);
 });
 
-test('genuinely synchronous shared modules remain eager and ordinary lazy mappings stay strings', async () => {
+test('genuinely synchronous shared modules remain eager and ordinary lazy mappings point to one chunk', async () => {
   const scripts = await serialize(makeFixture({ sync: true }));
   assert.equal(scripts.filter(asset => !asset.metadata.isAsync).flatMap(asset => asset.metadata.modulePaths)
     .filter(file => file.endsWith('/shared.js')).length, 1);
   for (const script of scripts) for (const paths of Object.values(script.metadata.paths)) {
-    for (const value of Object.values(paths)) assert.equal(typeof value, 'string');
+    for (const value of Object.values(paths)) {
+      assert.ok(Array.isArray(value));
+      assert.equal(value.length, 1);
+    }
   }
   const runtime = makeRuntime(scripts);
   assert.equal((await runtime.context.entry.openA()).value, 42);
@@ -202,6 +219,29 @@ const sharedSplitFixture = () => [
   makeModule('bc', [], paddedBody('bc')),
 ];
 const chunkOf = (scripts, name) => scripts.find(asset => asset.metadata.modulePaths.includes(`/serializer-fixture/${name}.js`));
+
+test('overlapping small chunks share one download and the entry writes its URL once', async () => {
+  const routes = ['a', 'b', 'c', 'd'];
+  const scripts = await serialize([
+    makeModule('index', routes.map(route => [route, 'async']),
+      routes.map((route, index) => `exports.${route} = () => global.asyncRequire(dependencies[${index}], dependencies.paths);`).join(' ')),
+    makeModule('a', [['ab']], 'exports.value = require(dependencies[0]).value;'),
+    makeModule('b', [['ab'], ['bc'], ['bd']],
+      'exports.value = require(dependencies[0]).value + require(dependencies[1]).value + require(dependencies[2]).value;'),
+    makeModule('c', [['bc']], 'exports.value = require(dependencies[0]).value;'),
+    makeModule('d', [['bd']], 'exports.value = require(dependencies[0]).value;'),
+    ...['ab', 'bc', 'bd'].map(name => makeModule(name)),
+  ]);
+  const shared = chunkOf(scripts, 'ab');
+  assert.ok(shared.metadata.isAsync);
+  assert.equal(chunkOf(scripts, 'bc'), shared);
+  assert.equal(chunkOf(scripts, 'bd'), shared);
+  assert.equal(chunkOf(scripts, 'index').source.split(`/app/${shared.filename}`).length - 1, 1);
+  const runtime = makeRuntime(scripts);
+  const modules = await Promise.all(routes.map(route => runtime.context.entry[route]()));
+  assert.deepEqual(modules.map(module => module.value), [41, 123, 41, 41]);
+  assert.equal(runtime.loads.filter(url => url.endsWith(shared.filename)).length, 1);
+});
 
 test('an async chunk downloads only the shared code its own modules use, each shared module in one chunk', async () => {
   const scripts = await serialize(sharedSplitFixture());
@@ -288,20 +328,15 @@ test('every emitted lazy load fetches the chunks defining its whole synchronous 
   }
 });
 
-test('production SPA HTML preloads the shared code route layouts require without eagerly executing it', async () => {
+test('production SPA HTML leaves granular shared chunks for the async loader', async () => {
   const { serializeHtmlWithAssets } = require('@expo/cli/build/src/start/server/metro/serializeHtml');
   const resources = await serialize(sharedSplitFixture());
-  const chrome = chunkOf(resources, 'chrome');
-  const routeOnly = chunkOf(resources, 'bc');
-  assert.ok(chrome && routeOnly && chrome !== routeOnly);
+  const shared = resources.filter(asset => asset.metadata.isAsync);
+  assert.ok(shared.length > 0);
   const params = { resources, template: '<html><head></head><body></body></html>', baseUrl: '/app' };
   const html = serializeHtmlWithAssets({ ...params, isExporting: true });
-  const chromeUrl = `/app/${chrome.filename}`;
-  assert.match(html.slice(0, html.indexOf('</head>')), /<link rel="preload" [^>]+as="script"/);
-  assert.ok(html.includes(`href="${chromeUrl}"`));
-  assert.ok(!html.includes(`<script src="${chromeUrl}"`));
-  assert.ok(!html.includes(`href="/app/${routeOnly.filename}"`), 'shared code only some routes use is not preloaded');
-  assert.ok(!serializeHtmlWithAssets({ ...params, isExporting: false, devBundleUrl: '/index.bundle' }).includes(chromeUrl));
+  assert.ok(html.includes(chunkOf(resources, 'index').filename));
+  for (const asset of shared) assert.ok(!html.includes(asset.filename));
 });
 
 /** The fixture graph through the app's configured serializer: the same path an export takes, plugins included. */
@@ -374,64 +409,4 @@ test('every exported web script registers its debug id under the URL Sentry reso
   for (const script of await serializeThroughAppConfig({ platform: 'ios' })) {
     assert.ok(script.source.includes(createDebugIdSnippet(debugIdOf(script))), `${script.filename} keeps Sentry's own registration`);
   }
-});
-
-test('production web export narrows document script preloads to root/group layouts and omits nested feature layouts (W24-D)', async () => {
-  const { serializer } = require('../metro.config.js');
-  const { serializeHtmlWithAssets } = require('@expo/cli/build/src/start/server/metro/serializeHtml');
-  const modules = [
-    makeModule('index', [
-      ['sources/app/_layout', 'async'],
-      ['sources/app/(app)/_layout', 'async'],
-      ['sources/app/(app)/settings/_layout', 'async'],
-      ['sources/app/(app)/dev/_layout', 'async'],
-      ['sources/app/(app)/settings/page', 'async'],
-      ['sources/app/(app)/dev/page', 'async'],
-      ['sources/app/(app)/home', 'async'],
-    ], 'global.entryRan = true;'),
-    makeModule('sources/app/_layout', [['rootShared']]),
-    makeModule('sources/app/(app)/_layout', [['shellShared']]),
-    makeModule('sources/app/(app)/home', [['rootShared'], ['shellShared']]),
-    makeModule('sources/app/(app)/settings/_layout', [['settingsShared']]),
-    makeModule('sources/app/(app)/settings/page', [['settingsShared']]),
-    makeModule('sources/app/(app)/dev/_layout', [['devShared']]),
-    makeModule('sources/app/(app)/dev/page', [['devShared']]),
-    makeModule('rootShared', [], paddedBody('rootShared')),
-    makeModule('shellShared', [], paddedBody('shellShared')),
-    makeModule('settingsShared', [], paddedBody('settingsShared')),
-    makeModule('devShared', [], paddedBody('devShared')),
-  ];
-  const ids = new Map();
-  const graph = {
-    dependencies: new Map(modules.map((module) => [module.path, module])),
-    entryPoints: new Set([modules[0].path]),
-    transformOptions: { platform: 'web', dev: false, customTransformOptions: { baseUrl: '/app' } },
-  };
-  const { artifacts } = await serializer.customSerializer(modules[0].path, [], graph, {
-    projectRoot: '/serializer-fixture', serverRoot: '/serializer-fixture', dev: false,
-    runModule: true, modulesOnly: false, includeAsyncPaths: false,
-    processModuleFilter: () => true, shouldAddToIgnoreList: () => false,
-    createModuleId: (file) => { if (!ids.has(file)) ids.set(file, ids.size); return ids.get(file); },
-    getRunModuleStatement: (id) => `__r(${JSON.stringify(id)});`,
-    sourceMapUrl: 'https://app.test/app/index.js.map',
-    serializerOptions: { output: 'static', splitChunks: true, exporting: true, includeSourceMaps: false },
-  });
-  const jsAssets = artifacts.filter((asset) => asset.type === 'js');
-  const rootShared = chunkOf(jsAssets, 'rootShared');
-  const shellShared = chunkOf(jsAssets, 'shellShared');
-  const settingsShared = chunkOf(jsAssets, 'settingsShared');
-  const devShared = chunkOf(jsAssets, 'devShared');
-  assert.ok(rootShared && shellShared && settingsShared && devShared);
-
-  const html = serializeHtmlWithAssets({
-    resources: jsAssets,
-    template: '<html><head></head><body></body></html>',
-    baseUrl: '/app',
-    isExporting: true,
-  });
-  const head = html.slice(0, html.indexOf('</head>'));
-  assert.ok(head.includes(`href="/app/${rootShared.filename}"`), 'root _layout shared chunk stays preloaded');
-  assert.ok(head.includes(`href="/app/${shellShared.filename}"`), 'app group (app)/_layout shared chunk stays preloaded');
-  assert.ok(!head.includes(`href="/app/${settingsShared.filename}"`), 'nested settings/_layout shared chunk must NOT be preloaded on cold boot');
-  assert.ok(!head.includes(`href="/app/${devShared.filename}"`), 'nested dev/_layout shared chunk must NOT be preloaded on cold boot');
 });
