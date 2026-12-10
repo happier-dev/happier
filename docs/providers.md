@@ -442,8 +442,11 @@ keeps the submitted organization and repository on the retained Cloud descriptor
 and directs follow-up to the exact returned Devin Session ID.
 
 The paired Machine reads Devin's history and status on explicit Session refresh.
-The ordinary replay writer persists vendor event IDs, status, pull request
-links and cumulative ACUs with the Devin organization and Session as provenance.
+The ordinary replay writer persists Devin's replies by vendor event ID and keeps
+status, pull request links and cumulative ACUs with the Devin organization and
+Session as provenance. Happier's accepted input supplies the user messages.
+While Devin waits for approval or input, the refresh tells the person to respond
+in Devin and keeps the Happier turn open.
 [Devin REST v3 OpenAPI](https://docs.devin.ai/v3-openapi.json)
 
 ### Vercel AI Gateway (0.3 development)

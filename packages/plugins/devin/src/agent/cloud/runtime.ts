@@ -23,22 +23,28 @@ const providerFailure = (error: unknown) => isPluginError(error)
     ? issue(error.code, error.message)
     : issue('devin_cloud_observation_unavailable', 'Devin Cloud could not be reached.');
 
-function renderVendorResult(session: RestSession, organizationId: string): string {
+function renderVendorResult(session: RestSession, organizationId: string, state: ReturnType<typeof readSessionState>): string {
     const status = (session.statusDetail ?? session.status).replace(/[^a-z_]/gi, '');
     const pullRequests = [...new Set(session.pullRequests.map(({ url }) => url))].sort();
     const provenance = `${encodeURIComponent(organizationId)} / ${encodeURIComponent(session.sessionId)}`;
     return [
+        ...(state.kind === 'action-needed' ? [state.message] : []),
         `Devin reported ${status || 'an unknown status'} for ${provenance}.`,
         `${session.acusConsumed} ACUs consumed, as reported by Devin.`,
         ...pullRequests.map(url => `Pull request <${url}>`),
     ].join('\n\n');
 }
 
-function readTerminalState(session: RestSession): 'complete' | 'failed' | null {
-    if (session.status === 'error') return 'failed';
-    if (session.status === 'exit' || session.statusDetail === 'finished'
-        || session.statusDetail === 'waiting_for_user' || session.statusDetail === 'waiting_for_approval') return 'complete';
-    return null;
+function readSessionState(session: RestSession) {
+    switch (session.statusDetail) {
+        case 'waiting_for_approval':
+            return { kind: 'action-needed', message: 'Devin is waiting for approval. Open Devin to respond.' } as const;
+        case 'waiting_for_user':
+            return { kind: 'action-needed', message: 'Devin is waiting for input. Open Devin to respond.' } as const;
+    }
+    if (session.status === 'error') return { kind: 'terminal', outcome: 'failed' } as const;
+    if (session.status === 'exit' || session.statusDetail === 'finished') return { kind: 'terminal', outcome: 'complete' } as const;
+    return { kind: 'pending' } as const;
 }
 
 export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
@@ -96,7 +102,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         publishAgentSessionInputCustody(input, { kind: 'accepted' }, emit);
                         // The POST has no individual vendor message receipt. Only
                         // a nonterminal response gives a later terminal read a transition to observe.
-                        activeTurnId = readTerminalState(session) === null ? input.delivery.turnId : null;
+                        activeTurnId = readSessionState(session).kind === 'terminal' ? null : input.delivery.turnId;
                         if (activeTurnId) emit({ kind: 'turn-start', startedBy: 'host', turnId: activeTurnId });
                     } catch (error) {
                         if (isPluginError(error) && (error.code === 'credential_unavailable' || error.code === 'permission_denied')) {
@@ -130,14 +136,15 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             cursor = next.nextCursor ?? cursor;
                             hasMore = next.hasMore;
                         }
-                        const text = renderVendorResult(session, environment.organizationId);
-                        const terminalState = observedTurnId && observedTurnId === activeTurnId ? readTerminalState(session) : null;
+                        const state = readSessionState(session);
+                        const text = renderVendorResult(session, environment.organizationId, state);
                         const emittedAtMs = session.updatedAt === null ? Date.now() : Math.trunc(session.updatedAt * 1000);
-                        const events = [...history.map(message => ({
+                        // The host commits accepted input. Devin's user rows echo that same input.
+                        const events = [...history.filter(message => message.source === 'devin').map(message => ({
                             ...turn.stamp({
                                 kind: 'transcript-message-committed',
                                 messageId: message.eventId, text: message.text,
-                                role: message.source === 'devin' ? 'assistant' : 'user',
+                                role: 'assistant',
                             }),
                             emittedAtMs: Math.trunc(message.createdAt * 1000),
                         })), {
@@ -148,8 +155,8 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             }),
                             emittedAtMs,
                         }];
-                        const terminalTurn = terminalState && observedTurnId ? {
-                            ...turn.stamp(terminalState === 'failed' ? {
+                        const terminalTurn = state.kind === 'terminal' && observedTurnId && observedTurnId === activeTurnId ? {
+                            ...turn.stamp(state.outcome === 'failed' ? {
                                 kind: 'turn-failed', turnId: observedTurnId,
                                 diagnostic: issue('provider_request_rejected', 'Devin reported an error. Open Devin to see the Session status.'),
                             } : { kind: 'turn-complete', turnId: observedTurnId }),

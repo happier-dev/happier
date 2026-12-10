@@ -1,11 +1,17 @@
-import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import { expect, it } from 'vitest';
 
 import { createDevinCloudRuntime } from './runtime.js';
 import { DEVIN_REST_PURPOSE } from './selection.js';
 
-it('continues the exact retained Devin session and reads its terminal result and history', async () => {
+const followUp = {
+    inputIds: ['follow-up'],
+    input: { text: 'Continue this session' },
+    delivery: { kind: 'newTurn', turnId: 'follow-up' },
+} satisfies AgentSessionSendRequest;
+
+async function createSessionFixture({ echoPrompt = false } = {}) {
     const sessionId = 'devin-retained';
     const orgId = 'org-fixture';
     const base = `/v3/organizations/${orgId}/sessions`;
@@ -21,6 +27,7 @@ it('continues the exact retained Devin session and reads its terminal result and
         acus_consumed: 1.25,
         pull_requests: [{ pr_url: prUrl, pr_state: 'open' }],
     };
+    let statusDetail = 'finished';
     const calls: Array<Readonly<{ path: string; method: string; body: unknown }>> = [];
     const http = createPluginHttpFixture({
         async request(request) {
@@ -37,10 +44,13 @@ it('continues the exact retained Devin session and reads its terminal result and
             } else if (request.method === 'POST' && path === `${base}/${sessionId}/messages`) {
                 value = session;
             } else if (request.method === 'GET' && path === `${base}/${sessionId}`) {
-                value = { ...session, status_detail: 'finished' };
+                value = { ...session, status_detail: statusDetail };
             } else if (request.method === 'GET' && path === `${base}/${sessionId}/messages?after=previous%2Bcursor`) {
                 value = {
-                    items: [{ event_id: 'event-2', source: 'devin', message: 'PR ready', created_at: 1700000010 }],
+                    items: [
+                        ...(echoPrompt ? [{ event_id: 'event-1', source: 'user', message: followUp.input.text, created_at: 1700000009 }] : []),
+                        { event_id: 'event-2', source: 'devin', message: 'PR ready', created_at: 1700000010 },
+                    ],
                     end_cursor: 'next/cursor',
                     has_next_page: false,
                 };
@@ -68,6 +78,14 @@ it('continues the exact retained Devin session and reads its terminal result and
             service: { pluginId: 'happier.agent.devin', localId: 'devin-cloud-account' }, accountId: 'fixture-service-user',
         } }],
     } as const;
+    return {
+        runtime, context, request, signal, sessionId, orgId, base, calls,
+        setStatusDetail(value: string) { statusDetail = value; },
+    };
+}
+
+it('continues the exact retained Devin session and reads its terminal result and history', async () => {
+    const { runtime, context, request, signal, sessionId, orgId, base, calls } = await createSessionFixture();
     const started = await runtime.sessions!.open({ ...request, kind: 'create' }, context);
     const events: AgentSessionRuntimeEvent[] = [];
     started.watch(event => events.push(event));
@@ -77,7 +95,7 @@ it('continues the exact retained Devin session and reads its terminal result and
 
     const resumed = await runtime.sessions!.open({ ...request, kind: 'resume', providerSessionId: sessionId }, context);
     resumed.watch(event => events.push(event));
-    await resumed.send({ inputIds: ['follow-up'], input: { text: 'Continue this session' }, delivery: { kind: 'newTurn', turnId: 'follow-up' } });
+    await resumed.send(followUp);
     expect(calls).toHaveLength(2);
     const page = await resumed.readCloudTranscript!({ after: 'previous+cursor', signal });
     expect(page).toMatchObject({ status: 'replay', nextCursor: 'next/cursor', terminalTurn: {
@@ -105,4 +123,34 @@ it('continues the exact retained Devin session and reads its terminal result and
         { path: `${base}/${sessionId}`, method: 'GET', body: undefined },
         { path: `${base}/${sessionId}/messages?after=next%2Fcursor`, method: 'GET', body: undefined },
     ]);
+});
+
+it('does not commit the vendor echo of a prompt Happier already persisted', async () => {
+    const { runtime, context, request, signal, sessionId } = await createSessionFixture({ echoPrompt: true });
+    const resumed = await runtime.sessions!.open({ ...request, kind: 'resume', providerSessionId: sessionId }, context);
+    await resumed.send(followUp);
+
+    const page = await resumed.readCloudTranscript!({ after: 'previous+cursor', signal });
+    if (page.status !== 'replay') throw new Error('Expected replay');
+    expect(page.events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', role: 'assistant', text: 'PR ready' }));
+    expect(page.events).not.toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', text: followUp.input.text }));
+});
+
+it.each([
+    ['waiting_for_approval', /waiting for approval[\s\S]*Open Devin to respond/],
+    ['waiting_for_user', /waiting for input[\s\S]*Open Devin to respond/],
+])('projects %s as action needed and keeps the turn open', async (statusDetail, actionNeeded) => {
+    const { runtime, context, request, signal, sessionId, setStatusDetail } = await createSessionFixture();
+    const resumed = await runtime.sessions!.open({ ...request, kind: 'resume', providerSessionId: sessionId }, context);
+    await resumed.send(followUp);
+    setStatusDetail(statusDetail);
+
+    const held = await resumed.readCloudTranscript!({ after: 'previous+cursor', signal });
+    if (held.status !== 'replay') throw new Error('Expected replay');
+    expect(held.terminalTurn).toBeUndefined();
+    expect(held.events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', role: 'assistant', text: expect.stringMatching(actionNeeded) }));
+
+    setStatusDetail('finished');
+    const finished = await resumed.readCloudTranscript!({ after: held.nextCursor, signal });
+    expect(finished).toMatchObject({ status: 'replay', terminalTurn: { kind: 'turn-complete', turnId: followUp.delivery.turnId } });
 });
