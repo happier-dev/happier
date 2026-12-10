@@ -329,9 +329,10 @@ describe('Agent registration catalog projections', () => {
         retirementSignal: new AbortController().signal, isCurrent: () => true,
       });
       const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
-      await expect(adapter?.probeModelsRaw?.({ cwd: toolRoot, timeoutMs: 10_000, accountSettings: null })).resolves.toEqual([
-        { modelId: 'model-a', name: 'A', modelOptions: [{ id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }] }] },
-        { modelId: 'model-b', name: 'B' },
+      await expect(adapter?.probeModelsRaw?.({ cwd: toolRoot, timeoutMs: 10_000, accountSettings: null })).resolves.toMatchObject([
+        { id: 'default' },
+        { id: 'model-a', name: 'A', modelOptions: [{ id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }] }] },
+        { id: 'model-b', name: 'B' },
       ]);
     } finally { await rm(toolRoot, { recursive: true, force: true }); }
   });

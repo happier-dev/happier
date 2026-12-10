@@ -328,8 +328,6 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   permissions?: Readonly<{
     /** Native child requests use the root session; the provider settles the requesting tool. */
     scope?: 'session';
-    /** Publish the vendor's current ACP permission preset without accepting a managed write. */
-    readOnlyModeConfigOptionId?: string;
     /** Identify a native plan review and project its plan. The host retains the exact ACP choices. */
     projectPlanReview?(request: Readonly<{
       toolCall: Readonly<{ title?: string | null; content?: readonly unknown[] | null }>;

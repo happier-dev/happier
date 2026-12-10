@@ -12122,6 +12122,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a plugin Agent's `runtime` declaration can identify an ACP
+`readOnlyPermissionModeConfigOptionId`. Draft catalogs and running Sessions
+use the same admitted declaration. A vendor preset remains visible on running
+Sessions and cannot be changed through managed config options. Omission
+keeps prior behavior. A manifest that supplies the field requires a matching
+strict Protocol reader. Session metadata and saved selections keep their shapes.
+
 In unreleased 0.3, a plugin's `watch_file_changes` descriptor can set
 `refreshOnDirectoryChanges: true` alongside `topologyDirectories`. The daemon
 uses the existing validated topology watcher to refresh linked transcripts when

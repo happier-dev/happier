@@ -6,6 +6,7 @@ import type {
 } from '@/plugins/projection/registry/types';
 import {
     readAgentExecutionRunCapabilities,
+    readAgentPrimaryRuntime,
     readAgentSessionCapabilities,
     type AgentSessionCapabilities,
 } from '@/plugins/projection/registry/agentContributionDefinition';
@@ -210,6 +211,9 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
         ?? params.runtimeRegistry?.resolveCurrentMediatorContributionMaterializationRef;
 
     if (selectedOwnerKind === 'plugin_engine') {
+        const readOnlyPermissionModeConfigOptionId = params.resolveNativeAgentAcpHostLaunch
+            ? undefined
+            : readAgentPrimaryRuntime(params.agent.richDefinition?.definition)?.readOnlyPermissionModeConfigOptionId;
         const runtimeRegistry = params.runtimeRegistry;
         const engineEntry = params.engineEntry;
         if ((runtimeRegistry && engineEntry)
@@ -308,6 +312,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             ...(params.resolveNativeAgentAcpHostLaunch
                                 ? { resolveAcpHostLaunch: params.resolveNativeAgentAcpHostLaunch }
                                 : {}),
+                            readOnlyPermissionModeConfigOptionId,
                             ...(params.nativeAgentAcpRuntimeDefinition
                                 ? { acpRuntimeDefinition: params.nativeAgentAcpRuntimeDefinition }
                                 : {}),
@@ -981,6 +986,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             ...(params.resolveNativeAgentAcpHostLaunch
                                                 ? { resolveHostLaunch: params.resolveNativeAgentAcpHostLaunch }
                                                 : {}),
+                                            readOnlyPermissionModeConfigOptionId,
                                             ...(params.nativeAgentAcpRuntimeDefinition
                                                 ? { runtimeDefinition: params.nativeAgentAcpRuntimeDefinition }
                                                 : {}),
@@ -1111,6 +1117,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 ...(params.resolveNativeAgentAcpHostLaunch
                                     ? { resolveAcpHostLaunch: params.resolveNativeAgentAcpHostLaunch }
                                     : {}),
+                                readOnlyPermissionModeConfigOptionId,
                                 ...(params.nativeAgentAcpRuntimeDefinition
                                     ? { acpRuntimeDefinition: params.nativeAgentAcpRuntimeDefinition }
                                     : {}),

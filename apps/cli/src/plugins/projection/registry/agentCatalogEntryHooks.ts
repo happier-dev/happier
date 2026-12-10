@@ -36,7 +36,7 @@ import type {
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { isPluginAgentCliAuthBackgroundCheckSafe } from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import type { ManagedExecutableRef, PluginAgentCliMetadata, RuntimeDescriptorV1 } from '@happier-dev/protocol';
+import type { ManagedExecutableRef, PluginAgentCliMetadata, PluginAgentContributionV2, RuntimeDescriptorV1 } from '@happier-dev/protocol';
 import { type PluginSystemToolContributionV1 } from '@happier-dev/protocol/plugins/contributions/system-tools';
 
 import { probeAcpCatalogs, probeAcpSessionControls } from '@/capabilities/probes/probeAcpCatalogs';
@@ -63,6 +63,7 @@ import type {
     ConnectedServiceRuntimeAuthAdapterResult,
 } from '@/daemon/connectedServices/runtimeAuth/types';
 import { createNativeAgentCliAuthStaticProbe } from './agentCliMetadata';
+import { readAgentPrimaryRuntime } from './agentContributionDefinition';
 import { resolveAgentContributionQualifiedId } from './agentRoutingIdentity';
 
 import type {
@@ -1030,6 +1031,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
     agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
     agentId: CatalogAgentId;
     preflightSessionControls: AgentPreflightSessionControlsContributionV1;
+    agentDefinition?: PluginAgentContributionV2 | null;
     modelConfigOptionId?: string;
     systemTools: readonly PluginSystemToolContributionV1[];
     runtimeSpec?: AgentCliRuntimeDescriptor | null;
@@ -1054,6 +1056,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
     | 'resolveRuntimeMaxInputUnicodeCharacters'
 > {
     const contribution = params.preflightSessionControls;
+    const readOnlyPermissionModeConfigOptionId = readAgentPrimaryRuntime(params.agentDefinition)?.readOnlyPermissionModeConfigOptionId;
     type AcpPreflightDeclaration = Extract<NonNullable<AgentPreflightSessionControlsContributionV1['catalogs']>, { kind: 'acp' }>;
     const declaredAcpAuthentication = (catalogs: AcpPreflightDeclaration, probe: AgentPreflightSessionControlsProbeInputV1) => ({
         ...(catalogs.authenticationMethodId ? { authenticationMethodId: catalogs.authenticationMethodId } : {}),
@@ -1366,7 +1369,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 : declaration ? declaredAcpAuthentication(declaration, (await acquireNativeContext()).input) : {};
             return { ...authentication, resolveSessionModeIds: declaration?.resolveSessionModeIds,
                 sessionModesWhenOmitted: declaration?.sessionModesWhenOmitted,
-                readOnlyPermissionModeConfigOptionId: declaration?.readOnlyPermissionModeConfigOptionId };
+                readOnlyPermissionModeConfigOptionId };
         };
         const probeDeclaredAcpCatalogs: AgentPreflightSessionControlsProbeContextV1['probeDeclaredAcpCatalogs'] =
             async (request) => await withDeclaredJsonRpcClient(request, async (client, scopedSignal) => (
@@ -1447,7 +1450,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 configOptionOverrides: context.configOptionOverrides,
                 resolveSessionModeIds: catalogs.resolveSessionModeIds,
                 sessionModesWhenOmitted: catalogs.sessionModesWhenOmitted,
-                readOnlyPermissionModeConfigOptionId: catalogs.readOnlyPermissionModeConfigOptionId,
+                readOnlyPermissionModeConfigOptionId,
                 ...(modelConfigOptionId === undefined ? {} : { modelConfigOptionId }),
                 ...declaredAcpAuthentication(catalogs, await context.acquireNativeInput()),
             }),

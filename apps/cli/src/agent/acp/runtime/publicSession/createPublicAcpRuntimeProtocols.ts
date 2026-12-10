@@ -96,6 +96,8 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
   resolveHostLaunch?: PublicAcpHostLaunchResolver;
   /** Definition-local behavior admitted by the canonical Account catalog. */
   runtimeDefinition?: AgentAcpRuntimeDefinition;
+  /** The vendor policy admitted by the Agent contribution. */
+  readOnlyPermissionModeConfigOptionId?: string;
   /** Saved native selections apply only when creating a Session without an override. */
   configurationDefaults?: Readonly<{ mode?: string; model?: string }>;
 }>): AgentRuntimeContext['protocols'] {
@@ -104,6 +106,7 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
     agentId: params.agentId,
     signal: params.signal,
     isCurrent: params.isCurrent,
+    readOnlyPermissionModeConfigOptionId: params.readOnlyPermissionModeConfigOptionId,
     exec: params.services.exec,
     ...(params.nativeLaunch ? { nativeLaunch: params.nativeLaunch } : {}),
     systemTools: createPublicAcpSystemTools(params.services.exec, params.pluginId),

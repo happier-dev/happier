@@ -83,6 +83,7 @@ export function projectActivatedAgentContributions(
             const preflight = projectAgentPreflightSessionControlsCatalogEntry({
                 ...(agentIsolation ? { agentIsolation } : {}),
                 agentId: agent.id, preflightSessionControls: nativePreflight.contribution,
+                agentDefinition: agent.richDefinition?.definition ?? null,
                 ...(nativePreflight.modelConfigOptionId ? { modelConfigOptionId: nativePreflight.modelConfigOptionId } : {}),
                 runtimeSpec: agent.runtimeSpec, systemTools: systemToolsByPluginId.get(pluginId) ?? [],
                 agentCliSystemTool: agent.catalogEntry.agentCliSystemTool,
@@ -290,6 +291,7 @@ export function projectActivatedAgentContributions(
                         ...(agentIsolation ? { agentIsolation } : {}),
                         agentId: agent.id,
                         preflightSessionControls: runtime.preflightSessionControls,
+                        agentDefinition: agent.richDefinition?.definition ?? null,
                         ...(nativePreflight?.modelConfigOptionId ? { modelConfigOptionId: nativePreflight.modelConfigOptionId } : {}),
                         runtimeSpec: agent.runtimeSpec,
                         systemTools: systemToolsByPluginId.get(runtime.pluginId) ?? [],

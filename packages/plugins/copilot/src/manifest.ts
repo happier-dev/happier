@@ -68,7 +68,7 @@ export const COPILOT_PLUGIN = definePlugin({
           },
           materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true,
         },
-        runtime: { kind: 'custom' },
+        runtime: { kind: 'custom', readOnlyPermissionModeConfigOptionId: 'allow_all' },
         cli: {
           displayName: 'GitHub Copilot CLI',
           executable: {

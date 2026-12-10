@@ -265,10 +265,14 @@ export const PluginAgentAcpDefinitionV2Schema = lazyZodSchema(() => z.strictObje
   })));
 export type PluginAgentAcpDefinitionV2 = z.infer<typeof PluginAgentAcpDefinitionV2Schema>;
 
+const acpReadOnlyPermissionModeConfigOptionId = () => z.optional(z.string().check(z.trim(), z.minLength(1)));
+
 export const PluginAgentRuntimeAcpV2Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('acp'),
   transport: PluginAgentAcpTransportSchema,
   definition: z.optional(PluginAgentAcpDefinitionV2Schema),
+  /** The ACP option that reports the vendor permission preset without accepting a managed write. */
+  readOnlyPermissionModeConfigOptionId: acpReadOnlyPermissionModeConfigOptionId(),
   /** The Agent publishes its own named runner factory for admitted Cloud Sessions. */
   cloud: z.optional(z.literal(true)),
 }));
@@ -276,6 +280,8 @@ export type PluginAgentRuntimeAcpV2 = z.infer<typeof PluginAgentRuntimeAcpV2Sche
 
 export const PluginAgentRuntimeCustomV2Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('custom'),
+  /** The same read-only ACP permission preset applies when an Agent factory owns launch. */
+  readOnlyPermissionModeConfigOptionId: acpReadOnlyPermissionModeConfigOptionId(),
   /** The Agent's Session factory supports vendor Cloud placement. */
   cloud: z.optional(z.literal(true)),
   /** Static native permission facts also apply when a custom factory owns launch. */

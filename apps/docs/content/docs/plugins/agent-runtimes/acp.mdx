@@ -151,13 +151,11 @@ Native model ids are nonblank opaque strings. The development model Action,
 Session selection references and transition coordinator preserve their bytes;
 Provider-connection model ids retain their separate validation rules.
 
-In 0.3 development, `permissions.readOnlyModeConfigOptionId` identifies the
-native option that reports the vendor's current permission preset. The Session
-host publishes the observed value for display and refuses managed changes to
-that preset. A retained choice for the option is ignored when the Session opens.
-Use the same option ID in the ACP preflight catalog's
-`readOnlyPermissionModeConfigOptionId` to keep it out of draft controls and
-override requests.
+In 0.3 development, set `readOnlyPermissionModeConfigOptionId` on the Agent
+manifest's `runtime` declaration to identify the native option that reports the
+vendor’s current permission preset. The draft probe omits that option from
+editable controls and skips any saved override. The Session host publishes the
+observed preset, ignores saved overrides on Open, and refuses managed writes.
 
 In 0.3 development source, a custom ACP definition can delegate validation of
 explicit unlisted model choices to the native Agent:

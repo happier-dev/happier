@@ -248,6 +248,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
     sidechainId: string;
     resolveAcpHostLaunch?: Parameters<typeof createPublicAcpRuntimeProtocols>[0]['resolveHostLaunch'];
     acpRuntimeDefinition?: Parameters<typeof createPublicAcpRuntimeProtocols>[0]['runtimeDefinition'];
+    readOnlyPermissionModeConfigOptionId?: string;
     transformAgentRequest?: Parameters<typeof createPublicAcpRuntimeProtocols>[0]['transformAgentRequest'];
     runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null;
     runtimeAuthority?: PluginRuntimeAuthoritySnapshotV1;
@@ -622,8 +623,10 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 ...(placement ? { nativeAdmission: placement.nativeAdmission } : {}),
                 ...(readActiveTurnAdmissionWitness ? { readActiveTurnAdmissionWitness } : {}),
                 ...(params.resolveAcpHostLaunch || params.transformAgentRequest || params.acpRuntimeDefinition
+                    || params.readOnlyPermissionModeConfigOptionId
                     ? {
                         protocolOptions: {
+                            readOnlyPermissionModeConfigOptionId: params.readOnlyPermissionModeConfigOptionId,
                             ...(params.resolveAcpHostLaunch ? { resolveHostLaunch: params.resolveAcpHostLaunch } : {}),
                             ...(params.acpRuntimeDefinition ? { runtimeDefinition: params.acpRuntimeDefinition } : {}),
                             ...(params.transformAgentRequest ? { transformAgentRequest: params.transformAgentRequest } : {}),
@@ -913,7 +916,7 @@ function createNativeAgentInvocationContext(params: Readonly<{
     invokedAtMs: number;
     protocolOptions?: Pick<
         Parameters<typeof createPublicAcpRuntimeProtocols>[0],
-        'resolveHostLaunch' | 'transformAgentRequest' | 'runtimeDefinition'
+        'resolveHostLaunch' | 'transformAgentRequest' | 'runtimeDefinition' | 'readOnlyPermissionModeConfigOptionId'
     >;
     currentSession?: Parameters<typeof createPluginInvocationPresentation>[0]['currentSession'];
     readActiveTurnAdmissionWitness?: () => AgentInvocationTurnAdmissionWitness | null;

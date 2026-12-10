@@ -4622,6 +4622,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
     /** Host-owned executable custody for Account-configured ACP. */
     resolveAcpHostLaunch?: PublicAcpHostLaunchResolver;
     acpRuntimeDefinition?: Parameters<typeof createPublicAcpRuntimeProtocols>[0]['runtimeDefinition'];
+    readOnlyPermissionModeConfigOptionId?: string;
     acpSessionConfigurationDefaults?: Parameters<typeof createPublicAcpRuntimeProtocols>[0]['configurationDefaults'];
     sessionInput: PluginSessionBindingInput;
     executionSurfaces?: Partial<Pick<BackendExecutionSurfaces, 'attach' | 'externalSession' | 'terminalRuntime' | 'resolveTerminalPresentation'>>;
@@ -6013,6 +6014,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     ...(params.resolveAcpHostLaunch
                         ? { resolveHostLaunch: params.resolveAcpHostLaunch }
                         : {}),
+                    readOnlyPermissionModeConfigOptionId: params.readOnlyPermissionModeConfigOptionId,
                     ...(params.acpRuntimeDefinition
                         ? { runtimeDefinition: params.acpRuntimeDefinition }
                         : {}),

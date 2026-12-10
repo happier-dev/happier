@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -6,15 +9,19 @@ import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runti
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { projectAgentPreflightSessionControlsCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
+import { readAgentPrimaryRuntime } from '@/plugins/projection/registry/agentContributionDefinition';
+import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createCopilotAgentRuntime } from '../../../../../../../packages/plugins/copilot/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST as manifest } from '../../../../../../../packages/plugins/copilot/src/manifest';
 import { createPublicAcpSession } from './createPublicAcpSession';
 
 describe('Copilot native permission policy', () => {
-  it('refuses a managed write and publishes the vendor mode for read-only display', async () => {
+  it('keeps the declared vendor mode read-only in draft preflight and the running Session', async () => {
     await withTempDir('copilot-permissions-config-', async dir => {
       const peer = writeAcpTestAgentScript({ dir, fileName: 'peer.mjs', source: String.raw`
+        import { writeFileSync } from 'node:fs';
         import { createInterface } from 'node:readline';
         let mode = 'off';
         const permissions = () => [{ id: 'allow_all', name: 'Permissions', category: 'permissions', type: 'select',
@@ -28,6 +35,7 @@ describe('Copilot native permission policy', () => {
           if (method === 'initialize') result = { protocolVersion: 1, agentCapabilities: {} };
           else if (method === 'session/new') result = { sessionId: 'native-copilot', configOptions: permissions() };
           else if (method === 'session/set_config_option' && params.configId === 'allow_all') {
+            writeFileSync('permission-set', 'attempted');
             mode = params.value;
             result = { configOptions: permissions() };
           }
@@ -40,6 +48,23 @@ describe('Copilot native permission policy', () => {
       const signal = new AbortController().signal;
       const configuration = { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
         permissionIntent: { value: 'default' as const, updatedAtMs: 1 }, options: { allow_all: { value: 'on', updatedAtMs: 1 } } };
+      const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+      const executable = writeExecutableShimSync({ dir, fileName: process.platform === 'win32' ? 'copilot.cmd' : 'copilot',
+        contents: process.platform === 'win32' ? `@echo off\r\n"${process.execPath}" "${peer}" %*\r\n`
+          : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(peer)} "$@"\n`,
+      });
+      const command = { toolId: 'copilot-cli', args: [] };
+      const draftInput = { agentDefinition: agent, agentId: agent.id,
+        preflightSessionControls: { catalogs: { kind: 'acp' as const, command } },
+        systemTools: [{ id: command.toolId, title: 'Copilot', executableNames: [executable] }],
+        retirementSignal: signal, isCurrent: () => !signal.aborted,
+      };
+      const draft = projectAgentPreflightSessionControlsCatalogEntry(draftInput);
+      const adapter = await draft.getPreflightSessionControlsProbeAdapter!();
+      const controls = await adapter!.probeConfigOptionsRaw!({ cwd: dir, timeoutMs: 10_000,
+        accountSettings: null, configOptionOverrides: { allow_all: 'on' } });
+      expect(existsSync(join(dir, 'permission-set'))).toBe(false);
+      expect(controls).toMatchObject({ configOptions: [] });
       const publications = createNativeAgentSessionPublications({ agentId: agent.id, session: null, signal,
         isCurrent: () => !signal.aborted, supportsInFlightSteer: false });
       const unavailable = createUnavailablePluginServices();
@@ -47,6 +72,7 @@ describe('Copilot native permission policy', () => {
         services: { ...unavailable, connectedAccounts: { ...unavailable.connectedAccounts, getBinding: async () => null } },
         protocols: { acp: { open: (request, options) => createPublicAcpSession(request, options, {
           pluginId: plugin.id, agentId: agent.id, signal, isCurrent: () => !signal.aborted,
+          readOnlyPermissionModeConfigOptionId: readAgentPrimaryRuntime(agent)?.readOnlyPermissionModeConfigOptionId,
           systemTools: { resolve: async () => ({ toolId: 'copilot-cli', launch: { kind: 'binary', executablePath: process.execPath, args: [peer] } }) },
           interactions: { async request() { throw new Error('Unexpected interaction'); } },
           media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },

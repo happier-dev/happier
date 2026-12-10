@@ -12,7 +12,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { PluginManifestV2Schema } from '@happier-dev/protocol';
+import { PluginAgentContributionV2Schema, PluginManifestV2Schema } from '@happier-dev/protocol';
 import { AgentConfigOptionsProbeObservationSchema, AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
 import { CURSOR_PLUGIN } from '@happier-dev/plugins-cursor';
 import { OH_MY_PI_PLUGIN } from '@happier-dev/plugins-ohmypi';
@@ -20,6 +20,7 @@ import { GEMINI_PLUGIN } from '@happier-dev/plugins-gemini';
 import { CODEX_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/codex/src/agent/lifecycle/preflight/sessionControls';
 import { OPENCODE_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/opencode/src/agent/preflight/models';
 import { COPILOT_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/copilot/src/agent/acp/preflight';
+import { PLUGIN_MANIFEST as COPILOT_MANIFEST } from '../../../../../packages/plugins/copilot/src/manifest';
 import { KIMI_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/kimi/src/agent/acp/preflight';
 import { GROK_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/grok/src/agent/preflight/models';
 import { ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/antigravity/src/agent/runtime/preflight';
@@ -427,6 +428,7 @@ describe('admitted declarative ACP catalog producer', () => {
       });
       const projected = projectAgentPreflightSessionControlsCatalogEntry({
         agentId: 'copilot', preflightSessionControls: COPILOT_PREFLIGHT_SESSION_CONTROLS,
+        agentDefinition: PluginAgentContributionV2Schema.parse(COPILOT_MANIFEST.contributes.agents?.find(agent => agent.id === 'copilot')),
         systemTools: [{ id: 'copilot-cli', title: 'Copilot', executableNames: [executable] }],
         retirementSignal: new AbortController().signal, isCurrent: () => true,
       });

@@ -147,6 +147,7 @@ export type PublicAcpComposerDependencies = Readonly<{
   agentId: string;
   signal: AbortSignal;
   isCurrent(): boolean;
+  readOnlyPermissionModeConfigOptionId?: string;
   systemTools: PublicAcpSystemTools;
   managedDependencies?: PublicAcpManagedDependencies;
   /** The host invocation's Exec owner; never supplied by the Agent declaration. */
@@ -2212,7 +2213,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     onPublishedTerminalToolResult: observePublishedTerminalToolResult,
   };
   backend = createAcpBackend(backendOptions);
-  const readOnlyPermissionModeConfigOptionId = options.definition?.permissions?.readOnlyModeConfigOptionId;
+  const { readOnlyPermissionModeConfigOptionId } = dependencies;
   const catalogs = createPublicAcpSessionCatalogs({
     backend, models: dependencies.models, modes: dependencies.modes,
     modelConfigOptionId: options.definition?.modelConfigOptionId,

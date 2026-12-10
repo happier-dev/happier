@@ -4,7 +4,6 @@ import {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 export const COPILOT_ACP_TIMEOUTS = ACP_AGENT_CLI_TRANSPORT_TIMEOUTS;
-export const COPILOT_ACP_PERMISSION_MODE_CONFIG_ID = 'allow_all';
 
 export const COPILOT_ACP_TOOL_NAME_INFERENCE = createAcpToolNameInferencePreset({
   shellBridgeHint: true,

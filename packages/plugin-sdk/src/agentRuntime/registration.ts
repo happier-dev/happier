@@ -796,7 +796,6 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
     /** The model selector the Agent's opened Sessions declare (`AgentAcpRuntimeOptions.definition.modelConfigOptionId`). */
     modelConfigOptionId?: string;
     /** The opened Session's observed-only permission option, excluded from draft controls. */
-    readOnlyPermissionModeConfigOptionId?: string;
     /** Provider-owned selection from the native handshake and host-selected probe facts. */
     selectAuthentication?(input: Readonly<{
       initializeResult: JsonValue;
