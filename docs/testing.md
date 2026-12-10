@@ -835,7 +835,10 @@ last judged checkpoint. The verifier withholds the verdict if a compiler
 diagnostic cites a repository path absent from the judged tree. Installed
 dependency diagnostics count toward the verdict and identify the matching
 `pnpm-lock.yaml` Git blob. A worker installation with a different lockfile
-produces an incomplete result for its scope.
+produces an incomplete result for its scope. When SSH times out connecting
+to a dedicated rolling worker, the verifier logs the transport error and
+tries one eligible worker using its existing rolling worktree. If the
+alternate fails, that scope remains incomplete.
 Exact-tree row workers report dependency preparation, compiler admission and
 the active project in the default verifier log. During quiet compilation or
 preparation, a worker samples CPU for its own descendants at the admission

@@ -2175,8 +2175,18 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         push = io.push(ssh, commit, `refs/heads/${turnRef}`);
       }
       if (push.status !== 0) {
-        log(`[rolling-head-typecheck] worker ${worker} unreachable for ${label}: ${(push.stderr || '').trim().split('\n').at(-1) ?? ''}`);
+        const stderr = (push.stderr ?? '').trim();
+        log(`[rolling-head-typecheck] worker ${worker} Git push failed for ${label}: ${stderr}`);
         lastFailure = unavailable('worker-git-push-failed', worker);
+        if (dedicated && worker === rollingWorker && retry
+          && /^(?:ssh: connect to host .* port [0-9]+: Connection timed out|Connection to .* port [0-9]+ timed out)$/imu.test(stderr)) {
+          const standby = ROLLING_WORKERS['apps/server'];
+          const alternate = candidates.includes(standby) && standby !== worker ? standby : candidates.find(candidate => candidate !== worker);
+          if (alternate) {
+            log(`[rolling-head-typecheck] trying worker ${alternate} for ${label} after ${worker}'s SSH connection timed out`);
+            ordered.push(alternate);
+          }
+        }
         if (retry) continue;
         return lastFailure;
       }

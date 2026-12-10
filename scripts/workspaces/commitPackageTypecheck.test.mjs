@@ -1714,6 +1714,49 @@ test('rolling scopes on the production pool keep separate warm workers when one 
   assert.deepEqual(dispatched, [...expected]);
 });
 
+test('rolling scopes try one eligible worker when the dedicated worker cannot connect', async t => {
+  const { repo } = await workspace(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-rolling-push-fallback-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  const workers = ['mac-host', 'nl1', 'nl3', 'mac3-linux'];
+  const scope = 'apps/cli';
+
+  async function run(stderr, alternateFails = false) {
+    const pushed = [];
+    const dispatched = [];
+    const logs = [];
+    const transport = {
+      ssh: worker => ({ alias: worker, config: '/dev/null' }),
+      listRefs: () => '',
+      push: ({ alias }) => {
+        pushed.push(alias);
+        if (alias === 'mac3-linux') return { status: 255, stderr };
+        return alternateFails ? { status: 128, stderr: 'error: failed to push refs' } : { status: 0 };
+      },
+      dispatch: worker => {
+        dispatched.push(worker);
+        return { status: 0, stdout: `HAPPIER_ROLLING_ROWS ${JSON.stringify({ [tree]: { [scope]: [] } })}\n` };
+      },
+    };
+    const remote = workerTreeRows({ repo, state, scope, workers, transport, log: line => logs.push(line) });
+    return { rows: await remote(tree, [scope], 'head'), pushed, dispatched, logs };
+  }
+
+  const timeout = 'Connection to UNKNOWN port 65535 timed out';
+  const fallback = await run(timeout);
+  assert.deepEqual(fallback.rows.get(scope), []);
+  assert.deepEqual(fallback.pushed, ['mac3-linux', 'nl3']);
+  assert.deepEqual(fallback.dispatched, ['nl3']);
+  assert.ok(fallback.logs.some(line => line.includes(timeout)));
+  const exhausted = await run(timeout, true);
+  assert.deepEqual(exhausted.pushed, ['mac3-linux', 'nl3']);
+  assert.equal(exhausted.rows.failures.get(scope), 'worker-git-push-failed');
+  const rejected = await run('remote: write access denied');
+  assert.deepEqual(rejected.pushed, ['mac3-linux']);
+  assert.equal(rejected.rows.failures.get(scope), 'worker-git-push-failed');
+});
+
 test('a replaced app HEAD does not page on an old verdict and the next turn judges the latest HEAD', async t => {
   const { repo, commit } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-rolling-age-'));
