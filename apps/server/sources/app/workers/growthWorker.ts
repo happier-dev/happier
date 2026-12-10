@@ -107,9 +107,21 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
         activeOccurrences.set(claim.runId, occurrence);
         const signal = AbortSignal.any([controller.signal, occurrence.signal]);
         let cancelHeartbeat: (() => void) | null = null;
+        const crawlProgress: { current: { attempt: CloudGrowthAttempt; usedPages: number; persistedPages: number } | null } = {
+            current: null,
+        };
         const heartbeat = async () => {
             if (signal.aborted) return;
             try {
+                const progress = crawlProgress.current;
+                if (progress && progress.usedPages > progress.persistedPages) {
+                    const usedPages = progress.usedPages;
+                    if (!await recordCloudSeoCrawlPageProgress(progress.attempt, usedPages, signal)) {
+                        occurrence.abort();
+                        return;
+                    }
+                    progress.persistedPages = Math.max(progress.persistedPages, usedPages);
+                }
                 const retained = await heartbeatCloudAutomationRun({
                     runId: claim.runId, workerId, attempt: claim.attempt,
                 });
@@ -133,15 +145,14 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 const result = await run(signal, async attemptSignal => {
                     const reservation = await reserveCloudGrowthOccurrenceUsage(attempt, env, attemptSignal);
                     if (!reservation.ok) return reservation;
+                    crawlProgress.current = { attempt, usedPages: 0, persistedPages: 0 };
                     try {
                         const { baseUrl, maxPages } = claim.seoTarget;
                         const startedAt = Date.now();
                         const input = { kind: 'seo_crawl' as const, baseUrl, maxPages };
-                        const value = await selectVerifiedCloudGrowthJob('seo_crawl').execute(input, attemptSignal, async total => {
-                            if (!await recordCloudSeoCrawlPageProgress(attempt, total, attemptSignal)) {
-                                occurrence.abort();
-                                attemptSignal.throwIfAborted();
-                            }
+                        const value = await selectVerifiedCloudGrowthJob('seo_crawl').execute(input, attemptSignal, total => {
+                            const progress = crawlProgress.current;
+                            if (progress) progress.usedPages = Math.max(progress.usedPages, total);
                         });
                         attemptSignal.throwIfAborted();
                         const { cloudCrawlRows, createCrawlRecord } = await import('@happier-dev/plugins-seo/hosted');
@@ -155,6 +166,14 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         return growthFailure(error, attemptSignal);
                     }
                 });
+                if (signal.aborted) return;
+                const progress = crawlProgress.current;
+                if (progress && progress.usedPages > progress.persistedPages) {
+                    if (!await recordCloudSeoCrawlPageProgress(attempt, progress.usedPages, signal)) {
+                        occurrence.abort();
+                        return;
+                    }
+                }
                 if (signal.aborted) return;
                 await settleCloudAutomationRun({ ...attempt, outcome: result.ok
                     ? result.value.state === 'succeeded' ? { kind: 'succeeded' }

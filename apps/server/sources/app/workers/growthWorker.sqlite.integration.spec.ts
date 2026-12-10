@@ -127,14 +127,17 @@ function siteNetwork(response: (path: string) => { status: number; body?: string
 describe('Growth worker SQLite execution', () => {
     let harness: LightSqliteHarness;
     let worker: ReturnType<typeof execution.startGrowthWorker>;
+    let observedSql: string[] | null = null;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-growth-worker-', initAuth: true,
-            initEncrypt: true, initFiles: true, env });
+            initEncrypt: true, initFiles: true, env,
+            onSqliteStatementAttempt(sql) { observedSql?.push(sql); } });
     }, 120_000);
     beforeEach(() => {
         worker = execution.startGrowthWorker({ env });
     });
     afterEach(async () => {
+        observedSql = null;
         await worker?.stop();
         vi.unstubAllEnvs();
         vi.restoreAllMocks();
@@ -184,6 +187,34 @@ describe('Growth worker SQLite execution', () => {
         const repeated = await startSeoRun(owner.id, automation.id);
         expect(await waitSeoRun(repeated.id)).toMatchObject({ state: 'failed', errorCode: 'bucket_limit_exceeded' });
         expect(network).toHaveBeenCalledTimes(calls);
+    });
+
+    it('settles a multi-page Cloud crawl without a usage write for each page', async () => {
+        const expandedEnv = { ...env, HAPPIER_PLANS__CONFIG: env.HAPPIER_PLANS__CONFIG.replace(
+            '"growthCrawlPagesPerMonth":3', '"growthCrawlPagesPerMonth":8') };
+        expect(expandedEnv.HAPPIER_PLANS__CONFIG).not.toBe(env.HAPPIER_PLANS__CONFIG);
+        harness.resetEnv({ HAPPIER_PLANS__CONFIG: expandedEnv.HAPPIER_PLANS__CONFIG });
+        await worker.stop();
+        worker = execution.startGrowthWorker({ env: expandedEnv });
+        try {
+            const owner = await account('pro');
+            const { siteId } = await cloudSite(owner.id);
+            const automation = await savedSeoAutomation(owner.id, seoTarget(siteId, 'http://93.184.216.34', 8));
+            siteNetwork(path => path === '/' ? { status: 200, body: '<title>Home</title>' }
+                : path === '/sitemap.xml' ? { status: 200, body: '<urlset><url><loc>http://93.184.216.34/one</loc></url><url><loc>http://93.184.216.34/two</loc></url></urlset>' }
+                : path === '/one' || path === '/two' ? { status: 200, body: '<title>Page</title>' }
+                    : { status: 404 });
+            observedSql = [];
+            const { id } = await startSeoRun(owner.id, automation.id);
+            expect(await waitSeoRun(id)).toMatchObject({ state: 'succeeded' });
+            const statements = observedSql;
+            observedSql = null;
+            expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 3 });
+            const usageWrites = statements.filter(sql => /^UPDATE\s/i.test(sql)
+                && sql.includes('cloudGrowthUsageReservation'));
+            expect(usageWrites.length).toBeGreaterThan(0);
+            expect(usageWrites.length).toBeLessThanOrEqual(3);
+        } finally { harness.restoreEnv(); }
     });
 
     it('runs a scheduled Cloud SEO Automation on demand and exposes its stored rows', async () => {
