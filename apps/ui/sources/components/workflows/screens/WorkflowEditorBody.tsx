@@ -45,6 +45,7 @@ import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { t, tLoose } from '@/text';
 
 import {
+    buildWorkflowDefinitionCandidate,
     firstBlockingWorkflowIssue,
     readWorkflowBlockShape,
     resolveWorkflowExportBlockedReason,
@@ -170,6 +171,18 @@ const styles = StyleSheet.create((theme) => ({
     },
     pageScroll: {
         flexGrow: 1,
+    },
+    canvasPageShell: {
+        flex: 1,
+        minHeight: 0,
+    },
+    canvasHeaderBar: {
+        borderBottomWidth: 1,
+        borderBottomColor: theme.colors.border.default,
+    },
+    canvasViewport: {
+        flex: 1,
+        minHeight: 0,
     },
     pageContent: {
         alignSelf: 'center',
@@ -301,6 +314,11 @@ const WORKFLOW_EDITOR_MAIN_MIN_WIDTH_PX = DEFAULT_MAIN_MIN_PX;
 const NO_WORKFLOW_IDS: readonly string[] = Object.freeze([]);
 
 export type WorkflowEditorView = 'steps' | 'flow' | 'sentence';
+
+/** Desktop opens on the full Canvas; phone stays on List (Plan D UD3 / Design Lab 3). */
+export function resolveDefaultWorkflowEditorView(phone: boolean): WorkflowEditorView {
+    return phone ? 'steps' : 'flow';
+}
 
 type WorkflowEditorCompanion = 'events' | 'settings';
 
@@ -747,19 +765,23 @@ function WorkflowEditorFlowContent(props: Readonly<{
     /** The desktop Canvas: authoring on the map. Absent on a phone and for a read-only document. */
     canvas?: Omit<React.ComponentProps<typeof WorkflowEditorCanvas>, 'draftStore' | 'projection' | 'definition'
         | 'selectedBlockId' | 'onSelectBlock' | 'onEditStep' | 'testIDPrefix'>;
+    revealIssues?: boolean;
 }>) {
     const { testIDPrefix } = props;
     const facts = useWorkflowEditorSelector(props.draftStore, (draft) => {
         const validation = props.readValidation(draft);
         const blockingIssue = firstBlockingWorkflowIssue(validation);
+        const candidateDefinition = validation.normalizedDefinition
+            ?? (props.canvas !== undefined ? buildWorkflowDefinitionCandidate(draft) : null);
         return { definition: validation.normalizedDefinition ?? null,
+            candidateDefinition,
             blockingIssueText: blockingIssue === null ? '' : formatWorkflowIssueText(blockingIssue, draft) };
     }, sameFlowFacts);
-    // The Canvas is where steps are added and moved, so a mid-edit draft (a step with no prompt yet)
-    // keeps the last map it drew, with what it needs said above it. Reading views draw only a valid draft.
+    // The Canvas is where steps are added and moved, so a mid-edit or brand-new draft (a step with no prompt yet)
+    // still draws its live candidate map rather than collapsing to a blank page. Reading views draw only a valid draft.
     const lastDrawn = React.useRef<WorkflowDefinitionV1 | null>(null);
     if (facts.definition !== null) lastDrawn.current = facts.definition;
-    const drawn = facts.definition ?? (props.canvas === undefined ? null : lastDrawn.current);
+    const drawn = facts.definition ?? (props.canvas === undefined ? null : (lastDrawn.current ?? facts.candidateDefinition));
     const flowChildren = useWorkflowFlowChildren(drawn, true);
     const flowProjection = React.useMemo(
         () => (drawn === null ? null : projectWorkflowFlow(drawn, flowChildren.children)),
@@ -773,7 +795,7 @@ function WorkflowEditorFlowContent(props: Readonly<{
     if (flowProjection === null || drawn === null) return blockingIssue;
     return (
         <>
-            {props.canvas === undefined ? null : blockingIssue}
+            {props.canvas === undefined || props.revealIssues !== true ? null : blockingIssue}
             {flowChildren.problem === null ? null : (
                 <View>
                     <Text accessibilityRole="alert" style={styles.reason} testID={`${testIDPrefix}-flow-child-error`}>
@@ -809,8 +831,12 @@ function WorkflowEditorFlowContent(props: Readonly<{
         </>
     );
 }
-const sameFlowFacts = (left: Readonly<{ definition: unknown; blockingIssueText: string }>, right: Readonly<{ definition: unknown; blockingIssueText: string }>) =>
-    left.blockingIssueText === right.blockingIssueText && retainDeep(left.definition, right.definition) === left.definition;
+const sameFlowFacts = (
+    left: Readonly<{ definition: unknown; candidateDefinition: unknown; blockingIssueText: string }>,
+    right: Readonly<{ definition: unknown; candidateDefinition: unknown; blockingIssueText: string }>,
+) => left.blockingIssueText === right.blockingIssueText
+    && retainDeep(left.definition, right.definition) === left.definition
+    && retainDeep(left.candidateDefinition, right.candidateDefinition) === left.candidateDefinition;
 
 /** The save line reads the local draft only to show it beside a conflicting save. */
 function WorkflowEditorSaveStatus(props: Omit<React.ComponentProps<typeof WorkflowSaveStatus>, 'localDraft'> & Readonly<{ draftStore: WorkflowEditorDraftStore }>) {
@@ -1480,6 +1506,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <WorkflowEditorFlowContent draftStore={draftStore} readValidation={readValidation} testIDPrefix={testIDPrefix}
             selectedBlockId={props.selectedBlockId} documentEditable={documentEditable} onSelectBlock={props.onSelectBlock}
             onChangeView={props.onChangeView} requestPromptFocus={requestPromptFocus} onOpenStep={openCanvasStep}
+            revealIssues={revealIssues}
             {...(canvasShown ? { canvas: {
                 onChange,
                 ...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange }),
@@ -1751,7 +1778,45 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // caret, selection and any live IME or dictation binding; Flow holds no editing state and
     // mounts on demand. The same Flow can also be opened beside Steps.
     const stepsHidden = props.view !== 'steps';
-    const page = (
+    const desktopCanvasFullBleed = props.view === 'flow' && !compactLayout;
+    const stepsPresentation = (
+        <View
+            testID={`${testIDPrefix}-steps-presentation`}
+            style={[styles.document, compactLayout ? null : styles.documentUnderTitle, stepsHidden ? { display: 'none' } : null]}
+            {...(stepsHidden ? {
+                accessibilityElementsHidden: true,
+                importantForAccessibility: 'no-hide-descendants' as const,
+                pointerEvents: 'none' as const,
+            } : {})}
+        >
+            {/* A phone's document has no header mark to hang under: its numbers and marks take the mark's place. */}
+            <WorkflowDocumentGridContext.Provider value={compactLayout ? 'phone' : 'wide'}>
+                {firstCards}
+                {blockList}
+            </WorkflowDocumentGridContext.Provider>
+        </View>
+    );
+    const pageTabsNode = (
+        <WorkflowEditorPageTabs navigation={navigation} phone={phoneNavigation} onSelect={selectNavigation}
+            history={props.history} onTitleEdge={!compactLayout} testIDPrefix={testIDPrefix} />
+    );
+    const page = desktopCanvasFullBleed ? (
+        <View testID={`${testIDPrefix}-scroll`} style={styles.canvasPageShell}>
+            <View style={styles.canvasHeaderBar}>
+                {identity}
+                <WorkflowEditorCompanionFit flowOpen={flowOpen} foldedRef={flowFoldedRef} requestedRef={flowRequestedBesideRef}
+                    onFlowFolded={closeSettings} />
+                <View style={[styles.bodyColumn, maxWidthStyle]}>
+                    {props.reviewNotice}
+                    {pageTabsNode}
+                </View>
+            </View>
+            {stepsPresentation}
+            <View ref={canvasStepAnchorRef} style={styles.canvasViewport}>
+                {flowContent}
+            </View>
+        </View>
+    ) : (
         <KeyboardAwareScrollView
             testID={`${testIDPrefix}-scroll`}
             onScroll={refreshDropMeasurements}
@@ -1769,23 +1834,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             <View style={[styles.bodyColumn, maxWidthStyle]}>
             {props.reviewNotice}
             {/* Steps | Flow, with Undo and Redo at the row's end (lab round 1115 r16). */}
-            <WorkflowEditorPageTabs navigation={navigation} phone={phoneNavigation} onSelect={selectNavigation}
-                history={props.history} onTitleEdge={!compactLayout} testIDPrefix={testIDPrefix} />
-            <View
-                testID={`${testIDPrefix}-steps-presentation`}
-                style={[styles.document, compactLayout ? null : styles.documentUnderTitle, stepsHidden ? { display: 'none' } : null]}
-                {...(stepsHidden ? {
-                    accessibilityElementsHidden: true,
-                    importantForAccessibility: 'no-hide-descendants' as const,
-                    pointerEvents: 'none' as const,
-                } : {})}
-            >
-                {/* A phone's document has no header mark to hang under: its numbers and marks take the mark's place. */}
-                <WorkflowDocumentGridContext.Provider value={compactLayout ? 'phone' : 'wide'}>
-                    {firstCards}
-                    {blockList}
-                </WorkflowDocumentGridContext.Provider>
-            </View>
+            {pageTabsNode}
+            {stepsPresentation}
             {props.view === 'flow' ? <View ref={canvasStepAnchorRef} style={[styles.document, compactLayout ? null : styles.onTitleEdge]}>{flowContent}</View> : null}
             {sentenceContent === null ? null : <View style={[styles.document, compactLayout ? null : styles.onTitleEdge]}>{sentenceContent}</View>}
             </View>

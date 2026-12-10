@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { ScrollView, StyleSheet as RNStyleSheet, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import {
@@ -12,7 +12,6 @@ import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import {
@@ -32,8 +31,9 @@ import type { WorkflowInspectorProps } from '../WorkflowInspector';
 import { WorkflowStepWhoChips } from '../WorkflowBlockOptions';
 import { withoutWorkflowStepEngine } from '../WorkflowStepInspector';
 import { WorkflowStepEngineChip } from '../WorkflowStepCardChips';
-import { WorkflowFieldPair } from '../WorkflowStepDataEditor';
+import { WorkflowFieldPair, WorkflowKindCardLabelTrack } from '../WorkflowStepDataEditor';
 import { WorkflowStepPrompt } from '../WorkflowStepEditor';
+import { workflowEditorStyles } from '../workflowEditorStyles';
 import type { WorkflowAuthoringComposerCustody } from '@/components/sessions/authoring/authoringComposerCustody';
 import {
   type WorkflowEditorDraftStore,
@@ -124,14 +124,44 @@ function StepTabBody(
     () => draftStore.get(),
     [draftStore],
   );
+  const stacked = React.useContext(WorkflowKindCardLabelTrack)?.stacked === true;
   return (
-    <View style={styles.root} testID={`${testIDPrefix}-step`}>
-      {step.execution?.participant === undefined ? (
-        <ItemGroup>
-          <View style={styles.inset}>
+    <ScrollView style={styles.scroll} contentContainerStyle={styles.root} keyboardShouldPersistTaps="handled" testID={`${testIDPrefix}-step`}>
+      <View style={styles.promptSection}>
+        <Text style={styles.sectionLabel}>{t('workflows.run.stepIo.prompt')}</Text>
+        <WorkflowStepPrompt
+          step={step}
+          readDraft={readCurrentDraft}
+          custody={props.composerCustody.entryFor(step.id)}
+          composerScope={props.composerScope}
+          testID={`${testIDPrefix}-step-prompt`}
+          {...(referenceStates === undefined ? {} : { referenceStates })}
+          accessibilityLabel={`${t('workflows.run.stepIo.prompt')} · ${workflowBlockReferenceLabel(step)}`}
+          editable={props.editable}
+          editing
+          onChangeDocument={(document) =>
+            writeStep(
+              (current) => ({ ...current, document }),
+              t('workflows.editor.history.document'),
+              false,
+            )
+          }
+          onChangeInput={(input) =>
+            writeStep((current) => ({ ...current, input: [...input] }))
+          }
+          {...(props.onCommitChange === undefined
+            ? {}
+            : { onCommitDocument: props.onCommitChange })}
+          onFocusPrompt={noop}
+        />
+      </View>
+      <View style={styles.fieldsSection}>
+        {step.execution?.participant === undefined ? (
+          <View style={[workflowEditorStyles.actionFieldRow, stacked ? workflowEditorStyles.actionFieldRowStacked : null]}>
             <WorkflowFieldPair
               label={t('workflows.run.stepIo.agent')}
               trackKey="agent"
+              labelAlign="control"
             >
               <WorkflowStepEngineChip
                 draft={draft}
@@ -171,69 +201,74 @@ function StepTabBody(
               />
             </WorkflowFieldPair>
           </View>
-        </ItemGroup>
-      ) : null}
-      <WorkflowStepWhoChips
-        {...props.inspector}
-        draft={draft}
-        onChange={(next) => onChange(next)}
-        step={step}
-        subject={{ kind: 'block', blockId: step.id }}
-        title={null}
-        testIDPrefix={`${testIDPrefix}-step`}
-      />
-      <ItemGroup title={t('workflows.run.stepIo.prompt')}>
-        <View style={styles.inset}>
-          <WorkflowStepPrompt
-            step={step}
-            readDraft={readCurrentDraft}
-            custody={props.composerCustody.entryFor(step.id)}
-            composerScope={props.composerScope}
-            testID={`${testIDPrefix}-step-prompt`}
-            {...(referenceStates === undefined ? {} : { referenceStates })}
-            accessibilityLabel={`${t('workflows.run.stepIo.prompt')} · ${workflowBlockReferenceLabel(step)}`}
-            editable={props.editable}
-            editing
-            onChangeDocument={(document) =>
-              writeStep(
-                (current) => ({ ...current, document }),
-                t('workflows.editor.history.document'),
-                false,
-              )
-            }
-            onChangeInput={(input) =>
-              writeStep((current) => ({ ...current, input: [...input] }))
-            }
-            {...(props.onCommitChange === undefined
-              ? {}
-              : { onCommitDocument: props.onCommitChange })}
-            onFocusPrompt={noop}
-          />
-          <View style={styles.replies}>
-            {props.onShowResult === undefined ? (
-              <Text style={styles.meta} testID={`${testIDPrefix}-step-replies`}>
-                {replies}
-              </Text>
-            ) : (
-              <TextLinkButton
-                label={replies}
-                tone="quiet"
-                onPress={props.onShowResult}
-                testID={`${testIDPrefix}-step-replies`}
-              />
-            )}
-          </View>
+        ) : null}
+        <View style={[workflowEditorStyles.actionFieldRow, stacked ? workflowEditorStyles.actionFieldRowStacked : null]}>
+          <WorkflowFieldPair
+            label={t('workflows.page.inspector.resultTitle')}
+            trackKey="reply"
+            labelAlign="control"
+          >
+            <View style={styles.replyValue}>
+              {props.onShowResult === undefined ? (
+                <Text style={styles.meta} testID={`${testIDPrefix}-step-replies`}>
+                  {replies}
+                </Text>
+              ) : (
+                <TextLinkButton
+                  label={replies}
+                  tone="quiet"
+                  onPress={props.onShowResult}
+                  testID={`${testIDPrefix}-step-replies`}
+                />
+              )}
+            </View>
+          </WorkflowFieldPair>
         </View>
-      </ItemGroup>
-    </View>
+      </View>
+      <View style={styles.chipsSection}>
+        <WorkflowStepWhoChips
+          {...props.inspector}
+          draft={draft}
+          onChange={(next) => onChange(next)}
+          step={step}
+          subject={{ kind: 'block', blockId: step.id }}
+          title={null}
+          testIDPrefix={`${testIDPrefix}-step`}
+        />
+      </View>
+    </ScrollView>
   );
 }
 
 function noop(): void {}
 
 const styles = StyleSheet.create((theme) => ({
-  root: { gap: theme.space.s8, paddingBottom: theme.space.s16 },
-  inset: { paddingHorizontal: theme.space.s16 },
-  replies: { paddingTop: theme.space.s8, alignItems: 'flex-start' },
-  meta: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
+  scroll: { flex: 1, minHeight: 0 },
+  root: { paddingBottom: theme.space.s24 },
+  promptSection: {
+    paddingHorizontal: theme.space.s20,
+    paddingTop: theme.space.s20,
+    paddingBottom: theme.space.s20,
+    gap: theme.space.s8,
+    borderBottomWidth: RNStyleSheet.hairlineWidth,
+    borderBottomColor: theme.colors.border.default,
+  },
+  sectionLabel: {
+    ...Typography.variant('body', 'medium'),
+    color: theme.colors.text.secondary,
+  },
+  fieldsSection: {
+    paddingHorizontal: theme.space.s20,
+    paddingTop: theme.space.s20,
+    gap: theme.space.s16,
+  },
+  replyValue: {
+    minHeight: 32,
+    justifyContent: 'center',
+    alignItems: 'flex-start',
+  },
+  chipsSection: {
+    paddingTop: theme.space.s16,
+  },
+  meta: { ...Typography.variant('body'), color: theme.colors.text.secondary },
 }));

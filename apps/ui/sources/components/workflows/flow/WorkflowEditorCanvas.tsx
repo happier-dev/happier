@@ -1,6 +1,8 @@
 import * as React from 'react';
 import {
   Platform,
+  ScrollView,
+  StyleSheet as RNStyleSheet,
   useWindowDimensions,
   View,
   type ViewStyle,
@@ -40,6 +42,7 @@ import {
   readWindowBounds,
   toTreeDropMeasurableRef,
 } from '@/components/ui/treeDragDrop/registry/measureWindowBounds';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -318,7 +321,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   );
   const canvasHeader = React.useMemo(
     () => (
-      <SurfaceCard testID={`${testIDPrefix}-starts-when`} padding="sm">
+      <SurfaceCard testID={`${testIDPrefix}-starts-when`} padding="md" style={styles.startsCard}>
         <View style={styles.startsHead}>
           <Icon
             name="play-circle"
@@ -401,42 +404,78 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         : clampZoom(Math.min(1, (windowHeight * zoom) / mapHeight)),
     );
 
+  const dotGridWebStyle = React.useMemo<ViewStyle | null>(() => {
+    if (Platform.OS !== 'web') return null;
+    const dotColor = theme.dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.09)';
+    return {
+      backgroundImage: `radial-gradient(circle, ${dotColor} 1.1px, transparent 1.4px)`,
+      backgroundSize: '20px 20px',
+    } as unknown as ViewStyle;
+  }, [theme.dark]);
+
   return (
-    <View style={styles.canvas}>
-      <View style={styles.toolbar} testID={`${testIDPrefix}-toolbar`}>
-        <View style={styles.toolGroup}>
-          <ToolbarButton
-            testID={`${testIDPrefix}-zoom-out`}
-            label={t('workflows.canvas.zoomOut')}
-            icon={
-              <Icon
-                name="minus"
-                size={ICON_SIZE.xs}
-                color={theme.colors.text.secondary}
-              />
+    <View style={[styles.canvas, dotGridWebStyle]} testID={`${testIDPrefix}-canvas-surface`}>
+      <ScrollView
+        style={styles.canvasScroll}
+        contentContainerStyle={styles.canvasScrollContent}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View
+          ref={dropDom}
+          onLayout={onFrameLayout}
+          style={[
+            styles.frame,
+            scaled && mapHeight !== null ? { height: mapHeight * zoom } : null,
+          ]}
+        >
+          <View
+            onLayout={onMapLayout}
+            style={
+              scaled
+                ? {
+                    width: width / zoom,
+                    transform: [{ scale: zoom }],
+                    transformOrigin: 'top left',
+                  }
+                : null
             }
+          >
+            {flowMap}
+          </View>
+        </View>
+      </ScrollView>
+      <View style={styles.toolbarLayer} pointerEvents="box-none" testID={`${testIDPrefix}-toolbar`}>
+        <View style={styles.zoomPill}>
+          <IconButton
+            testID={`${testIDPrefix}-zoom-out`}
+            iconName="minus"
+            variant="plain"
+            size={28}
+            iconSize={ICON_SIZE.xs}
+            accessibilityLabel={t('workflows.canvas.zoomOut')}
+            tooltip={t('workflows.canvas.zoomOut')}
             disabled={zoom <= ZOOM_MIN}
             onPress={() => setZoom((value) => clampZoom(value - ZOOM_STEP))}
           />
           <Text testID={`${testIDPrefix}-zoom`} style={styles.zoomValue}>
             {t('workflows.canvas.zoom', { percent: Math.round(zoom * 100) })}
           </Text>
-          <ToolbarButton
+          <IconButton
             testID={`${testIDPrefix}-zoom-in`}
-            label={t('workflows.canvas.zoomIn')}
-            icon={
-              <Icon
-                name="plus"
-                size={ICON_SIZE.xs}
-                color={theme.colors.text.secondary}
-              />
-            }
+            iconName="plus"
+            variant="plain"
+            size={28}
+            iconSize={ICON_SIZE.xs}
+            accessibilityLabel={t('workflows.canvas.zoomIn')}
+            tooltip={t('workflows.canvas.zoomIn')}
             disabled={zoom >= ZOOM_MAX}
             onPress={() => setZoom((value) => clampZoom(value + ZOOM_STEP))}
           />
+          <View style={styles.pillDivider} />
           <ToolbarButton
             testID={`${testIDPrefix}-zoom-fit`}
             label={t('workflows.canvas.fit')}
+            size="sm"
             icon={
               <Icon
                 name="arrows-out"
@@ -448,7 +487,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
           />
         </View>
         {carried !== null ? (
-          <View style={styles.toolGroup}>
+          <View style={styles.selectionPill}>
             <Text
               accessibilityLiveRegion="polite"
               role="status"
@@ -465,7 +504,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
             />
           </View>
         ) : editTarget !== null ? (
-          <View style={styles.toolGroup}>
+          <View style={styles.selectionPill}>
             <ToolbarButton
               testID={`${testIDPrefix}-edit-step`}
               label={editTarget.kind === 'prompt' ? t('workflows.a11y.editStep') : t('workflows.a11y.editBlock')}
@@ -491,29 +530,6 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
             )}
           </View>
         ) : null}
-      </View>
-      <View
-        ref={dropDom}
-        onLayout={onFrameLayout}
-        style={[
-          styles.frame,
-          scaled && mapHeight !== null ? { height: mapHeight * zoom } : null,
-        ]}
-      >
-        <View
-          onLayout={onMapLayout}
-          style={
-            scaled
-              ? {
-                  width: width / zoom,
-                  transform: [{ scale: zoom }],
-                  transformOrigin: 'top left',
-                }
-              : null
-          }
-        >
-          {flowMap}
-        </View>
       </View>
     </View>
   );
@@ -796,31 +812,96 @@ function WorkflowCanvasRename(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  canvas: { gap: theme.space.s12 },
-  toolbar: {
+  canvas: {
+    flex: 1,
+    minHeight: 0,
+    position: 'relative',
+    overflow: 'hidden',
+    backgroundColor: theme.colors.surface.canvas,
+  },
+  canvasScroll: {
+    flex: 1,
+    minHeight: 0,
+  },
+  canvasScrollContent: {
+    flexGrow: 1,
+    alignItems: 'center',
+    paddingTop: theme.space.s24,
+    paddingHorizontal: theme.space.s24,
+    paddingBottom: 80,
+  },
+  toolbarLayer: {
+    position: 'absolute',
+    left: theme.space.s16,
+    right: theme.space.s16,
+    bottom: theme.space.s16,
+    zIndex: 6,
     flexDirection: 'row',
-    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: theme.space.s8,
   },
-  toolGroup: {
+  zoomPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s2,
+    height: 36,
+    paddingHorizontal: theme.space.s6,
+    borderRadius: 18,
+    backgroundColor: theme.colors.surface.elevated,
+    borderWidth: RNStyleSheet.hairlineWidth,
+    borderColor: theme.colors.border.default,
+    shadowColor: theme.colors.shadow.color,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  pillDivider: {
+    width: RNStyleSheet.hairlineWidth,
+    height: 16,
+    backgroundColor: theme.colors.border.default,
+    marginHorizontal: theme.space.s2,
+  },
+  selectionPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space.s6,
+    minHeight: 36,
+    paddingHorizontal: theme.space.s8,
+    borderRadius: 18,
+    backgroundColor: theme.colors.surface.elevated,
+    borderWidth: RNStyleSheet.hairlineWidth,
+    borderColor: theme.colors.border.default,
+    shadowColor: theme.colors.shadow.color,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    elevation: 3,
     flexShrink: 1,
   },
   zoomValue: {
-    ...Typography.variant('meta'),
+    ...Typography.variant('meta', 'semiBold'),
     color: theme.colors.text.secondary,
     fontVariant: ['tabular-nums'],
+    minWidth: 42,
+    textAlign: 'center',
   },
   moving: {
     ...Typography.variant('meta'),
     color: theme.colors.text.secondary,
     flexShrink: 1,
   },
-  frame: { overflow: 'hidden' },
+  frame: {
+    overflow: 'hidden',
+    width: '100%',
+    maxWidth: 820,
+  },
+  startsCard: {
+    width: '100%',
+    maxWidth: 420,
+    alignSelf: 'center',
+  },
   gripCarried: { opacity: HAPPIER_CARRIED_SOURCE_OPACITY },
   dropOver: {
     borderRadius: theme.borderRadius.sm,

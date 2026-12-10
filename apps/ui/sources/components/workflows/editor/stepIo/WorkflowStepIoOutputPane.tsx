@@ -198,6 +198,9 @@ export function WorkflowStepIoOutputPane(
   );
   return (
     <View style={styles.root} testID={`${testIDPrefix}-output`}>
+      <View style={styles.headerRow}>
+        <Text style={styles.headerTitle}>{t('workflows.run.stepIo.output')}</Text>
+      </View>
       {block !== null && (block.kind === 'step' || block.kind === 'wait' || block.kind === 'code') ? (
         <ItemGroup title={t('workflows.run.stepIo.result')}>
           <WorkflowResultFieldsEditor
@@ -329,7 +332,20 @@ export function WorkflowStepIoOutputPane(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  root: { gap: theme.space.s8, paddingBottom: theme.space.s16 },
+  root: { gap: theme.space.s12, paddingBottom: theme.space.s16 },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: theme.space.s8,
+    paddingHorizontal: theme.space.s16,
+    paddingTop: theme.space.s16,
+    paddingBottom: theme.space.s4,
+  },
+  headerTitle: {
+    ...Typography.variant('label', 'semiBold'),
+    color: theme.colors.text.primary,
+  },
   inset: { paddingHorizontal: theme.space.s16 },
   metricsRow: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s4 },
   failureCard: {

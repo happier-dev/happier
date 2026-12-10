@@ -38,7 +38,8 @@ import type { WorkflowProblemPresentation } from '../presentation/workflowProble
 import { WorkflowStartDetailsBody } from '../run/WorkflowStartDetails';
 import { createWorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
 import { workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory';
-import { WorkflowEditorBody, type WorkflowEditorBodyProps, type WorkflowEditorView } from './WorkflowEditorBody';
+import { useDeviceType } from '@/utils/platform/responsive';
+import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorBodyProps, type WorkflowEditorView } from './WorkflowEditorBody';
 import { useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useWorkflowDraftComparison } from '../editor/WorkflowSaveStatus';
@@ -259,7 +260,8 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     const [draftStore] = React.useState(() => createWorkflowEditorReadable(baseline));
     const validation = React.useRef<WorkflowDraftValidation | null>(null);
     const [selected, setSelected] = React.useState<string | null>(null);
-    const [view, setView] = React.useState<WorkflowEditorView>('steps');
+    const isPhone = useDeviceType() === 'phone';
+    const [view, setView] = React.useState<WorkflowEditorView>(() => resolveDefaultWorkflowEditorView(isPhone));
     const host = useWorkflowAuthoringHost({ projectTarget: props.seed.project, serverId: props.lifetime.scope.serverId });
     // Unsaved draft against the file as it is now (Plan D UD3), in the same comparison a save conflict opens. A
     // file has no saver and no revision, so the card names none.

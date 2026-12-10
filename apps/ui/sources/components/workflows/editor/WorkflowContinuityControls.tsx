@@ -27,7 +27,7 @@ import { t } from '@/text';
 import { resolveWorkflowSessionChoice } from '../presentation/workflowSessionChoice';
 import { workflowSessionOptionRow } from '../presentation/workflowSessionOptionRow';
 import { workflowEditorStyles } from './workflowEditorStyles';
-import { WorkflowFieldPair } from './WorkflowStepDataEditor';
+import { WorkflowFieldPair, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
 import { WorkflowFieldReset } from './WorkflowStepInspector';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
@@ -483,8 +483,9 @@ export function WorkflowContinuityControls(props: Readonly<{
             ) : null}
         </>
     );
+    const stacked = React.useContext(WorkflowKindCardLabelTrack)?.stacked === true;
     const conversation = props.layout === 'track' ? (
-        <View style={workflowEditorStyles.actionFieldRow}>
+        <View style={[workflowEditorStyles.actionFieldRow, stacked ? workflowEditorStyles.actionFieldRowStacked : null]}>
             <WorkflowFieldPair label={t('workflows.conversation.title')} trackKey="conversation" labelAlign="control"
                 // The bar names the workflow's value it follows; only a continuation needs saying what it continues.
                 note={followsWorkflow && conversationSegment === 'continue' ? (

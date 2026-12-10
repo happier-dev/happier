@@ -26,6 +26,7 @@ import { FloatingScrim } from '@/components/ui/overlays/FloatingScrim';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane';
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
+import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -387,7 +388,7 @@ export function WorkflowStepIoOverlay(
         onSelectTab={setCentreTab}
         accessibilityLabel={label}
         testID={`${id}-centre-tabs`}
- testIDPrefix={`${id}-centre-tabs`}
+        testIDPrefix={`${id}-centre-tabs`}
       />
     </View>
   ) : null;
@@ -439,11 +440,16 @@ export function WorkflowStepIoOverlay(
         resizeEdge="right"
         testID={`${id}-input-pane`}
       >
-        <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">
-          {inputPane}
-        </ScrollView>
+        <View style={[styles.fill, styles.inputPaneFrame]}>
+          <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">
+            {inputPane}
+          </ScrollView>
+        </View>
       </ResizableDockedPane>
       <View style={styles.centre} testID={`${id}-centre`}>
+        <View style={styles.columnHeader}>
+          <Text style={styles.columnHeaderTitle}>{t('workflows.run.stepIo.settings')}</Text>
+        </View>
         {centreTabs}
         <View style={styles.fill}>{centre}</View>
       </View>
@@ -462,9 +468,11 @@ export function WorkflowStepIoOverlay(
         resizeEdge="left"
         testID={`${id}-output-pane`}
       >
-        <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">
-          {outputPane}
-        </ScrollView>
+        <View style={[styles.fill, styles.outputPaneFrame]}>
+          <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">
+            {outputPane}
+          </ScrollView>
+        </View>
       </ResizableDockedPane>
     </View>
   );
@@ -486,6 +494,8 @@ export function WorkflowStepIoOverlay(
       >
         <FloatingOverlay
           surfaceChrome="modal"
+          solidSurface
+          fillContainer
           scrollEnabled={false}
           maxHeight={100_000}
           containerStyle={[styles.surface, flush ? styles.surfaceFlush : null]}
@@ -524,7 +534,7 @@ const styles = StyleSheet.create((theme) => ({
   fillAbsolute: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
   frame: {
     position: 'absolute',
-    top: theme.space.s24,
+    top: theme.space.s20,
     right: theme.space.s24,
     bottom: theme.space.s24,
     left: theme.space.s24,
@@ -537,23 +547,46 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space.s8,
-    paddingHorizontal: theme.space.s16,
-    paddingVertical: theme.space.s8,
+    paddingHorizontal: theme.space.s20,
+    paddingVertical: theme.space.s12,
     borderBottomWidth: RNStyleSheet.hairlineWidth,
     borderBottomColor: theme.colors.border.default,
   },
   title: { flex: 1, minWidth: 0 },
   titleText: {
-    ...Typography.variant('heading'),
+    ...Typography.variant('heading', 'semiBold'),
     color: theme.colors.text.primary,
   },
   columns: { flex: 1, minHeight: 0, flexDirection: 'row' },
+  inputPaneFrame: {
+    borderRightWidth: RNStyleSheet.hairlineWidth,
+    borderRightColor: theme.colors.border.default,
+  },
+  outputPaneFrame: {
+    borderLeftWidth: RNStyleSheet.hairlineWidth,
+    borderLeftColor: theme.colors.border.default,
+  },
+  columnHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: theme.space.s8,
+    paddingHorizontal: theme.space.s20,
+    paddingTop: theme.space.s16,
+    paddingBottom: theme.space.s8,
+  },
+  columnHeaderTitle: {
+    ...Typography.variant('label', 'semiBold'),
+    color: theme.colors.text.primary,
+  },
   runSelectors: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
   centre: { flex: 1, minWidth: 0, minHeight: 0 },
   centreTabs: {
-    paddingHorizontal: theme.space.s16,
-    paddingTop: theme.space.s12,
-    paddingBottom: theme.space.s4,
+    paddingHorizontal: theme.space.s20,
+    paddingTop: theme.space.s4,
+    paddingBottom: theme.space.s16,
     alignItems: 'flex-start',
+    borderBottomWidth: RNStyleSheet.hairlineWidth,
+    borderBottomColor: theme.colors.border.default,
   },
 }));

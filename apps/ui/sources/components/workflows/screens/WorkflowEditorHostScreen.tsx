@@ -114,7 +114,8 @@ import {
     useWorkflowRunComposerModal,
     type WorkflowRunComposerModalProps,
 } from '../run/useWorkflowRunComposerModal';
-import { WorkflowEditorBody, type WorkflowEditorCommands, type WorkflowEditorView } from './WorkflowEditorBody';
+import { useDeviceType } from '@/utils/platform/responsive';
+import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorCommands, type WorkflowEditorView } from './WorkflowEditorBody';
 import { WorkflowDefaultEngineControls } from '../editor/WorkflowDefaultEngineControls';
 import { useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
 import type { WorkflowSaveConflict, WorkflowSaveStatusState } from '../editor/WorkflowSaveStatus';
@@ -608,7 +609,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const detailsPaneAvailable = useDetailsPaneAvailable();
     const [hydrationFailure, setHydrationFailure] = React.useState<Readonly<{ error: unknown }> | null>(null);
     const hydrationRefreshRef = React.useRef<(() => void) | null>(null);
-    const [view, setView] = React.useState<WorkflowEditorView>(definitionDraftSeed?.initialView ?? 'steps');
+    const isPhone = useDeviceType() === 'phone';
+    const [view, setView] = React.useState<WorkflowEditorView>(definitionDraftSeed?.initialView ?? resolveDefaultWorkflowEditorView(isPhone));
     const [selection, setSelection] = React.useState<WorkflowEditorViewState>(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
     const reviewSeedDefinition = draftStore.get();
     const reviewInputSeed = React.useMemo(() => takeWorkflowReviewDirectory(reviewSeedDefinition,

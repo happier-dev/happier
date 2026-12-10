@@ -250,6 +250,24 @@ export function WorkflowStepIoInputPane(
 
   return (
     <View style={styles.root} testID={`${testIDPrefix}-input`}>
+      <View style={styles.headerRow}>
+        <Text style={styles.headerTitle}>{t('workflows.run.stepIo.input')}</Text>
+        <View style={styles.headerToggle}>
+          <SegmentedTabBar<InputMode>
+            compact
+            segmentSizing="equal-or-label"
+            tabs={[
+              { id: 'schema', label: t('workflows.run.stepIo.schema') },
+              { id: 'values', label: t('workflows.run.stepIo.values') },
+            ]}
+            activeTabId={mode}
+            onSelectTab={setMode}
+            accessibilityLabel={t('workflows.run.stepIo.input')}
+            testID={`${testIDPrefix}-input-mode`}
+            testIDPrefix={`${testIDPrefix}-input-mode`}
+          />
+        </View>
+      </View>
       <View style={styles.tools}>
         <CompactSearchField
           value={query}
@@ -257,7 +275,7 @@ export function WorkflowStepIoInputPane(
           placeholder={t('workflows.run.stepIo.search')}
           testID={`${testIDPrefix}-input-search`}
         />
-        <View style={styles.toolRow}>
+        {groups.length > 1 ? (
           <View style={styles.filter}>
             <DropdownMenu
               testID={`${testIDPrefix}-input-filter`}
@@ -292,18 +310,7 @@ export function WorkflowStepIoInputPane(
               }}
             />
           </View>
-          <SegmentedTabBar<InputMode>
-            tabs={[
-              { id: 'schema', label: t('workflows.run.stepIo.schema') },
-              { id: 'values', label: t('workflows.run.stepIo.values') },
-            ]}
-            activeTabId={mode}
-            onSelectTab={setMode}
-            accessibilityLabel={t('workflows.run.stepIo.input')}
-            testID={`${testIDPrefix}-input-mode`}
-            testIDPrefix={`${testIDPrefix}-input-mode`}
-          />
-        </View>
+        ) : null}
       </View>
       {visible.length === 0 ? (
         <View style={styles.note}>
@@ -386,14 +393,29 @@ export function WorkflowStepIoInputPane(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  root: { gap: theme.space.s8 },
+  root: { gap: theme.space.s8, paddingBottom: theme.space.s16 },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: theme.space.s8,
+    paddingHorizontal: theme.space.s16,
+    paddingTop: theme.space.s16,
+    paddingBottom: theme.space.s4,
+  },
+  headerTitle: {
+    ...Typography.variant('label', 'semiBold'),
+    color: theme.colors.text.primary,
+  },
+  headerToggle: {
+    flexShrink: 0,
+  },
   tools: {
     gap: theme.space.s8,
     paddingHorizontal: theme.space.s16,
-    paddingTop: theme.space.s12,
+    paddingBottom: theme.space.s4,
   },
-  toolRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
-  filter: { flex: 1, minWidth: 0 },
+  filter: { minWidth: 0 },
   note: {
     paddingHorizontal: theme.space.s16,
     paddingVertical: theme.space.s12,

@@ -58,7 +58,7 @@ import { formatWorkflowContinuitySummary, useWorkflowContinuedSessionLabel, Work
 import { formatWorkflowGroupSentence, WorkflowGroupOptions } from './WorkflowGroupEditor';
 import type { WorkflowInspectorProps } from './WorkflowInspector';
 import { formatWorkflowLoopSentence, WorkflowLoopOptions } from './WorkflowLoopEditor';
-import { formatWorkflowResultSummary, WorkflowFieldPair } from './WorkflowStepDataEditor';
+import { formatWorkflowResultSummary, WorkflowFieldPair, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
 import { WorkflowResultFieldsEditor } from './WorkflowResultFieldsEditor';
 import {
     WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE,
@@ -152,11 +152,20 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         flexWrap: 'wrap',
         alignItems: 'center',
-        // A wrapping row's line keeps its content's height; centre that line in the field-box height.
         alignContent: 'center',
         columnGap: theme.space.s8,
-        minHeight: FIELD_BOX_METRICS.minHeightPx,
+        minHeight: 0,
         minWidth: 0,
+    },
+    /** Round 7d 4px form rhythm: s12 under group title, s16 between fields, s20 before section divider. */
+    fieldStack: {
+        gap: theme.space.s16,
+        paddingTop: theme.space.s12,
+        paddingBottom: theme.space.s20,
+    },
+    /** In pane/phone Step I/O presentation (`SidePaneInspectorSections`), align fields with ItemGroup's s16 title inset. */
+    fieldStackPane: {
+        paddingHorizontal: theme.space.s16,
     },
     pushValue: {
         flexDirection: 'row',
@@ -337,8 +346,9 @@ function StepOptionRow(props: Readonly<{
     testID?: string;
     children: React.ReactNode;
 }>): React.ReactElement {
+    const stacked = React.useContext(WorkflowKindCardLabelTrack)?.stacked === true;
     return (
-        <View style={workflowEditorStyles.actionFieldRow} {...(props.testID === undefined ? {} : { testID: props.testID })}>
+        <View style={[workflowEditorStyles.actionFieldRow, stacked ? workflowEditorStyles.actionFieldRowStacked : null]} {...(props.testID === undefined ? {} : { testID: props.testID })}>
             <WorkflowFieldPair label={props.label} trackKey={props.trackKey} labelAlign="control" note={props.note}>
                 <View style={styles.trackControl}>{props.children}</View>
             </WorkflowFieldPair>
@@ -698,6 +708,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
     const whereSet = ownTarget !== undefined || step.execution?.conversation !== undefined || step.execution?.workspace !== undefined;
     const whereRows = (
                 <BareSectionContent>
+                    <View style={[styles.fieldStack, settingsTab ? styles.fieldStackPane : null]}>
                     {/* Where the value comes from reads in the control, as the chips do: the bar is quiet while it follows the
                         workflow, set once the step chooses, and the way back stands beside it then. */}
                     <StepOptionRow trackKey="runs-in" label={t('workflows.page.inspector.runsIn')} testID={`${testIDPrefix}-runs-in`}
@@ -766,6 +777,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                         })}
                         testIDPrefix={`${testIDPrefix}-continuity`}
                     />
+                    </View>
                 </BareSectionContent>
     );
     return (
@@ -794,6 +806,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
             {/* This step (lab round 1116b bstep-v-Aopen): when it runs, then its own choices, each on the label track. */}
             <ItemGroup title={settingsTab ? t('workflows.run.stepIo.whenAndFailure') : t('workflows.page.sections.thisStepTitle')}>
                 <BareSectionContent>
+                    <View style={[styles.fieldStack, settingsTab ? styles.fieldStackPane : null]}>
                     <WorkflowStepFailureOptions draft={draft} block={step} onChange={onChange} testIDPrefix={testIDPrefix} />
                     <StepOptionRow trackKey="only-when" label={t('workflows.condition.onlyWhen')}>
                         <StepOptionPushValue
@@ -843,6 +856,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                                 current.kind === 'step' ? { ...current, input: [...current.input, { kind: 'literal', value: '' }] } : current
                             )))}
                         />
+                    </View>
                     </View>
                 </BareSectionContent>
             </ItemGroup>

@@ -358,26 +358,28 @@ export function WorkflowFieldPair(props: Readonly<{
     children: React.ReactNode;
 }>): React.ReactElement {
     const track = React.useContext(WorkflowKindCardLabelTrack);
+    const stacked = track?.stacked === true;
     // The column is measured in text: at a larger text size it widens with its labels, so "Command" never runs into its value.
     const { metricScale } = useHappierTextPresentation({ textScale: useLocalSetting('uiFontScale') });
     return (
         <>
             <View
-                style={[workflowEditorStyles.actionFieldLabelColumn, { flexBasis: track?.stacked === true ? '100%' : ACTION_FIELD_LABEL_COLUMN_PX * metricScale },
-                    track?.width == null ? null : { width: track.width },
-                    props.labelAlign === 'control' && track?.stacked !== true ? CONTROL_LABEL_ALIGN : null]}
-                onLayout={track === null || track.width !== null || track.stacked === true ? undefined
+                style={[workflowEditorStyles.actionFieldLabelColumn, stacked
+                    ? { flexBasis: '100%' }
+                    : { width: track?.width ?? (ACTION_FIELD_LABEL_COLUMN_PX * metricScale) },
+                    props.labelAlign === 'control' && !stacked ? CONTROL_LABEL_ALIGN : null]}
+                onLayout={track === null || track.width !== null || stacked ? undefined
                     : (event) => track.report(props.trackKey, event.nativeEvent.layout.width)}
             >
                 <Text style={workflowEditorStyles.actionFieldLabel}>{props.label}</Text>
                 {props.marker ?? null}
             </View>
-            <View ref={props.valueRef} style={workflowEditorStyles.actionFieldValue}>
+            <View ref={props.valueRef} style={[workflowEditorStyles.actionFieldValue, stacked ? workflowEditorStyles.actionFieldValueStacked : null]}>
                 {/* The value track owns its width: a field box in it spans the track, the room this row gives it,
                     rather than holding a page field's inline minimum past a narrow card's edge. */}
                 <HappierPageRowFieldLayoutContext.Provider value={VALUE_TRACK_FIELD_LAYOUT}>{props.children}</HappierPageRowFieldLayoutContext.Provider>
+                {props.note == null ? null : <View style={workflowEditorStyles.actionFieldNoteLine}>{props.note}</View>}
             </View>
-            {props.note == null ? null : <View style={workflowEditorStyles.actionFieldNoteLine}>{props.note}</View>}
         </>
     );
 }

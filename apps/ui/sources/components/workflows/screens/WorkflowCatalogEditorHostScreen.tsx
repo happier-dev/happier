@@ -40,7 +40,8 @@ import { useWorkflowRunNowController } from '../run/useWorkflowRunNowController'
 import { resolveContextualWorkflowProjectTarget } from './resolveContextualWorkflowTarget';
 import { WorkflowMissingDefinitionState } from './WorkflowMissingDefinitionState';
 import { WorkflowBuiltinSessionButton } from '../library/WorkflowBuiltinsSection';
-import { WorkflowEditorBody, type WorkflowEditorView } from './WorkflowEditorBody';
+import { useDeviceType } from '@/utils/platform/responsive';
+import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorView } from './WorkflowEditorBody';
 import { useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { useWorkflowEditorAccountMemory } from './useWorkflowEditorAccountMemory';
@@ -140,7 +141,8 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     }), [plugin.definition, plugin.title, plugin.version, plugin.workflow]);
     const draftStore = useControlledWorkflowEditorDraftStore(draft);
     const [selectedBlockId, setSelectedBlockId] = React.useState<string | null>(null);
-    const [view, setView] = React.useState<WorkflowEditorView>('steps');
+    const isPhone = useDeviceType() === 'phone';
+    const [view, setView] = React.useState<WorkflowEditorView>(() => resolveDefaultWorkflowEditorView(isPhone));
     const host = useWorkflowAuthoringHost({ projectTarget: target, serverId: props.serverId });
 
     const duplicate = async () => {

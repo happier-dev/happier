@@ -47,6 +47,7 @@ import { SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/Surfac
 const OVERLAY_BORDER_RADIUS = FLOATING_OVERLAY_METRICS.radiusPx;
 // Shrinks with the scroller under the surface's height cap and positions its edge cues.
 const SCROLL_VIEWPORT_FRAME_STYLE: ViewStyle = { position: 'relative', flexShrink: 1, minHeight: 0 };
+const SCROLL_VIEWPORT_FRAME_FILL_STYLE: ViewStyle = { position: 'relative', flex: 1, minHeight: 0 };
 
 // A sheet already owns its material and corners. Keep the same scrolling content
 // without nesting a second floating card inside the shared modal surface.
@@ -186,6 +187,8 @@ interface FloatingOverlayProps {
     surfaceChrome?: 'modal' | 'theme';
     /** When true, paints an opaque solid floating theme surface instead of translucent glass. */
     solidSurface?: boolean;
+    /** When true, stretches the floating surface and its viewport frame to fill its flex parent. */
+    fillContainer?: boolean;
     /**
      * Initial visibility for scroll edge fades before measurement.
      * Useful for optimistic trailing-edge fades (e.g., bottom: true for lists
@@ -217,6 +220,7 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
         arrow = false,
         surfaceChrome = 'modal',
         solidSurface = false,
+        fillContainer = false,
         containerStyle,
         scrollViewStyle,
         scrollViewRef,
@@ -392,7 +396,7 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
             )}
         </PopoverScrollSourceProvider>
     ) : (
-        <Animated.View style={[{ maxHeight }, scrollViewStyle]}>
+        <Animated.View style={[fillContainer ? { flex: 1, minHeight: 0 } : { maxHeight }, scrollViewStyle]}>
             {children}
         </Animated.View>
     );
@@ -405,7 +409,7 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
     const surfaceContent = <HappierListRowFollowedContext.Provider value={null}><SurfaceFreshnessOnSheetProvider>
         {pushedView ? <PushedViewBackRow view={pushedView} /> : null}
         {props.header}
-        <View style={SCROLL_VIEWPORT_FRAME_STYLE}>
+        <View style={fillContainer ? SCROLL_VIEWPORT_FRAME_FILL_STYLE : SCROLL_VIEWPORT_FRAME_STYLE}>
             <PhonePushedViewContext.Provider value={null}>{content}</PhonePushedViewContext.Provider>
             {scrollEnabled && fadeCfg && Platform.OS !== 'web' ? (
                 <ScrollEdgeFades color={fadeColor} size={fadeCfg.size} edges={fades.visibility} />
@@ -442,7 +446,7 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
                 floatingRole={phonePanel && !insideSheet ? 'panel' : undefined}
                 style={insideSheet ? { maxHeight, flexShrink: 1, minHeight: 0 } : [
                     surfaceChrome === 'theme' ? styles.themedSurfaceClip : styles.modalClipSurface,
-                    { maxHeight },
+                    fillContainer ? { flex: 1, minHeight: 0 } : { maxHeight },
                 ]}>
                 <FloatingOverlaySheetContext.Provider value={false}>
                     <FloatingOverlayPhonePanelContext.Provider value={false}>{surfaceContent}</FloatingOverlayPhonePanelContext.Provider>

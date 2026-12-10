@@ -16,7 +16,7 @@ import { t } from '@/text';
 
 import { workflowEditorStyles } from './workflowEditorStyles';
 import { WorkflowNumberField } from './WorkflowNumberField';
-import { WorkflowFieldPair } from './WorkflowStepDataEditor';
+import { WorkflowFieldPair, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
 
 type FailureThen = WorkflowOnFailureV1['then'];
 
@@ -99,6 +99,8 @@ export function WorkflowStepFailureOptions(
   }>,
 ): React.ReactElement | null {
   const { draft, block, onChange, testIDPrefix } = props;
+  const stacked = React.useContext(WorkflowKindCardLabelTrack)?.stacked === true;
+  const rowStyle = stacked ? [workflowEditorStyles.actionFieldRow, workflowEditorStyles.actionFieldRowStacked] : workflowEditorStyles.actionFieldRow;
   const [manual, setManual] = React.useState(false);
   const legacy =
     'runWhen' in block &&
@@ -156,7 +158,7 @@ export function WorkflowStepFailureOptions(
         </View>
       ) : null}
       {failure !== null ? (
-        <View style={workflowEditorStyles.actionFieldRow}>
+        <View style={rowStyle}>
           <WorkflowFieldPair
             label={t('workflows.stepFailure.title')}
             trackKey="on-failure"
@@ -180,7 +182,7 @@ export function WorkflowStepFailureOptions(
         </View>
       ) : null}
       {retry !== null ? (
-        <View style={workflowEditorStyles.actionFieldRow}>
+        <View style={rowStyle}>
           <WorkflowFieldPair
             label={t('workflows.stepFailure.attempts')}
             trackKey="retry"

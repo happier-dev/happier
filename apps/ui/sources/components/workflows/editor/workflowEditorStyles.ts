@@ -819,17 +819,19 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
      */
     actionFieldRow: {
         flexDirection: 'row',
-        flexWrap: 'wrap',
-        // A label reads level with its value, not above or below it (lab S6).
-        alignItems: 'center',
+        flexWrap: 'nowrap',
+        // Option A (Round 7c/7d): label level with control's first line, 0 vertical padding so section gap sets the s16 rhythm.
+        alignItems: 'flex-start',
         columnGap: theme.space.s12,
-        rowGap: 0,
-        paddingVertical: theme.space.s4,
+        rowGap: theme.space.s4,
+        paddingVertical: 0,
         minWidth: 0,
-        // Reserved so a pair that is a press target paints the shared focus ring without moving.
-        borderWidth: 1,
+        borderWidth: 0,
         borderColor: 'transparent',
         borderRadius: theme.borderRadius.md,
+    },
+    actionFieldRowStacked: {
+        flexWrap: 'wrap',
     },
     /** The label track: the lab's column; its words wrap inside it. */
     actionFieldLabelColumn: {
@@ -837,27 +839,26 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         alignItems: 'baseline',
         columnGap: theme.space.s4,
-        // The lab's column where the row has it (its basis, scaled with the text, comes from WorkflowFieldPair);
-        // a card narrower than that gives the label the card's width and its words wrap there (a phone at a
-        // large text size cut "Required" at the card's edge).
         flexGrow: 0,
-        flexShrink: 1,
+        flexShrink: 0,
         minWidth: 0,
     },
     actionFieldValue: {
         flexGrow: 1,
         flexShrink: 1,
-        flexBasis: 220,
+        flexBasis: 0,
         minWidth: 0,
     },
-    /** The label reads at the value's size, quiet (lab S6 `.uwe-kr`), so a card keeps the prompt cards' rhythm. */
+    actionFieldValueStacked: {
+        flexBasis: '100%',
+    },
+    /** Round 7c/7d: quiet 13/18 medium secondary ink field label. */
     actionFieldLabel: {
-        ...Typography.variant('label', 'regular'),
+        ...Typography.variant('body', 'medium'),
         color: theme.colors.text.secondary,
     },
-    /** A row's helper: its own line under the label and control, from the label's edge to the row's (`WorkflowFieldPair` `note`). */
+    /** A row's helper caption: s4 under its control in column 2 (or full-width when stacked). */
     actionFieldNoteLine: {
-        flexBasis: '100%',
         gap: theme.space.s2,
         paddingTop: theme.space.s4,
         minWidth: 0,
@@ -865,7 +866,7 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
     /** The helper's words: quiet, at the meta size. */
     actionFieldNote: {
         ...Typography.variant('meta'),
-        color: theme.colors.text.tertiary,
+        color: theme.colors.text.secondary,
     },
     /** "Required" on an unset field: a quiet marker on the label's line, not a second label. */
     actionFieldMarker: {
