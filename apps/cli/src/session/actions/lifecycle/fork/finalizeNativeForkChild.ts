@@ -29,6 +29,7 @@ import type {
     ForkStrategyAttemptResult,
 } from './forkLifecycleTypes';
 import { resolveEstablishedForkLineageCutoff } from './resolveEstablishedForkLineageCutoff';
+import { isForkRequestCancellation } from './forkCancellation';
 
 export async function persistNativeForkChildLineage(params: Readonly<{
     credentials: ForkLifecycleCredentials;
@@ -200,6 +201,7 @@ export async function spawnForkResultChild(params: Readonly<{
             sessionId: childSessionId,
             error,
         });
+        if (isForkRequestCancellation(params.signal, error)) throw error;
         return {
             ok: false,
             errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,

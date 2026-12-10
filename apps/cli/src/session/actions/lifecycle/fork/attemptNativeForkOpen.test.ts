@@ -287,11 +287,11 @@ describe('attemptNativeForkOpen', () => {
         });
     });
 
-    it('propagates operation cancellation from the open attestation without rolling back the dispatched child', async () => {
+    it.each([
+        ['Action operation Stop', new DOMException('Action operation cancelled', 'AbortError')],
+        ['RPC caller cancellation', new Error('RPC request cancelled by caller')],
+    ])('propagates %s from open attestation without rolling back the dispatched child', async (_label, abortError) => {
         const controller = new AbortController();
-        const abortError = Object.assign(new Error('Action operation cancelled'), {
-            name: 'AbortError',
-        });
         const stopSession = vi.fn();
         const awaitAgentSessionOpen = vi.fn((input: Readonly<{ signal?: AbortSignal }>) => (
             new Promise<never>((_resolve, reject) => {

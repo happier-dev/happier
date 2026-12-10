@@ -19,6 +19,7 @@ import {
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 
 import { persistNativeForkChildLineage, recoverFailedNativeForkChild } from './finalizeNativeForkChild';
+import { isForkRequestCancellation } from './forkCancellation';
 import type {
     ForkBackendResolution,
     ForkInheritedOverrides,
@@ -271,11 +272,7 @@ export async function attemptNativeForkOpen(params: Readonly<{
             agentHint: { agentId: params.forkBackendResolution.agentHintAgentId },
         });
     } catch (error) {
-        if (
-            params.signal?.aborted === true
-            && error instanceof Error
-            && error.name === 'AbortError'
-        ) {
+        if (isForkRequestCancellation(params.signal, error)) {
             throw error;
         }
         await recoverFailedNativeForkChild({

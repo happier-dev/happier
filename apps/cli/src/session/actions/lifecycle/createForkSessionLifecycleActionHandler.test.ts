@@ -315,11 +315,9 @@ describe('createForkSessionLifecycleActionHandler', () => {
     });
   });
 
-  it('terminalizes cancellation while a provider fork surface is pending', async () => {
+  it('terminalizes an RPC caller cancellation while a provider fork is pending', async () => {
     const controller = new AbortController();
-    const abortError = Object.assign(new Error('Action operation cancelled'), {
-      name: 'AbortError',
-    });
+    const abortError = new Error('RPC request cancelled by caller');
     let rejectProviderFork!: (error: unknown) => void;
     let providerForkSignal: AbortSignal | undefined;
     mocks.attemptProviderNativeFork.mockImplementationOnce((input: Readonly<{ signal?: AbortSignal }>) => {

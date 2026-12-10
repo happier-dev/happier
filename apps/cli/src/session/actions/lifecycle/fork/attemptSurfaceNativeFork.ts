@@ -3,6 +3,7 @@ import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract
 import { dispatchProviderNativeFork } from '@/session/fork/providerNativeForkDispatch';
 
 import { spawnForkResultChild } from './finalizeNativeForkChild';
+import { isForkRequestCancellation } from './forkCancellation';
 import type {
     ForkBackendResolution,
     ForkBridgeSurface,
@@ -41,11 +42,7 @@ export async function attemptSurfaceNativeFork(params: Readonly<{
             strategy: params.route === 'acp_latest' ? 'acp_fork_latest' : 'provider_native',
         });
     } catch (error) {
-        if (
-            params.signal?.aborted === true
-            && error instanceof Error
-            && error.name === 'AbortError'
-        ) {
+        if (isForkRequestCancellation(params.signal, error)) {
             throw error;
         }
         if (isAuthenticationError(error)) throw error;

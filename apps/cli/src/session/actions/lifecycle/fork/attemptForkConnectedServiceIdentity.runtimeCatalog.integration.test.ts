@@ -236,6 +236,7 @@ describe('fork connected-service child materialization identity', () => {
   });
 
   it('reports an interrupted provider-native dispatch as an unknown outcome without spawning', async () => {
+    const controller = new AbortController();
     const spawnSession = vi.fn<ForkSpawnSession>();
     const result = await attemptSurfaceNativeFork({
       route: 'surface',
@@ -248,7 +249,11 @@ describe('fork connected-service child materialization identity', () => {
       spawnNonce: 'interrupted-native-fork',
       forkBackendResolution: createBuiltInForkResolution(),
       inheritedForkOverrides: { metadata: {}, spawn: {} },
-      forkSurface: { fork: async () => { throw new Error('transport interrupted after provider fork dispatch'); } },
+      signal: controller.signal,
+      forkSurface: { fork: async () => {
+        controller.abort(new Error('RPC request cancelled by caller'));
+        throw new DOMException('Vendor transport interrupted', 'AbortError');
+      } },
       spawnSession,
       stopSession: vi.fn(),
     });
@@ -883,9 +888,11 @@ describe('fork connected-service child materialization identity', () => {
     );
   });
 
-  it('cancels the in-flight ACP fork before a child can start', async () => {
+  it.each([
+    ['Action operation Stop', new DOMException('Fork cancelled', 'AbortError')],
+    ['RPC caller cancellation', new Error('RPC request cancelled by caller')],
+  ])('cancels the in-flight ACP fork before a child can start on %s', async (_label, cancelled) => {
     const controller = new AbortController();
-    const cancelled = new DOMException('Fork cancelled', 'AbortError');
     const fork: ProviderNativeForkHandler = async ({ signal }) => {
       expect(signal).toBe(controller.signal);
       controller.abort(cancelled);

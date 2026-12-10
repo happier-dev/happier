@@ -21,6 +21,7 @@ import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agen
 import { attemptNativeForkOpen } from './fork/attemptNativeForkOpen';
 import { attemptSurfaceNativeFork } from './fork/attemptSurfaceNativeFork';
 import { createReplayForkSession } from './fork/createReplayForkSession';
+import { isForkRequestCancellation } from './fork/forkCancellation';
 import type { ForkLifecycleResult } from './fork/forkLifecycleTypes';
 import { readReplayTextLimitFromEnv } from '@/session/replay/readReplayTextLimitFromEnv';
 import type {
@@ -363,11 +364,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                 sourceRawSession: parentSession, sourceMetadata: parentMetadata });
             return result;
         }).catch((error: unknown): ForkLifecycleResult => {
-            if (
-                context?.signal?.aborted === true
-                && error instanceof Error
-                && error.name === 'AbortError'
-            ) {
+            if (isForkRequestCancellation(context?.signal, error)) {
                 return cancelled();
             }
             throw error;
