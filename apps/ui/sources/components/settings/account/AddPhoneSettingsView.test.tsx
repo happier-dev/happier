@@ -192,7 +192,7 @@ function readInvite(screen: Awaited<ReturnType<typeof renderPhone>>) {
 async function requestPhone(screen: Awaited<ReturnType<typeof renderPhone>>) {
     const invite = readInvite(screen);
     const { generateAuthKeyPair } = await import('@/auth/flows/qrStart');
-    const requester = generateAuthKeyPair();
+    const requester = await generateAuthKeyPair();
     pairingStatusResponse = { status: 200, body: {
         state: 'requested', pairId: invite.pairId, expiresAt: new Date(invite.expiresAtMs).toISOString(),
         requestedPublicKey: encodeBase64(requester.publicKey), requestedDeviceLabel: 'Phone',

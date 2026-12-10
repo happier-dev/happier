@@ -28,7 +28,7 @@ describe('createEncryptionFromAuthCredentials', () => {
         });
     });
 
-    it('opens a paired recipient grant on exact demand without enabling OTHER in an inventory batch', async () => {
+    it('opens a paired recipient grant only with its matching purpose, including homogeneous batches', async () => {
         const pair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(11));
         const contentRoot = new Uint8Array(32).fill(76);
         const material = { publicKey: encodeBase64(pair.publicKey), machineKey: encodeBase64(pair.secretKey) };
@@ -46,7 +46,8 @@ describe('createEncryptionFromAuthCredentials', () => {
             await expect(encryption.decryptEncryptionKey(envelope, demand)).resolves.toEqual(dataKey);
             await expect(encryption.decryptEncryptionKey(envelope, { ...demand, dataKeyPurpose: 'session' })).resolves.toBeNull();
             await expect(rootless.decryptEncryptionKey(envelope, demand)).rejects.toMatchObject({ code: 're_link_required' });
-            await expect(encryption.decryptEncryptionKeys([envelope], demand)).resolves.toEqual([null]);
+            await expect(encryption.decryptEncryptionKeys([envelope], demand)).resolves.toEqual([dataKey]);
+            await expect(encryption.decryptEncryptionKeys([envelope])).resolves.toEqual([null]);
         } finally {
             encryption.retireAccountMaterial();
             rootless.retireAccountMaterial();

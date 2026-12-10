@@ -26,8 +26,8 @@ describe('authQRStart explicit target', () => {
         resetRuntimeFetch();
     });
 
-    it('generates an X25519 public key from the retained secret scalar', () => {
-        const keypair = generateAuthKeyPair();
+    it('generates an X25519 public key from the retained secret scalar', async () => {
+        const keypair = await generateAuthKeyPair();
         expect(keypair.secretKey).toHaveLength(tweetnacl.box.secretKeyLength);
         expect(keypair.publicKey).toEqual(tweetnacl.box.keyPair.fromSecretKey(keypair.secretKey).publicKey);
     });
@@ -36,7 +36,7 @@ describe('authQRStart explicit target', () => {
         endpointFetchMock.mockResolvedValueOnce(new Response(null, { status: 200 }));
 
         await expect(authQRStart(
-            generateAuthKeyPair(),
+            await generateAuthKeyPair(),
             await enrollmentTarget('https://home-b.test', 'profile-b'),
         )).resolves.toEqual({ ok: true });
 
@@ -53,7 +53,7 @@ describe('authQRStart explicit target', () => {
             init?.signal?.addEventListener('abort', () => reject(init?.signal?.reason), { once: true });
             controller.abort();
         }));
-        await expect(authQRStart(generateAuthKeyPair(), await enrollmentTarget('https://home-b.test'), {
+        await expect(authQRStart(await generateAuthKeyPair(), await enrollmentTarget('https://home-b.test'), {
             signal: controller.signal,
         })).resolves.toEqual({ ok: false, reason: 'cancelled', status: 0 });
     });
@@ -61,7 +61,7 @@ describe('authQRStart explicit target', () => {
     it('reports failure without retrying through the active-server wrapper', async () => {
         endpointFetchMock.mockRejectedValueOnce(new TypeError('Network request failed'));
 
-        await expect(authQRStart(generateAuthKeyPair(), await enrollmentTarget('https://home-b.test'))).resolves.toEqual({
+        await expect(authQRStart(await generateAuthKeyPair(), await enrollmentTarget('https://home-b.test'))).resolves.toEqual({
             ok: false,
             reason: 'transient',
             status: 0,
@@ -70,7 +70,7 @@ describe('authQRStart explicit target', () => {
     });
 
     it('rejects a target without a usable endpoint URL', async () => {
-        await expect(authQRStart(generateAuthKeyPair(), await enrollmentTarget('   '))).resolves.toEqual({
+        await expect(authQRStart(await generateAuthKeyPair(), await enrollmentTarget('   '))).resolves.toEqual({
             ok: false,
             reason: 'invalid_target',
             status: 0,
