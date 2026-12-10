@@ -90,7 +90,8 @@ it('a native UI relocation answers SSH trust without displacing its descriptor p
     const { getCurrent } = await renderHook(() => useLocalRelayRuntimeControl({ runner: harness.runner }));
     const descriptor = { v: 1, operationId: 'native-ui-relocation' };
     const continuation = bindPersonalHomeRelocationTaskContinuation(async () => ({ descriptor }));
-    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('ssh-host-key');
+    const remember = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false);
     const spec = buildRemoteSshManageHostSystemTaskSpec({ action: 'personalHome.relocate', channel: 'preview',
         sshTarget: 'dev@private.example', sshPort: '', sshAuth: 'agent', knownHostsMode: 'app', serviceMode: 'user',
         relayRuntime: { channel: 'preview', mode: 'user' },
@@ -105,7 +106,14 @@ it('a native UI relocation answers SSH trust without displacing its descriptor p
             harness.emitEvent(issuedTaskId, { protocolVersion: 1, taskId: issuedTaskId, type: 'prompt', tsMs: 1,
                 data: { kind: 'ssh.trustHost', host: 'private.example', fingerprint: 'SHA256:native-key' } });
         });
-        expect(confirm).toHaveBeenCalled();
+        expect(show).toHaveBeenCalledTimes(1);
+        const [sheet] = show.mock.calls[0]!;
+        expect(sheet).toMatchObject({
+            chrome: { testID: 'ssh-host-key-modal' },
+            props: { request: { host: 'private.example', fingerprint: 'SHA256:native-key' }, onResolve: expect.any(Function) },
+        });
+        const respondToTrustSheet = (sheet.props as { onResolve(trusted: boolean): void }).onResolve;
+        await act(async () => { respondToTrustSheet(true); });
         expect(harness.responses).toContainEqual({ taskId: issuedTaskId, answer: { trusted: true } });
         await act(async () => {
             harness.emitEvent(issuedTaskId, { protocolVersion: 1, taskId: issuedTaskId, type: 'prompt', tsMs: 2,
@@ -113,7 +121,8 @@ it('a native UI relocation answers SSH trust without displacing its descriptor p
         });
         expect(harness.responses).toContainEqual({ taskId: issuedTaskId, answer: { descriptor } });
     } finally {
-        confirm.mockRestore();
+        show.mockRestore();
+        remember.mockRestore();
         await standardCleanup();
     }
 });

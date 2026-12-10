@@ -792,7 +792,9 @@ it.each([false, true, 'opaque'] as const)('starts cold content before rules and 
         expect(hook.getCurrent().items.find(item => item.skillId === 'cold-skill')).toMatchObject(editDuringRead
             ? { revision: '1:2', description: 'Concurrent' } : { revision: '1:1', description: 'Original' });
         expect(bodyReads).toBe(editDuringRead ? 2 : 1);
-        expect(inventories).toBe(2); // One cold Action scan plus the shared inventory publication.
+        // The cold Action and inventory publication each scan once. A changed
+        // revision invalidates that in-flight Action and requires one current scan.
+        expect(inventories).toBe(editDuringRead ? 3 : 2);
         const nextVersion = editDuringRead ? 3 : 2;
         replaceBody('Changed', nextVersion);
         const projected = storage.getState().artifacts['cold-skill']!;
