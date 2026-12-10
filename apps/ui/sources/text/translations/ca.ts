@@ -1833,6 +1833,7 @@ export const ca: TranslationStructure = {
             resetAppliedAfter: ({ date }: { date: string }) => ` fins al ${date}`,
             managedServers: 'Servidors gestionats',
             managedServersSub: 'Inclosos al teu pla',
+            managedServersSubAdded: ({ included, added }: { included: string; added: string }) => `${included} al teu pla, ${added} afegits`,
             uptimeChecks: 'Comprovacions de disponibilitat',
             uptimeChecksSub: 'Monitors als teus servidors',
             inbound: 'Esdeveniments entrants',

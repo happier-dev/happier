@@ -1849,6 +1849,7 @@ export const ja: TranslationStructure = {
             resetAppliedAfter: ({ date }: { date: string }) => ` ${date}まで`,
             managedServers: 'マネージドサーバー',
             managedServersSub: 'プランに含まれています',
+            managedServersSubAdded: ({ included, added }: { included: string; added: string }) => `プランに${included}台、追加${added}台`,
             uptimeChecks: '稼働監視',
             uptimeChecksSub: 'サーバーのモニター',
             inbound: '受信イベント',

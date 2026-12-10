@@ -26267,6 +26267,7 @@ const enPlanSurface = {
             resetAppliedAfter: ({ date }: { date: string }) => ` until ${date}`,
             managedServers: 'Managed servers',
             managedServersSub: 'Included in your plan',
+            managedServersSubAdded: ({ included, added }: { included: string; added: string }) => `${included} in your plan, ${added} added`,
             uptimeChecks: 'Uptime checks',
             uptimeChecksSub: 'Monitors on your servers',
             inbound: 'Inbound events',

@@ -1755,6 +1755,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             resetAppliedAfter: ({ date }: { date: string }) => ` 有效至 ${date}`,
             managedServers: '代管伺服器',
             managedServersSub: '包含在你的方案中',
+            managedServersSubAdded: ({ included, added }: { included: string; added: string }) => `方案內含 ${included} 台，另加 ${added} 台`,
             uptimeChecks: '運作時間檢查',
             uptimeChecksSub: '你伺服器上的監控',
             inbound: '傳入事件',

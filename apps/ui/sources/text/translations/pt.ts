@@ -1901,6 +1901,7 @@ export const pt: TranslationStructure = {
             resetAppliedAfter: ({ date }: { date: string }) => ` até ${date}`,
             managedServers: 'Servidores gerenciados',
             managedServersSub: 'Incluídos no seu plano',
+            managedServersSubAdded: ({ included, added }: { included: string; added: string }) => `${included} no seu plano, ${added} adicionados`,
             uptimeChecks: 'Verificações de disponibilidade',
             uptimeChecksSub: 'Monitores nos seus servidores',
             inbound: 'Eventos recebidos',

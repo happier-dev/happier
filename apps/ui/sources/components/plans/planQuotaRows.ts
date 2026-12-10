@@ -530,7 +530,13 @@ export function buildPlanQuotaGroups(
         countRow(
           'managedServers',
           t('planSurface.quota.managedServers'),
-          t('planSurface.quota.managedServersSub'),
+          // The limit in force can hold servers bought beside the plan's own: the line names each share.
+          typeof limits.includedManagedServers === 'number' && limits.managedServers > limits.includedManagedServers
+            ? t('planSurface.quota.managedServersSubAdded', {
+                included: formatNumber(limits.includedManagedServers),
+                added: formatNumber(limits.managedServers - limits.includedManagedServers),
+              })
+            : t('planSurface.quota.managedServersSub'),
           usage.managedServers,
           limits.managedServers,
           locale,

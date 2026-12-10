@@ -143,6 +143,16 @@ describe('PlanQuotaSection', () => {
     const markerLeft = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) =>
       Object.assign({}, ...[screen.findHostByTestId(`plan-quota-row-${id}:bar:marker`)?.props.style].flat(Infinity).filter(Boolean)).left;
 
+    it('says how much of the managed-server limit the plan includes and how much was added (F2)', async () => {
+      const screen = await renderScreen(<PlanQuotaSection data={withLimits()} />);
+      // The limit in force stays the value; its line names the plan's share and the bought one.
+      expect(text(screen, 'plan-quota-row-managedServers')).toContain('4 of 4');
+      const sub = text(screen, 'plan-quota-row-managedServers:sub');
+      expect(sub).toContain('3 in your plan');
+      expect(sub).toContain('1 added');
+      expect(sub).not.toContain('Included in your plan');
+    });
+
     it('says one lowered limit on its own row, with the tick where the new limit falls, and changes nothing else', async () => {
       const before = await renderScreen(<PlanQuotaSection data={withLimits()} />);
       const ids = rowIds(before);

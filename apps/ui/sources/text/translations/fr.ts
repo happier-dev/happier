@@ -1815,6 +1815,7 @@ export const fr: TranslationStructure = {
             resetAppliedAfter: ({ date }: { date: string }) => ` jusqu’au ${date}`,
             managedServers: 'Serveurs gérés',
             managedServersSub: 'Inclus dans votre forfait',
+            managedServersSubAdded: ({ included, added }: { included: string; added: string }) => `${included} dans votre forfait, ${added} ajoutés`,
             uptimeChecks: 'Contrôles de disponibilité',
             uptimeChecksSub: 'Moniteurs sur vos serveurs',
             inbound: 'Événements entrants',

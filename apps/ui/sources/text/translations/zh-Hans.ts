@@ -1865,6 +1865,7 @@ export const zhHans: TranslationStructure = {
             resetAppliedAfter: ({ date }: { date: string }) => ` 有效至 ${date}`,
             managedServers: '托管服务器',
             managedServersSub: '包含在你的套餐中',
+            managedServersSubAdded: ({ included, added }: { included: string; added: string }) => `套餐内含 ${included} 台，另加 ${added} 台`,
             uptimeChecks: '在线检查',
             uptimeChecksSub: '你服务器上的监控',
             inbound: '入站事件',

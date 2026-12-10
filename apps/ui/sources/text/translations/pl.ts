@@ -1883,6 +1883,7 @@ export const pl: TranslationStructure = {
             resetAppliedAfter: ({ date }: { date: string }) => ` do ${date}`,
             managedServers: 'Zarządzane serwery',
             managedServersSub: 'W ramach Twojego planu',
+            managedServersSubAdded: ({ included, added }: { included: string; added: string }) => `${included} w planie, ${added} dodatkowo`,
             uptimeChecks: 'Kontrole dostępności',
             uptimeChecksSub: 'Monitory na Twoich serwerach',
             inbound: 'Zdarzenia przychodzące',

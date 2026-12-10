@@ -1884,6 +1884,7 @@ export const ru: TranslationStructure = {
             resetAppliedAfter: ({ date }: { date: string }) => ` до ${date}`,
             managedServers: 'Управляемые серверы',
             managedServersSub: 'Входят в ваш тариф',
+            managedServersSubAdded: ({ included, added }: { included: string; added: string }) => `${included} в тарифе, ${added} добавлено`,
             uptimeChecks: 'Проверки доступности',
             uptimeChecksSub: 'Мониторы на ваших серверах',
             inbound: 'Входящие события',
