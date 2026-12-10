@@ -251,11 +251,11 @@ export function WorkflowStepIoInputPane(
   return (
     <View style={styles.root} testID={`${testIDPrefix}-input`}>
       <View style={styles.headerRow}>
-        <Text style={styles.headerTitle}>{t('workflows.run.stepIo.input')}</Text>
+        <Text style={styles.headerTitle} numberOfLines={1}>{t('workflows.run.stepIo.input')}</Text>
         <View style={styles.headerToggle}>
           <SegmentedTabBar<InputMode>
             compact
-            segmentSizing="equal-or-label"
+            segmentSizing="content"
             tabs={[
               { id: 'schema', label: t('workflows.run.stepIo.schema') },
               { id: 'values', label: t('workflows.run.stepIo.values') },
@@ -406,6 +406,7 @@ const styles = StyleSheet.create((theme) => ({
   headerTitle: {
     ...Typography.variant('label', 'semiBold'),
     color: theme.colors.text.primary,
+    flexShrink: 1,
   },
   headerToggle: {
     flexShrink: 0,

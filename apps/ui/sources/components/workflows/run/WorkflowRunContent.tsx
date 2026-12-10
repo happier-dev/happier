@@ -1506,7 +1506,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     active={props.completionEmphasis === true} onTitleEdge={!phone} />
                 {/* The headline names the state; the attention card explains its concrete request. */}
                 <View style={styles.outcomeLine}>
-                    <WorkflowRunStateMark presentation={outcomePresentation} testID={`${testIDPrefix}-outcome-mark`} />
+                    <View style={styles.outcomeMark}>
+                        <WorkflowRunStateMark presentation={outcomePresentation} testID={`${testIDPrefix}-outcome-mark`} />
+                    </View>
                     {/* The status word and its sentence change in place with one cross-fade (07 §M1). */}
                     <WordCrossFade wordKey={outcomeWord} style={styles.outcomeSentenceSlot}>
                     <Text testID={`${testIDPrefix}-outcome`} style={styles.outcomeSentence}>
@@ -1604,6 +1606,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     <View testID={`${testIDPrefix}-failure-side-chat-row`} style={styles.headerControls}>
                         <ToolbarButton
                             testID={`${testIDPrefix}-open-failure-side-chat`}
+                            icon={<Icon name="sparkle" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
                             label="Open failure in Side Chat"
                             onPress={() => props.onOpenFailureInSideChat?.({
                                 runId: props.run.id,

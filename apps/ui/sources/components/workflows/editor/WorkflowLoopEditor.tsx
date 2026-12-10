@@ -176,7 +176,7 @@ export function WorkflowLoopOptions(props: Readonly<{
     ];
 
     return (
-        <ItemGroup title={t('workflows.loop.modeTitle')}>
+        <ItemGroup>
             <SegmentedChoiceItem<WorkflowRepetition['kind']>
                 title={t('workflows.loop.modeTitle')}
                 value={repetition.kind}

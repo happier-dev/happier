@@ -380,6 +380,8 @@ export function WorkflowStepIoOverlay(
   const centreTabs = hasStepTab ? (
     <View style={styles.centreTabs}>
       <SegmentedTabBar<WorkflowStepIoCentreTab>
+        compact
+        segmentSizing="content"
         tabs={[
           { id: 'step', label: t('workflows.run.stepIo.step') },
           { id: 'settings', label: t('workflows.run.stepIo.settings') },
@@ -534,10 +536,10 @@ const styles = StyleSheet.create((theme) => ({
   fillAbsolute: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
   frame: {
     position: 'absolute',
-    top: theme.space.s20,
-    right: theme.space.s24,
-    bottom: theme.space.s24,
-    left: theme.space.s24,
+    top: theme.space.s12,
+    right: theme.space.s16,
+    bottom: theme.space.s12,
+    left: theme.space.s16,
   },
   frameFlush: { top: 0, right: 0, bottom: 0, left: 0 },
   surface: { flex: 1, overflow: 'hidden' },
@@ -571,7 +573,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: theme.space.s8,
-    paddingHorizontal: theme.space.s20,
+    paddingHorizontal: theme.space.s16,
     paddingTop: theme.space.s16,
     paddingBottom: theme.space.s8,
   },
@@ -582,9 +584,9 @@ const styles = StyleSheet.create((theme) => ({
   runSelectors: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
   centre: { flex: 1, minWidth: 0, minHeight: 0 },
   centreTabs: {
-    paddingHorizontal: theme.space.s20,
+    paddingHorizontal: theme.space.s16,
     paddingTop: theme.space.s4,
-    paddingBottom: theme.space.s16,
+    paddingBottom: theme.space.s12,
     alignItems: 'flex-start',
     borderBottomWidth: RNStyleSheet.hairlineWidth,
     borderBottomColor: theme.colors.border.default,

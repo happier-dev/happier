@@ -199,11 +199,14 @@ export const workflowRunStyles = StyleSheet.create((theme) => ({
     outcomeEmphasisOnTitleEdge: {
         left: WORKFLOW_PAGE_TITLE_EDGE_PX - theme.space.s8,
     },
-    /** The Run's state mark leads its sentence, centred on the first line. */
+    /** The Run's state mark leads its sentence, anchored to the first line even when the prose wraps on phone. */
     outcomeLine: {
         flexDirection: 'row',
-        alignItems: 'center',
+        alignItems: 'flex-start',
         gap: theme.space.s8,
+    },
+    outcomeMark: {
+        paddingTop: 2,
     },
     /** The cross-fading slot that holds the sentence takes the line's remaining width. */
     outcomeSentenceSlot: {

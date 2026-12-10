@@ -246,9 +246,9 @@ const styles = StyleSheet.create((theme) => ({
   scroll: { flex: 1, minHeight: 0 },
   root: { paddingBottom: theme.space.s24 },
   promptSection: {
-    paddingHorizontal: theme.space.s20,
-    paddingTop: theme.space.s20,
-    paddingBottom: theme.space.s20,
+    paddingHorizontal: theme.space.s16,
+    paddingTop: theme.space.s16,
+    paddingBottom: theme.space.s16,
     gap: theme.space.s8,
     borderBottomWidth: RNStyleSheet.hairlineWidth,
     borderBottomColor: theme.colors.border.default,
@@ -258,8 +258,8 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.text.secondary,
   },
   fieldsSection: {
-    paddingHorizontal: theme.space.s20,
-    paddingTop: theme.space.s20,
+    paddingHorizontal: theme.space.s16,
+    paddingTop: theme.space.s16,
     gap: theme.space.s16,
   },
   replyValue: {

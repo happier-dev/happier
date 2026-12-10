@@ -267,6 +267,7 @@ export function WorkflowStepIoOutputPane(
           <View style={styles.inset}>
             <SegmentedTabBar<OutputFormat>
               compact
+              segmentSizing="content"
               testIDPrefix={`${testIDPrefix}-output-format`}
               tabs={[
                 { id: 'preview', label: 'Preview' },
