@@ -1,18 +1,32 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { computeAccountPqBindingDigestV1 } from '../auth/accountRecoveryRotation.js';
 import type { AccountSettings } from '../account/settings/accountSettings.js';
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { SessionAgentStartAllowListsV1StrictSchema } from '../account/settings/sessionAgentStartAllowListsV1.js';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
-import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import type { AccountPqCurrentBindingProof } from '../crypto/accountPqCurrentBinding.js';
+import { deriveEd25519KeyPair, ED25519_SECRET_KEY_BYTES } from '../crypto/ed25519.js';
+import { deriveAccountContentRootV2 } from '../crypto/keyDerivation.js';
+import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
+import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema,
+  openMachineSecretGrantBoxV1, readTeamControllerArmingDelegationV1, readTeamControllerArmingSigningSeedV1,
+  sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1, TeamControllerArmingKeyAttestationV1Schema,
+  TeamControllerArmingScopeV1Schema, type TeamControllerArmingScopeV1 } from '../deployments/machineSecretGrantV1.js';
 import { MachineSessionSecretGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1,
+  type MachineInstallationBindingPayloadV1 } from '../machines/identity/machineInstallationBindingV1.js';
 import { ManagedMachinePresetContentV1Schema } from '../machines/managed/managedMachinePresetContentSchemaV1.js';
 import { ManagedMachinePresetRevisionV1Schema } from '../machines/managed/managedMachinePresetV1.js';
-import type { VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipientV1,
+  type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
 import { AutomationAccountCurrentnessWitnessV1Schema } from './automationAccountCurrentnessV1.js';
-import type { MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
+import { AutomationArmingGrantV1Schema, automationArmingGrantXWingContextV1,
+  type AccountArmedWorkflowGrantV1, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from './automationWorkflowRecipeSchemaV2.js';
 
 type LaunchSettings = Pick<AccountSettings,
@@ -80,6 +94,114 @@ export function serializeArmedWorkflowRunMaterialV1(input: z.input<typeof ArmedW
   return new TextEncoder().encode(JSON.stringify(ArmedWorkflowRunMaterialV1Schema.parse(input)));
 }
 
+const teamControllerArmingReply = lazyZodSchema(() => z.extend(TeamControllerArmingKeyAttestationV1Schema, {
+  installation: MachineInstallationBindingV1Schema,
+}));
+
+/** Prepare the existing Account arm for an authenticated present device's definition write. */
+export async function sealTeamControllerArmedWorkflowGrantV1(input: Readonly<{
+  material: ArmedWorkflowRunMaterialV1;
+  resources: TeamControllerArmingScopeV1['resources'];
+  expiresAtMs: number;
+  nowMs: number;
+  /** Current keys from the independently admitted controller recipient. */
+  installation: MachineInstallationBindingPayloadV1;
+  controllerAccountMlDsa65Pk: string;
+  /** Current requesting Account proof from the Account authoring fence. */
+  requesterBinding: AccountPqCurrentBindingProof;
+  recoverySecret: Uint8Array;
+  requestAttestation: (scope: TeamControllerArmingScopeV1) => Promise<unknown>;
+  randomBytes: (length: number) => Uint8Array;
+}>) {
+  const { material, resources, installation, requesterBinding } = input;
+  const { homeId, accountId, automationId, templateVersion, armingGrantId } = material.scope;
+  if (installation.homeId !== homeId || installation.accountId === accountId
+    || requesterBinding.binding.accountId !== accountId || requesterBinding.binding.homeId !== homeId
+    || material.scopedPreset !== undefined || input.expiresAtMs <= input.nowMs) return null;
+  if (input.recoverySecret.length !== 32) return null;
+  const root = deriveAccountContentRootV2(input.recoverySecret);
+  const xWingPublicKey = await deriveAccountXWingDraft11PublicKey(root).finally(() => root.fill(0));
+  const { recipient } = await requireOwnAccountSealRecipientV1({ homeId, signedXWingRecipient: requesterBinding,
+    own: { accountId, xWingPublicKey } });
+  if (!matchesArmedWorkflowRunMaterial(material, material.scope, recipient)) return null;
+  const plaintext = serializeArmedWorkflowRunMaterialV1(material);
+  let sealedContent: string;
+  try {
+    sealedContent = await sealMachineSecretGrantBoxV1({ plaintext,
+      recipientXWingPublicKey: decodeBase64(installation.installationXWingPk, 'base64url'),
+      context: automationArmingGrantXWingContextV1(material.scope), randomBytes: input.randomBytes });
+  } finally {
+    plaintext.fill(0);
+  }
+  const scope = TeamControllerArmingScopeV1Schema.parse({ v: 1, ...material.scope, resources,
+    expiresAtMs: input.expiresAtMs, capability: 'restrictedEnrollmentAndFirstRun',
+    sealedContentDigest: computeSha256HexDigest(sealedContent),
+    delegate: { kind: 'teamController', accountId: installation.accountId,
+      machineId: installation.machineId, installationId: installation.installationId },
+  });
+  const reply = teamControllerArmingReply.safeParse(await input.requestAttestation(scope));
+  if (!reply.success || reply.data.scope.delegate.kind !== 'teamController') return null;
+  const { mlDsa65Pk: _publicKey, ...delegate } = reply.data.scope.delegate;
+  if (createCanonicalJsonSigningInput({ ...reply.data.scope, delegate }) !== createCanonicalJsonSigningInput(scope)) return null;
+  const verified = await verifyMachineInstallationBindingV1({ binding: reply.data.installation, expected: installation,
+    accountMlDsa65Pk: input.controllerAccountMlDsa65Pk });
+  if (!verified) return null;
+  const armingDelegation = await signRestrictedArmingDelegationV1({ scope: reply.data.scope,
+    accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk, recoverySecret: input.recoverySecret, randomBytes: input.randomBytes,
+    teamControllerProof: { installation: verified, signature: reply.data.installationSignature } });
+  if (!armingDelegation) return null;
+  return AutomationArmingGrantV1Schema.parse({ v: 1, homeId, automationId, templateVersion, armingGrantId,
+    recipientBindingDigest: computeAccountPqBindingDigestV1(requesterBinding), resources, sealedContent, armingDelegation });
+}
+
+/** Open on the exact Full installation, with the current keys supplied by verified placement admission. */
+export async function openTeamControllerArmedWorkflowGrantV1<T>(input: Readonly<{
+  grant: AccountArmedWorkflowGrantV1;
+  presetId: string;
+  nowMs: number;
+  installation: MachineInstallationBindingPayloadV1;
+  installationEd25519SecretKey: Uint8Array;
+  installationXWingSeed: Uint8Array;
+  /** Verified current requester proof from the private enrollment fence. */
+  requesterBinding: AccountPqCurrentBindingProof;
+  use: (opened: Readonly<{ material: ArmedWorkflowRunMaterialV1;
+    delegation: NonNullable<Awaited<ReturnType<typeof readTeamControllerArmingDelegationV1>>>;
+    delegateSigningSeed: Uint8Array }>) => Promise<T>;
+}>): Promise<T | null> {
+  const { grant, installation, requesterBinding, installationEd25519SecretKey } = input;
+  if (installation.homeId !== grant.homeId || requesterBinding.binding.accountId !== grant.accountId
+    || requesterBinding.binding.homeId !== grant.homeId
+    || computeAccountPqBindingDigestV1(requesterBinding) !== grant.recipientBindingDigest
+    || installationEd25519SecretKey.length !== ED25519_SECRET_KEY_BYTES) return null;
+  const localSigner = deriveEd25519KeyPair(installationEd25519SecretKey.subarray(0, ED25519_SECRET_KEY_BYTES / 2));
+  localSigner.secretKey.fill(0);
+  if (encodeBase64(localSigner.publicKey, 'base64url') !== installation.installationEd25519Pk) return null;
+  const delegation = await readTeamControllerArmingDelegationV1({ grant, presetId: input.presetId,
+    machineId: installation.machineId, installationId: installation.installationId,
+    accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk, nowMs: input.nowMs });
+  if (!delegation || delegation.delegate.accountId !== installation.accountId) return null;
+  const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: grant.sealedContent,
+    recipientXWingSeed: input.installationXWingSeed, expectedRecipientXWingPk: installation.installationXWingPk,
+    context: automationArmingGrantXWingContextV1(grant) });
+  if (!plaintext) return null;
+  let material: ArmedWorkflowRunMaterialV1 | null;
+  try {
+    material = readArmedWorkflowRunMaterialV1(plaintext, { ...grant, presetId: input.presetId },
+      projectVerifiedOtherResourceRecipientV1(requesterBinding.binding));
+  } finally {
+    plaintext.fill(0);
+  }
+  if (!material || material.scopedPreset !== undefined) return null;
+  const delegateSigningSeed = await readTeamControllerArmingSigningSeedV1({ delegation,
+    installationId: installation.installationId, installationSecretKey: installationEd25519SecretKey });
+  if (!delegateSigningSeed) return null;
+  try {
+    return await input.use({ material, delegation, delegateSigningSeed });
+  } finally {
+    delegateSigningSeed.fill(0);
+  }
+}
+
 /** The caller supplies the scope of the verified current arm after opening its sealed content. */
 export function readArmedWorkflowRunMaterialV1(
   plaintext: Uint8Array,
@@ -87,16 +209,21 @@ export function readArmedWorkflowRunMaterialV1(
   currentOwnerRecipient: VerifiedOtherResourceRecipientV1,
 ): ArmedWorkflowRunMaterialV1 | null {
   const parsed = ArmedWorkflowRunMaterialV1Schema.safeParse(readJsonPlaintext(plaintext));
-  if (!parsed.success) return null;
-  const { scope, runKeyCensus: { ownerWriteRecipient } } = parsed.data;
-  if (scope.homeId !== expected.homeId || scope.accountId !== expected.accountId
-    || scope.automationId !== expected.automationId || scope.templateVersion !== expected.templateVersion
-    || scope.armingGrantId !== expected.armingGrantId || scope.presetId !== expected.presetId) return null;
+  return parsed.success && matchesArmedWorkflowRunMaterial(parsed.data, expected, currentOwnerRecipient) ? parsed.data : null;
+}
+
+function matchesArmedWorkflowRunMaterial(
+  { scope, runKeyCensus: { ownerWriteRecipient } }: ArmedWorkflowRunMaterialV1,
+  expected: ArmedWorkflowRunMaterialScopeV1,
+  currentOwnerRecipient: VerifiedOtherResourceRecipientV1,
+): boolean {
   // The admitted census fingerprints the signed binding and supplies its exact X-Wing key.
-  if (currentOwnerRecipient.recipientAccountId !== scope.accountId || ownerWriteRecipient?.kind !== 'other'
-    || ownerWriteRecipient.bindingFingerprint !== currentOwnerRecipient.bindingFingerprint
-    || ownerWriteRecipient.publicKey !== encodeBase64(currentOwnerRecipient.publicKey)) return null;
-  return parsed.data;
+  return scope.homeId === expected.homeId && scope.accountId === expected.accountId
+    && scope.automationId === expected.automationId && scope.templateVersion === expected.templateVersion
+    && scope.armingGrantId === expected.armingGrantId && scope.presetId === expected.presetId
+    && currentOwnerRecipient.recipientAccountId === scope.accountId && ownerWriteRecipient?.kind === 'other'
+    && ownerWriteRecipient.bindingFingerprint === currentOwnerRecipient.bindingFingerprint
+    && ownerWriteRecipient.publicKey === encodeBase64(currentOwnerRecipient.publicKey);
 }
 
 const selectedResourceSchema = lazyZodSchema(() => z.strictObject({

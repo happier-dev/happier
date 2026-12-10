@@ -4516,6 +4516,16 @@ a fresh arming ID. Home stores the ciphertext privately with the exact resource
 revisions. Disarming withdraws it. An advanced definition revision, new Account key or credential epoch
 or changed resource revision requires a new arm.
 
+The unreleased Team controller arm uses the same Automation definition write. The
+authoring device seals the Workflow definition, launch facts and Run recipient
+projection to the current Full controller installation's verified X-Wing key.
+That installation attests its per-arm delegate key with its enrolled Ed25519 key.
+The Account signs the exact delegation, including a digest of the sealed content.
+Home checks the current Workflow-purpose Machine grant and selected resource
+consent. The pinned opener checks both installation keys and the current Account
+recipient before releasing the scoped material. The Team cold-start path remains
+closed pending trigger recipient delivery and the delegated enrollment and claim.
+
 For the first cold Run, the user's Full controller verifies the guest's installation
 keys over its pinned native provider connection and opens the grant with its existing
 Account custody. It re-seals only that selection to the installation and signs the

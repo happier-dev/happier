@@ -2,6 +2,10 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { projectWorkflowMaterializationLaunchFacts, sealTeamControllerArmedWorkflowGrantV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { parseCapabilitiesInvokeResponse } from '@happier-dev/protocol/capabilities/invokeResponse';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { attestTeamControllerArmingKeyV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
@@ -11,6 +15,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { setSavedSecretGrantAutomationScopeInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { prepareArmedWorkflowGrantInTx } from '@/app/automations/automationArmingGrant';
 import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
 import { getMachineInstallationSocketRoom } from '@/app/api/socketRooms';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
@@ -42,9 +47,10 @@ describe('Team Workflow controller arming key request', () => {
         const signer = tweetnacl.sign.keyPair();
         const opener = await createXWingDraft11Recipient(randomBytes(32));
         opener.secretKey.fill(0);
-        const binding = await signMachineInstallationBindingV1({ payload: { v: 1, homeId, ...installation,
+        const installationPayload = { v: 1 as const, homeId, ...installation,
             installationEd25519Pk: encodeBase64(signer.publicKey, 'base64url'),
-            installationXWingPk: encodeBase64(opener.publicKey, 'base64url') },
+            installationXWingPk: encodeBase64(opener.publicKey, 'base64url') };
+        const binding = await signMachineInstallationBindingV1({ payload: installationPayload,
             recoverySecret: new Uint8Array(32).fill(80), accountMlDsa65Pk: ownerRecipient.signedXWingRecipient.binding.mlDsa65Pk, randomBytes });
         if (!binding) throw new Error('Expected the signed installation binding');
         const dataKey = randomBytes(32);
@@ -111,9 +117,46 @@ describe('Team Workflow controller arming key request', () => {
         await expect(call()).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
         expect(receiver).toHaveBeenCalledOnce();
         await expect(setConsent(true)).resolves.toMatchObject({ ok: true });
+        const definition = { workspace: { directory: '/test' }, executionTarget: { kind: 'session' as const },
+            inlineDefinition: { version: 1 as const, blocks: [{ kind: 'wait' as const, id: 'wait',
+                document: { text: 'Wait', references: [], attachments: [] } }] } };
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: scope.templateVersion,
+            presetTarget: { homeId, presetId: scope.presetId, controllerMachineId: machine.id },
+            workflow: { t: 'plain', v: definition }, triggerEvidence: null });
+        if (recipe.kind !== 'available') throw new Error('Expected the Team Workflow recipe fixture');
+        const grant = await sealTeamControllerArmedWorkflowGrantV1({ material: { v: 1, definition,
+            scope: { homeId, accountId: actor.accountId, automationId: scope.automationId, templateVersion: scope.templateVersion,
+                armingGrantId: scope.armingGrantId, presetId: scope.presetId },
+            launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+            runKeyCensus: { ownerAccountId: actor.accountId,
+                ownerAccountCurrentness: { mode: 'e2ee', version: 2, contentKeyFingerprint: 'fixture' },
+                ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(actorRecipient.recipient.publicKey),
+                    bindingFingerprint: actorRecipient.recipient.bindingFingerprint } } },
+            resources, expiresAtMs: scope.expiresAtMs, nowMs: Date.now(), installation: installationPayload,
+            requesterBinding: actorRecipient.signedXWingRecipient, controllerAccountMlDsa65Pk: ownerRecipient.signedXWingRecipient.binding.mlDsa65Pk,
+            recoverySecret: new Uint8Array(32).fill(81), randomBytes,
+            requestAttestation: async requested => {
+                receiver.mockResolvedValueOnce({ ok: true, result: await attestTeamControllerArmingKeyV1({
+                    scope: requested, installationSecretKey: signer.secretKey,
+                }) });
+                const reply = await call(requested);
+                const result = reply?.ok ? parseCapabilitiesInvokeResponse(reply.result) : null;
+                return result?.ok ? result.result : null;
+            },
+        });
+        if (!grant) throw new Error('Expected the present device to write a Team arm');
+        const persist = () => inTx(tx => prepareArmedWorkflowGrantInTx(tx, {
+            accountId: actor.accountId, automationId: scope.automationId, enabled: true, scopeSessionId: null,
+            templateCiphertext: recipe.serialized, templateVersion: scope.templateVersion, grant,
+        }));
+        await expect(persist()).resolves.toMatchObject({ accountId: actor.accountId, armingDelegation: grant.armingDelegation });
+        await expect(setConsent(false)).resolves.toMatchObject({ ok: true });
+        await expect(persist()).rejects.toThrow('automation_resource_consent_required');
+        await expect(setConsent(true)).resolves.toMatchObject({ ok: true });
         await db.machineGrant.deleteMany({ where: { machineId: machine.id } });
         await expect(call()).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
-        expect(receiver).toHaveBeenCalledOnce();
+        await expect(persist()).rejects.toThrow('automation_controller_online_required');
+        expect(receiver).toHaveBeenCalledTimes(2);
         signer.secretKey.fill(0);
     });
 });

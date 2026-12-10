@@ -151,12 +151,15 @@ export async function sealMachineSecretGrantBoxV1(input: Readonly<{
 export async function openMachineSecretGrantBoxV1(input: Readonly<{
     sealedContent: string;
     recipientXWingSeed: Uint8Array;
+    expectedRecipientXWingPk?: string;
     context: Uint8Array;
 }>): Promise<Uint8Array | null> {
     const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('../crypto/xWingDraft11.js');
     if (input.recipientXWingSeed.length !== 32) return null;
     const recipient = await createXWingDraft11Recipient(input.recipientXWingSeed);
     try {
+        if (input.expectedRecipientXWingPk !== undefined
+            && encodeCanonicalBase64Url(recipient.publicKey) !== input.expectedRecipientXWingPk) return null;
         return openXWingBoxV1({ envelope: decodeBase64(input.sealedContent), recipient,
             purpose: 'machine-secret-grant', context: input.context, kem: await loadXWingDraft11() });
     } catch {
@@ -240,6 +243,7 @@ const restrictedDelegationFields = () => ({
     ...armingDelegationFields(),
     presetId: id,
     capability: z.literal('restrictedEnrollmentAndFirstRun'),
+    sealedContentDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
     delegate: z.discriminatedUnion('kind', [
         homeArmingDelegate(),
         z.strictObject({ ...teamControllerSelectorFields(), mlDsa65Pk: restrictedDelegatePublicKey }),
@@ -444,6 +448,32 @@ export async function verifyRestrictedArmingDelegationV1(input: Readonly<{
     const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
     const signature = decodeCanonicalBase64UrlFixedLength(accountSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
     return !!accountKey && !!signature && await verifyAccountMlDsa65(restrictedArmingDelegationSigningInput(scope), signature, accountKey);
+}
+
+/** Use the current Account and frozen placement to admit an installation-sealed Team arm. */
+export async function readTeamControllerArmingDelegationV1(input: Readonly<{
+    grant: Pick<AccountArmedWorkflowGrantV1, 'issuerMode' | 'armingDelegation' | 'homeId' | 'accountId'
+        | 'automationId' | 'templateVersion' | 'armingGrantId' | 'resources' | 'sealedContent'>;
+    presetId: string;
+    machineId: string;
+    installationId?: string;
+    accountMlDsa65Pk: string;
+    nowMs: number;
+}>) {
+    const { grant, nowMs } = input;
+    if (grant.issuerMode === 'hosted_escrow') return null;
+    const delegation = grant.armingDelegation;
+    if (delegation?.capability !== 'restrictedEnrollmentAndFirstRun' || delegation.delegate.kind !== 'teamController'
+        || !Number.isSafeInteger(nowMs) || nowMs < 0
+        || delegation.expiresAtMs <= nowMs || delegation.homeId !== grant.homeId || delegation.accountId !== grant.accountId
+        || delegation.automationId !== grant.automationId || delegation.templateVersion !== grant.templateVersion
+        || delegation.armingGrantId !== grant.armingGrantId || delegation.presetId !== input.presetId
+        || delegation.delegate.accountId === grant.accountId || delegation.delegate.machineId !== input.machineId
+        || (input.installationId !== undefined && delegation.delegate.installationId !== input.installationId)
+        || delegation.sealedContentDigest !== computeSha256HexDigest(grant.sealedContent)
+        || createCanonicalJsonSigningInput(delegation.resources) !== createCanonicalJsonSigningInput(grant.resources)
+        || !await verifyRestrictedArmingDelegationV1({ delegation, accountMlDsa65Pk: input.accountMlDsa65Pk })) return null;
+    return { ...delegation, delegate: delegation.delegate };
 }
 
 function delegatedProofSigningInput(

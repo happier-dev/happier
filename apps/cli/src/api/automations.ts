@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+
 import axios from '@/api/client/credentialAxios';
 import { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema, AutomationV3RunListResponseSchema,
   type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
@@ -7,6 +9,11 @@ import { WorkflowHttpErrorDetailsV1Schema } from '@happier-dev/protocol/workflow
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, AutomationDefinitionDetailSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDeleteResponseSchema, AutomationV3RunMutationResponseSchema, type AutomationV3RunMutationResponse, type AutomationDeleteResponse, type AutomationDefinitionDetailsResponse } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationDefinitionListResponse, AutomationDefinitionListRequest, AutomationDefinitionDetail, AutomationDefinitionCreateRequest, AutomationDefinitionPatchRequest, AutomationDefinitionReconcileRequest } from '@happier-dev/protocol';
+import { sealTeamControllerArmedWorkflowGrantV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { parseCapabilitiesInvokeResponse } from '@happier-dev/protocol/capabilities/invokeResponse';
+import { TEAM_CONTROLLER_ARMING_KEY_METHOD_V1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { callSocketRpc } from '@happier-dev/sync-client';
 
 import {
   createAuthenticationHttpStatusError,
@@ -15,6 +22,11 @@ import {
 } from '@/api/client/httpStatusError';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { cliRequestOrigin } from '@/api/client/requestOrigin';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
+import { withUserScopedRpcSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
+import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 
 // The incumbent Automation HTTP owner budget applies to every definition operation.
 export const AUTOMATION_HTTP_TIMEOUT_MS = 15_000;
@@ -215,10 +227,49 @@ export async function createAutomationDefinition(params: Readonly<{ token: strin
   return parseMutationReceipt(await requestAutomationDefinition({ token: params.token,
     method: 'POST', signal: params.signal, body: AutomationDefinitionCreateRequestSchema.parse(params.input) }), raw => AutomationDefinitionDetailSchema.parse(raw));
 }
-/** Recipe-only backfill patches leave concurrently edited definition metadata with its current owner. */
-export async function updateAutomationDefinition(params: Readonly<{ token: string; automationId: string; input: AutomationDefinitionPatchRequest; signal?: AbortSignal }>): Promise<AutomationDefinitionDetail> {
+type TeamControllerArmingDevice = Readonly<{
+  credentials: StoredCredentials;
+  readAuthoringFacts: (signal?: AbortSignal) => Promise<Omit<Parameters<typeof sealTeamControllerArmedWorkflowGrantV1>[0],
+    'nowMs' | 'recoverySecret' | 'randomBytes' | 'requestAttestation'>>;
+}>;
+
+/** Prepare an explicitly requested arm on the device before the incumbent definition write. */
+export async function updateAutomationDefinition(params: Readonly<{ token: string; automationId: string;
+  input: AutomationDefinitionPatchRequest; signal?: AbortSignal; teamControllerArm?: TeamControllerArmingDevice;
+}>): Promise<AutomationDefinitionDetail> {
+  let body = AutomationDefinitionPatchRequestSchema.parse(params.input);
+  const { teamControllerArm, signal, token } = params;
+  if (teamControllerArm) {
+    const rearm = () => createHttpStatusError(409, 'Automation rearm required', 'automation_rearm_required');
+    const { credentials } = teamControllerArm;
+    if (credentials.token !== token || credentials.encryption?.type !== 'legacy'
+      || readAccountE2eeCustody(credentials) !== 'active' || body.restrictedArmingGrant !== undefined) throw rearm();
+    signal?.throwIfAborted();
+    const authoring = await teamControllerArm.readAuthoringFacts(signal);
+    const { scope } = authoring.material;
+    if (scope.accountId !== readAccountIdFromToken(token) || scope.automationId !== params.automationId
+      || scope.templateVersion !== body.expectedTemplateVersion + 1) throw rearm();
+    const grant = await sealTeamControllerArmedWorkflowGrantV1({ ...authoring, nowMs: Date.now(),
+      recoverySecret: credentials.encryption.secret, randomBytes,
+      requestAttestation: async requested => withUserScopedRpcSocket({ token, serverUrl: resolveServerHttpBaseUrl(), signal,
+        connectTimeoutMs: resolveSessionControlSocketConnectTimeoutMs(),
+      }, async (socket, connect, requestSignal) => {
+        await connect();
+        const reply = parseCapabilitiesInvokeResponse(await callSocketRpc({
+          socket, target: { kind: 'machine', id: requested.delegate.machineId }, method: RPC_METHODS.CAPABILITIES_INVOKE,
+          params: { id: 'tool.systemTasks', method: TEAM_CONTROLLER_ARMING_KEY_METHOD_V1, params: requested },
+          content: { mode: 'plain' }, signal: requestSignal,
+          origin: cliRequestOrigin({ owner: 'workflows', purpose: 'arm-team-controller', callSite: 'api/automations.ts#updateAutomationDefinition' }),
+        }));
+        return reply?.ok ? reply.result : null;
+      }),
+    });
+    if (!grant) throw rearm();
+    signal?.throwIfAborted();
+    body = { ...body, restrictedArmingGrant: grant };
+  }
   return parseMutationReceipt(await requestAutomationDefinition({ token: params.token, automationId: params.automationId,
-    signal: params.signal, method: 'PATCH', body: AutomationDefinitionPatchRequestSchema.parse(params.input) }), raw => AutomationDefinitionDetailSchema.parse(raw));
+    signal, method: 'PATCH', body }), raw => AutomationDefinitionDetailSchema.parse(raw));
 }
 export async function reconcileAutomationDefinition(params: Readonly<{ token: string; automationId: string; input: AutomationDefinitionReconcileRequest; signal?: AbortSignal }>): Promise<AutomationDefinitionDetail> {
   return parseMutationReceipt(await requestAutomationDefinition({ token: params.token, automationId: params.automationId,

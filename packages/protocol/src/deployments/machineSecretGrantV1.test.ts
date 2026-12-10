@@ -5,7 +5,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { deriveEd25519KeyPair } from '../crypto/ed25519.js';
 import { deriveAccountSigningSeedV2 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient } from '../crypto/xWingDraft11.js';
-import { AccountArmedWorkflowGrantV1Schema } from '../automations/automationApiV3.js';
+import { AccountArmedWorkflowGrantV1Schema, AutomationArmingGrantV1Schema } from '../automations/automationApiV3.js';
 import { createMachineInstallationBindingSigningInputV1, verifyMachineInstallationBindingV1 } from '../machines/identity/machineInstallationBindingV1.js';
 import { describe, expect, it } from 'vitest';
 import * as contract from './machineSecretGrantV1.js';
@@ -139,7 +139,7 @@ describe('hosted Restricted Run grant origin', () => {
             armingGrantId: '00000000-0000-4000-8000-000000000001', presetId: 'preset',
             resources: [{ kind: 'savedSecret' as const, ownerAccountId: 'owner', resourceId: 'secret', resourceRevision: 7 }],
             expiresAtMs: Date.UTC(2026, 11, 9, 20), capability: 'restrictedEnrollmentAndFirstRun' as const,
-            delegate: controller,
+            delegate: controller, sealedContentDigest: computeSha256HexDigest(input.sealedContent),
         };
         const installation = { ...controller, homeId: scope.homeId, installationEd25519Pk: key(privateKey.publicKey) };
         const issued = await contract.attestTeamControllerArmingKeyV1({ scope, installationSecretKey: privateKey.secretKey });
@@ -148,6 +148,12 @@ describe('hosted Restricted Run grant origin', () => {
         const proof = { installation, signature: issued.installationSignature };
         const delegation = await contract.signRestrictedArmingDelegationV1({ ...sign, teamControllerProof: proof });
         if (!delegation) throw new Error('Expected a signed controller delegation');
+        const arm = { v: 1 as const, homeId: scope.homeId, automationId: scope.automationId,
+            templateVersion: scope.templateVersion, armingGrantId: scope.armingGrantId,
+            resources: scope.resources, recipientBindingDigest: key(new Uint8Array(32)), sealedContent: input.sealedContent };
+        expect(AutomationArmingGrantV1Schema.safeParse({ ...arm, armingDelegation: delegation }).success).toBe(true);
+        expect(AutomationArmingGrantV1Schema.safeParse({ ...arm, armingDelegation: delegation, sealedContent: 'substituted' }).success).toBe(false);
+        expect(AutomationArmingGrantV1Schema.safeParse(arm).success).toBe(true);
         const swapped = await contract.attestTeamControllerArmingKeyV1({
             scope: { ...scope, armingGrantId: '00000000-0000-4000-8000-000000000002' },
             installationSecretKey: privateKey.secretKey,

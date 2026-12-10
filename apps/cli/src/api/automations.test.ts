@@ -53,6 +53,17 @@ describe('runAutomationNow', () => {
       data: { expectedTemplateVersion: 1, executionRecipe } }));
   });
 
+  it('refuses to write a Team arm from a device without Account recovery custody', async () => {
+    const { updateAutomationDefinition } = await import('./automations');
+    const readAuthoringFacts = vi.fn(async () => { throw new Error('unexpected authoring read'); });
+    await expect(updateAutomationDefinition({ token: 'token-1', automationId: 'automation-1',
+      input: { expectedTemplateVersion: 1 },
+      teamControllerArm: { credentials: { token: 'token-1', encryption: null }, readAuthoringFacts },
+    })).rejects.toMatchObject({ code: 'automation_rearm_required' });
+    expect(readAuthoringFacts).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it.each([
     { managedTarget: { homeId: 'home-one', managedId: 'managed-one' }, includeUnindexedManagedTargets: true as const },
     { managedTargetUnindexed: true as const },

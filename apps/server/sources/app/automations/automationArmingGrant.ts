@@ -9,7 +9,7 @@ import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/acco
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { openMachineSecretGrantBoxV1, verifyRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { openMachineSecretGrantBoxV1, readTeamControllerArmingDelegationV1, verifyRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { readArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -350,13 +350,20 @@ export async function hasFullControllerInTx(
 }
 
 export async function readTeamControllerArmingInstallationInTx(tx: Tx, scope: TeamControllerArmingScopeV1) {
+    if (await selectedResourceRefusalInTx(tx, scope.accountId, scope.resources) !== null) return null;
+    return await readVerifiedTeamControllerArmingInstallationInTx(tx, scope);
+}
+
+/** The caller already checked the exact selected resources with the Account arm owner. */
+async function readVerifiedTeamControllerArmingInstallationInTx(
+    tx: Tx, scope: Pick<TeamControllerArmingScopeV1, 'accountId' | 'homeId' | 'delegate' | 'expiresAtMs'>,
+) {
     const { accountId, homeId, delegate } = scope;
     if (scope.expiresAtMs <= Date.now() || accountId === delegate.accountId
         || !await hasFullControllerInTx(tx, delegate.accountId, delegate.machineId, delegate.installationId)) return null;
     const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: accountId, machineId: delegate.machineId, purpose: 'workflow' });
     if (admission.kind !== 'admitted' || admission.availability !== 'available'
         || admission.custodianAccountId !== delegate.accountId || admission.installationId !== delegate.installationId) return null;
-    if (await selectedResourceRefusalInTx(tx, accountId, scope.resources) !== null) return null;
     const recipient = (await readCurrentAccountResourceRecipientsInTx(tx, [delegate.accountId], delegate)).get(delegate.accountId);
     return recipient?.installation?.homeId === homeId ? recipient.installation : null;
 }
@@ -387,7 +394,8 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
         || input.cloudDataView.revision !== delivery.dataViewRevision)) {
         throw new AutomationValidationError('automation_rearm_required');
     }
-    if (grant.issuerMode !== 'hosted_escrow'
+    const teamController = grant.issuerMode !== 'hosted_escrow' && grant.armingDelegation?.delegate.kind === 'teamController';
+    if (grant.issuerMode !== 'hosted_escrow' && !teamController
         && (!preset?.controllerMachineId || !await hasFullControllerInTx(tx, accountId, preset.controllerMachineId))) {
         throw new AutomationValidationError('automation_controller_online_required');
     }
@@ -400,6 +408,16 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     if (account === null) throw new AutomationValidationError('automation_rearm_required');
     const resourceRefusal = await selectedResourceRefusalInTx(tx, accountId, grant.resources);
     if (resourceRefusal !== null) throw new AutomationValidationError(resourceRefusal);
+
+    if (teamController) {
+        const delegation = pqcWriterActivationEnabled && preset?.controllerMachineId
+            ? await readTeamControllerArmingDelegationV1({ grant: { ...grant, accountId }, presetId: preset.presetId,
+                machineId: preset.controllerMachineId, accountMlDsa65Pk: account.mlDsa65Pk, nowMs: Date.now() }) : null;
+        if (!delegation) throw new AutomationValidationError('automation_rearm_required');
+        if (!await readVerifiedTeamControllerArmingInstallationInTx(tx, delegation)) {
+            throw new AutomationValidationError('automation_controller_online_required');
+        }
+    }
 
     if (grant.issuerMode === 'hosted_escrow') {
         if (!delivery || !pqcWriterActivationEnabled || !hasActiveServerSealingKey()

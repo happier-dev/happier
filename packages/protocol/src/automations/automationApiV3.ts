@@ -4,6 +4,7 @@ import { HomeMonitorDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1 } from '../deployments/healthCheckV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
+import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { AutomationTriggerReferenceV1Schema } from './automationTriggerIdentity.js';
 import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema } from './automationEventSetupResultV1.js';
 import { AutomationTriggerActionIdV1Schema, AutomationActionPhaseV1Schema } from './automationActionIdentityV1.js';
@@ -277,7 +278,11 @@ export const AutomationArmingGrantV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     ...automationArmingGrantFields(),
     issuerMode: z.optional(z.never()),
-  }),
+    armingDelegation: z.optional(RestrictedArmingDelegationV1Schema),
+  }).check(z.refine(({ armingDelegation, sealedContent }) => !armingDelegation || (
+    armingDelegation.delegate.kind === 'teamController'
+    && armingDelegation.sealedContentDigest === computeSha256HexDigest(sealedContent)
+  ))),
   z.strictObject({
     ...automationArmingGrantFields(),
     ...hostedEscrowArmingFields(),

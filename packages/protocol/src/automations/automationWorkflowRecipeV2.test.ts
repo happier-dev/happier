@@ -5,13 +5,18 @@ import { randomBytes } from 'node:crypto';
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '../auth/accountRecoveryRotation.js';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '../crypto/accountMlDsa65.js';
 import { deriveEd25519KeyPair } from '../crypto/ed25519.js';
+import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '../crypto/keyDerivation.js';
-import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
+import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
+import { attestTeamControllerArmingKeyV1, openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1 } from '../deployments/machineSecretGrantV1.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
+import { signMachineInstallationBindingV1 } from '../machines/identity/machineInstallationBindingV1.js';
 import { resolveVerifiedResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import {
+  openTeamControllerArmedWorkflowGrantV1,
   projectWorkflowMaterializationLaunchFacts,
   readArmedWorkflowRunMaterialV1,
+  sealTeamControllerArmedWorkflowGrantV1,
   serializeArmedWorkflowRunMaterialV1,
 } from './automationArmedWorkflowMaterialV1.js';
 
@@ -24,6 +29,7 @@ import {
 import {
   AutomationDefinitionCreateRequestSchema,
   AutomationV3WorkerClaimedRunSchema,
+  automationArmingGrantXWingContextV1,
 } from './automationApiV3.js';
 
 const definition = {
@@ -61,7 +67,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
 
   it('opens delegated Run material only for the exact arm and preset', async () => {
     const scope = {
-      homeId: 'srv_arm-test', accountId: 'account-1', automationId: 'automation-1',
+      homeId: 'srv_arm-test', accountId: 'account-1', automationId: 'auto_00000000000000000000000000',
       templateVersion: 4, armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae', presetId: 'preset-1',
     };
     const recoverySecret = new Uint8Array(32).fill(17);
@@ -113,6 +119,64 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     const previousMaterial = { ...material, scopedPreset: previousPreset };
     expect(readArmedWorkflowRunMaterialV1(serializeArmedWorkflowRunMaterialV1(previousMaterial), scope, recipient)).toEqual(previousMaterial);
     expect(readArmedWorkflowRunMaterialV1(bytes, { ...scope, presetId: 'other-preset' }, recipient)).toBeNull();
+
+    const controllerSecret = new Uint8Array(32).fill(22);
+    const controllerAccountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(controllerSecret)), 'base64url');
+    const installationSigner = deriveEd25519KeyPair(new Uint8Array(32).fill(23));
+    const installationSeed = new Uint8Array(32).fill(24);
+    const opener = await createXWingDraft11Recipient(installationSeed);
+    const installation = { v: 1 as const, homeId: scope.homeId, accountId: 'controller-owner', machineId: 'machine-1',
+      installationId: 'installation-1', installationEd25519Pk: encodeBase64(installationSigner.publicKey, 'base64url'),
+      installationXWingPk: encodeBase64(opener.publicKey, 'base64url') };
+    const installationBinding = await signMachineInstallationBindingV1({ payload: installation, recoverySecret: controllerSecret,
+      accountMlDsa65Pk: controllerAccountMlDsa65Pk, randomBytes });
+    const { scopedPreset: _scopedPreset, ...teamMaterial } = material;
+    const seal = { material: teamMaterial, resources: [], expiresAtMs: 2000, nowMs: 1000, installation,
+      requesterBinding: { binding, possessionSignature }, controllerAccountMlDsa65Pk, recoverySecret, randomBytes,
+      requestAttestation: async (requested: Parameters<typeof attestTeamControllerArmingKeyV1>[0]['scope']) => ({
+        ...await attestTeamControllerArmingKeyV1({ scope: requested, installationSecretKey: installationSigner.secretKey }),
+        installation: installationBinding,
+      }),
+    };
+    const grant = await sealTeamControllerArmedWorkflowGrantV1(seal);
+    expect(grant?.armingDelegation?.delegate).toMatchObject({ kind: 'teamController', installationId: installation.installationId });
+    if (!grant) throw new Error('Expected the Team grant');
+    expect(grant.armingDelegation).toMatchObject({ sealedContentDigest: computeSha256HexDigest(grant.sealedContent) });
+    const box = { sealedContent: grant.sealedContent, context: automationArmingGrantXWingContextV1(scope) };
+    const opened = await openMachineSecretGrantBoxV1({ ...box, recipientXWingSeed: installationSeed });
+    expect(opened && readArmedWorkflowRunMaterialV1(opened, scope, recipient)).toEqual(teamMaterial);
+    await expect(openMachineSecretGrantBoxV1({ ...box, recipientXWingSeed: new Uint8Array(32).fill(25) })).resolves.toBeNull();
+    await expect(openMachineSecretGrantBoxV1({ ...box, recipientXWingSeed: installationSeed,
+      expectedRecipientXWingPk: binding.xWingDraft11Pk,
+    })).resolves.toBeNull();
+    let usedSeed: Uint8Array | undefined;
+    const read = { grant: { ...grant, accountId: scope.accountId, tokenEpoch: 0 }, presetId: scope.presetId, nowMs: 1000,
+      installation, installationXWingSeed: installationSeed, installationEd25519SecretKey: installationSigner.secretKey,
+      requesterBinding: seal.requesterBinding,
+      use: async ({ material, delegation, delegateSigningSeed }) => {
+        usedSeed = delegateSigningSeed;
+        expect(encodeBase64(await deriveAccountMlDsa65PublicKey(delegateSigningSeed), 'base64url')).toBe(delegation.delegate.mlDsa65Pk);
+        return material;
+      },
+    } satisfies Parameters<typeof openTeamControllerArmedWorkflowGrantV1>[0];
+    await expect(openTeamControllerArmedWorkflowGrantV1(read)).resolves.toEqual(teamMaterial);
+    expect(usedSeed).toEqual(new Uint8Array(32));
+    const substitute = await sealMachineSecretGrantBoxV1({ context: box.context, recipientXWingPublicKey: opener.publicKey,
+      randomBytes, plaintext: serializeArmedWorkflowRunMaterialV1({ ...teamMaterial,
+        runKeyCensus: { ...material.runKeyCensus, ownerAccountCurrentness: { ...material.runKeyCensus.ownerAccountCurrentness, version: 3 } } }),
+    });
+    await expect(openTeamControllerArmedWorkflowGrantV1({ ...read, grant: { ...read.grant, sealedContent: substitute } })).resolves.toBeNull();
+    await expect(openTeamControllerArmedWorkflowGrantV1({ ...read, nowMs: seal.expiresAtMs })).resolves.toBeNull();
+    await expect(openTeamControllerArmedWorkflowGrantV1({ ...read, presetId: 'other-preset' })).resolves.toBeNull();
+    await expect(openTeamControllerArmedWorkflowGrantV1({ ...read,
+      installation: { ...installation, installationEd25519Pk: encodeBase64(locator.publicKey, 'base64url') },
+    })).resolves.toBeNull();
+    await expect(openTeamControllerArmedWorkflowGrantV1({ ...read,
+      installation: { ...installation, installationXWingPk: binding.xWingDraft11Pk },
+    })).resolves.toBeNull();
+    await expect(sealTeamControllerArmedWorkflowGrantV1({ ...seal,
+      installation: { ...installation, installationEd25519Pk: encodeBase64(locator.publicKey, 'base64url') },
+    })).resolves.toBeNull();
     expect(readArmedWorkflowRunMaterialV1(bytes, { ...scope, templateVersion: 5 }, recipient)).toBeNull();
     expect(() => serializeArmedWorkflowRunMaterialV1({
       ...material, runKeyCensus: { ...material.runKeyCensus, ownerAccountId: 'other-account' },
