@@ -6,6 +6,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { ACTION_IDS, getActionSpec, normalizeActionsSettingsV1, RPC_METHODS, SignedRootActionIdSchema, UiActionDispatchRequestV1Schema, V2SessionByIdResponseSchema, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { REGISTRY_ACTION_IDS_V1 } from '@happier-dev/protocol/registries';
 import { ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -55,7 +56,7 @@ describe('standalone MCP client Action admission', () => {
     const actionPath = `/v1/actions/${actionId}`;
     const input = { sessionId, localId: 'staged-image', reply: 'wait', timeoutSeconds: 100, message: 'Describe the image.',
       structuredInput: { v: 1, sessionAttachments: [{ v: 1, sessionId, id: 'uploaded-image' }] } };
-    const reply = getActionSpec(actionId).outputSchema.parse({ status: 'replied', localId: input.localId,
+    const reply = PUBLIC_ACTION_OUTPUT_SCHEMAS[actionId].parse({ status: 'replied', localId: input.localId,
       outcome: { kind: 'answer', text: 'Image received.', messageRef: {
         kind: 'session', session: { serverId: 'srv_relay', sessionId }, messageId: 'image-answer',
       } } });
