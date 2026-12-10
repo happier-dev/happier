@@ -14,6 +14,7 @@ export const codexCloudUi: AgentCloudUi = {
         : t('newSession.codexCloud.consequence'),
     Environment: CodexCloudEnvironmentField,
     requiresLocalAgent: true,
+    supportsDefaultEnvironment: true,
     Readiness: CodexCloudControllerReadiness,
     readHeader: (descriptor, providerSessionId) => {
         const navigation = readCodexCloudNavigation(descriptor, providerSessionId);

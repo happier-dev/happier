@@ -49,6 +49,7 @@ export type AgentCloudUi = Readonly<{
     Environment: ComponentType<AgentCloudEnvironmentProps>;
     credentialPurpose?: QualifiedConnectedAccountPurposeV1;
     requiresLocalAgent?: true;
+    supportsDefaultEnvironment?: true;
     Readiness: ComponentType<AgentCloudControllerProps & Readonly<{ credentialReadiness?: AgentCloudCredentialReadiness }>>;
     readHeader: (descriptor: RuntimeDescriptorV1, providerSessionId?: string | null) => AgentCloudHeaderPresentation | null;
 }>;

@@ -46,6 +46,11 @@ export function readAgentSessionCloudProviderSelectionV1(selection?: AgentSessio
   return selection && 'source' in selection ? selection : undefined;
 }
 
+export function usesDefaultCloudEnvironmentV1(selection?: AgentSessionProviderSelectionV1): boolean {
+  const cloud = readAgentSessionCloudProviderSelectionV1(selection);
+  return cloud !== undefined && !('providerSessionId' in cloud) && cloud.savedEnvironmentId === undefined;
+}
+
 export function readRetainedProviderSessionIdV1(selection?: AgentSessionProviderSelectionV1): string | undefined {
   return selection && 'providerSessionId' in selection ? selection.providerSessionId : undefined;
 }

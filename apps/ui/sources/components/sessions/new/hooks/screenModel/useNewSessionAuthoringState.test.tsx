@@ -93,6 +93,16 @@ describe('useNewSessionAuthoringState', () => {
                 backendNewSessionOptionStateByTargetKey: { 'backend:selected-codex': agentOptions },
             });
             expect(hook.getCurrent().buildCurrentPersistedDraft().directoryKind).toBeUndefined();
+            const defaultEnvironment = { kind: 'provider_session.v1', source: 'cloud' } as const;
+            params = { ...params, agentEnvironment: {
+                placement: cloudPlacement, providerSessionResume: defaultEnvironment, checkoutPath: '/workspace',
+            } };
+            await hook.rerender();
+            expect(hook.getCurrent().currentAuthoringDraft).toMatchObject({
+                directoryKind: 'path', directory: '/workspace', sessionPlacement: cloudPlacement,
+                providerSessionResume: defaultEnvironment,
+            });
+
             params = { ...params, agentEnvironment: undefined };
             await hook.rerender();
             expect(hook.getCurrent().currentAuthoringDraft).toMatchObject({ directory: '/workspace', sessionPlacement: localPlacement });

@@ -1,5 +1,5 @@
 import { VoiceConversationBirthV1Schema } from '../../voice/voiceConversationBirthV1.js';
-import { readAgentSessionCloudProviderSelectionV1 } from '../../runtime/agentSessionConfigurationV1.js';
+import { readAgentSessionCloudProviderSelectionV1, usesDefaultCloudEnvironmentV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import { ResolvedSessionProjectFilesV1Schema } from '../../machines/machineIsolationV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -189,8 +189,7 @@ function refineCloudSessionPlacement(
 ): void {
   const selection = readAgentSessionCloudProviderSelectionV1(input.configuration?.providerSessionResume);
   if (!selection) return;
-  const defaultEnvironment = !('providerSessionId' in selection) && selection.savedEnvironmentId === undefined;
-  if (input.directory.kind !== 'managed' && !defaultEnvironment) {
+  if (input.directory.kind !== 'managed' && !usesDefaultCloudEnvironmentV1(selection)) {
     context.addIssue({ code: 'custom', path: ['directory'], message: 'Cloud Sessions require a managed directory' });
   }
   if (input.checkoutCreationDraft !== undefined) {

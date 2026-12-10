@@ -9254,8 +9254,9 @@ const enNewSession = {
   codexCloud: {
     provider: 'Codex Cloud',
     inCloud: 'In Codex Cloud',
-    environmentId: 'Saved environment ID',
+    environmentId: 'Saved environment ID (optional)',
     getEnvironmentId: 'Find the environment ID in Codex',
+    localFolderUnsupported: 'Leave this blank to use the default environment with a GitHub checkout on your controller.',
     consequence: 'Work runs in Codex Cloud using your Codex allowance.',
     controllerConsequence: ({ machine }: { machine: string }) => `Work runs in Codex Cloud using your Codex allowance. ${machine} relays live updates.`,
     open: 'Open in Codex',

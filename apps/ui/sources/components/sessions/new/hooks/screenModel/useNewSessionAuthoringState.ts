@@ -76,6 +76,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
     agentEnvironment?: Readonly<{
         placement: SessionAuthoringDraft['sessionPlacement'];
         providerSessionResume: SessionAuthoringDraft['providerSessionResume'];
+        checkoutPath?: string;
     }>;
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
     promptStore: NewSessionPromptStore;
@@ -165,7 +166,8 @@ export function useNewSessionAuthoringState(params: Readonly<{
     // or imperative, e.g. persist/submit) must see the current text.
     const promptStore = params.promptStore;
     const { agentEnvironment } = params;
-    const launchDirectoryKind = agentEnvironment ? 'managed' : params.directoryKind;
+    const launchDirectoryKind = agentEnvironment?.checkoutPath !== undefined ? 'path' : agentEnvironment ? 'managed' : params.directoryKind;
+    const launchDirectory = agentEnvironment ? agentEnvironment.checkoutPath ?? '' : params.selectedPath;
     const buildCurrentAuthoringDraft = React.useCallback((effectiveAutomationDraft: NewSessionAutomationDraft) => {
         const sessionPrompt = promptStore.getPrompt();
         return buildNewSessionAuthoringDraftFromResolvedInputs({
@@ -179,7 +181,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         providerSessionResume: agentEnvironment?.providerSessionResume,
         executionTarget: params.executionTarget,
         temporaryComputerActivationRef: params.temporaryComputerActivationRef,
-        directory: agentEnvironment ? '' : params.selectedPath,
+        directory: launchDirectory,
         directoryKind: launchDirectoryKind,
         checkoutCreationDraft: agentEnvironment ? null : params.checkoutCreationDraft,
         organizationPlacement: params.organizationPlacement,
@@ -246,7 +248,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.permissionMode,
         params.resumeSessionId,
         params.selectedMachineId,
-        params.selectedPath,
+        launchDirectory,
         launchDirectoryKind,
         params.executionTarget,
         params.organizationPlacement,
@@ -274,7 +276,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         scope,
         hostBoundMachineId: params.hostBoundMachineId,
         selectedMachineSpawnReadiness: params.selectedMachineSpawnReadiness ?? null,
-        selectedPath: params.selectedPath,
+        selectedPath: launchDirectory,
         directoryKind: launchDirectoryKind,
         buildDraft: buildCurrentAuthoringDraft,
     }), [
@@ -287,7 +289,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.selectedMachineSpawnReadiness,
         params.managedMachineSelection,
         params.selectedMachineId,
-        params.selectedPath,
+        launchDirectory,
         scope,
     ]);
 

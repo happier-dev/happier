@@ -28,6 +28,7 @@ export function CodexCloudEnvironmentField(props: AgentCloudEnvironmentProps) {
                 autoCapitalize="none"
                 monospace
             />
+            <Text variant="meta">{t('newSession.codexCloud.localFolderUnsupported')}</Text>
             <RoundButton size="small" display="inverted" title={t('newSession.codexCloud.getEnvironmentId')}
                 onPress={() => { void requestOpenExternalUrl(CODEX_CLOUD_URL); }} />
         </View>
