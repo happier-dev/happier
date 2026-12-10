@@ -82,10 +82,11 @@ describe('client encryption requirement through the Settings Action', () => {
     it.each([false, true])('retains the local minimum after a rejected upload (already required: %s), then recovers', async required => {
         const account = await createSecretSettingsTestHarness({ mode: 'e2ee', serverIdentityId: 'srv_client_encryption_requirement', features: features(), rejectSettingsWrites: true,
             settings: settingsParse({ actionsSettingsV1: allowed,
-                clientEncryptionRequirementV1: required ? 'require_e2ee' : 'follow_account',
-                clientEncryptionRequirementLocalV1: required ? 'require_e2ee' : 'follow_account' }) });
+                clientEncryptionRequirementV1: required ? 'require_e2ee' : 'follow_account' }) });
+        storage.getState().applySettingsLocal({ clientEncryptionRequirementLocalV1: required ? 'require_e2ee' : 'follow_account' });
         const probe = await renderHook(() => useSettingActionWriter());
         try {
+            await vi.waitFor(() => expect(probe.getCurrent().ready).toBe(true));
             await act(async () => { expect(await probe.getCurrent()({ anchor }, !required)).toMatchObject({ ok: false }); });
             expect(storage.getState().settings.clientEncryptionRequirementLocalV1).toBe('require_e2ee');
             expect(account.persistedSettings.clientEncryptionRequirementV1).toBe(required ? 'require_e2ee' : 'follow_account');
