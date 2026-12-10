@@ -1,10 +1,67 @@
-import { describe, expect, it } from 'vitest';
-import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION } from '@happier-dev/database-protocol';
+import axios from 'axios';
+import { describe, expect, it, vi } from 'vitest';
+import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, databaseEndpointKey } from '@happier-dev/database-protocol';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { AccountSettingsSchema } from '@happier-dev/protocol';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createDeploymentTargetRoleAdmissionFixture } from '../targets/deploymentTargetRoleAdmission.testkit';
 import { projectCollectorDatabaseFindingDemand, readCollectorDatabaseBindings } from './readCollectorDatabaseBindings';
 
 describe('Environment Capture binding demand', () => {
+    it('resolves an exact endpoint in one admitted Environment and one credential batch only when its binding is unique', async () => {
+        const stored = createDeploymentTargetRoleAdmissionFixture();
+        const { environment, content, targetLinks: [link] } = stored.state.environment;
+        const ids = ['selected', 'sibling'];
+        const savedSecretRevisions = ids.map(resourceId => ({ resourceId, revision: 1 }));
+        const bindings = ids.map(targetLinkId => ({ purpose: 'dataRole' as const, targetLinkId, role: 'write' as const,
+            source: { ref: formatSharedSavedSecretRefV1(targetLinkId), resourceRevision: 1 } }));
+        const readEnvironment = vi.fn(async () => ({
+            ...stored.state.environment, content: { ...content!, bindings }, savedSecretRevisions,
+            targetLinks: ids.map(id => ({ ...link!, targetLink: { ...link!.targetLink, id, role: 'data' as const } })),
+        }));
+        const host = { ...stored.host, readEnvironment };
+        const connectionUrl = (hostname: string) => `postgresql://writer:fixture@${hostname}/orders`;
+        let siblingHost = 'separate.internal';
+        const readMaterials = vi.spyOn(axios, 'get').mockImplementation(async () => ({
+            status: 200, data: { resources: ids.map(resourceId => ({
+                resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+                entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner',
+                    name: resourceId, kind: 'token', ownerAccountId: 'custody-account', revision: 1, materialStatus: 'ready',
+                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+                storedContent: { t: 'plain', v: { v: 1, name: resourceId, kind: 'token',
+                    value: connectionUrl(resourceId === 'selected' ? 'db.internal' : siblingHost) } },
+            })) },
+        }));
+        try {
+            await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
+                setActiveAccountSettingsSnapshot({
+                    source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
+                    settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(host.credentials.token),
+                });
+                const signal = new AbortController().signal;
+                const endpointKey = databaseEndpointKey({ engine: 'postgresql', hostname: 'db.internal', port: 5432, database: 'orders' });
+                const read = () => readCollectorDatabaseBindings(host, environment.id, signal, true, endpointKey);
+                const subject = projectAutomationDatabaseFindingSubjectV1(host.serverId, {
+                    kind: 'environment_binding', environmentId: environment.id, address: { targetLinkId: 'selected' },
+                });
+                expect((await read()).map(binding => binding.subject)).toEqual([subject]);
+                expect(readEnvironment).toHaveBeenCalledExactlyOnceWith({ environmentId: environment.id, context: { signal } });
+                expect(readMaterials).toHaveBeenCalledExactlyOnceWith(`${host.serverHttpBaseUrl}/v1/account/saved-secrets/resources/materials`,
+                    expect.objectContaining({ params: { resourceIds: ids } }));
+
+                siblingHost = 'db.internal';
+                await expect(read()).resolves.toEqual([]);
+            });
+        } finally {
+            clearActiveAccountSettingsSnapshot();
+            readMaterials.mockRestore();
+        }
+    });
+
     it('does not request Environment access when no Workbench source is armed', async () => {
         const host = { readEnvironment() { throw new Error('Unarmed observation attempted Environment access'); } };
         await expect(readCollectorDatabaseBindings(host as unknown as Parameters<typeof readCollectorDatabaseBindings>[0],

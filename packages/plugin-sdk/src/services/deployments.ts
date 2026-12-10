@@ -80,6 +80,8 @@ export interface DeploymentDatabasesServiceV1 {
         capabilities: DeploymentTelemetryCapabilitiesV1;
         /** For capture.status, whether Home has stamped the collector assignment. */
         assignmentStamped?: boolean;
+        /** Resolves the selected observation's endpoint through this admitted Environment's collector. */
+        readFindingWorkflowSubject?: (endpointKey: string) => Promise<AutomationDatabaseFindingSubjectV1 | undefined>;
         /** Opens the admitted Environment content with the requester's Artifact projection. */
         readProductAnalytics?: () => Promise<Readonly<{
             eventsEnabled: boolean;

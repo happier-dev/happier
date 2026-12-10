@@ -13,6 +13,7 @@ import {
     type DatabaseTargetsListInputV1,
 } from '@happier-dev/plugin-sdk/database';
 import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automations';
+import type { AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { builtinDatabaseCapabilities } from '@happier-dev/databases/capabilities';
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { databaseActionOperationClass } from '@happier-dev/protocol/actions/databaseActionMetadata';
@@ -65,6 +66,8 @@ export type DeploymentDatabasesHostInput = Readonly<{
     contributes: Pick<ResolvedContributionRegistry, 'deploymentTargets' | 'activationTargets'>;
     targetRegistrations: readonly Readonly<{ pluginId: string; occurrenceId: string; registration: ContributionRuntimeRegistration }>[];
     readHost: (context: NonNullable<PluginInvocationServicesSeed['approvalContext']>) => Promise<AttachmentHost | null>;
+    readTelemetryFindingWorkflowSubject?(input: Readonly<{ serverId: string; environmentId: string; endpointKey: string }>,
+        signal: AbortSignal): Promise<AutomationDatabaseFindingSubjectV1 | undefined>;
     ensureEnvironmentServices?: import('@/plugins/runtime/invocation/services/environmentServiceRecovery').EnsureEnvironmentServices;
     prepareTarget?(pluginId: string, localId: string): Promise<void>;
     readCurrentOccurrenceId?(pluginId: string): string | null;
@@ -366,12 +369,16 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             return setupReadAccess(request.target, request.mode, owner => owner.create(request));
         },
         async admitTelemetryRead(request) {
+            const readSubject = input.readTelemetryFindingWorkflowSubject;
+            const workflow = readSubject ? { readFindingWorkflowSubject: (endpointKey: string) =>
+                readSubject({ ...request, endpointKey }, input.seed.signal) } : {};
             if (binding && telemetryCollector) {
                 const selected = telemetryFacts?.get(request.environmentId);
                 if (!selected || request.serverId !== telemetryCollector.serverId) return refuse('target_mismatch');
                 const content = selected.environmentContent;
                 return { environment: { ...request, revision: selected.revision }, collectorMachineId: binding.machineId,
                     capabilities: resolveDeploymentTelemetryCapabilitiesV1(selected.capabilities),
+                    ...workflow,
                     ...(selected.assignmentStamped === undefined ? {} : { assignmentStamped: selected.assignmentStamped }),
                     ...(content ? { readProductAnalytics: async () => {
                         const authorization = context?.externalActionExecutionAuthorization;
@@ -414,6 +421,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             return { environment: { serverId: environment.serverId, environmentId: environment.id, revision: environment.revision },
                 collectorMachineId: admission.host.machineId,
                 capabilities: resolveDeploymentTelemetryCapabilitiesV1(content?.telemetry),
+                ...workflow,
                 readProductAnalytics: async () => ({
                     eventsEnabled: resolveDeploymentTelemetryCapabilitiesV1(content?.telemetry).events,
                     funnel: content?.telemetryFunnel ?? null,

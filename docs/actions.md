@@ -2977,6 +2977,14 @@ read, and View writes keep Manage. Actions without a signed
 role declaration use the wrapper's Manage policy. Raw Machine RPC keeps its
 existing transport policy.
 
+For an Environment Capture trace, the optional `workflowFindingId` selects
+one retained suspected N+1 finding on the existing trace Action. The same
+Source visibility admits the viewer. The assigned collector resolves the
+finding to a unique database binding in that Environment and returns only its
+Workflow subject. Ambiguous attribution and expired evidence settle through the
+trace Action's typed unavailable result. Passive trace reads and Resource
+subscriptions do not resolve a Workflow subject.
+
 In 0.3 development, built-in Action specs may declare `outputFailures` to name a
 refusal discriminant and its code field. Terminal settlement maps only a matching
 declared branch after output-schema validation. Capability preview/get/set declare

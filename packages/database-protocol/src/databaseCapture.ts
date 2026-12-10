@@ -4,10 +4,11 @@ import {
     DatabaseFindingObservationV1ProtocolSchema,
     readProductionCaptureFindingGroupKeyV1,
     type DatabaseCaptureFindingDetailV1,
+    type DatabaseFindingObservationV1,
 } from '@happier-dev/plugin-sdk/database';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { AutomationDatabaseFindingSubjectV1ProtocolSchema, type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
-import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 
 export {
     DATABASE_CAPTURE_RESOURCE_ID_V1,
@@ -64,14 +65,29 @@ export function buildProductionCaptureFindingDismissalInputV1(finding: DatabaseC
     return { source, evidenceKey: readProductionCaptureFindingGroupKeyV1(finding) ?? finding.evidenceIdentity };
 }
 
-export function buildProductionCaptureFindingWorkflowSeedV1(finding: DatabaseCaptureFindingDetailV1) {
+export function buildDatabaseFindingWorkflowSeedV1(subject: AutomationDatabaseFindingSubjectV1,
+    sourceScope: DatabaseFindingObservationV1['sourceScope'], kind: DatabaseFindingObservationV1['kind']) {
+    return {
+        eventRef: DATABASE_FINDING_EVENT_REF,
+        monitoringMachineId: sourceScope.machineId,
+        setupInput: { v: 1 as const, subject, sourceScope },
+        initialFilter: { v: 1 as const, all: [{ op: 'eq' as const, field: '/observation/kind', value: kind }] },
+    };
+}
+
+export function buildProductionCaptureFindingWorkflowSeedV1(finding: DatabaseCaptureFindingDetailV1,
+    databaseSubject?: AutomationDatabaseFindingSubjectV1) {
+    const source = finding.verification.readBefore.input.source;
+    if (source.kind !== 'environment') return undefined;
+    if (finding.kind === 'suspected_n_plus_one' && databaseSubject !== undefined) {
+        return buildDatabaseFindingWorkflowSeedV1(databaseSubject, finding.sourceScope, finding.kind);
+    }
     const groupKey = readProductionCaptureFindingGroupKeyV1(finding);
-    const subject = finding.verification.readBefore.input.source;
-    if (!groupKey || subject.kind !== 'environment') return undefined;
+    if (!groupKey) return undefined;
     return {
         eventRef: PRODUCTION_CAPTURE_FINDING_EVENT_REF_V1,
         monitoringMachineId: finding.sourceScope.machineId,
-        setupInput: { v: 1 as const, source: subject },
+        setupInput: { v: 1 as const, source },
         initialFilter: { v: 1 as const, all: [{ op: 'eq' as const, field: '/groupKey', value: groupKey }] },
     };
 }

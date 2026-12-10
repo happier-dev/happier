@@ -30,10 +30,14 @@ export const DatabaseCaptureTracesListInputV1Schema = z.strictObject({
     appLlmCalls: z.optional(z.strictObject({ serviceName, serviceVersion })),
     endpoint: z.optional(DatabaseCaptureEndpointCursorV1Schema),
 });
-export const DatabaseCaptureTraceGetInputV1Schema = z.strictObject({
+export const captureTraceReadInput = z.strictObject({
     ...databaseCaptureSourceInput, ...databaseCaptureQueryScope,
     evidence: z.optional(z.literal('application')),
     traceId: id, page: z.strictObject({ limit: DatabaseCapturePageV1Schema.shape.limit }),
+});
+export const DatabaseCaptureTraceGetInputV1Schema = z.extend(captureTraceReadInput, {
+    /** A person-selected finding whose exact binding is needed to author a Workflow. */
+    workflowFindingId: z.optional(id),
 });
 export const DatabaseCaptureEndpointsListInputV1Schema = z.strictObject({
     ...databaseCaptureSourceInput,
@@ -47,7 +51,7 @@ export const DatabaseCaptureEndpointsListInputV1Schema = z.strictObject({
 const captureTraceFindingVerification = z.strictObject({
     observationKey: id,
     httpStatusCode: z.optional(z.number()),
-    readBefore: z.strictObject({ action: z.literal(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1), input: DatabaseCaptureTraceGetInputV1Schema }),
+    readBefore: z.strictObject({ action: z.literal(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1), input: captureTraceReadInput }),
     findAfter: z.strictObject({ action: z.literal(DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1), input: DatabaseCaptureTracesListInputV1Schema }),
 });
 const captureEndpointRead = z.strictObject({

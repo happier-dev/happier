@@ -553,8 +553,10 @@ export function createTelemetryCaptureReads(
     async trace(
       traceId: string,
       signal?: AbortSignal,
+      workflowFindingId?: string,
     ) {
-      const traceRead = { source: source(environment), traceId, page: { limit: PAGE_LIMIT } };
+      const traceRead = { source: source(environment), traceId, page: { limit: PAGE_LIMIT },
+        ...(workflowFindingId === undefined ? {} : { workflowFindingId }) };
       return settle(DatabaseCaptureTraceGetResultV1Schema.safeParse(
         await call(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, traceRead, signal),
       ));

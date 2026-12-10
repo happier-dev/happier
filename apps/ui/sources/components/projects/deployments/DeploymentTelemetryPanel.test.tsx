@@ -1131,6 +1131,49 @@ describe('Environment Telemetry tabs', () => {
     }
   });
 
+  it('resolves the selected N+1 binding only on Automate and opens the Database Finding Workflow draft', async () => {
+    const { projectAutomationDatabaseFindingSubjectV1 } = await import('@happier-dev/plugin-sdk/events');
+    const subject = projectAutomationDatabaseFindingSubjectV1(source.serverId, {
+      kind: 'environment_binding', environmentId: source.environmentId, address: { service: 'orders-db' },
+    });
+    const evidenceIdentity = 'retained-exact-n-plus-one';
+    const createReads: Call[] = [];
+    const { invoke } = collector(call => {
+      const result = answers(call);
+      if (call.actionId !== DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1 || !('findings' in result) || !result.findings) return result;
+      const finding = { ...result.findings[0], kind: 'suspected_n_plus_one', title: 'Suspected N+1 queries', evidenceIdentity,
+        normalizedShape: 'SELECT * FROM orders WHERE id = ?', summary: { records: 1, calls: '3', totalTimeMs: 120 } };
+      const requested = call.input && typeof call.input === 'object' && 'workflowFindingId' in call.input;
+      if (requested) createReads.push(call);
+      return { ...result, findings: [finding], ...(requested && { workflowSubject: subject }) };
+    });
+    router.spies.push.mockClear();
+    const screen = await renderScreen(panel(invoke, setUpDetail('reader')));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:traces');
+      await settle();
+      await reportCollectionLayout(screen, 'telemetry.capture.traces');
+      await screen.pressByTestIdAsync('telemetry.capture.trace.req-1');
+      await settle();
+      expect(createReads).toHaveLength(0);
+      await screen.pressByTestIdAsync('project-deployments.telemetry.request.automate');
+      await settle();
+      expect(createReads).toEqual([expect.objectContaining({ collectorMachineId: 'collector', input: expect.objectContaining({
+        source, traceId: 'trace-1', workflowFindingId: evidenceIdentity,
+      }) })]);
+      const route = router.spies.push.mock.lastCall?.[0];
+      if (!route || typeof route !== 'object' || !('params' in route) || !route.params
+        || typeof route.params !== 'object' || !('definitionDraftSeedId' in route.params)
+        || typeof route.params.definitionDraftSeedId !== 'string') throw new Error('Database Finding Workflow draft route missing');
+      expect(readWorkflowDefinitionDraftSeed(route.params.definitionDraftSeedId, lifetime.scope)).toMatchObject({
+        eventSeed: { eventRef: { pluginId: 'happier.database', localId: 'finding-observed' },
+          monitoringMachineId: 'collector', setupInput: { v: 1, subject, sourceScope: { serverId: 'home', machineId: 'collector' } },
+          initialFilter: { v: 1, all: [{ op: 'eq', field: '/observation/kind', value: 'suspected_n_plus_one' }] } },
+      });
+    } finally { await screen.unmount(); }
+  });
+
   it.each(['trace', 'log'] as const)('shows the collector refusal in the App request %s', async kind => {
     const refusal = { ok: false, status: 'failed', code: 'telemetry_collector_read_failed',
       reason: 'The collector refused the read.', cause: { source: 'platform', code: '503', message: 'The collector is restarting.' } };

@@ -70,6 +70,12 @@ const repeatTitles: Record<RepeatedQueryEvidence['kind'], string> = {
     duplicate_work: 'Duplicate database work',
 };
 
+/** An inferred binding qualifies only when every execution retained the same endpoint. */
+export function readCaptureFindingEndpointKey(repetition: RepeatedQueryEvidence, endpointKeys: ReadonlyMap<string, string>) {
+    const key = endpointKeys.get(repetition.observationIds[0]);
+    return key !== undefined && repetition.observationIds.every(id => endpointKeys.get(id) === key) ? key : undefined;
+}
+
 /** Interpret the selected retained summaries. The capture reader already owns
  * correlation and repetition counts. Free-form exporter strings stay in Capture. */
 export function projectCaptureFindings(selection: CaptureFindingSelection, summaries: readonly FindingRequest[],

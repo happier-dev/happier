@@ -71,8 +71,9 @@ async function admitCaptureSource({ source, databaseTarget, evidence, kind }: Ca
   return { source, partition };
  }
  if (!deployments?.admitTelemetryRead) throw new PluginError({ code: 'deployment_target_role_unavailable' });
- const { collectorMachineId, assignmentStamped, capabilities, readProductAnalytics } = await deployments.admitTelemetryRead(environment);
- return { source, partition, collectorMachineId, capabilities, readProductAnalytics, ...(assignmentStamped === undefined ? {} : { assignmentStamped }) };
+ const { collectorMachineId, assignmentStamped, capabilities, readProductAnalytics, readFindingWorkflowSubject } = await deployments.admitTelemetryRead(environment);
+ return { source, partition, collectorMachineId, capabilities, readProductAnalytics, readFindingWorkflowSubject,
+  ...(assignmentStamped === undefined ? {} : { assignmentStamped }) };
 }
 
 const admitActionCaptureSource: CaptureSourceAdmission = (input, context, actionId) =>

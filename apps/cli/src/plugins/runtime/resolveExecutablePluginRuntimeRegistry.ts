@@ -3977,6 +3977,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const collectorAssignmentHomeId = collectorConnection
         && params?.externalActionHomeBinding?.serverId === collectorConnection.serverId
         ? sessionCredentialsHomeServerIdentityId : undefined;
+    const collectorDatabaseBindingHome = collectorAccountId === notificationAccountId ? collectorAssignmentHomeId : undefined;
+    const readAssignedCollectorDatabaseBindings = async (environmentId: string, signal: AbortSignal,
+        demand: Parameters<typeof readCollectorDatabaseBindings>[3], endpointKey?: string) => {
+        const reader = await readDeploymentTargetRoleAdmissionHost({ signal });
+        return reader ? readCollectorDatabaseBindings(reader, environmentId, signal, demand, endpointKey) : [];
+    };
     const deploymentTelemetry = !accountExecution && collectorCredentials && collectorAccountId && telemetryMachineId
         ? createDeploymentTelemetryHost({
             serverBaseUrl: collectorServerHttpBaseUrl, token: collectorCredentials.token, machineId: telemetryMachineId,
@@ -3988,8 +3994,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ...(params?.ensureEnvironmentServices ? { restoreLocalDeploymentRelays: () => params.ensureEnvironmentServices!() } : {}),
             ...(collectorConnection && { databaseBindings: {
                 async read(environmentId, signal) {
-                    const home = collectorAssignmentHomeId;
-                    if (!home || collectorAccountId !== notificationAccountId) return [];
+                    const home = collectorDatabaseBindingHome;
+                    if (!home) return [];
                     const pluginId = DATABASE_FINDING_EVENT_REF.pluginId;
                     const materialization = resolveCurrentPluginMaterializationRef(pluginId);
                     const occurrence = readCurrentPluginOccurrenceId(pluginId);
@@ -4010,8 +4016,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     if (adopted.kind !== 'available') return [];
                     const demand = projectCollectorDatabaseFindingDemand(adopted.definitions, home, telemetryMachineId);
                     if (demand !== true && !demand.size) return [];
-                    const reader = await readDeploymentTargetRoleAdmissionHost({ signal });
-                    return reader ? readCollectorDatabaseBindings(reader, environmentId, signal, demand) : [];
+                    return readAssignedCollectorDatabaseBindings(environmentId, signal, demand);
                 },
                 subscribeChanged(listener) {
                     let environmentAccessAvailable = false;
@@ -5200,6 +5205,11 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const createCapturedPluginInvocationServices = createDeploymentDatabasesInvocationServicesForHost({
         contributes: authoritativeContributes, targetRegistrations: activatedRegistry.targetRegistrations,
         readHost: readDeploymentTargetRoleAdmissionHost,
+        async readTelemetryFindingWorkflowSubject({ serverId, environmentId, endpointKey }, signal) {
+            if (serverId !== collectorDatabaseBindingHome) return undefined;
+            const [binding] = await readAssignedCollectorDatabaseBindings(environmentId, signal, true, endpointKey);
+            return binding?.subject;
+        },
         ...(params?.ensureEnvironmentServices ? { ensureEnvironmentServices: params.ensureEnvironmentServices } : {}),
         prepareTarget: async (pluginId, localId) => {
             await activateContributionsOnDemand([{ pluginId, family: 'deploymentTargets', localId }]);

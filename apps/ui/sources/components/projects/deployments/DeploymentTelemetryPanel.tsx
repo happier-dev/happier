@@ -975,12 +975,42 @@ export function TelemetryRequestDetail(props: Readonly<{
   };
   const hidden = dismissal !== undefined && dismissedFinding === dismissal;
   const finding = hidden ? undefined : selectedFinding;
-  const eventSeed = (hidden ? findings?.slice(1) : findings)?.map(buildProductionCaptureFindingWorkflowSeedV1)
+  const eventSeed = (hidden ? findings?.slice(1) : findings)?.map(candidate => buildProductionCaptureFindingWorkflowSeedV1(candidate))
     .find(seed => seed !== undefined);
-  const openWorkflow = () => {
-    if (!lifetime || !eventSeed) return;
-    const entry = prepareWorkflowSentenceEditorEntry({ name: requestLabelOf(request), eventSeed }, lifetime);
-    if (entry) router.push(entry);
+  const workflowFinding = finding?.kind === 'suspected_n_plus_one'
+    && finding.verification.readBefore.input.source.kind === 'environment' ? finding : undefined;
+  const [openingWorkflow, setOpeningWorkflow] = React.useState(false);
+  const workflowRead = React.useRef<AbortController | null>(null);
+  React.useEffect(() => () => workflowRead.current?.abort(), [active, lifetime, reads, traceId]);
+  const openWorkflow = async () => {
+    if (!lifetime?.isCurrent() || workflowRead.current) return;
+    const open = (seed: NonNullable<ReturnType<typeof buildProductionCaptureFindingWorkflowSeedV1>>) => {
+      const entry = prepareWorkflowSentenceEditorEntry({ name: requestLabelOf(request), eventSeed: seed }, lifetime);
+      if (entry) router.push(entry);
+    };
+    if (!workflowFinding || !traceId) {
+      if (eventSeed) open(eventSeed);
+      return;
+    }
+    const controller = new AbortController();
+    const retirement = lifetime.onRetire(() => controller.abort());
+    const { signal } = controller;
+    workflowRead.current = controller;
+    setOpeningWorkflow(true);
+    try {
+      const trace = await reads.trace(traceId, signal, workflowFinding.evidenceIdentity);
+      if (signal.aborted) return;
+      const seed = buildProductionCaptureFindingWorkflowSeedV1(workflowFinding, trace.workflowSubject);
+      if (!seed) throw new HappyError('capture_source_unavailable', false, { code: 'capture_source_unavailable' });
+      open(seed);
+    } catch (error) {
+      if (!signal.aborted) alertActionFailure({ ...telemetryCaptureFailure(error),
+        reason: t('plugins.database.insights.workflowUnavailable') });
+    } finally {
+      retirement.dispose();
+      workflowRead.current = null;
+      setOpeningWorkflow(false);
+    }
   };
   const { openingBrief, openBrief } = useDeploymentTelemetryBrief(lifetime, active ? reads : null);
   const status = request.httpStatusCode === null || request.httpStatusCode === undefined ? null : String(request.httpStatusCode);
@@ -1030,9 +1060,10 @@ export function TelemetryRequestDetail(props: Readonly<{
               title={t('plugins.database.insights.dismissFinding')}
               onPress={() => { void dismiss(); }} disabled={dismissing} loading={dismissing} />
           ) : null}
-          {eventSeed && lifetime ? (
+          {(eventSeed || workflowFinding) && lifetime ? (
             <RoundButton size="small" display="secondary" testID="project-deployments.telemetry.request.automate"
-              title={t('workflows.triggers.section.automate')} onPress={openWorkflow} />
+              title={t('workflows.triggers.section.automate')} onPress={() => { void openWorkflow(); }}
+              disabled={openingWorkflow} loading={openingWorkflow} />
           ) : null}
         </View>
       </View>

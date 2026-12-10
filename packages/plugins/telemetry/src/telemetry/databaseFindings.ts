@@ -6,7 +6,7 @@ import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/e
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, databaseEndpointKey, type CapturedDatabaseFindingV1,
     type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
-import { projectCaptureFindings } from '../analysis/findings.js';
+import { projectCaptureFindings, readCaptureFindingEndpointKey } from '../analysis/findings.js';
 import { analyzeCaptureQueryRepetitions, analyzeCaptureWorktreeRepetitions, type createCaptureReader } from '../read.js';
 import type { CaptureRuntime } from '../runtime.js';
 import { telemetryPartition, TELEMETRY_PARTITION_PREFIX } from './assignments.js';
@@ -185,11 +185,9 @@ export function startDatabaseFindingProjection(input: Readonly<{
                     const selected = new Map<RepeatedQueryEvidence, AutomationDatabaseFindingSubjectV1>();
                     if (!endpointKeys) return selected;
                     for (const repetition of trace.repeatedQueries) {
-                        const key = endpointKeys.get(repetition.observationIds[0]);
+                        const key = readCaptureFindingEndpointKey(repetition, endpointKeys);
                         const subject = key === undefined ? undefined : matches.get(key);
-                        if (subject && repetition.observationIds.every(id => endpointKeys.get(id) === key)) {
-                            selected.set(repetition, subject);
-                        }
+                        if (subject) selected.set(repetition, subject);
                     }
                     return selected;
                 },

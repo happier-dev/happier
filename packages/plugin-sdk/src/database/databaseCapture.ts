@@ -2,6 +2,7 @@ import { z } from 'zod/mini';
 import { telemetryMetricsOverviewResult, telemetryMetricsOverviewSelection } from './telemetryMetrics.js';
 import type { PluginJsonValueV2, ProtocolComposableSchema, ProtocolJsonValue } from '../protocol/protocolFacade.js';
 import { projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
+import { AutomationDatabaseFindingSubjectV1Schema } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { DatabaseFailureV1Schema } from './schemas/databaseOperations.js';
 import { databaseCaptureCostsSelection, DatabaseCaptureCostMetadataV1Schema, DatabaseCaptureCostsReadInputV1Schema, DatabaseCaptureCostsReadResultV1Schema } from './databaseCaptureCosts.js';
 import { DatabaseCaptureProjectV1Schema, DatabaseCaptureSourceV1Schema, DatabaseCaptureCoverageV1Schema } from './databaseCaptureSource.js';
@@ -9,6 +10,7 @@ import {
     databaseCaptureQueryScope,
     databaseCaptureSelectedPage as selectedPage,
     databaseCaptureSourceInput as sourceInput,
+    captureTraceReadInput,
     DatabaseCaptureCursorV1Schema,
     DatabaseCaptureEndpointCursorV1Schema,
     DatabaseCaptureEndpointsListInputV1Schema,
@@ -110,6 +112,7 @@ export const DatabaseCaptureTraceGetResultV1Schema = z.union([DatabaseFailureV1S
     slowChildSpans: z.array(DatabaseCaptureSummaryV1Schema),
     logCorrelations: z.array(DatabaseCaptureLogCorrelationV1Schema),
     findings: z.optional(z.array(DatabaseCaptureFindingDetailV1Schema)),
+    workflowSubject: z.optional(AutomationDatabaseFindingSubjectV1Schema),
 })]);
 export const DatabaseCaptureLogsListInputV1Schema = z.strictObject({
     ...selectedPage, serviceName: z.optional(z.string()), severityNumber: z.optional(count),
@@ -136,7 +139,7 @@ export const DatabaseCaptureResourceInputV1Schema = z.discriminatedUnion('view',
     z.strictObject({ view: z.literal('queries'), windowMs: z.optional(z.number().check(z.int(), z.positive())), input: DatabaseCaptureQueriesListInputV1Schema }),
     z.strictObject({ view: z.literal('query'), input: DatabaseCaptureQueryGetInputV1Schema }),
     z.strictObject({ view: z.literal('traces'), windowMs: z.optional(z.number().check(z.int(), z.positive())), input: DatabaseCaptureTracesListInputV1Schema }),
-    z.strictObject({ view: z.literal('trace'), input: DatabaseCaptureTraceGetInputV1Schema }),
+    z.strictObject({ view: z.literal('trace'), input: captureTraceReadInput }),
     z.strictObject({ view: z.literal('logs'), windowMs: z.optional(z.number().check(z.int(), z.positive())), input: DatabaseCaptureLogsListInputV1Schema }),
     z.strictObject({ view: z.literal('endpoints'), windowMs: z.optional(z.number().check(z.int(), z.positive())), input: DatabaseCaptureEndpointsListInputV1Schema }),
 ]);

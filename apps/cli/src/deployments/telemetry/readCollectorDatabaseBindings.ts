@@ -1,6 +1,6 @@
 import { DatabaseConnectionUrlError, parseDatabaseConnectionUrl } from '@happier-dev/databases';
 import type { DeploymentTelemetryServiceV1 } from '@happier-dev/plugin-sdk';
-import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, DatabaseFindingEventSourceV1Schema,
+import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, DatabaseFindingEventSourceV1Schema, databaseEndpointKey,
     selectUniqueCaptureDatabaseBindings } from '@happier-dev/database-protocol';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -36,7 +36,7 @@ export function projectCollectorDatabaseFindingDemand(definitions: readonly Auto
 
 /** Use ordinary Account admission and release the opened Saved Secret with this one refresh. */
 export async function readCollectorDatabaseBindings(host: DeploymentTargetRoleAdmissionHost, environmentId: string,
-    signal: AbortSignal, demand: DatabaseFindingDemand): ReturnType<BindingSource['read']> {
+    signal: AbortSignal, demand: DatabaseFindingDemand, endpointKey?: string): ReturnType<BindingSource['read']> {
     if (demand !== true && !demand.size) return [];
     const { credentials, serverId, serverHttpBaseUrl } = host;
     const context = { signal };
@@ -79,7 +79,8 @@ export async function readCollectorDatabaseBindings(host: DeploymentTargetRoleAd
                 try {
                     const { engine, hostname, port, database } = parseDatabaseConnectionUrl(value);
                     if (engine === 'sqlite' || !hostname || !database) return [];
-                    return [{ engine, hostname, port: port ?? (engine === 'postgresql' ? 5432 : 3306), database, subject }];
+                    const candidate = { engine, hostname, port: port ?? (engine === 'postgresql' ? 5432 : 3306), database, subject };
+                    return endpointKey === undefined || databaseEndpointKey(candidate) === endpointKey ? [candidate] : [];
                 } catch (error) {
                     if (error instanceof DatabaseConnectionUrlError) return [];
                     throw error;

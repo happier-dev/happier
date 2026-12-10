@@ -12,7 +12,8 @@ import type { CaptureRuntime } from './runtime.js';
 import type { CaptureListInput } from './store/capture.js';
 import type { createCaptureBackgroundOwner } from './background.js';
 import { readCaptureCostWindow } from './costs.js';
-import { projectCaptureEndpointFinding, projectCaptureFindings } from './analysis/findings.js';
+import { projectCaptureEndpointFinding, projectCaptureFindings, readCaptureFindingEndpointKey } from './analysis/findings.js';
+import type { RepeatedQueryEvidence } from './analysis/requests.js';
 
 export async function configureProjectCapture(
     { project, enabled }: Readonly<{ project: CaptureProjectScope; enabled: boolean }>,
@@ -175,6 +176,8 @@ export function createCaptureActions(producers: CapturePublicActionProducers): R
 }
 
 /** The ACCESS/source owner supplies this admitted result. P5 does not derive a partition from operands. */
+type AdmittedTelemetryRead = Awaited<ReturnType<NonNullable<DeploymentDatabasesServiceV1['admitTelemetryRead']>>>;
+
 export type AdmittedCaptureSource = Readonly<{
     source: database.DatabaseCaptureSourceV1;
     partition: string;
@@ -183,7 +186,8 @@ export type AdmittedCaptureSource = Readonly<{
     databaseMember?: DatabaseWorktreeTargetV1;
     collectorMachineId?: string;
     assignmentStamped?: boolean;
-    readProductAnalytics?: Awaited<ReturnType<NonNullable<DeploymentDatabasesServiceV1['admitTelemetryRead']>>>['readProductAnalytics'];
+    readProductAnalytics?: AdmittedTelemetryRead['readProductAnalytics'];
+    readFindingWorkflowSubject?: AdmittedTelemetryRead['readFindingWorkflowSubject'];
     capabilities?: import('./health.js').TelemetryCapabilities;
 }>;
 export type AdmittedCaptureScope = Omit<AdmittedCaptureSource, 'runtime' | 'analytics'>;
@@ -245,7 +249,11 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
                 ...(input.appLlmCalls ? { appLlmCalls: input.appLlmCalls } : { spanKind: 2 }) });
         },
         async getCapturedTrace(input: database.DatabaseCaptureTraceGetInputV1): Promise<database.DatabaseCaptureTraceGetResultV1> {
-            const { source, runtime, partition } = selected;
+            const { source, runtime, partition, readFindingWorkflowSubject } = selected;
+            const { workflowFindingId } = input;
+            if (workflowFindingId !== undefined && (source.kind !== 'environment' || !readFindingWorkflowSubject)) {
+                return { ok: false, status: 'unavailable', code: 'capture_source_unavailable', reason: 'database_binding_unavailable' };
+            }
             const applicationEvidenceOnly = input.evidence === 'application';
             const trace = await createCaptureReader(runtime.store).trace({ worktree: partition,
                 databaseMember: selected.databaseMember, applicationEvidenceOnly, traceId: input.traceId, pageSize: input.page.limit,
@@ -257,16 +265,32 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
             const repetitions = databaseMember
                 ? trace.repeatedQueries.map(repetition => ({ ...repetition, databaseTarget: databaseMember }))
                 : trace.worktreeRepetitions ?? trace.repeatedQueries;
+            let workflowEvidence: RepeatedQueryEvidence | undefined;
             const findings = machineId === undefined || (databaseMember && repetitions.length === 0)
                 ? undefined
                 : [...projectCaptureFindings({
                     source, sourceScope: { serverId: source.serverId, machineId }, pageSize: input.page.limit,
                     coverage: await runtime.ingest.readCoverage(partition),
-                }, databaseMember ? trace.scopedSpans ?? [] : trace.summaries, repetitions)];
+                }, databaseMember ? trace.scopedSpans ?? [] : trace.summaries, repetitions,
+                workflowFindingId === undefined ? undefined : (finding, repetition) => {
+                    if (finding.kind === 'suspected_n_plus_one' && finding.evidenceIdentity === workflowFindingId) workflowEvidence = repetition;
+                })];
+            let workflowSubject;
+            if (workflowFindingId !== undefined) {
+                if (!workflowEvidence) {
+                    return { ok: false, status: 'unavailable', code: 'capture_read_expired', reason: 'finding_expired' };
+                }
+                const endpointKeys = await runtime.store.traceDatabaseMemberKeys(partition, input.traceId, 'otlp');
+                const endpointKey = readCaptureFindingEndpointKey(workflowEvidence, endpointKeys);
+                workflowSubject = endpointKey === undefined ? undefined : await readFindingWorkflowSubject?.(endpointKey);
+                if (!workflowSubject) {
+                    return { ok: false, status: 'unavailable', code: 'capture_source_unavailable', reason: 'database_binding_unavailable' };
+                }
+            }
             return { ok: true as const, source, traceId: input.traceId, summaries: [...trace.summaries],
                 repeatedQueries: trace.repeatedQueries.map(query => ({ ...query, observationIds: [...query.observationIds], callsites: [...query.callsites] })),
                 slowChildSpans: trace.slowChildSpans, logCorrelations: trace.logCorrelations,
-                ...(findings && { findings }) };
+                ...(findings && { findings }), ...(workflowSubject && { workflowSubject }) };
         },
         async listCapturedLogs(input: database.DatabaseCaptureLogsListInputV1) {
             return readSummaryPage({ ...input.page, since: input.since, until: input.until,

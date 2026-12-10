@@ -48,6 +48,11 @@ in **PRs & Issues**, then open an occurrence to read the captured stack.
 Follow the [native issue investigation steps](/code/prs-and-issues#investigate-a-native-telemetry-issue)
 to check the release, investigate and resolve the issue.
 
+For a deployed Environment, choose **Automate** on a suspected N+1 finding to
+open a Workflow draft for future findings on the same database. This requires
+the captured queries to match one database binding in the selected Environment.
+When the binding is ambiguous, you can still inspect the finding in the trace.
+
 In a Worktree, an Agent can inspect application spans and open retained log
 lines with ordinary Worktree access. To inspect captured SQL for the same
 request, select the exact database and grant the Agent read access in its

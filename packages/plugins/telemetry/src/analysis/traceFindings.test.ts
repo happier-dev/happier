@@ -3,9 +3,13 @@ import {
     DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
     DatabaseCaptureTraceGetResultV1Schema,
     DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1,
+    DATABASE_FINDING_EVENT_REF,
+    buildProductionCaptureFindingWorkflowSeedV1,
+    databaseEndpointKey,
     databaseActionLocalIdV1,
 } from '@happier-dev/database-protocol';
-import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
+import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { localCaptureBackground } from '../background.js';
 import { DATABASE_CAPTURE_PLUGIN } from '../manifest.js';
@@ -64,6 +68,85 @@ it('returns canonical committed evidence on the selected Environment trace throu
         expect(after.findings?.[0]?.environmentObservation).toEqual(before.findings?.[0]?.environmentObservation);
         expect(after.findings?.[0]?.evidenceIdentity).not.toBe(before.findings?.[0]?.evidenceIdentity);
         expect(admissions).toEqual(Array.from({ length: 2 }, () => ({ serverId: 'home', environmentId: 'production' })));
+    } finally {
+        abort.abort();
+        await host.dispose();
+        await lease.release();
+        f.close();
+    }
+});
+
+it('resolves a first Workflow from an exact admitted N+1 finding without reading bindings for a passive or refused trace', async () => {
+    const f = createCaptureSqliteFixture();
+    const abort = new AbortController();
+    for (const migration of captureMigrations) await migration.up(f.db);
+    const storage = { daemon: { database: async () => f.db } } as PluginServices['storage'];
+    const lease = await localCaptureBackground.acquireRuntime({ signal: abort.signal, services: { storage } });
+    const source = { kind: 'environment', serverId: 'home', environmentId: 'production' } as const;
+    const subject = projectAutomationDatabaseFindingSubjectV1(source.serverId, {
+        kind: 'environment_binding', environmentId: source.environmentId, address: { service: 'orders-db' },
+    });
+    const endpointKey = databaseEndpointKey({ engine: 'postgresql', hostname: 'orders-db.internal', port: 5432, database: 'orders' });
+    const neighborKey = databaseEndpointKey({ engine: 'postgresql', hostname: 'neighbor.internal', port: 5432, database: 'orders' });
+    const bindingReads: string[] = [];
+    let canRead = true;
+    let admits = 0;
+    const allowed = new Map([[endpointKey, subject]]);
+    type DeploymentDatabases = NonNullable<PluginServices['deploymentDatabases']>;
+    const deployments = {
+        async admitTelemetryRead(input) {
+            admits++;
+            if (!canRead) throw new PluginError({ code: 'deployment_access_denied' });
+            return {
+                environment: { ...input, revision: 1 }, collectorMachineId: 'collector', capabilities: { queries: true, traces: true },
+                async readFindingWorkflowSubject(key: string) {
+                    bindingReads.push(key);
+                    return allowed.get(key);
+                },
+            };
+        },
+    } satisfies Pick<DeploymentDatabases, 'admitTelemetryRead'>;
+    const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+        services: { storage, deploymentDatabases: deployments as DeploymentDatabases } });
+    try {
+        const worktree = captureSourcePartition(source, undefined);
+        const record = (traceId: string, lastKey: string) => [
+            { id: `${traceId}-request`, worktree, kind: 'span', source: 'otlp', at: 100, traceId, spanId: 'request', spanKind: 2, durationMs: 40 },
+            ...[endpointKey, endpointKey, lastKey].map((databaseMemberKey, index) => ({
+                id: `${traceId}-query-${index}`, worktree, kind: 'query' as const, source: 'otlp' as const,
+                at: 102 + index, durationMs: 3, traceId, parentSpanId: 'request', shape: 'SELECT * FROM orders WHERE id = ?',
+                statementKind: 'select' as const, parameterIdentity: `param-${index}`, databaseMemberKey,
+            })),
+        ] as const;
+        await lease.runtime.store.write([...record('exact', endpointKey), ...record('mixed', neighborKey)]);
+        const traced = (traceId: string, workflowFindingId?: string) => host.invokeAction(databaseActionLocalIdV1(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1),
+            { source, traceId, page: { limit: 10 }, ...(workflowFindingId === undefined ? {} : { workflowFindingId }) },
+            { chosenMachine: { machineId: 'collector', installationId: 'install' } });
+        const visible = DatabaseCaptureTraceGetResultV1Schema.parse(await traced('exact'));
+        const finding = visible.ok ? visible.findings?.find(row => row.kind === 'suspected_n_plus_one') : undefined;
+        if (!finding) throw new Error('Expected retained suspected N+1 evidence');
+        expect(bindingReads).toEqual([]);
+        const selected = await traced('exact', finding.evidenceIdentity);
+        expect(selected).toMatchObject({ ok: true, workflowSubject: subject });
+        expect(admits).toBe(2);
+        expect(bindingReads).toEqual([endpointKey]);
+        if (!selected || typeof selected !== 'object' || !('workflowSubject' in selected)) throw new Error('Expected exact Workflow subject');
+        const armed = DatabaseCaptureTraceGetResultV1Schema.parse(selected);
+        if (!armed.ok || !('workflowSubject' in armed)) throw new Error('Expected admitted trace Workflow subject');
+        expect(buildProductionCaptureFindingWorkflowSeedV1(finding, armed.workflowSubject)).toEqual({
+            eventRef: DATABASE_FINDING_EVENT_REF, monitoringMachineId: 'collector',
+            setupInput: { v: 1, subject, sourceScope: finding.sourceScope },
+            initialFilter: { v: 1, all: [{ op: 'eq', field: '/observation/kind', value: 'suspected_n_plus_one' }] },
+        });
+
+        const mixed = DatabaseCaptureTraceGetResultV1Schema.parse(await traced('mixed'));
+        const mixedFinding = mixed.ok ? mixed.findings?.find(row => row.kind === 'suspected_n_plus_one') : undefined;
+        if (!mixedFinding) throw new Error('Expected mixed attribution to remain local trace evidence');
+        expect(await traced('mixed', mixedFinding.evidenceIdentity)).toMatchObject({ ok: false, code: 'capture_source_unavailable' });
+        expect(bindingReads).toEqual([endpointKey]);
+        canRead = false;
+        await expect(traced('exact', finding.evidenceIdentity)).rejects.toMatchObject({ code: 'deployment_access_denied' });
+        expect(bindingReads).toEqual([endpointKey]);
     } finally {
         abort.abort();
         await host.dispose();
