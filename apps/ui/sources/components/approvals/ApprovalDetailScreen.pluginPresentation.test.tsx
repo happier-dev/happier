@@ -19,6 +19,8 @@ installApprovalCommonModuleMocks();
 const account = createProviderSettingsAccountHarness();
 const { storage } = await import('@/sync/domains/state/storage');
 const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+// The first decision loads the Action executor graph; load it here so that import is not charged to the press.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const decisionPath = `/v1/actions/${APPROVAL_REQUEST_DECIDE_ACTION_ID_V1}`;
 const decisionSpec = getActionSpec(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1);
 
