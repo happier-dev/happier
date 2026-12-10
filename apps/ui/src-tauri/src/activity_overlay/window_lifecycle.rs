@@ -160,6 +160,7 @@ fn settle_host_application(
             .map_err(|_| "Desktop activity overlay state mutex poisoned".to_string())?;
         guard.host_failure = Some(reason.clone());
         guard.last_host_settings = None;
+        guard.last_hit_rect = None;
         guard.native_visible = false;
     }
     result
@@ -191,6 +192,7 @@ fn apply_overlay_state_inner<R: Runtime>(
         rest_extent,
         previous_envelope,
         previous_host,
+        previous_hit_rect,
         native_visible,
     ) = {
         let guard = state
@@ -203,6 +205,7 @@ fn apply_overlay_state_inner<R: Runtime>(
             guard.rest_extent,
             guard.envelope,
             guard.last_host_settings,
+            guard.last_hit_rect,
             guard.native_visible,
         )
     };
@@ -220,11 +223,14 @@ fn apply_overlay_state_inner<R: Runtime>(
                 window.hide().map_err(|error| error.to_string())?;
             }
         }
-        state
-            .0
-            .lock()
-            .map_err(|_| "Desktop activity overlay state mutex poisoned".to_string())?
-            .native_visible = false;
+        {
+            let mut guard = state
+                .0
+                .lock()
+                .map_err(|_| "Desktop activity overlay state mutex poisoned".to_string())?;
+            guard.native_visible = false;
+            guard.last_hit_rect = None;
+        }
         return publish_overlay_state(app, state);
     }
     let existed = app.get_webview_window(OVERLAY_WINDOW_LABEL).is_some();
@@ -268,17 +274,27 @@ fn apply_overlay_state_inner<R: Runtime>(
         .map_err(|_| "pointer_unavailable".to_string())?;
     let layer_policy_changed = cfg!(target_os = "linux")
         && previous_host.map(|value| (value.0, value.2)) != Some((settings.0, settings.2));
-    if previous_envelope != Some(rect) || previous_scale != Some(selected.scale) || !native_visible || !existed || layer_policy_changed {
+    let frame_reapplied = previous_envelope != Some(rect) || previous_scale != Some(selected.scale) || !native_visible || !existed || layer_policy_changed;
+    if frame_reapplied {
         native_frame = panel_host::apply_overlay_frame(&window, rect, monitor, display.as_ref(), selected.scale, settings.0, settings.2)
             .map_err(|_| "panel_position_unavailable".to_string())?;
         pointer::geometry_changed(app, OVERLAY_WINDOW_LABEL)?;
     }
+    let next_hit_rect = (
+        frame.island_rect.x,
+        frame.island_rect.y,
+        frame.island_rect.width,
+        frame.island_rect.height,
+    );
     #[cfg(target_os = "macos")]
     {
         // Flight layers and previous animation frames are paint bounds, not input bounds.
-        let island = frame.island_rect;
-        super::macos_pointer::set_hit_rect(&window, (island.x, island.y, island.width, island.height))?;
+        if should_update_hit_rect(frame_reapplied, previous_hit_rect, next_hit_rect) {
+            super::macos_pointer::set_hit_rect(&window, next_hit_rect)?;
+        }
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = previous_hit_rect;
     #[cfg(target_os = "windows")]
     let show = super::windows_fullscreen::configure(&window, true, payload.policy.always_on_top)?;
     #[cfg(not(target_os = "windows"))]
@@ -304,6 +320,7 @@ fn apply_overlay_state_inner<R: Runtime>(
         guard.last_display_context = display.clone();
         guard.envelope = Some(rect);
         guard.last_host_settings = Some(settings);
+        guard.last_hit_rect = Some(next_hit_rect);
         guard.native_visible = show;
         guard.host_failure = None;
         DesktopActivityOverlayPlacementDiagnosticsPayload {
@@ -332,6 +349,15 @@ fn apply_overlay_state_inner<R: Runtime>(
         }
     };
     publish_projection(app, state, Some(frame), Some(diagnostics))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn should_update_hit_rect(
+    frame_reapplied: bool,
+    previous_hit_rect: Option<(f64, f64, f64, f64)>,
+    next_hit_rect: (f64, f64, f64, f64),
+) -> bool {
+    frame_reapplied || previous_hit_rect != Some(next_hit_rect)
 }
 
 pub(super) fn frame_input(
@@ -811,5 +837,14 @@ mod tests {
             main_events[1],
             serde_json::json!({"availability":{"activity":{"kind":"available"}}})
         );
+    }
+
+    #[test]
+    fn unchanged_hit_rect_skips_macos_main_thread_dispatch_unless_frame_reapplied() {
+        let rect = (10.0, 0.0, 270.0, 40.0);
+        assert!(should_update_hit_rect(false, None, rect));
+        assert!(!should_update_hit_rect(false, Some(rect), rect));
+        assert!(should_update_hit_rect(true, Some(rect), rect));
+        assert!(should_update_hit_rect(false, Some(rect), (10.0, 0.0, 464.0, 420.0)));
     }
 }

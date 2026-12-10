@@ -140,8 +140,32 @@ struct DesktopGlassWindow {
     /// A panel's resting card radius while the card fills the window; None while it moves.
     panel_radius: Option<f64>,
     panel_frame: Option<DesktopGlassPanelFrame>,
+    panel_view_visible: Option<bool>,
+    panel_initialized: bool,
+    last_title: Option<String>,
     applied: Option<DesktopGlassApplied>,
     payload: DesktopGlassStatePayload,
+}
+
+#[cfg(desktop)]
+fn record_window_title_change(last_title: &mut Option<String>, next: &str) -> bool {
+    if last_title.as_deref() == Some(next) {
+        return false;
+    }
+    *last_title = Some(next.to_owned());
+    true
+}
+
+#[cfg(desktop)]
+fn should_skip_panel_placement(
+    entry: &DesktopGlassWindow,
+    radius: Option<f64>,
+    frame: Option<DesktopGlassPanelFrame>,
+) -> bool {
+    entry.panel_initialized
+        && entry.panel_view_visible == Some(true)
+        && entry.panel_radius == radius
+        && entry.panel_frame == frame
 }
 
 #[cfg(desktop)]
@@ -582,14 +606,33 @@ fn set_desktop_glass_panel_placement(
         let mut guard = state.0.lock().map_err(|error| error.to_string())?;
         let entry = guard.windows.entry(window.label().to_string()).or_default();
         if radius.is_none() && entry.panel_frame.is_some() {
+            if entry.panel_view_visible == Some(false) {
+                return Ok(());
+            }
             drop(guard);
-            return show_native_glass_view(window, false);
+            show_native_glass_view(window, false)?;
+            if let Ok(mut guard) = state.0.lock() {
+                if let Some(entry) = guard.windows.get_mut(window.label()) {
+                    entry.panel_view_visible = Some(false);
+                }
+            }
+            return Ok(());
+        }
+        if should_skip_panel_placement(entry, radius, frame) {
+            return Ok(());
         }
         entry.panel_radius = radius;
         entry.panel_frame = frame;
     }
     refresh_desktop_glass(window, false)?;
-    show_native_glass_view(window, true)
+    show_native_glass_view(window, true)?;
+    if let Ok(mut guard) = window.app_handle().state::<DesktopGlassRuntime>().0.lock() {
+        if let Some(entry) = guard.windows.get_mut(window.label()) {
+            entry.panel_initialized = true;
+            entry.panel_view_visible = Some(true);
+        }
+    }
+    Ok(())
 }
 
 /// A frame in AppKit's coordinates for a content view of `content_height`.
@@ -718,19 +761,35 @@ async fn update_desktop_glass(
                 let Some((request, settings)) = request else {
                     return refresh_desktop_glass(&handle, false);
                 };
-                {
+                let settings_changed = {
                     let state = handle.app_handle().state::<DesktopGlassRuntime>();
                     let mut inner = state.0.lock().map_err(|error| error.to_string())?;
-                    inner.request = request;
-                    inner.settings = settings;
-                }
-                let view = refresh_desktop_glass(&handle, false);
-                // Open panels follow the new settings live.
-                for (label, panel) in handle.app_handle().webview_windows() {
-                    if label != handle.label() && (label == MAIN_WINDOW_LABEL || crate::desktop_window::is_app_window(&label)
-                        || (is_glass_panel_window(&label) && panel.is_visible().unwrap_or(false))) {
-                        if let Err(error) = refresh_desktop_glass(&panel, true) {
-                            log::warn!("failed to refresh panel glass: {error}");
+                    let changed = inner.request != request || inner.settings != settings;
+                    if changed {
+                        inner.request = request;
+                        inner.settings = settings;
+                    }
+                    changed
+                };
+                // Query OS accessibility once per apply instead of once per open window/panel.
+                let shared_accessibility = read_glass_accessibility();
+                let view = refresh_desktop_glass_with_accessibility(
+                    &handle,
+                    false,
+                    Some(&shared_accessibility),
+                );
+                // Only refresh & announce sibling windows/panels when settings actually changed.
+                if settings_changed {
+                    for (label, panel) in handle.app_handle().webview_windows() {
+                        if label != handle.label() && (label == MAIN_WINDOW_LABEL || crate::desktop_window::is_app_window(&label)
+                            || (is_glass_panel_window(&label) && panel.is_visible().unwrap_or(false))) {
+                            if let Err(error) = refresh_desktop_glass_with_accessibility(
+                                &panel,
+                                true,
+                                Some(&shared_accessibility),
+                            ) {
+                                log::warn!("failed to refresh panel glass: {error}");
+                            }
                         }
                     }
                 }
@@ -1551,7 +1610,26 @@ pub async fn desktop_get_window_state(window: Window) -> Result<DesktopWindowSta
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn desktop_set_window_title(window: Window, title: String) -> Result<(), String> {
-    window.set_title(&title).map_err(|error| error.to_string())
+    if let Some(state) = window.app_handle().try_state::<DesktopGlassRuntime>() {
+        if let Ok(guard) = state.0.lock() {
+            if guard
+                .windows
+                .get(window.label())
+                .and_then(|entry| entry.last_title.as_deref())
+                == Some(title.as_str())
+            {
+                return Ok(());
+            }
+        }
+    }
+    window.set_title(&title).map_err(|error| error.to_string())?;
+    if let Some(state) = window.app_handle().try_state::<DesktopGlassRuntime>() {
+        if let Ok(mut guard) = state.0.lock() {
+            let entry = guard.windows.entry(window.label().to_string()).or_default();
+            record_window_title_change(&mut entry.last_title, &title);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(desktop)]
@@ -1829,6 +1907,9 @@ mod tests {
                 DesktopGlassWindow {
                     panel_radius: None,
                     panel_frame: None,
+                    panel_view_visible: None,
+                    panel_initialized: false,
+                    last_title: None,
                     applied: None,
                     payload: DesktopGlassStatePayload {
                         supported: true,
@@ -2218,5 +2299,25 @@ mod tests {
         );
 
         assert!(desktop_window_chrome_policy_tracks_maximized_state(policy));
+    }
+
+    #[test]
+    fn unchanged_window_title_and_panel_placement_skip_redundant_native_calls() {
+        let mut last_title = None;
+        assert!(record_window_title_change(&mut last_title, "Happier — Session A"));
+        assert!(!record_window_title_change(&mut last_title, "Happier — Session A"));
+        assert!(record_window_title_change(&mut last_title, "Happier — Session B"));
+
+        let frame = DesktopGlassPanelFrame { x: 10.0, y: 0.0, width: 270.0, height: 40.0 };
+        let mut entry = DesktopGlassWindow::default();
+        assert!(!should_skip_panel_placement(&entry, Some(16.0), Some(frame)));
+        entry.panel_initialized = true;
+        entry.panel_view_visible = Some(true);
+        entry.panel_radius = Some(16.0);
+        entry.panel_frame = Some(frame);
+        assert!(should_skip_panel_placement(&entry, Some(16.0), Some(frame)));
+        assert!(!should_skip_panel_placement(&entry, Some(20.0), Some(frame)));
+        entry.panel_view_visible = Some(false);
+        assert!(!should_skip_panel_placement(&entry, Some(16.0), Some(frame)));
     }
 }

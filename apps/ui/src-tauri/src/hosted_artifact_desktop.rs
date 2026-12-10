@@ -2090,15 +2090,161 @@ pub async fn desktop_hosted_artifact_cache_remove_account(
     .map_err(|error| format!("hosted Artifact cache account remove task failed: {error}"))?
 }
 
-fn registered_artifact_from_input(
+struct RawCurrentLoadResource {
+    resource_id: String,
+    digest: String,
+    byte_size: usize,
+    bytes: Vec<u8>,
+}
+
+enum RawRegistrationStorage {
+    Persistent {
+        locator: StorageLocator,
+        resources: Vec<HostedArtifactResource>,
+    },
+    CurrentLoad {
+        resources: Vec<RawCurrentLoadResource>,
+    },
+}
+
+struct RawRegistrationInput {
+    token: String,
+    storage_partition_id: String,
+    storage: RawRegistrationStorage,
+    policy_table: PolicyTableWire,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RegisterCurrentLoadBinaryResourceHead {
+    resource_id: String,
+    digest: String,
+    byte_size: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum RegisterCurrentLoadBinaryStorageHead {
+    CurrentLoad {
+        resources: Vec<RegisterCurrentLoadBinaryResourceHead>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RegisterCurrentLoadBinaryHead {
+    token: String,
+    storage_partition_id: String,
+    storage: RegisterCurrentLoadBinaryStorageHead,
+    policy_table: PolicyTableWire,
+}
+
+/// Decodes `[u32 LE head_len][UTF-8 JSON head][raw concatenated resource bytes]` directly without Base64.
+fn decode_register_ipc_frame(frame: &[u8]) -> Result<RawRegistrationInput, String> {
+    let malformed = || "invalid hosted Artifact registration frame".to_string();
+    let head_len = frame
+        .get(..4)
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(|bytes| u32::from_le_bytes(bytes) as usize)
+        .ok_or_else(malformed)?;
+    let body_start = 4_usize.checked_add(head_len).ok_or_else(malformed)?;
+    let head_slice = frame.get(4..body_start).ok_or_else(malformed)?;
+    let head: RegisterCurrentLoadBinaryHead =
+        serde_json::from_slice(head_slice).map_err(|_| malformed())?;
+    let RegisterCurrentLoadBinaryStorageHead::CurrentLoad { resources: head_resources } = head.storage;
+    let mut offset = body_start;
+    let mut resources = Vec::with_capacity(head_resources.len());
+    for resource in head_resources {
+        let end = offset.checked_add(resource.byte_size).ok_or_else(malformed)?;
+        let slice = frame.get(offset..end).ok_or_else(malformed)?;
+        offset = end;
+        resources.push(RawCurrentLoadResource {
+            resource_id: resource.resource_id,
+            digest: resource.digest,
+            byte_size: resource.byte_size,
+            bytes: slice.to_vec(),
+        });
+    }
+    if offset != frame.len() {
+        return Err(malformed());
+    }
+    Ok(RawRegistrationInput {
+        token: head.token,
+        storage_partition_id: head.storage_partition_id,
+        storage: RawRegistrationStorage::CurrentLoad { resources },
+        policy_table: head.policy_table,
+    })
+}
+
+fn raw_registration_from_legacy(
     input: HostedArtifactRegistrationInput,
+) -> Result<RawRegistrationInput, String> {
+    let storage = match input.storage {
+        HostedArtifactRegistrationStorageInput::Persistent { locator, resources } => {
+            RawRegistrationStorage::Persistent { locator, resources }
+        }
+        HostedArtifactRegistrationStorageInput::CurrentLoad { resources } => {
+            let mut decoded = Vec::with_capacity(resources.len());
+            for resource in resources {
+                let bytes = BASE64_STANDARD
+                    .decode(resource.bytes_base64.as_bytes())
+                    .map_err(|_| "invalid hosted Artifact current-load encoding".to_string())?;
+                decoded.push(RawCurrentLoadResource {
+                    resource_id: resource.resource_id,
+                    digest: resource.digest,
+                    byte_size: resource.byte_size,
+                    bytes,
+                });
+            }
+            RawRegistrationStorage::CurrentLoad { resources: decoded }
+        }
+    };
+    Ok(RawRegistrationInput {
+        token: input.token,
+        storage_partition_id: input.storage_partition_id,
+        storage,
+        policy_table: input.policy_table,
+    })
+}
+
+fn decode_register_invoke_body(
+    body: &tauri::ipc::InvokeBody,
+) -> Result<RawRegistrationInput, String> {
+    match body {
+        tauri::ipc::InvokeBody::Raw(frame) => decode_register_ipc_frame(frame),
+        tauri::ipc::InvokeBody::Json(value) => {
+            if value.is_array() {
+                let frame: Vec<u8> = serde_json::from_value(value.clone())
+                    .map_err(|_| "invalid hosted Artifact registration frame".to_string())?;
+                decode_register_ipc_frame(&frame)
+            } else {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct LegacyRegisterEnvelope {
+                    input: HostedArtifactRegistrationInput,
+                }
+                let legacy: LegacyRegisterEnvelope = serde_json::from_value(value.clone())
+                    .map_err(|_| "invalid hosted Artifact registration input".to_string())?;
+                raw_registration_from_legacy(legacy.input)
+            }
+        }
+    }
+}
+
+fn registered_artifact_from_raw_input(
+    input: RawRegistrationInput,
 ) -> Result<(String, RegisteredArtifact), String> {
     if !is_opaque_id(&input.token) || !is_partition_id(&input.storage_partition_id) {
         return Err("invalid hosted Artifact registration identity".to_string());
     }
     let policy_table = parse_policy_table(input.policy_table)?;
     let storage = match input.storage {
-        HostedArtifactRegistrationStorageInput::Persistent { locator, resources } => {
+        RawRegistrationStorage::Persistent { locator, resources } => {
             validate_locator(&locator)?;
             let mut admitted = HashMap::new();
             let mut stored_file_names = HashSet::new();
@@ -2124,7 +2270,7 @@ fn registered_artifact_from_input(
                 resources: admitted,
             }
         }
-        HostedArtifactRegistrationStorageInput::CurrentLoad { resources } => {
+        RawRegistrationStorage::CurrentLoad { resources } => {
             let mut admitted = HashMap::new();
             for resource in resources {
                 if !is_resource_id(&resource.resource_id)
@@ -2133,16 +2279,14 @@ fn registered_artifact_from_input(
                 {
                     return Err("invalid hosted Artifact registration resource".to_string());
                 }
-                let bytes = BASE64_STANDARD
-                    .decode(resource.bytes_base64.as_bytes())
-                    .map_err(|_| "invalid hosted Artifact current-load encoding".to_string())?;
-                if bytes.len() != resource.byte_size
-                    || format!("sha256:{}", sha256_hex(&bytes)) != resource.digest
+                if resource.bytes.len() != resource.byte_size
+                    || format!("sha256:{}", sha256_hex(&resource.bytes)) != resource.digest
                 {
                     return Err("invalid hosted Artifact current-load integrity".to_string());
                 }
                 let mut file = tempfile::tempfile().map_err(|error| error.to_string())?;
-                file.write_all(&bytes).map_err(|error| error.to_string())?;
+                file.write_all(&resource.bytes)
+                    .map_err(|error| error.to_string())?;
                 file.flush().map_err(|error| error.to_string())?;
                 file.seek(SeekFrom::Start(0))
                     .map_err(|error| error.to_string())?;
@@ -2173,6 +2317,13 @@ fn registered_artifact_from_input(
             policy_table,
         },
     ))
+}
+
+#[cfg(test)]
+fn registered_artifact_from_input(
+    input: HostedArtifactRegistrationInput,
+) -> Result<(String, RegisteredArtifact), String> {
+    registered_artifact_from_raw_input(raw_registration_from_legacy(input)?)
 }
 
 fn insert_hosted_artifact_registration(
@@ -2215,31 +2366,26 @@ fn verify_persistent_artifact_resources(
     })
 }
 
-#[tauri::command]
-pub async fn desktop_hosted_artifact_register(
-    app: AppHandle,
-    state: State<'_, DesktopHostedArtifactState>,
-    input: HostedArtifactRegistrationInput,
-) -> Result<HostedArtifactRegistrationResult, String> {
-    let Some(transport) = current_hosted_artifact_desktop_transport() else {
-        let _ = (state, input);
-        return Ok(HostedArtifactRegistrationResult::Unavailable {
-            code: "hosted_web_profile_isolation_unavailable",
-            capability: Some("MULTI_PROFILE"),
-        });
-    };
-    let cache_root_result = cache_root(&app);
-    let cache_write_lock = Arc::clone(&state.cache_write_lock);
-    let inner_state = Arc::clone(&state.inner);
-    let result = match tauri::async_runtime::spawn_blocking(move || {
-        let Ok((token, registration)) = registered_artifact_from_input(input) else {
-            return HostedArtifactRegistrationResult::Unavailable {
-                code: "native_artifact_resource_registration_failed",
-                capability: None,
-            };
+fn commit_hosted_artifact_registration(
+    input: RawRegistrationInput,
+    transport: HostedArtifactDesktopTransport,
+    cache_root_result: Result<PathBuf, String>,
+    cache_write_lock: &Mutex<CacheAccessOrderState>,
+    inner_state: &RwLock<HostedArtifactInner>,
+) -> HostedArtifactRegistrationResult {
+    let Ok((token, registration)) = registered_artifact_from_raw_input(input) else {
+        return HostedArtifactRegistrationResult::Unavailable {
+            code: "native_artifact_resource_registration_failed",
+            capability: None,
         };
-        let frame_origin = transport.registration_frame_origin(&registration.storage_partition_id);
-        let _write_guard = match cache_write_lock.lock() {
+    };
+    let frame_origin = transport.registration_frame_origin(&registration.storage_partition_id);
+    // Only Persistent registrations inspect the persistent cache directory; CurrentLoad writes
+    // private tempfiles and must never serialize behind unrelated persistent cache disk evictions.
+    let _write_guard = if let RegisteredArtifactStorage::Persistent { locator, resources } =
+        &registration.storage
+    {
+        let guard = match cache_write_lock.lock() {
             Ok(guard) => guard,
             Err(_) => {
                 return HostedArtifactRegistrationResult::Unavailable {
@@ -2248,37 +2394,70 @@ pub async fn desktop_hosted_artifact_register(
                 }
             }
         };
-        if let RegisteredArtifactStorage::Persistent { locator, resources } = &registration.storage
-        {
-            let Ok(root) = cache_root_result else {
-                return HostedArtifactRegistrationResult::Unavailable {
-                    code: "native_artifact_resource_registration_failed",
-                    capability: None,
-                };
+        let Ok(root) = cache_root_result else {
+            return HostedArtifactRegistrationResult::Unavailable {
+                code: "native_artifact_resource_registration_failed",
+                capability: None,
             };
-            if !verify_persistent_artifact_resources(locator, resources, &root) {
-                return HostedArtifactRegistrationResult::Unavailable {
-                    code: "native_artifact_resource_registration_failed",
-                    capability: None,
-                };
-            }
-        }
-        let mut inner = match inner_state.write() {
-            Ok(inner) => inner,
-            Err(_) => {
-                return HostedArtifactRegistrationResult::Unavailable {
-                    code: "native_artifact_resource_registration_failed",
-                    capability: None,
-                };
-            }
         };
-        if !insert_hosted_artifact_registration(&mut inner, token, registration) {
+        if !verify_persistent_artifact_resources(locator, resources, &root) {
             return HostedArtifactRegistrationResult::Unavailable {
                 code: "native_artifact_resource_registration_failed",
                 capability: None,
             };
         }
-        HostedArtifactRegistrationResult::Registered { frame_origin }
+        Some(guard)
+    } else {
+        None
+    };
+    let mut inner = match inner_state.write() {
+        Ok(inner) => inner,
+        Err(_) => {
+            return HostedArtifactRegistrationResult::Unavailable {
+                code: "native_artifact_resource_registration_failed",
+                capability: None,
+            };
+        }
+    };
+    if !insert_hosted_artifact_registration(&mut inner, token, registration) {
+        return HostedArtifactRegistrationResult::Unavailable {
+            code: "native_artifact_resource_registration_failed",
+            capability: None,
+        };
+    }
+    HostedArtifactRegistrationResult::Registered { frame_origin }
+}
+
+#[tauri::command]
+pub async fn desktop_hosted_artifact_register(
+    app: AppHandle,
+    state: State<'_, DesktopHostedArtifactState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<HostedArtifactRegistrationResult, String> {
+    let Some(transport) = current_hosted_artifact_desktop_transport() else {
+        let _ = (state, request);
+        return Ok(HostedArtifactRegistrationResult::Unavailable {
+            code: "hosted_web_profile_isolation_unavailable",
+            capability: Some("MULTI_PROFILE"),
+        });
+    };
+    let Ok(input) = decode_register_invoke_body(request.body()) else {
+        return Ok(HostedArtifactRegistrationResult::Unavailable {
+            code: "native_artifact_resource_registration_failed",
+            capability: None,
+        });
+    };
+    let cache_root_result = cache_root(&app);
+    let cache_write_lock = Arc::clone(&state.cache_write_lock);
+    let inner_state = Arc::clone(&state.inner);
+    let result = match tauri::async_runtime::spawn_blocking(move || {
+        commit_hosted_artifact_registration(
+            input,
+            transport,
+            cache_root_result,
+            &cache_write_lock,
+            &inner_state,
+        )
     })
     .await
     {
@@ -5112,5 +5291,82 @@ mod tests {
         drop(r1);
         drop(r2);
         assert!(inner.try_write().is_ok());
+    }
+
+    #[test]
+    fn register_accepts_raw_binary_current_load_frame_and_json_fallbacks_without_cache_lock_contention() {
+        fn assert_raw_ipc_register<'a, F, Fut>(_: F)
+        where
+            F: Fn(AppHandle, State<'a, DesktopHostedArtifactState>, tauri::ipc::Request<'a>) -> Fut,
+            Fut: std::future::Future<Output = Result<HostedArtifactRegistrationResult, String>> + 'a,
+        {
+        }
+        assert_raw_ipc_register(desktop_hosted_artifact_register);
+
+        let body_bytes = b"<!doctype html><html><body>raw-current-load</body></html>";
+        let digest = format!("sha256:{}", sha256_hex(body_bytes));
+        let token = "hpat_raw_frame_test_1";
+        let partition = format!("hpa_{}", "a".repeat(64));
+        let head = serde_json::to_vec(&json!({
+            "token": token,
+            "storagePartitionId": partition,
+            "storage": {
+                "kind": "currentLoad",
+                "resources": [{
+                    "resourceId": "r0",
+                    "digest": digest,
+                    "byteSize": body_bytes.len()
+                }]
+            },
+            "policyTable": {
+                "version": 1,
+                "routes": [{
+                    "path": "index.html",
+                    "outcome": {
+                        "kind": "content",
+                        "resourceId": "r0",
+                        "contentType": "text/html; charset=utf-8",
+                        "headers": {
+                            "Cache-Control": "no-store",
+                            "Content-Security-Policy": "default-src 'self'",
+                            "ETag": "\"etag-r0\"",
+                            "X-Content-Type-Options": "nosniff"
+                        }
+                    }
+                }]
+            }
+        }))
+        .unwrap();
+        let mut frame = Vec::with_capacity(4 + head.len() + body_bytes.len());
+        frame.extend_from_slice(&(head.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&head);
+        frame.extend_from_slice(body_bytes);
+
+        let raw_decoded = decode_register_invoke_body(&tauri::ipc::InvokeBody::Raw(frame.clone())).unwrap();
+        assert_eq!(raw_decoded.token, token);
+
+        let array_decoded = decode_register_invoke_body(&tauri::ipc::InvokeBody::Json(
+            serde_json::to_value(&frame).unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(array_decoded.token, token);
+
+        assert!(decode_register_invoke_body(&tauri::ipc::InvokeBody::Raw(vec![1, 2])).is_err());
+        assert!(decode_register_invoke_body(&tauri::ipc::InvokeBody::Raw(vec![99, 0, 0, 0, b'{'])).is_err());
+        let mut trailing = frame.clone();
+        trailing.push(0);
+        assert!(decode_register_invoke_body(&tauri::ipc::InvokeBody::Raw(trailing)).is_err());
+
+        let state = DesktopHostedArtifactState::default();
+        let _held_cache_lock = state.cache_write_lock.lock().unwrap();
+        let outcome = commit_hosted_artifact_registration(
+            raw_decoded,
+            HostedArtifactDesktopTransport::MacOsDirectWry,
+            Err("persistent cache unavailable".to_string()),
+            &state.cache_write_lock,
+            &state.inner,
+        );
+        assert!(matches!(outcome, HostedArtifactRegistrationResult::Registered { .. }));
+        assert!(state.inner.read().unwrap().registrations.contains_key(token));
     }
 }

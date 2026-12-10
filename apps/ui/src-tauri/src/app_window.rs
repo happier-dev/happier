@@ -309,16 +309,40 @@ fn edit_records_at_with<R>(
         .persistence
         .lock()
         .map_err(|error| error.to_string())?;
-    let current = load_cached_records(&mut store, path, read_disk)?.clone();
-    let mut next = current.clone();
+    let mut next = load_cached_records(&mut store, path, read_disk)?.clone();
     let output = edit(&mut next);
-    if next == current {
+    if store
+        .cached
+        .as_ref()
+        .is_some_and(|(_, current)| *current == next)
+    {
         return Ok((false, output, next));
     }
     let bytes = serde_json::to_vec(&next).map_err(|error| error.to_string())?;
     write_disk(path, &bytes)?;
-    store.cached = Some((path.to_path_buf(), next.clone()));
+    if let Some((cached_path, cached_records)) = store.cached.as_mut() {
+        *cached_path = path.to_path_buf();
+        *cached_records = next.clone();
+    } else {
+        store.cached = Some((path.to_path_buf(), next.clone()));
+    }
     Ok((true, output, next))
+}
+
+#[cfg(desktop)]
+fn record_matches_cached_at_with(
+    state: &AppWindowState,
+    path: &std::path::Path,
+    record: &AppWindowRecord,
+    read_disk: impl FnMut(&std::path::Path) -> Result<BTreeMap<String, AppWindowRecord>, String>,
+) -> Result<bool, String> {
+    let mut store = state
+        .persistence
+        .lock()
+        .map_err(|error| error.to_string())?;
+    Ok(load_cached_records(&mut store, path, read_disk)?
+        .get(&record.window_id)
+        == Some(record))
 }
 
 #[cfg(desktop)]
@@ -660,6 +684,10 @@ pub fn desktop_app_window_placement(
 #[tauri::command]
 pub fn desktop_app_window_update(app: AppHandle, record: AppWindowRecord) -> Result<(), String> {
     let label = label_for_id(&record.window_id)?;
+    let path = records_path(&app)?;
+    if record_matches_cached_at_with(&app.state::<AppWindowState>(), &path, &record, read_records_from_path)? {
+        return Ok(());
+    }
     let (changed, previous, records) = edit_records_with(&app, |records| {
         records.insert(record.window_id.clone(), record.clone())
     })?;
@@ -1077,5 +1105,66 @@ mod tests {
         assert_eq!(after_failure.get("win-2"), None);
         assert_eq!(after_failure.get("win-1"), Some(&first));
         assert_eq!(disk_reads, 1);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn unchanged_record_update_short_circuits_without_cloning_or_writing_disk() {
+        let state = AppWindowState::default();
+        let path = std::path::PathBuf::from("/tmp/app-windows-test.json");
+        let saved = record("win-1", "home-a", "account-a");
+        let mut reads = 0usize;
+        let mut writes = 0usize;
+        let seed = BTreeMap::from([(saved.window_id.clone(), saved.clone())]);
+
+        assert!(record_matches_cached_at_with(&state, &path, &saved, |_| {
+            reads += 1;
+            Ok(seed.clone())
+        })
+        .unwrap());
+        assert_eq!(reads, 1);
+
+        // 50 unchanged checks perform 0 disk reads and 0 disk writes.
+        for _ in 0..50 {
+            assert!(record_matches_cached_at_with(&state, &path, &saved, |_| {
+                reads += 1;
+                Ok(seed.clone())
+            })
+            .unwrap());
+        }
+        assert_eq!(reads, 1);
+
+        let mut modified = saved.clone();
+        modified.layout_id = "layout-2".into();
+        assert!(!record_matches_cached_at_with(&state, &path, &modified, |_| {
+            reads += 1;
+            Ok(seed.clone())
+        })
+        .unwrap());
+        let (changed, _, _) = edit_records_at_with(
+            &state,
+            &path,
+            |_| {
+                reads += 1;
+                Ok(seed.clone())
+            },
+            |_, _| {
+                writes += 1;
+                Ok(())
+            },
+            |records| {
+                records.insert(modified.window_id.clone(), modified.clone());
+            },
+        )
+        .unwrap();
+        assert!(changed);
+        assert_eq!(reads, 1);
+        assert_eq!(writes, 1);
+        assert!(record_matches_cached_at_with(&state, &path, &modified, |_| {
+            reads += 1;
+            Ok(seed.clone())
+        })
+        .unwrap());
+        assert_eq!(reads, 1);
     }
 }

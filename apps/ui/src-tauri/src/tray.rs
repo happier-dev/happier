@@ -612,23 +612,24 @@ pub fn desktop_set_tray_state(
     Ok(crate::menu_bar::take_pending_destination(&app))
 }
 
+/// Diffs incoming tray state in place against `inner.persisted` and `inner.model`, avoiding
+/// unconditional full-struct deep clones on unchanged pushes.
 #[cfg(desktop)]
-fn apply_web_state(app: &AppHandle, payload: DesktopTrayStatePayload) {
-    let Some(tray_state) = app.try_state::<TrayState>() else {
-        return;
-    };
+fn apply_web_state_to_inner(
+    inner: &mut TrayStateInner,
+    payload: DesktopTrayStatePayload,
+) -> (bool, bool, Option<AutostartMode>) {
     let labels = payload.labels.map(TrayLabels::with_fallbacks);
     let updates = payload
         .updates_label
         .as_deref()
         .map(str::trim)
-        .map(str::to_string)
         .filter(|label| !label.is_empty())
         .map(|label| UpdatesItem {
-            label,
+            label: label.to_string(),
             enabled: payload.updates_enabled.unwrap_or(true),
         });
-    let services = match payload.services {
+    let mut services = match payload.services {
         Some(DesktopTrayServices::Listed { rows, complete }) => {
             Some(ServiceList::Listed { rows, complete })
         }
@@ -637,52 +638,105 @@ fn apply_web_state(app: &AppHandle, payload: DesktopTrayStatePayload) {
     };
     let status_line = format!("{} · {}", payload.label, payload.detail);
 
-    let (persisted_changed, model_changed) = {
-        let Ok(mut inner) = tray_state.0.lock() else {
-            return;
-        };
-        let inner = &mut *inner;
-        let mut persisted = inner.persisted.clone();
-        persisted.observe_service_autostart(payload.service_autostart);
-        if let Some(labels) = &labels {
-            persisted.labels = labels.clone();
+    let mut persisted_changed = false;
+    if let Some(mode) = payload.service_autostart {
+        if inner.persisted.service_autostart != Some(mode) {
+            inner.persisted.service_autostart = Some(mode);
+            persisted_changed = true;
         }
-        persisted.updates = updates.clone();
-        if let Some(params) = payload.task_params.filter(Value::is_object) {
-            persisted.task_params = Some(params);
+    }
+    if let Some(labels) = &labels {
+        if inner.persisted.labels != *labels {
+            inner.persisted.labels = labels.clone();
+            persisted_changed = true;
         }
-        if let Some(ServiceList::Listed { rows, .. }) = &services {
-            for row in rows {
-                if let Some(name) = row.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-                    persisted
+    }
+    if inner.persisted.updates != updates {
+        inner.persisted.updates = updates.clone();
+        persisted_changed = true;
+    }
+    if let Some(params) = payload.task_params.filter(Value::is_object) {
+        if inner.persisted.task_params.as_ref() != Some(&params) {
+            inner.persisted.task_params = Some(params);
+            persisted_changed = true;
+        }
+    }
+    if let Some(ServiceList::Listed { rows, .. }) = &services {
+        for row in rows {
+            if let Some(name) = row.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                if inner.persisted.relay_names.get(&row.relay_url).map(String::as_str) != Some(name) {
+                    inner
+                        .persisted
                         .relay_names
                         .insert(row.relay_url.clone(), name.to_string());
+                    persisted_changed = true;
                 }
             }
         }
-        let persisted_changed = if persisted != inner.persisted {
-            inner.persisted = persisted;
-            inner.persisted_revision = inner.persisted_revision.wrapping_add(1);
-            true
-        } else {
-            false
-        };
+    }
+    if persisted_changed {
+        inner.persisted_revision = inner.persisted_revision.wrapping_add(1);
+    }
 
-        let previous_model = inner.model.clone();
-        if let Some(labels) = labels {
+    let mut model_changed = false;
+    if let Some(labels) = labels {
+        if inner.model.labels != labels {
             inner.model.labels = labels;
+            model_changed = true;
         }
+    }
+    if inner.model.status_line.as_deref() != Some(status_line.as_str()) {
         inner.model.status_line = Some(status_line);
+        model_changed = true;
+    }
+    if inner.model.updates != updates {
         inner.model.updates = updates;
-        if let Some(services) = services {
-            inner.model.services = services;
+        model_changed = true;
+    }
+    if let Some(ref mut incoming_services) = services {
+        name_rows(incoming_services, &inner.persisted.relay_names);
+        if inner.model.services != *incoming_services {
+            inner.model.services = services.unwrap();
+            model_changed = true;
         }
+    } else if persisted_changed {
+        // Relay names may have been filled for existing unnamed rows.
+        if let ServiceList::Listed { rows, .. } = &mut inner.model.services {
+            for row in rows.iter_mut() {
+                if row.name.is_none() {
+                    if let Some(name) = inner.persisted.relay_names.get(&row.relay_url) {
+                        row.name = Some(name.clone());
+                        model_changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if inner.model.running_managed_service_count != payload.running_managed_service_count {
         inner.model.running_managed_service_count = payload.running_managed_service_count;
-        inner.model.start_at_login = payload
-            .service_autostart
-            .map(|mode| mode == AutostartMode::AtLogin);
-        name_rows(&mut inner.model.services, &inner.persisted.relay_names);
-        (persisted_changed, inner.model != previous_model)
+        model_changed = true;
+    }
+    let next_start_at_login = payload
+        .service_autostart
+        .map(|mode| mode == AutostartMode::AtLogin);
+    if inner.model.start_at_login != next_start_at_login {
+        inner.model.start_at_login = next_start_at_login;
+        model_changed = true;
+    }
+
+    (persisted_changed, model_changed, payload.service_autostart)
+}
+
+#[cfg(desktop)]
+fn apply_web_state(app: &AppHandle, payload: DesktopTrayStatePayload) {
+    let Some(tray_state) = app.try_state::<TrayState>() else {
+        return;
+    };
+    let (persisted_changed, model_changed, service_autostart) = {
+        let Ok(mut inner) = tray_state.0.lock() else {
+            return;
+        };
+        apply_web_state_to_inner(&mut inner, payload)
     };
 
     if persisted_changed {
@@ -691,7 +745,7 @@ fn apply_web_state(app: &AppHandle, payload: DesktopTrayStatePayload) {
     if model_changed {
         request_menu_rebuild(app);
     }
-    if let Some(mode) = payload.service_autostart {
+    if let Some(mode) = service_autostart {
         crate::autostart::follow_login_start_setting(app, Some(mode));
     }
 }
@@ -756,8 +810,22 @@ fn request_menu_rebuild(app: &AppHandle) {
         });
     }
     #[cfg(not(target_os = "macos"))]
-    if let Err(error) = rebuild_menu(app) {
-        log::warn!("failed to rebuild the tray menu: {error}");
+    {
+        let Some(state) = app.try_state::<TrayState>() else {
+            return;
+        };
+        coalesce_menu_rebuild_with(&state, || {
+            let handle = app.clone();
+            if let Err(error) = app.run_on_main_thread(move || {
+                if let Err(error) = rebuild_menu(&handle) {
+                    log::warn!("failed to rebuild the tray menu: {error}");
+                }
+            }) {
+                log::warn!("failed to schedule the tray menu rebuild: {error}");
+                return false;
+            }
+            true
+        });
     }
 }
 
@@ -1075,5 +1143,60 @@ mod tests {
             written_modes,
             vec![Some(AutostartMode::AtLogin), Some(AutostartMode::OnDemand)]
         );
+    }
+
+    #[test]
+    fn in_place_web_state_diff_detects_exact_changes_without_redundant_persists_or_rebuilds() {
+        let mut inner = TrayStateInner {
+            model: TrayMenuModel::new(MenuPlatform::current()),
+            persisted: PersistedTrayState::default(),
+            persisted_path: None,
+            persisted_revision: 0,
+            written_revision: 0,
+            recording_clock: None,
+            recording_elapsed: None,
+        };
+        let payload = || DesktopTrayStatePayload {
+            label: "Connected".into(),
+            detail: "2 machines online".into(),
+            labels: None,
+            updates_label: Some("Updates available (1)".into()),
+            updates_enabled: Some(true),
+            services: Some(DesktopTrayServices::Listed {
+                rows: vec![ServiceRow {
+                    relay_url: "https://relay.example.test".into(),
+                    name: Some("Home".into()),
+                    state: ServiceState::Connected,
+                    app_managed: true,
+                    active_session_count: Some(3),
+                    actions: vec![],
+                }],
+                complete: true,
+            }),
+            running_managed_service_count: Some(1),
+            service_autostart: Some(AutostartMode::AtLogin),
+            task_params: Some(serde_json::json!({ "channel": "stable" })),
+        };
+
+        let (persisted_changed, model_changed, _) = apply_web_state_to_inner(&mut inner, payload());
+        assert!(persisted_changed);
+        assert!(model_changed);
+        assert_eq!(inner.persisted_revision, 1);
+
+        // 50 identical pushes must report zero persisted changes and zero model changes.
+        for _ in 0..50 {
+            let (p, m, _) = apply_web_state_to_inner(&mut inner, payload());
+            assert!(!p);
+            assert!(!m);
+        }
+        assert_eq!(inner.persisted_revision, 1);
+
+        // Status detail change triggers model rebuild without rewriting persisted disk state.
+        let mut detail_only = payload();
+        detail_only.detail = "3 machines online".into();
+        let (p, m, _) = apply_web_state_to_inner(&mut inner, detail_only);
+        assert!(!p, "live status line is not persisted to disk");
+        assert!(m, "live status line must trigger menu rebuild");
+        assert_eq!(inner.persisted_revision, 1);
     }
 }

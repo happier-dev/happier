@@ -86,8 +86,15 @@ where
 }
 
 #[tauri::command]
-pub fn desktop_read_stack_boot_credentials() -> Result<Option<serde_json::Value>, String> {
-    resolve_desktop_stack_boot_credentials_with(&|key| read_non_empty_env(key))
+pub async fn desktop_read_stack_boot_credentials() -> Result<Option<serde_json::Value>, String> {
+    if !has_stack_context_with(&|key| read_non_empty_env(key)) {
+        return Ok(None);
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        resolve_desktop_stack_boot_credentials_with(&|key| read_non_empty_env(key))
+    })
+    .await
+    .map_err(|error| format!("desktop_read_stack_boot_credentials failed: {error}"))?
 }
 
 #[cfg(test)]
@@ -199,5 +206,16 @@ mod tests {
     #[test]
     fn returns_none_without_stack_context() {
         assert_eq!(resolve(&HashMap::new()), None);
+    }
+
+    #[test]
+    fn desktop_read_stack_boot_credentials_is_async_off_main_thread() {
+        fn assert_async<F, Fut>(_: F)
+        where
+            F: Fn() -> Fut,
+            Fut: std::future::Future<Output = Result<Option<serde_json::Value>, String>>,
+        {
+        }
+        assert_async(super::desktop_read_stack_boot_credentials);
     }
 }

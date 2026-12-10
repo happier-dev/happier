@@ -1,4 +1,3 @@
-import { encodeBase64 } from '@/encryption/base64';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 
 import type {
@@ -9,8 +8,95 @@ import type {
 
 export type TauriHostedArtifactCommandInvoke = <T>(
     command: string,
-    args?: Record<string, unknown>,
+    args?: Record<string, unknown> | Uint8Array,
 ) => Promise<T>;
+
+const sharedTextEncoder = new TextEncoder();
+const sharedTextDecoder = new TextDecoder();
+
+export type CurrentLoadRegistrationFramePayload = Readonly<{
+    token: string;
+    storagePartitionId: string;
+    storage: Readonly<{
+        kind: 'currentLoad';
+        resources: readonly Readonly<{
+            resourceId: string;
+            digest: string;
+            byteSize: number;
+            bytes: Uint8Array;
+        }>[];
+    }>;
+    policyTable: unknown;
+}>;
+
+/**
+ * Encodes current-load artifact registration as `[u32 LE head_len][UTF-8 JSON head][raw resource bytes...]`,
+ * matching `artifactByteCache.tauri.ts` and eliminating Base64 (+33%) and JSON string overhead.
+ */
+export function encodeCurrentLoadRegistrationFrame(
+    registration: CurrentLoadRegistrationFramePayload,
+): Uint8Array {
+    const headBytes = sharedTextEncoder.encode(JSON.stringify({
+        token: registration.token,
+        storagePartitionId: registration.storagePartitionId,
+        storage: {
+            kind: 'currentLoad',
+            resources: registration.storage.resources.map((resource) => ({
+                resourceId: resource.resourceId,
+                digest: resource.digest,
+                byteSize: resource.byteSize,
+            })),
+        },
+        policyTable: registration.policyTable,
+    }));
+    let totalBody = 0;
+    for (const resource of registration.storage.resources) {
+        totalBody += resource.bytes.byteLength;
+    }
+    const frame = new Uint8Array(4 + headBytes.byteLength + totalBody);
+    new DataView(frame.buffer, frame.byteOffset, frame.byteLength).setUint32(0, headBytes.byteLength, true);
+    frame.set(headBytes, 4);
+    let offset = 4 + headBytes.byteLength;
+    for (const resource of registration.storage.resources) {
+        frame.set(resource.bytes, offset);
+        offset += resource.bytes.byteLength;
+    }
+    return frame;
+}
+
+export function decodeCurrentLoadRegistrationFrame(frame: Uint8Array): CurrentLoadRegistrationFramePayload {
+    const headLen = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(0, true);
+    const bodyStart = 4 + headLen;
+    const head = JSON.parse(sharedTextDecoder.decode(frame.subarray(4, bodyStart))) as {
+        token: string;
+        storagePartitionId: string;
+        storage: {
+            kind: 'currentLoad';
+            resources: readonly { resourceId: string; digest: string; byteSize: number }[];
+        };
+        policyTable: unknown;
+    };
+    let offset = bodyStart;
+    const resources = head.storage.resources.map((resource) => {
+        const bytes = frame.subarray(offset, offset + resource.byteSize);
+        offset += resource.byteSize;
+        return {
+            resourceId: resource.resourceId,
+            digest: resource.digest,
+            byteSize: resource.byteSize,
+            bytes,
+        };
+    });
+    return {
+        token: head.token,
+        storagePartitionId: head.storagePartitionId,
+        storage: {
+            kind: 'currentLoad',
+            resources,
+        },
+        policyTable: head.policyTable,
+    };
+}
 
 const registered = Object.freeze({ kind: 'registered' as const });
 const registrationFailed = Object.freeze({
@@ -111,27 +197,24 @@ export function createTauriPluginNativeArtifactResourceRegistrar(input: Readonly
                 return Object.freeze(withActionFailureCauseDiagnostic(registrationFailed, error, 'plugin_availability.native_module_load'));
             }
             try {
-                const storage = registration.storage.kind === 'persistent'
-                    ? registration.storage
-                    : Object.freeze({
-                        kind: 'currentLoad' as const,
-                        resources: Object.freeze(registration.storage.resources.map((resource) => Object.freeze({
-                            resourceId: resource.resourceId,
-                            digest: resource.digest,
-                            byteSize: resource.byteSize,
-                            bytesBase64: encodeBase64(resource.bytes, 'base64'),
-                        }))),
-                    });
-                return readRegistrationResult(await dispatch(
-                    'desktop_hosted_artifact_register',
-                    {
+                const wirePayload = registration.storage.kind === 'currentLoad'
+                    ? encodeCurrentLoadRegistrationFrame({
+                        token: registration.token,
+                        storagePartitionId: registration.storagePartitionId,
+                        storage: registration.storage,
+                        policyTable: registration.policyTable,
+                    })
+                    : {
                         input: {
                             token: registration.token,
                             storagePartitionId: registration.storagePartitionId,
-                            storage,
+                            storage: registration.storage,
                             policyTable: registration.policyTable,
                         },
-                    },
+                    };
+                return readRegistrationResult(await dispatch(
+                    'desktop_hosted_artifact_register',
+                    wirePayload,
                 ), registration.storagePartitionId);
             } catch (error) {
                 return Object.freeze(withActionFailureCauseDiagnostic(registrationFailed, error, 'plugin_availability.native_register'));

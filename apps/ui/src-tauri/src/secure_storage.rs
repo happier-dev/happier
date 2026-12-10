@@ -94,6 +94,15 @@ impl<B: SecureStorageBackend> DeviceLocalCustody<B> {
         self.values.lock().map_err(|_| "secure storage owner unavailable".to_owned())
     }
 
+    /// Non-blocking cache-hit fast path: returns `Some(cached)` only when the lock is
+    /// uncontended and the key is already resident, avoiding a Tokio `spawn_blocking` hop.
+    /// Contended locks (concurrent write/remove) or misses return `None` and fall through
+    /// to the serialized blocking path, preserving strict linearizability.
+    fn try_read_cached(&self, key: &str) -> Option<Option<String>> {
+        let values = self.values.try_lock().ok()?;
+        values.get(key).cloned()
+    }
+
     fn read(&self, key: &str) -> Result<Option<String>, String> {
         let mut values = self.values()?;
         if let Some(value) = values.get(key) {
@@ -106,6 +115,9 @@ impl<B: SecureStorageBackend> DeviceLocalCustody<B> {
 
     fn write(&self, key: &str, value: &str) -> Result<(), String> {
         let mut values = self.values()?;
+        if values.get(key).and_then(Option::as_deref) == Some(value) {
+            return Ok(());
+        }
         // Whatever a failed call left in the keychain, the next read asks it.
         values.remove(key);
         self.backend.write(key, value)?;
@@ -115,6 +127,9 @@ impl<B: SecureStorageBackend> DeviceLocalCustody<B> {
 
     fn remove(&self, key: &str) -> Result<(), String> {
         let mut values = self.values()?;
+        if matches!(values.get(key), Some(None)) {
+            return Ok(());
+        }
         values.remove(key);
         self.backend.remove(key)?;
         values.insert(key.to_owned(), None);
@@ -146,6 +161,9 @@ pub async fn desktop_secure_storage_read(
     storage: tauri::State<'_, DesktopSecureStorage>,
     key: String,
 ) -> Result<Option<String>, String> {
+    if let Some(cached) = storage.0.try_read_cached(&key) {
+        return Ok(cached);
+    }
     let owner = storage.0.clone();
     run_blocking(move || owner.read(&key)).await
 }
@@ -206,6 +224,8 @@ mod tests {
     struct CountingKeychain {
         items: Mutex<HashMap<String, String>>,
         reads: AtomicUsize,
+        writes: AtomicUsize,
+        removes: AtomicUsize,
         fail_next_write: Mutex<bool>,
         fail_next_read: Mutex<bool>,
     }
@@ -220,6 +240,7 @@ mod tests {
         }
 
         fn write(&self, key: &str, value: &str) -> Result<(), String> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
             if std::mem::take(&mut *self.fail_next_write.lock().unwrap()) {
                 return Err("keychain write failed".into());
             }
@@ -228,6 +249,7 @@ mod tests {
         }
 
         fn remove(&self, key: &str) -> Result<(), String> {
+            self.removes.fetch_add(1, Ordering::SeqCst);
             self.items.lock().unwrap().remove(key);
             Ok(())
         }
@@ -331,5 +353,38 @@ mod tests {
         backend.remove("key").expect("remove");
         backend.remove("key").expect("idempotent remove");
         assert_eq!(backend.read("key").expect("removed read"), None);
+    }
+
+    #[test]
+    fn redundant_writes_and_removes_skip_keychain_and_try_read_cached_serves_uncontended_hits() {
+        let keychain = CountingKeychain::default();
+        let owner = DeviceLocalCustody::new(&keychain);
+
+        assert_eq!(owner.try_read_cached("token"), None);
+        assert_eq!(owner.read("token").unwrap(), None);
+        assert_eq!(owner.try_read_cached("token"), Some(None));
+
+        owner.remove("token").unwrap();
+        assert_eq!(keychain.removes.load(Ordering::SeqCst), 0);
+
+        owner.write("token", "secret-v1").unwrap();
+        assert_eq!(keychain.writes.load(Ordering::SeqCst), 1);
+        for _ in 0..20 {
+            owner.write("token", "secret-v1").unwrap();
+        }
+        assert_eq!(keychain.writes.load(Ordering::SeqCst), 1);
+        assert_eq!(owner.try_read_cached("token"), Some(Some("secret-v1".into())));
+
+        owner.write("token", "secret-v2").unwrap();
+        assert_eq!(keychain.writes.load(Ordering::SeqCst), 2);
+        assert_eq!(owner.try_read_cached("token"), Some(Some("secret-v2".into())));
+
+        owner.remove("token").unwrap();
+        owner.remove("token").unwrap();
+        assert_eq!(keychain.removes.load(Ordering::SeqCst), 1);
+        assert_eq!(owner.try_read_cached("token"), Some(None));
+
+        let _guard = owner.values.lock().unwrap();
+        assert_eq!(owner.try_read_cached("token"), None);
     }
 }

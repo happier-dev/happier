@@ -249,6 +249,7 @@ struct ActivityOverlayRuntimeState {
     rest_extent: Option<DesktopActivityOverlayExtent>,
     envelope: Option<Rect>,
     last_host_settings: Option<(Dock, bool, bool)>,
+    last_hit_rect: Option<(f64, f64, f64, f64)>,
     native_visible: bool,
     host_failure: Option<String>,
     last_display_context: Option<DesktopActivityOverlayDisplayContext>,

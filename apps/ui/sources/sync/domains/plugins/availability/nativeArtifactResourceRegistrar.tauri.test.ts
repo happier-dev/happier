@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 
 import type { PluginNativeArtifactResourceRegistrar } from './nativeArtifactResource';
+import * as base64Codec from '@/encryption/base64';
 import {
     createTauriPluginNativeArtifactResourceRegistrar,
+    decodeCurrentLoadRegistrationFrame,
     type TauriHostedArtifactCommandInvoke,
 } from './nativeArtifactResourceRegistrar.tauri';
 
@@ -57,10 +59,10 @@ describe('Tauri desktop Artifact registrar', () => {
             nextAcknowledgement = resolve;
         });
         deferredAcknowledgements.push(pendingAcknowledgement);
-        const calls: Array<readonly [string, Record<string, unknown> | undefined]> = [];
+        const calls: Array<readonly [string, Record<string, unknown> | Uint8Array | undefined]> = [];
         const invoke: TauriHostedArtifactCommandInvoke = async <T>(
             command: string,
-            args?: Record<string, unknown>,
+            args?: Record<string, unknown> | Uint8Array,
         ): Promise<T> => {
             calls.push([command, args]);
             if (command === 'desktop_hosted_artifact_register') {
@@ -112,33 +114,37 @@ describe('Tauri desktop Artifact registrar', () => {
         await expect(registrar.unregister(registration.token)).resolves.toBe(false);
     });
 
-    it('encodes current-load bytes only at the exact Tauri command boundary', async () => {
-        const calls: Array<readonly [string, Record<string, unknown> | undefined]> = [];
+    it('encodes current-load bytes as a zero-Base64 raw binary IPC frame at the Tauri boundary', async () => {
+        const encodeBase64Spy = vi.spyOn(base64Codec, 'encodeBase64');
+        const calls: Array<readonly [string, Record<string, unknown> | Uint8Array | undefined]> = [];
         const registrar = createTauriPluginNativeArtifactResourceRegistrar({
-            invoke: async <T>(command: string, args?: Record<string, unknown>): Promise<T> => {
+            invoke: async <T>(command: string, args?: Record<string, unknown> | Uint8Array): Promise<T> => {
                 calls.push([command, args]);
                 return { kind: 'registered' } as unknown as T;
             },
         });
         const bytes = new Uint8Array([0, 1, 2, 255]);
 
-        await expect(registrar.register({
-            token: registration.token,
-            storagePartitionId: registration.storagePartitionId,
-            storage: {
-                kind: 'currentLoad',
-                resources: [{
-                    resourceId: 'r0',
-                    digest: `sha256:${'d'.repeat(64)}`,
-                    byteSize: bytes.byteLength,
-                    bytes,
-                }],
-            },
-            policyTable: registration.policyTable,
-        })).resolves.toEqual({ kind: 'registered' });
+        try {
+            await expect(registrar.register({
+                token: registration.token,
+                storagePartitionId: registration.storagePartitionId,
+                storage: {
+                    kind: 'currentLoad',
+                    resources: [{
+                        resourceId: 'r0',
+                        digest: `sha256:${'d'.repeat(64)}`,
+                        byteSize: bytes.byteLength,
+                        bytes,
+                    }],
+                },
+                policyTable: registration.policyTable,
+            })).resolves.toEqual({ kind: 'registered' });
 
-        expect(calls[0]).toEqual(['desktop_hosted_artifact_register', {
-            input: {
+            expect(encodeBase64Spy).toHaveBeenCalledTimes(0);
+            expect(calls[0]?.[0]).toBe('desktop_hosted_artifact_register');
+            expect(calls[0]?.[1]).toBeInstanceOf(Uint8Array);
+            expect(decodeCurrentLoadRegistrationFrame(calls[0]?.[1] as Uint8Array)).toEqual({
                 token: registration.token,
                 storagePartitionId: registration.storagePartitionId,
                 storage: {
@@ -147,12 +153,14 @@ describe('Tauri desktop Artifact registrar', () => {
                         resourceId: 'r0',
                         digest: `sha256:${'d'.repeat(64)}`,
                         byteSize: 4,
-                        bytesBase64: 'AAEC/w==',
+                        bytes,
                     }],
                 },
                 policyTable: registration.policyTable,
-            },
-        }]);
+            });
+        } finally {
+            encodeBase64Spy.mockRestore();
+        }
     });
 
     it('fails closed when the native registrar does not return its strict result shape', async () => {

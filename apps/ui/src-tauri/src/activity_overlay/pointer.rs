@@ -26,6 +26,7 @@ struct Adapters(Mutex<HashMap<String, Arc<Tracker>>>);
 
 pub(super) struct Tracker {
     crossings: Mutex<Crossings>,
+    outside_press_wanted: Mutex<bool>,
     publish: Box<dyn Fn(bool, Sample) + Send + Sync>,
     press: Box<dyn Fn() + Send + Sync>,
     pub position_events: bool,
@@ -37,6 +38,25 @@ impl Tracker {
             .lock()
             .map(|state| state.visible)
             .map_err(|_| "Overlay pointer state poisoned".to_owned())
+    }
+
+    /// Invokes `apply` only when the requested outside-press subscription state actually changed,
+    /// avoiding redundant synchronous main-thread event-monitor dispatches on every overlay frame.
+    fn apply_outside_press_if_changed(
+        &self,
+        wanted: bool,
+        apply: impl FnOnce() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let mut current = self
+            .outside_press_wanted
+            .lock()
+            .map_err(|_| "Overlay pointer state poisoned".to_owned())?;
+        if *current == wanted {
+            return Ok(false);
+        }
+        apply()?;
+        *current = wanted;
+        Ok(true)
     }
 
     pub fn outside_press(&self) { (self.press)(); }
@@ -97,6 +117,7 @@ pub(crate) fn install<R: Runtime>(
             let press_label = label.clone();
             let tracker = Arc::new(Tracker {
                 crossings: Mutex::new(Crossings::default()),
+                outside_press_wanted: Mutex::new(false),
                 position_events,
                 press: Box::new(move || {
                     if !position_events {
@@ -136,29 +157,36 @@ pub(crate) fn install<R: Runtime>(
             (tracker, true)
         }
     };
-    if created {
-        let app = app.clone();
-        let label = window.label().to_owned();
-        window.on_window_event(move |event| match event {
-            WindowEvent::Destroyed => {
-                if let Some(owner) = app.try_state::<Adapters>() {
-                    if let Ok(mut adapters) = owner.0.lock() {
-                        adapters.remove(&label);
-                    }
-                }
-                platform::remove(&label);
-            }
-            WindowEvent::Moved(_)
-            | WindowEvent::Resized(_)
-            | WindowEvent::ScaleFactorChanged { .. } => {
-                if let Err(error) = geometry_changed(&app, &label) {
-                    log::warn!("Overlay pointer geometry refresh failed: {error}");
-                }
-            }
-            _ => {}
-        });
+    if !created {
+        return Ok(());
     }
-    platform::install(window, tracker)
+    if let Err(error) = platform::install(window, tracker) {
+        if let Ok(mut adapters) = owner.0.lock() {
+            adapters.remove(window.label());
+        }
+        return Err(error);
+    }
+    let app = app.clone();
+    let label = window.label().to_owned();
+    window.on_window_event(move |event| match event {
+        WindowEvent::Destroyed => {
+            if let Some(owner) = app.try_state::<Adapters>() {
+                if let Ok(mut adapters) = owner.0.lock() {
+                    adapters.remove(&label);
+                }
+            }
+            platform::remove(&label);
+        }
+        WindowEvent::Moved(_)
+        | WindowEvent::Resized(_)
+        | WindowEvent::ScaleFactorChanged { .. } => {
+            if let Err(error) = geometry_changed(&app, &label) {
+                log::warn!("Overlay pointer geometry refresh failed: {error}");
+            }
+        }
+        _ => {}
+    });
+    Ok(())
 }
 
 pub(crate) fn set_visible<R: Runtime>(
@@ -211,6 +239,10 @@ pub(crate) fn set_engaged<R: Runtime>(
 }
 
 pub(crate) fn set_outside_press<R: Runtime>(app: &AppHandle<R>, label: &str, wanted: bool) -> Result<(), String> {
+    if let Some(tracker) = tracker(app, label) {
+        tracker.apply_outside_press_if_changed(wanted, || platform::set_outside_press(app, label, wanted))?;
+        return Ok(());
+    }
     platform::set_outside_press(app, label, wanted)
 }
 
@@ -237,4 +269,42 @@ pub(crate) fn enter<R: Runtime>(app: &AppHandle<R>, label: &str) -> Result<(), S
     #[cfg(not(target_os = "windows"))]
     let _ = (app, label);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outside_press_subscription_suppresses_unchanged_dispatches_and_retains_failure_retry() {
+        let tracker = Tracker {
+            crossings: Mutex::new(Crossings::default()),
+            outside_press_wanted: Mutex::new(false),
+            publish: Box::new(|_, _| {}),
+            press: Box::new(|| {}),
+            position_events: false,
+        };
+        let mut calls = 0usize;
+        // Already false -> 0 dispatches across repeated collapsed frames.
+        for _ in 0..30 {
+            assert!(!tracker.apply_outside_press_if_changed(false, || { calls += 1; Ok(()) }).unwrap());
+        }
+        assert_eq!(calls, 0);
+
+        // Failed enable leaves state false so retry runs.
+        assert!(tracker.apply_outside_press_if_changed(true, || { calls += 1; Err("unavailable".into()) }).is_err());
+        assert_eq!(calls, 1);
+
+        // Succeeding enable transitions to true once; 30 expanded frames invoke 0 extra dispatches.
+        assert!(tracker.apply_outside_press_if_changed(true, || { calls += 1; Ok(()) }).unwrap());
+        for _ in 0..30 {
+            assert!(!tracker.apply_outside_press_if_changed(true, || { calls += 1; Ok(()) }).unwrap());
+        }
+        assert_eq!(calls, 2);
+
+        // Collapse disables once.
+        assert!(tracker.apply_outside_press_if_changed(false, || { calls += 1; Ok(()) }).unwrap());
+        assert!(!tracker.apply_outside_press_if_changed(false, || { calls += 1; Ok(()) }).unwrap());
+        assert_eq!(calls, 3);
+    }
 }
