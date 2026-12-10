@@ -4,6 +4,7 @@ import { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAc
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
 import { createResolvedContributionRegistry, resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 
 import { createConnectedAccountPurposeBindingOwner, type ConnectedAccountPurposeBindingOwnerDependencies } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createBrokerProviderRegistry } from '@/providers/broker/providerBroker.testkit';
@@ -13,9 +14,56 @@ import { createProviderProbeScheduler } from '@/providers/probe/scheduler';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { createConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
 import { createDaemonQualifiedRequestAuthCallbacks } from '@/daemon/connectedServices/requestAuth/createDaemonQualifiedRequestAuthCallbacks';
+import { CLIPROXYAPI_PLUGIN_ID, CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cliproxyapi/src/provider/contribution';
 
 import { readConnectedAccountModelCatalog } from './connectedAccountCatalog';
 import { createConnectedAccountModelObserver } from './connectedAccountModelObservation';
+import { projectCurrentProviderSourceModelCatalogs } from './sourceCatalog';
+
+it.each([
+  { agentId: 'kimi', purpose: 'kimi-upstream', nativeModelId: 'kimi-code/kimi-for-coding', gatewayModelId: 'kimi-for-coding' },
+  { agentId: 'grok', purpose: 'xai-upstream', nativeModelId: 'grok-4.7-build-fast', gatewayModelId: 'grok-4.7-build-fast' },
+])('uses the exact $agentId Account observation for managed gateway model membership', async ({
+  agentId, purpose, nativeModelId, gatewayModelId,
+}) => {
+  const definition = ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION);
+  const family = definition.connectedAccounts?.find(row => row.purpose === purpose);
+  if (!family) throw new Error('Missing managed Account family');
+  const service = { pluginId: family.service.pluginId, localId: family.service.localId };
+  const account = { service, accountId: 'source-account' };
+  const identity = { pluginId: CLIPROXYAPI_PLUGIN_ID, localId: definition.id };
+  const builtIn = resolveBuiltInContributions({ pluginIds: [service.pluginId, identity.pluginId] });
+  const provider = builtIn.providers?.find(candidate => candidate.pluginId === identity.pluginId && candidate.definition.id === identity.localId);
+  if (!provider) throw new Error('Missing bundled gateway');
+  const registry = createResolvedContributionRegistry({ ...builtIn, providers: [{ ...provider, definition,
+    connectedAccountDeclarations: undefined,
+  }] });
+  const unexpected = async (): Promise<never> => { throw new Error('Unexpected credential effect during catalog reading'); };
+  const purposes = createConnectedAccountPurposeBindingOwner({
+    store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+    selectTarget: unexpected, materializeAccount: unexpected, projectTargetAccounts: unexpected,
+    assertTargetAccountMaterializable: unexpected,
+    resolveTarget: async target => target.kind === 'account' ? { account: target.account, displayName: 'Selected' } : null,
+  });
+  const invoke = vi.fn(async request => {
+    expect(request).toMatchObject({ id: `cli.${agentId}`, method: 'probeModels', params: {
+      connectedServices: { v: 2, bindingsByServiceId: {
+        [`${service.pluginId}/${service.localId}`]: { source: 'connected', profileId: account.accountId },
+      } },
+    } });
+    return { ok: true, result: { agentId, source: 'dynamic', supportsFreeform: false,
+      availableModels: [{ id: nativeModelId, name: 'Observed' }] } };
+  });
+  const observeModels = createConnectedAccountModelObserver({ registry, invoke });
+  const result = await readConnectedAccountModelCatalog({ registry, observeModels,
+    resolveSelection: purposes.resolveBindingIntentSelection,
+    request: { machineId: 'machine', connectedAccountTarget: { kind: 'account', account }, sourceCatalog: true },
+  });
+  const admitted = projectCurrentProviderSourceModelCatalogs(result.groups);
+  expect(admitted.catalogs.flatMap(catalog => catalog.rows.map(row => row.descriptor.id)))
+    .toEqual([gatewayModelId, gatewayModelId, gatewayModelId]);
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
 
 it.each([
   { identity: { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' }, routingId: 'ohMyPi' },

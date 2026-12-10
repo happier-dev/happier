@@ -1198,7 +1198,10 @@ Connected Account source catalogs in 0.3 development use the declared exact-acco
 observation for model membership. A declared observer that cannot supply a catalog
 returns `provider_catalog_unavailable`; gateway compatibility declarations cannot
 supply account membership. Sources without an observation declaration retain their
-static models as `account_unverified` diagnostics. Managed-purpose launch reads the
+static models as `account_unverified` diagnostics. CLIProxyAPI's Kimi Code and xAI
+families use the connected Account's existing Kimi and Grok model observations.
+Kimi's native `kimi-code/` model prefix is removed for gateway selection.
+Managed-purpose launch reads the
 same catalog owner through the Account-scoped model projection port, so launch and
 the picker admit the same models. An exact source read reuses its retained HTTP
 catalog observation. If a launch has no observation for the selected Account and

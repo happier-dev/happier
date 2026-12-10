@@ -267,6 +267,10 @@ export const CLIPROXYAPI_MANAGED_FAMILIES = Object.freeze([
       service: Object.freeze({ pluginId: 'happier.agent.kimi', localId: 'kimi-code' }),
       required: false,
       materializationKinds: Object.freeze(['httpHeaders'] as const),
+      catalogObservation: Object.freeze({
+        agent: Object.freeze({ pluginId: 'happier.agent.kimi', localId: 'kimi' }),
+        modelIdPrefix: 'kimi-code/',
+      }),
     }),
     requestAuth: Object.freeze({ materialization: Object.freeze({
       kind: 'httpHeaders' as const,
@@ -292,6 +296,7 @@ export const CLIPROXYAPI_MANAGED_FAMILIES = Object.freeze([
       service: GROK_CONNECTED_ACCOUNT_SERVICE,
       required: false,
       materializationKinds: Object.freeze(['httpHeaders'] as const),
+      catalogObservation: Object.freeze({ agent: Object.freeze({ pluginId: 'happier.agent.grok', localId: 'grok' }) }),
     }),
     requestAuth: Object.freeze({ materialization: Object.freeze({
       kind: 'httpHeaders' as const,
