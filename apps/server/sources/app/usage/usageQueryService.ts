@@ -169,12 +169,12 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     );
     // Whole-Session counts cannot prove membership in a selected execution population.
     const messageCounts = selectUsageMessageCounts(request, sessionIds, snapshot.messageCountsBySession);
-    const insights = messageCounts
+    const insights = request.includeInsights && messageCounts
         ? buildUsageInsights(totalContributions, messageCounts, request.timeZoneOffsetMinutes)
         : undefined;
-    const messageStats = insights && messageCounts
+    const messageStats = messageCounts
         ? {
-            sessionCount: insights.sessionsUsed,
+            sessionCount: sessionIds.length,
             messageCount: messageCounts.messageCount,
         }
         : undefined;

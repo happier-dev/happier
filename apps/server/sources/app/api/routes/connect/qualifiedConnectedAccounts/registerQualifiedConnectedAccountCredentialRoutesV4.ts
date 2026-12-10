@@ -56,7 +56,7 @@ import {
     writeQualifiedProviderAccountUsageDaySummary,
     readQualifiedConnectedAccountQuota,
     readQualifiedConnectedAccountQuotasBatch,
-    readQualifiedProviderAccountUsageBatchQuery,
+    readQualifiedProviderAccountUsageBatchQueries,
     requestQualifiedProviderAccountUsageRefresh,
     requestQualifiedConnectedAccountQuotaRefresh,
     QualifiedConnectedAccountUsageBasisError,
@@ -1449,6 +1449,10 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         const quotaQueries = request.body.queries.flatMap((query, index) => 'quota' in query ? [{ index, ref: query.quota.ref }] : []);
         const quotaOffsets = new Map(quotaQueries.map(({ index }, offset) => [index, offset]));
         let quotas: ReturnType<typeof readQualifiedConnectedAccountQuotasBatch> | undefined;
+        const dayQueries = request.body.queries.flatMap((query, index) =>
+            'source' in query || 'recordId' in query && !('maintenance' in query && query.maintenance) ? [{ index, query }] : []);
+        const dayOffsets = new Map(dayQueries.map(({ index }, offset) => [index, offset]));
+        let daySummaries: ReturnType<typeof readQualifiedProviderAccountUsageBatchQueries> | undefined;
         void Promise.all(request.body.queries.map(async (query, index) => {
             try {
                 if ('maintenance' in query && query.maintenance) {
@@ -1489,7 +1493,10 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                     }
                     return;
                 }
-                const batch = await readQualifiedProviderAccountUsageBatchQuery({ accountId, query });
+                daySummaries ??= readQualifiedProviderAccountUsageBatchQueries({ accountId, queries: dayQueries.map(item => item.query) });
+                const resultAtIndex = (await daySummaries)[dayOffsets.get(index)!]!;
+                if (resultAtIndex.status === 'rejected') throw resultAtIndex.reason;
+                const batch = resultAtIndex.value;
                 if ('source' in query) {
                     const source = batch.source;
                     send({ index, kind: 'source', value: source ? ('status' in source ? { error: source.status } : source) : null });

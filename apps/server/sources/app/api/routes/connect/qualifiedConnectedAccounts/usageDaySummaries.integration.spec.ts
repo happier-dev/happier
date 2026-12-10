@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as accountContentKeyAdmission from '@/app/encryption/accountContentKeyAdmission';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '../../../testkit/sqliteFastify';
@@ -99,7 +100,33 @@ describe('qualified usage day summaries', () => {
             const missing = { ...query, recordId: 'paug_v1_nonexistent-record' };
             const warm = { ...query, projection: { range: { startAtMs: firstDay, endAtMs: nextDay }, resolution: 'accepted_observations' } };
             const cold = { source: { ref, bindingKind: 'account' }, includeCoverage: true };
-            const batch = await app.inject({ method: 'POST', url: `${accepted}/day-summaries/read-batch`, headers, payload: { queries: [warm, missing, cold] } });
+            const batchRequest = { method: 'POST' as const, url: `${accepted}/day-summaries/read-batch`, payload: { queries: [warm, missing, cold] } };
+            const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const refused = await app.inject({ ...batchRequest, headers: { 'x-test-user-id': other.id } });
+            expect(refused.statusCode, refused.body).toBe(200);
+            expect(refused.body.trim().split('\n').map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)))
+                .sort((left, right) => left.index - right.index)).toEqual([
+                { index: 0, kind: 'summary', value: { status: 'not_found' } },
+                { index: 0, kind: 'projection', value: { status: 'not_found' } },
+                { index: 1, kind: 'summary', value: { status: 'not_found' } },
+                { index: 2, kind: 'source', value: null },
+            ]);
+            const admissionSnapshots = new Set<string>();
+            let duplicateSourceRecordReads = 0;
+            const stopAdmissionObserver = observeSqliteRequests({ before(request) {
+                if (request.transactionId !== undefined) admissionSnapshots.add(request.transactionId);
+                if (request.model === 'ProviderAccountUsageRecord' && request.action === 'findUnique') duplicateSourceRecordReads++;
+            } });
+            const accountAdmission = vi.spyOn(accountContentKeyAdmission, 'deriveAccountEncryptionCurrentnessFromRow');
+            const { batch, accountAdmissions } = await (async () => {
+                try {
+                    const batch = await app.inject({ ...batchRequest, headers });
+                    return { batch, accountAdmissions: accountAdmission.mock.calls.length };
+                } finally {
+                    accountAdmission.mockRestore();
+                    stopAdmissionObserver();
+                }
+            })();
             expect(batch.statusCode, batch.body).toBe(200);
             expect(batch.headers['content-type']).toContain('application/x-ndjson');
             const frames = batch.body.trim().split('\n').map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)));
@@ -113,6 +140,9 @@ describe('qualified usage day summaries', () => {
                 { index: 2, kind: 'source', value: expect.objectContaining({ source: cold.source, recordId: query.recordId }) },
                 { index: 2, kind: 'summary', value: resolved },
             ]);
+            expect(admissionSnapshots.size, 'admission snapshots per request').toBe(1);
+            expect(accountAdmissions, 'Account-mode admissions per request').toBe(1);
+            expect(duplicateSourceRecordReads, 'extra record reads for source authorization').toBe(0);
             expect(Buffer.byteLength(JSON.stringify(resolved.summaries)))
                 .toBeLessThan(Buffer.byteLength(JSON.stringify(singleton.json().summaries)));
             const maintenance = await app.inject({ method: 'POST', url: `${accepted}/day-summaries/read-batch`, headers,

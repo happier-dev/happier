@@ -144,7 +144,7 @@ const emptySessionUsageAttribution = (): SessionUsageAttribution => ({
     admittedGroupIds: noAdmittedGroupIds,
 });
 
-async function resolveSessionUsageAttributionInTx(
+async function readAdmittedSessionUsageAttributionInTx(
     tx: Tx,
     params: Readonly<{ accountId: string; sessionId: string; turnId: string | null }>,
 ): Promise<SessionUsageAttribution> {
@@ -153,13 +153,12 @@ async function resolveSessionUsageAttributionInTx(
         where: { sessionId_turnId: { sessionId: params.sessionId, turnId: params.turnId } },
         select: {
             id: true,
-            session: { select: { accountId: true } },
             usageActorAccountId: true,
             teamCredentialResourceId: true,
             credentialDeliveryMode: true,
         },
     });
-    const turnAttribution = turn && turn.session.accountId === params.accountId
+    const turnAttribution = turn
         ? {
             resourceId: turn.teamCredentialResourceId,
             actorAccountId: turn.usageActorAccountId,
@@ -1188,7 +1187,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
         }
         if (request.sessionId && subject.linkedSessionId && subject.linkedSessionId !== request.sessionId) return { ok: false, error: 'invalid-params' };
     }
-    const attribution = request.sessionId ? await resolveSessionUsageAttributionInTx(tx, {
+    const attribution = request.sessionId ? await readAdmittedSessionUsageAttributionInTx(tx, {
         accountId,
         sessionId: request.sessionId,
         turnId: request.turnId ?? null,

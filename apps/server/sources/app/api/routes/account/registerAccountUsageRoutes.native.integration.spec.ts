@@ -294,6 +294,40 @@ describe('native usage HTTP admission', () => {
         });
     });
 
+    it('admits a linked runtime turn once and refuses attribution from another Account', async () => {
+        const owner = await db.account.create({ data: { publicKey: 'linked-runtime-owner' } });
+        const other = await db.account.create({ data: { publicKey: 'linked-runtime-other' } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: 'linked-runtime', metadata: 'ciphertext' } });
+        const turnId = 'linked-runtime-turn';
+        await db.sessionTurn.create({ data: { sessionId: session.id, turnId, status: 'completed', startedAt: 1n, updatedAt: 2n } });
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const post = (accountId: string) => app.inject({ method: 'POST', url: '/v2/usage-events',
+                headers: { 'x-test-user-id': accountId }, payload: { sessionId: session.id, turnId, observedAt: 10,
+                    agentId: 'codex', source: 'codex-runtime', scope: 'turn_delta', isCumulative: false,
+                    tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+                    cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } });
+            let admissions = 0;
+            const stop = observeSqliteRequests({ before(request) {
+                if (request.model === 'Session' && request.action === 'findFirst'
+                    && (request.args as { where?: { id?: string } }).where?.id === session.id) admissions++;
+                if (request.model === 'SessionTurn' && request.action === 'findUnique'
+                    && (request.args as { select?: { session?: { select?: { accountId?: boolean } } } })
+                        .select?.session?.select?.accountId) admissions++;
+            } });
+            try {
+                const foreign = await post(other.id);
+                expect(foreign.statusCode).toBe(404);
+                expect(foreign.json()).toEqual({ error: 'Session not found' });
+                expect(await db.usageEvent.count({ where: { accountId: other.id } })).toBe(0);
+                admissions = 0;
+                const linked = await post(owner.id);
+                expect(linked.statusCode, linked.body).toBe(200);
+                expect(await db.usageEvent.count({ where: { accountId: owner.id, sessionId: session.id, turnId } })).toBe(1);
+                expect(admissions, 'Session authority reads per request').toBe(1);
+            } finally { stop(); }
+        });
+    });
+
     it('deletes only the authenticated native root/range while keeping runtime witness history', async () => {
         const account = await db.account.create({ data: { publicKey: 'native-route-account' } });
         const other = await db.account.create({ data: { publicKey: 'native-route-other' } });

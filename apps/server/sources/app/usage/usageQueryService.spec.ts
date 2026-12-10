@@ -93,6 +93,38 @@ describe('captured usage query projection', () => {
         expect(read(400, 500).totals.cost).toMatchObject({ reportedUsd: 1, effectiveUsd: 1, currency: 'USD' });
     });
 
+    it('does zero extra contribution clock reads for message statistics without insights', () => {
+        const rows = Array.from({ length: 600 }, (_, index) =>
+            row(String(index), 100, null, { sessionId: `session-${index % 20}` }));
+        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [],
+            priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
+        let clockReads = 0;
+        for (const row of rows) {
+            const timestamp = row.observedAt.getTime();
+            row.observedAt.getTime = () => {
+                clockReads += 1;
+                return timestamp;
+            };
+        }
+        const request = UsageAnalyticsQueryRequestSchema.parse({ includeMessageStats: true, includeInsights: false });
+        const project = (selected: typeof request, messageCountsBySession?: ReadonlyMap<string, number>) => projectUsageAnalytics(
+            { ...snapshot, messageCountsBySession }, selected,
+        );
+
+        const messageCounts = new Map([['session-0', 42]]);
+        project({ ...request, includeMessageStats: false });
+        const baseClockReads = clockReads;
+        const statsOnly = project(request, messageCounts);
+        expect(statsOnly.messageStats).toEqual({ sessionCount: 20, messageCount: 42 });
+        expect(statsOnly.insights).toBeUndefined();
+        expect(clockReads - baseClockReads).toBe(baseClockReads);
+
+        const beforeInsights = clockReads;
+        const withInsights = project({ ...request, includeInsights: true }, messageCounts);
+        expect(withInsights.insights).toMatchObject({ sessionsUsed: 20, messagesUsed: 42 });
+        expect(clockReads - beforeInsights - baseClockReads).toBe(rows.length);
+    });
+
     function readSessionUsageWithPageAndAction(pageReadMs: number, observedAtMs: readonly number[]) {
         const nowMs = 1000;
         const rows = observedAtMs.map((at, index) => ({

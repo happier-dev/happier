@@ -633,6 +633,16 @@ type ExactQualifiedConnectedServiceUsageSource = Readonly<{
     staleAfterMs: number | null;
 }>;
 
+type QualifiedSourceRecordWitness = Readonly<{
+    providerId: string;
+    accountSubjectId: string;
+    subjectKind: string;
+    quotaScope: string;
+    quotaScopeId: string | null;
+    fetchedAt: Date | null;
+    staleAfterMs: number | null;
+}>;
+
 async function readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmission(
     params: Readonly<{
         accountId: string;
@@ -640,6 +650,7 @@ async function readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmiss
         expectedCredentialIncarnation?: string;
     }>,
     storage?: QualifiedUsageStorage,
+    readWitness?: (recordId: string) => Promise<QualifiedSourceRecordWitness | null>,
 ): Promise<ExactQualifiedConnectedServiceUsageSource | QualifiedConnectedAccountUsageOwnershipRefusal | null> {
     try {
         const read = async (tx: QualifiedUsageStorage) => {
@@ -662,13 +673,13 @@ async function readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmiss
                 );
             }
             const row = rows[0]!;
-            const record =
-                await tx.providerAccountUsageRecord.findUnique({
+            const recordId = row.providerAccountUsageRecordId;
+            const record = readWitness ? await readWitness(recordId)
+                : await tx.providerAccountUsageRecord.findUnique({
                     where: {
                         accountId_recordId: {
                             accountId: params.accountId,
-                            recordId:
-                                row.providerAccountUsageRecordId,
+                            recordId,
                         },
                     },
                     select: {
@@ -694,7 +705,7 @@ async function readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmiss
             });
             return {
                 source: mapQualifiedSourceRow(row),
-                recordId: row.providerAccountUsageRecordId,
+                recordId,
                 providerAccountId: record.accountSubjectId,
                 fetchedAt: record.fetchedAt?.getTime() ?? null,
                 staleAfterMs: record.staleAfterMs,
@@ -1443,40 +1454,68 @@ async function readQualifiedProviderAccountUsageDaySummariesInTx(
         }
 }
 
-/** Coverage and projection consume the same admitted record in the same read snapshot. */
-export async function readQualifiedProviderAccountUsageBatchQuery(params: Readonly<{
-    accountId: string; query: Extract<ProviderAccountUsageDaySummaryBatchQueryV1, { source: unknown } | { recordId: string }>;
+type QualifiedUsageBatchQuery = Extract<ProviderAccountUsageDaySummaryBatchQueryV1, { source: unknown } | { recordId: string }>;
+
+/** All ordinary batch queries share one admission snapshot. */
+export async function readQualifiedProviderAccountUsageBatchQueries(params: Readonly<{
+    accountId: string; queries: readonly QualifiedUsageBatchQuery[];
 }>) {
-    return await inReadSnapshot(async tx => {
-        const { query, accountId } = params;
-        const source = 'source' in query
-            ? await readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmission({ accountId, source: query.source }, tx)
-            : undefined;
-        if (source === null || source && 'status' in source) return { source };
-        const recordId = 'recordId' in query ? query.recordId : source!.recordId;
-        const current = await admitQualifiedProviderAccountUsageRecordInTx(tx,
-            { accountId, recordId, ...(source ? { source: source.source } : {}) },
-            { includePageProjection: query.projection !== undefined });
-        const summary = query.includeCoverage
-            ? current.status === 'resolved' ? await readQualifiedProviderAccountUsageDaySummariesInTx(tx,
-                { accountId, recordId, range: query.range, includeCoverage: true }, current.record) : current
-            : undefined;
-        if (!query.projection || !summary) return { source, current, summary };
-        if (summary.status !== 'resolved') return { source, current, summary, projection: summary };
-        let projection;
-        try {
-            if (current.status !== 'resolved') projection = current;
-            else if (current.record.metadata?.pageProjection && !projectionMatchesMode(current.record.metadata.pageProjection, current.record)) {
-                projection = { status: 'storage_mode_mismatch' as const };
-            } else projection = { status: 'resolved' as const,
-                ...await readProviderAccountUsagePageProjection({ accountId, recordId, projection: query.projection }, tx,
-                    { metadata: current.record.metadata }) };
-        } catch (error) {
-            if (!(error instanceof ProviderAccountUsagePayloadInvariantError)) throw error;
-            projection = { status: 'storage_mode_mismatch' as const };
-        }
-        return { source, current, summary, projection };
+    const { accountId } = params;
+    return await inReadSnapshot(tx => {
+        let accountAdmission: ReturnType<typeof readQualifiedUsageAccountAdmission> | undefined;
+        const readAccountAdmission: typeof readQualifiedUsageAccountAdmission = row =>
+            accountAdmission ??= readQualifiedUsageAccountAdmission(row);
+        return Promise.allSettled(params.queries.map(query =>
+            readAdmittedProviderAccountUsageBatchQueryInTx(tx, accountId, query, readAccountAdmission)));
     });
+}
+
+async function readAdmittedProviderAccountUsageBatchQueryInTx(
+    tx: Tx, accountId: string, query: QualifiedUsageBatchQuery, readAccountAdmission: typeof readQualifiedUsageAccountAdmission,
+) {
+    const options = { includePageProjection: query.projection !== undefined };
+    let capturedRows: readonly RawAdmittedUsageRow[] = [];
+    const source = 'source' in query
+        ? await readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmission({ accountId, source: query.source }, tx,
+            async recordId => {
+                capturedRows = await readQualifiedProviderAccountUsageAdmissionRowsInTx(tx, { accountId, recordId },
+                    { ...options, addressedSource: true });
+                const row = capturedRows[0];
+                if (!row?.rec_providerId || row.rec_accountSubjectId === null || row.rec_subjectKind === null || row.rec_quotaScope === null) return null;
+                return {
+                    providerId: row.rec_providerId,
+                    accountSubjectId: row.rec_accountSubjectId, subjectKind: row.rec_subjectKind,
+                    quotaScope: row.rec_quotaScope, quotaScopeId: row.rec_quotaScopeId,
+                    fetchedAt: row.rec_fetchedAt === null ? null : new Date(Number(row.rec_fetchedAt)),
+                    staleAfterMs: row.rec_staleAfterMs === null ? null : Number(row.rec_staleAfterMs),
+                };
+            })
+        : undefined;
+    if (source === null || source && 'status' in source) return { source };
+    const recordId = 'recordId' in query ? query.recordId : source!.recordId;
+    const admittedRows = source ? capturedRows : await readQualifiedProviderAccountUsageAdmissionRowsInTx(tx,
+        { accountId, recordId }, { ...options, addressedSource: false });
+    const current = admitQualifiedProviderAccountUsageRows(admittedRows,
+        { accountId, source: source?.source, readAccountAdmission });
+    const summary = query.includeCoverage
+        ? current.status === 'resolved' ? await readQualifiedProviderAccountUsageDaySummariesInTx(tx,
+            { accountId, recordId, range: query.range, includeCoverage: true }, current.record) : current
+        : undefined;
+    if (!query.projection || !summary) return { source, current, summary };
+    if (summary.status !== 'resolved') return { source, current, summary, projection: summary };
+    let projection;
+    try {
+        if (current.status !== 'resolved') projection = current;
+        else if (current.record.metadata?.pageProjection && !projectionMatchesMode(current.record.metadata.pageProjection, current.record)) {
+            projection = { status: 'storage_mode_mismatch' as const };
+        } else projection = { status: 'resolved' as const,
+            ...await readProviderAccountUsagePageProjection({ accountId, recordId, projection: query.projection }, tx,
+                { metadata: current.record.metadata }) };
+    } catch (error) {
+        if (!(error instanceof ProviderAccountUsagePayloadInvariantError)) throw error;
+        projection = { status: 'storage_mode_mismatch' as const };
+    }
+    return { source, current, summary, projection };
 }
 
 /** Account/source admission and exact day coverage precede opaque summary publication. */
@@ -2066,12 +2105,22 @@ async function admitQualifiedProviderAccountUsageRecordInTx(
     params: Readonly<{ accountId: string; recordId: string; source?: QualifiedConnectedServiceUsageSourceV4 }>,
     options?: Readonly<{ includePageProjection: boolean; requireRevisionedCredentials?: boolean }>,
 ): Promise<QualifiedProviderAccountUsageAdmission> {
+    const rows = await readQualifiedProviderAccountUsageAdmissionRowsInTx(tx, params,
+        { includePageProjection: options?.includePageProjection ?? false, addressedSource: params.source !== undefined });
+    return admitQualifiedProviderAccountUsageRows(rows, params, options);
+}
+
+async function readQualifiedProviderAccountUsageAdmissionRowsInTx(
+    tx: QualifiedUsageStorage,
+    params: Readonly<{ accountId: string; recordId: string }>,
+    options: Readonly<{ includePageProjection: boolean; addressedSource: boolean }>,
+): Promise<readonly RawAdmittedUsageRow[]> {
     const recordCols = buildProviderAccountUsageRecordRawSelectColumns(
         'r',
-        options ?? { includePageProjection: false },
+        options,
         'rec_',
     );
-    const rows = params.source
+    return options.addressedSource
         ? await tx.$queryRaw<RawAdmittedUsageRow[]>(prismaRuntime.sql`SELECT
             a.${sqlName('publicKey')} AS ${sqlName('accountPublicKey')},
             a.${sqlName('encryptionMode')} AS ${sqlName('accountEncryptionMode')},
@@ -2155,25 +2204,29 @@ async function admitQualifiedProviderAccountUsageRecordInTx(
                 s.${sqlName('qualified_service_digest')} ASC,
                 s.${sqlName('qualified_identity_digest')} ASC,
                 s.${sqlName('sourceKey')} ASC`);
+}
 
-    return admitQualifiedProviderAccountUsageRows(rows, params, options);
+function readQualifiedUsageAccountAdmission(row: RawAdmittedUsageRow) {
+    return deriveAccountEncryptionCurrentnessFromRow({
+        publicKey: row.accountPublicKey,
+        encryptionMode: row.accountEncryptionMode,
+        contentPublicKey: row.accountContentPublicKey,
+        contentPublicKeySig: row.accountContentPublicKeySig,
+    });
 }
 
 function admitQualifiedProviderAccountUsageRows(
     rows: readonly RawAdmittedUsageRow[],
-    params: Readonly<{ accountId: string; source?: QualifiedConnectedServiceUsageSourceV4 }>,
+    params: Readonly<{
+        accountId: string;
+        source?: QualifiedConnectedServiceUsageSourceV4;
+        readAccountAdmission?: typeof readQualifiedUsageAccountAdmission;
+    }>,
     options?: Readonly<{ requireRevisionedCredentials?: boolean }>,
 ): QualifiedProviderAccountUsageAdmission {
     // 1. Account mode first, as the encryption-mode authority.
     const first = rows[0];
-    const currentness = first
-        ? deriveAccountEncryptionCurrentnessFromRow({
-            publicKey: first.accountPublicKey,
-            encryptionMode: first.accountEncryptionMode,
-            contentPublicKey: first.accountContentPublicKey,
-            contentPublicKeySig: first.accountContentPublicKeySig,
-        })
-        : null;
+    const currentness = first ? (params.readAccountAdmission ?? readQualifiedUsageAccountAdmission)(first) : null;
     if (currentness?.status !== "ready") {
         return { status: "storage_mode_mismatch" };
     }
